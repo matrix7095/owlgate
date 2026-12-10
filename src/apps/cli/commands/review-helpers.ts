@@ -15,9 +15,10 @@ import {
   getMergeBase, parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch,
   resolveDefaultTargetRef, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit, runGitRaw,
 } from "../../../adapters/git/index.js";
-import { deriveRetryRequestUUID, discoverOrcaModelCatalog, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
+import { deriveRetryRequestUUID, discoverOrcaModelCatalog, fetchOrcaRateLimits, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { inferAuthorFamily, type AvailableModel, type ChangedFileStat, type ModelPick } from "../../../kernel/policy.js";
+import { resolveModelQuotaFromSnapshots } from "../../../kernel/quota.js";
 import type { PolicyRelaxationInput } from "../../../kernel/risk.js";
 import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
@@ -148,7 +149,7 @@ export const hashPromptTemplate = (template: string): string => createHash("sha2
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
 
-const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop"]);
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop", "listRateLimits"]);
 
 export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { readonly orca: OrcaPort; readonly isFake: boolean } {
   const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
@@ -167,18 +168,39 @@ export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { rea
   };
 }
 
-export async function listAvailableModels(orca: Pick<OrcaPort, "listInstalledAgents" | "listModels">): Promise<AvailableModel[]> {
-  const out: AvailableModel[] = [];
-  for (const a of await orca.listInstalledAgents()) for (const m of await orca.listModels(a.id)) out.push({ agent: m.agent, model: m.model, family: m.family });
+export async function listAvailableModels(orca: Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listRateLimits">): Promise<AvailableModel[]> {
+  const [agents, quotas] = await Promise.all([
+    orca.listInstalledAgents(),
+    orca.listRateLimits ? orca.listRateLimits().catch(() => []) : Promise.resolve([]),
+  ]);
+  const nowMs = Date.now(), out: AvailableModel[] = [];
+  for (const a of agents) {
+    for (const m of await orca.listModels(a.id)) {
+      const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+      out.push({ agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) });
+    }
+  }
   return out;
 }
 
 export async function resolveAvailableModelsFromCtx(ctx: CliRuntimeContext): Promise<AvailableModel[]> {
   try {
     if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
-      return await listAvailableModels({ listInstalledAgents: ctx.orca.listInstalledAgents.bind(ctx.orca), listModels: ctx.orca.listModels.bind(ctx.orca) });
+      return await listAvailableModels({
+        listInstalledAgents: ctx.orca.listInstalledAgents.bind(ctx.orca),
+        listModels: ctx.orca.listModels.bind(ctx.orca),
+        ...(ctx.orca.listRateLimits ? { listRateLimits: ctx.orca.listRateLimits.bind(ctx.orca) } : {}),
+      });
     }
-    return discoverOrcaModelCatalog().map((m) => ({ agent: m.agent, model: m.model, family: m.family }));
+    const [catalog, quotas] = await Promise.all([
+      Promise.resolve(discoverOrcaModelCatalog()),
+      new OrcaCliPort({ defaultCwd: ctx.cwd }).listRateLimits().catch(() => fetchOrcaRateLimits()),
+    ]);
+    const nowMs = Date.now();
+    return catalog.map((m) => {
+      const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+      return { agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) };
+    });
   } catch { return []; }
 }
 

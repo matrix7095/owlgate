@@ -6,6 +6,7 @@ import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import { installPrePushHook, resolveDefaultBranch, resolveGitDir, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { pickModel } from "../../../kernel/policy.js";
+import { resolveQuotaConfig } from "../../../kernel/quota.js";
 import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -133,9 +134,16 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
 
   const available = await resolveAvailableModelsFromCtx(ctx);
   if (loaded.ok) {
-    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh");
-    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high");
-    checks["models"] = { availableCount: available.length, oracleAvailable: Boolean(oraclePick), reviewerAvailable: Boolean(reviewerPick) };
+    const quotaCfg = resolveQuotaConfig(loaded.policy);
+    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh", undefined, quotaCfg);
+    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high", undefined, quotaCfg);
+    checks["models"] = {
+      availableCount: available.length,
+      oracleAvailable: Boolean(oraclePick),
+      reviewerAvailable: Boolean(reviewerPick),
+      ...(oraclePick?.quotaNote ? { oracleQuotaNote: oraclePick.quotaNote } : {}),
+      ...(reviewerPick?.quotaNote ? { reviewerQuotaNote: reviewerPick.quotaNote } : {}),
+    };
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
     const primaryEffort = loaded.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";

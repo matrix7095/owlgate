@@ -2,6 +2,7 @@ import type { OwlGatePolicy, PolicyRule, RoleCandidate, RuleCondition } from "..
 import type { OrcaEffort } from "../ports/orca.js";
 import { assertNever } from "./assert-never.js";
 import { inferModelFamily, isProvenCrossFamily } from "./model-family.js";
+import { classifyModelQuota, getAgentQuotaThreshold, resolveQuotaConfig, type ModelQuotaInfo, type ResolvedQuotaConfig } from "./quota.js";
 import type { GlobMatcher, RiskTier } from "./risk.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
@@ -10,7 +11,7 @@ export interface ResolvedCrossFamilyConfig { readonly reviewer: CrossFamilyMode;
 export const DEFAULT_CROSS_FAMILY_CONFIG: ResolvedCrossFamilyConfig = { reviewer: "prefer_cross", oracle: "prefer_cross" };
 export interface OraclePickOptions { readonly authorFamily?: string | null; readonly avoidFamily?: string | null; readonly overrideEffort?: OrcaEffort; }
 export interface ChangedFileStat { readonly path: string; readonly added: number; readonly deleted: number; }
-export interface AvailableModel { readonly agent: string; readonly model: string; readonly family?: string; }
+export interface AvailableModel { readonly agent: string; readonly model: string; readonly family?: string; readonly quota?: ModelQuotaInfo; }
 export interface ReviewSessionState {
   readonly round: number; readonly reviewerAlive: boolean; readonly totalTokens: number | null;
   readonly agent?: string | null; readonly model?: string | null;
@@ -22,6 +23,7 @@ export interface PolicyInput {
 }
 export interface ModelPick {
   readonly agent: string; readonly model: string; readonly effort: OrcaEffort; readonly family: string; readonly crossFamily: boolean | null;
+  readonly quotaFallback?: boolean; readonly quotaNote?: string;
 }
 export type PolicyDecision =
   | { readonly action: "skip"; readonly reason: string; readonly ruleIndex: number }
@@ -117,40 +119,128 @@ const normalizeFamily = (v: string | null | undefined): string | null => {
   return t && t !== "unknown" ? t : null;
 };
 
-export function pickModel(
-  candidates: readonly RoleCandidate[], available: readonly AvailableModel[],
-  excludeFamily: string | readonly string[] | null, defaultEffort: OrcaEffort = "high", overrideEffort?: OrcaEffort,
-): ModelPick | null {
+interface SkippedQuotaCandidate {
+  readonly agent: string;
+  readonly model: string;
+  readonly state: "degraded" | "exhausted";
+  readonly detail: string;
+}
+
+interface QuotaPickScanResult {
+  readonly pick: ModelPick | null;
+  readonly skipped: readonly SkippedQuotaCandidate[];
+}
+
+function scanCandidatesWithQuota(
+  candidates: readonly RoleCandidate[],
+  available: readonly AvailableModel[],
+  excludeFamily: string | readonly string[] | null,
+  defaultEffort: OrcaEffort,
+  overrideEffort: OrcaEffort | undefined,
+  quotaConfig: ResolvedQuotaConfig | undefined,
+  opts: { readonly acceptDegraded: boolean; readonly treatDegradedAsHealthy?: boolean },
+): QuotaPickScanResult {
   const excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : [])
     .map(normalizeFamily).filter((f): f is string => f !== null);
+  const skipped: SkippedQuotaCandidate[] = [];
   for (const c of candidates) {
     if (c.enabled === false) continue;
     const found = available.find((a) => a.agent === c.agent && a.model === c.model);
     if (!found) continue;
     const family = found.family?.trim() ? found.family.trim().toLowerCase() : inferModelFamily(c.model);
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
+    const cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
+    if (cls.state === "exhausted") {
+      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "额度已耗尽" });
+      continue;
+    }
+    if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
+      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "额度低于阈值" });
+      continue;
+    }
+    const isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
     return {
-      agent: c.agent, model: c.model, effort: overrideEffort ?? c.effort ?? defaultEffort, family,
-      crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0]!, family),
+      pick: {
+        agent: c.agent, model: c.model, effort: overrideEffort ?? c.effort ?? defaultEffort, family,
+        crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0]!, family),
+        ...(isDegradedFallback ? { quotaFallback: true } : {}),
+        ...(isDegradedFallback && cls.detail ? { quotaNote: `全部候选低于配额阈值，降级兜底使用 ${c.agent}/${c.model}（${cls.detail}）` } : {}),
+      },
+      skipped,
     };
   }
-  return null;
+  return { pick: null, skipped };
+}
+
+function formatSkippedQuotaNote(skipped: readonly SkippedQuotaCandidate[]): string | undefined {
+  if (skipped.length === 0) return undefined;
+  const deduped: SkippedQuotaCandidate[] = [];
+  const seen = new Set<string>();
+  for (const s of skipped) {
+    const key = `${s.agent}/${s.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(s);
+  }
+  return `已因配额跳过 ${deduped.map((s) => `${s.agent}/${s.model}（${s.detail}）`).join("、")}`;
+}
+
+function attachQuotaNote(pick: ModelPick, skipped: readonly SkippedQuotaCandidate[]): ModelPick {
+  const skippedNote = formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model)));
+  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("；");
+  return combined ? { ...pick, quotaNote: combined } : pick;
+}
+
+export function pickModel(
+  candidates: readonly RoleCandidate[], available: readonly AvailableModel[],
+  excludeFamily: string | readonly string[] | null, defaultEffort: OrcaEffort = "high", overrideEffort?: OrcaEffort,
+  quotaConfig?: ResolvedQuotaConfig,
+): ModelPick | null {
+  const healthy = scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: false });
+  if (healthy.pick) return attachQuotaNote(healthy.pick, healthy.skipped);
+  const degraded = scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true });
+  return degraded.pick ? attachQuotaNote(degraded.pick, healthy.skipped) : null;
 }
 
 export function pickOracleModel(policy: OwlGatePolicy, available: readonly AvailableModel[], options?: OraclePickOptions): ModelPick | null {
   const cands = policy.roles.oracle, author = normalizeFamily(options?.authorFamily), avoid = normalizeFamily(options?.avoidFamily);
-  const mode = resolveCrossFamilyConfig(policy).oracle;
-  const pick = (ex: string | readonly string[] | null) => pickModel(cands, available, ex, "xhigh", options?.overrideEffort);
+  const mode = resolveCrossFamilyConfig(policy).oracle, quotaCfg = resolveQuotaConfig(policy);
+  const skippedAll: SkippedQuotaCandidate[] = [];
+  const tryScan = (ex: string | readonly string[] | null, acceptDegraded: boolean): ModelPick | null => {
+    const res = scanCandidatesWithQuota(cands, available, ex, "xhigh", options?.overrideEffort, quotaCfg, { acceptDegraded });
+    if (!acceptDegraded) skippedAll.push(...res.skipped);
+    return res.pick;
+  };
+  const finish = (p: ModelPick | null, crossFamily: boolean | null): ModelPick | null =>
+    p ? attachQuotaNote({ ...p, crossFamily }, skippedAll) : null;
+
   if (author === null) {
-    const p = (avoid && mode === "prefer_cross" ? pick(avoid) : null) ?? pick(null);
-    return p ? { ...p, crossFamily: null } : null;
+    const h = (avoid && mode === "prefer_cross" ? tryScan(avoid, false) : null) ?? tryScan(null, false);
+    if (h) return finish(h, null);
+    const d = (avoid && mode === "prefer_cross" ? tryScan(avoid, true) : null) ?? tryScan(null, true);
+    return finish(d, null);
   }
-  if (mode === "any") { const p = pick(null); return p ? { ...p, crossFamily: isProvenCrossFamily(author, p.family) } : null; }
-  const cross = (avoid ? pick([author, avoid]) : null) ?? pick(author);
-  if (cross) return { ...cross, crossFamily: true };
-  if (mode === "require_cross") return null;
-  const same = pick(null);
-  return same ? { ...same, crossFamily: false } : null;
+  if (mode === "any") {
+    const h = tryScan(null, false);
+    if (h) return finish(h, isProvenCrossFamily(author, h.family));
+    const d = tryScan(null, true);
+    return finish(d, d ? isProvenCrossFamily(author, d.family) : null);
+  }
+  if (mode === "require_cross") {
+    const h = (avoid ? tryScan([author, avoid], false) : null) ?? tryScan(author, false);
+    if (h) return finish(h, true);
+    const d = (avoid ? tryScan([author, avoid], true) : null) ?? tryScan(author, true);
+    return finish(d, true);
+  }
+  // prefer_cross: quota headroom takes precedence over cross-family
+  const hCross = (avoid ? tryScan([author, avoid], false) : null) ?? tryScan(author, false);
+  if (hCross) return finish(hCross, true);
+  const hSame = tryScan(null, false);
+  if (hSame) return finish(hSame, isProvenCrossFamily(author, hSame.family));
+  const dCross = (avoid ? tryScan([author, avoid], true) : null) ?? tryScan(author, true);
+  if (dCross) return finish(dCross, true);
+  const dSame = tryScan(null, true);
+  return finish(dSame, dSame ? isProvenCrossFamily(author, dSame.family) : false);
 }
 
 export function shouldReuseSession(
@@ -188,34 +278,90 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
     case "skip": return { action: "skip", reason: baseReason, ruleIndex };
     case "human": return { action: "human", reason: baseReason, ruleIndex };
     case "review": {
-      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer;
+      const reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy);
       const cands = thenAction.model !== undefined ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
       const noModel = (detail: string): PolicyDecision => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；${detail}` });
       if (thenAction.model !== undefined && cands.length > 0 && cands.every((c) => c.enabled === false)) {
         return noModel(`规则指定模型 ${thenAction.model} 已禁用（enabled: false）`);
       }
-      const reviewPick = (pick: ModelPick, crossFamily: boolean | null, detail: string): PolicyDecision => ({
-        action: "review", role: "reviewer", pick: { ...pick, crossFamily },
-        reuseSession: shouldReuseSession(policy, input.reviewState, pick), ruleIndex,
-        reason: `${baseReason}；${detail}${thenAction.effort !== undefined ? `（规则 #${ruleIndex} 覆盖档位为 ${pick.effort}）` : `（沿用候选模型档位 ${pick.effort}）`}`,
-      });
-      const pick = (ex: string | null) => pickModel(cands, input.available, ex, "high", thenAction.effort);
       const authorFamily = normalizeFamily(input.authorFamily);
-      if (authorFamily === null) {
-        const p = pick(null);
-        return p ? reviewPick(p, null, `作者家族未知，按候选顺序选用 ${p.agent}/${p.model}`) : noModel("作者家族未知，且候选表中无可用 Reviewer 模型");
+
+      const selectReviewer = (treatDegradedAsHealthy: boolean):
+        | { readonly ok: true; readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string }
+        | { readonly ok: false; readonly detail: string } => {
+        const skippedAll: SkippedQuotaCandidate[] = [];
+        const tryScan = (ex: string | null, acceptDegraded: boolean): ModelPick | null => {
+          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded, treatDegradedAsHealthy });
+          if (!acceptDegraded) skippedAll.push(...res.skipped);
+          return res.pick;
+        };
+        const skippedExhaustedSuffix = () => {
+          const note = formatSkippedQuotaNote(skippedAll);
+          return note ? `（${note}）` : "";
+        };
+        const wrapOk = (p: ModelPick, crossFamily: boolean | null, detail: string) => {
+          const annotated = attachQuotaNote(p, skippedAll);
+          const fullDetail = annotated.quotaNote ? `${detail}；${annotated.quotaNote}` : detail;
+          return { ok: true as const, pick: annotated, crossFamily, detail: fullDetail };
+        };
+
+        if (authorFamily === null) {
+          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
+          return p ? wrapOk(p, null, `作者家族未知，按候选顺序选用 ${p.agent}/${p.model}`)
+            : { ok: false, detail: `作者家族未知，且候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+        }
+        if (reviewerMode === "any") {
+          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
+          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any，选用 ${p.agent}/${p.model}`)
+            : { ok: false, detail: `候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+        }
+        if (reviewerMode === "require_cross") {
+          const p = tryScan(authorFamily, false) ?? (treatDegradedAsHealthy ? null : tryScan(authorFamily, true));
+          return p ? wrapOk(p, true, `跨家族选用 ${p.agent}/${p.model}`)
+            : { ok: false, detail: `cross_family.reviewer=require_cross，无可用跨家族模型（作者家族：${authorFamily}）${skippedExhaustedSuffix()}` };
+        }
+        // prefer_cross: quota headroom takes precedence over cross-family
+        const hCross = tryScan(authorFamily, false);
+        if (hCross) return wrapOk(hCross, true, `优先跨家族选用 ${hCross.agent}/${hCross.model}`);
+        const hSame = tryScan(null, false);
+        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `无可用跨家族模型，已用同家族 ${hSame.model}`);
+        if (!treatDegradedAsHealthy) {
+          const dCross = tryScan(authorFamily, true);
+          if (dCross) return wrapOk(dCross, true, `优先跨家族选用 ${dCross.agent}/${dCross.model}`);
+          const dSame = tryScan(null, true);
+          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `无可用跨家族模型，已用同家族 ${dSame.model}`);
+        }
+        return { ok: false, detail: `候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+      };
+
+      const buildReviewDecision = (
+        selected: { readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string },
+        reuseSession: boolean,
+        extraNote?: string,
+      ): PolicyDecision => ({
+        action: "review", role: "reviewer", pick: { ...selected.pick, crossFamily: selected.crossFamily },
+        reuseSession, ruleIndex,
+        reason: `${baseReason}；${selected.detail}${extraNote ? `；${extraNote}` : ""}${thenAction.effort !== undefined ? `（规则 #${ruleIndex} 覆盖档位为 ${selected.pick.effort}）` : `（沿用候选模型档位 ${selected.pick.effort}）`}`,
+      });
+
+      const fresh = selectReviewer(false);
+      const prevAgent = input.reviewState?.agent?.trim() || null;
+      const prevModel = input.reviewState?.model?.trim() || null;
+      const freshMatchesPrev = Boolean(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
+      if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
+        const nonDegraded = selectReviewer(true);
+        if (
+          nonDegraded.ok
+          && nonDegraded.pick.agent === prevAgent
+          && nonDegraded.pick.model === prevModel
+          && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)
+        ) {
+          return buildReviewDecision(nonDegraded, true, "沿用存活会话（当前低余量未耗尽）");
+        }
       }
-      if (reviewerMode === "any") {
-        const p = pick(null);
-        return p ? reviewPick(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any，选用 ${p.agent}/${p.model}`) : noModel("候选表中无可用 Reviewer 模型");
-      }
-      const crossPick = pick(authorFamily);
-      if (reviewerMode === "require_cross") {
-        return crossPick ? reviewPick(crossPick, true, `跨家族选用 ${crossPick.agent}/${crossPick.model}`) : noModel(`cross_family.reviewer=require_cross，无可用跨家族模型（作者家族：${authorFamily}）`);
-      }
-      if (crossPick) return reviewPick(crossPick, true, `优先跨家族选用 ${crossPick.agent}/${crossPick.model}`);
-      const samePick = pick(null);
-      return samePick ? reviewPick(samePick, false, `无可用跨家族模型，已用同家族 ${samePick.model}`) : noModel("候选表中无可用 Reviewer 模型");
+
+      if (!fresh.ok) return noModel(fresh.detail);
+      return buildReviewDecision(fresh, shouldReuseSession(policy, input.reviewState, fresh.pick));
     }
     default: return assertNever(thenAction.action, "unknown policy rule action");
   }

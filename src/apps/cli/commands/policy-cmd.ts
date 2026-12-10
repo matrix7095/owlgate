@@ -61,7 +61,11 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
   const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, reviewState: null }, glob);
   const oPick = pickOracleModel(loaded.policy, available, { authorFamily });
   const oracle = oPick
-    ? { agent: oPick.agent, model: oPick.model, effort: oPick.effort, family: oPick.family, crossFamily: oPick.crossFamily }
+    ? {
+        agent: oPick.agent, model: oPick.model, effort: oPick.effort, family: oPick.family, crossFamily: oPick.crossFamily,
+        ...(oPick.quotaFallback ? { quotaFallback: true } : {}),
+        ...(oPick.quotaNote ? { quotaNote: oPick.quotaNote } : {}),
+      }
     : {
         action: "no_model", role: "oracle",
         reason: resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily

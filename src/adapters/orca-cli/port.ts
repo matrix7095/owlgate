@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import type { OrcaAgentInfo, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent } from "../../ports/orca.js";
-import { parseAgentModels, parseInstalledAgents, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
+import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent } from "../../ports/orca.js";
+import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
 import { buildCheckMessagesArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerStartArgs, buildWorkerStopArgs, classifyReceipt, isRecoverableStartUnknown } from "./receipt.js";
 
 const execFileAsync = promisify(execFile);
@@ -98,6 +98,11 @@ export class OrcaCliPort implements OrcaPort {
   listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]> { return this.runParsedList(["agent", "installed", ...(environment ? ["--environment", environment] : []), "--json"], parseInstalledAgents); }
   listModels(agent: string, environment?: string): Promise<readonly OrcaModelInfo[]> { return this.runParsedList(["agent", "models", "--agent", agent, ...(environment ? ["--environment", environment] : []), "--json"], (s) => parseAgentModels(agent, s)); }
   listAgents(worktree = "current"): Promise<readonly OrcaWorktreeAgent[]> { return this.runParsedList(["agent", "list", "--worktree", worktree, "--json"], parseWorktreeAgents); }
+  async listRateLimits(): Promise<readonly OrcaAgentQuotaSnapshot[]> {
+    const res = await this.run(["account", "list", "--json"], { timeoutMs: 6_000 });
+    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+    try { return parseOrcaRateLimits(res.stdout); } catch { return []; }
+  }
 
   async workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult> {
     const proc = await this.run(buildWorkerStartArgs(req), { ...(req.cwd ? { cwd: req.cwd } : {}), timeoutMs: req.timeoutMs ?? 120_000 });

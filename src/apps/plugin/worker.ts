@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi, OrcaWorkspaceContext } from "orca/worker";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
+import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import { guidanceActionMessage, parseCodexTrustReceipt } from "../../kernel/guidance.js";
 import { parseCliArgs } from "../cli/args.js";
 import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
@@ -18,17 +20,17 @@ import {
 } from "./orca-env.js";
 import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanitizePolicySummaryView, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
 import {
-  buildPairedEnvSnapshot, defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteScopedPolicy,
+  buildPairedEnvSnapshot, defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
   promoteRemotePolicyKeys, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
   setRemotePresence, unsetRemotePolicyKeys, type RemoteConfigMutationResult, type RemoteHostOps,
 } from "./remote-host-service.js";
 import {
   buildV1PanelSnapshot, emptyPolicySummary, jumpToV1Session, policyHasRepoOverride, runV1PolicyTest,
-  type GuidanceStatusPayload, type HostOptionView, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView,
+  type GuidanceStatusPayload, type HostOptionView, type PolicyAgentQuotaRuleView, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView,
   type PolicyTestView, type V1ActionResult, type V1CheckUpdateResponse, type V1ConfigShowResponse,
   type V1DiagnosticsExportResponse, type V1DiagnosticsListResponse, type V1GuidanceActionResponse,
   type V1GuidanceStatusResponse, type V1JumpRequest, type V1JumpResult, type V1ModelsListResponse,
-  type V1PanelSnapshot, type V1PingResult, type V1WorkspaceHostResponse,
+  type V1PanelSnapshot, type V1PingResult, type V1QuotasListResponse, type V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 import { extractPathFromWorktreeId, extractRepoIdFromWorktreeId, normalizeWorktreePath } from "./worktree-path.js";
 
@@ -38,7 +40,7 @@ const STORAGE = {
 } as const;
 const GLOBAL_SCOPE_KEY = "__global__";
 const MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10, MAX_PERSISTED_PIPELINES = 50, DIAG_COPY_MAX_CHARS = 256_000;
-const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, AGENT_DEBOUNCE_MS = 500, DIAG_FLUSH_MS = 1_000;
+const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, DIAG_FLUSH_MS = 1_000;
 const FAIL_COOLDOWN_MS = 60_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
 const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
@@ -48,6 +50,7 @@ type CachedModelEntry = { readonly atMs: number; readonly ttlMs: number; readonl
 type CachedScopedPolicy = { readonly policy: PolicySummaryView; readonly fetchedAtMs: number };
 type PersistedHostPolicies = { readonly global?: CachedScopedPolicy; readonly repos?: Record<string, CachedScopedPolicy> };
 type CachedGuidanceEntry = { readonly atMs: number; readonly status: GuidanceStatusPayload };
+type CachedQuotaEntry = { readonly atMs: number; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string };
 type WorktreeHostIndex = { readonly byWorktreeId: Record<string, string>; readonly byRepoId: Record<string, string>; readonly byPath: Record<string, string> };
 type GoodSnapEntry = { readonly snap: V1PanelSnapshot; readonly liveAt?: number };
 type PendingConfigSave = { patch: PolicySavePatch; readonly reqScope: PolicyScope | undefined; readonly expectHash: string | undefined; readonly expectPath: string | undefined; readonly resolveList: Array<(r: V1ActionResult) => void> };
@@ -62,6 +65,7 @@ export interface PluginWorkerDeps {
   readonly v1DbPath?: string;
   readonly discoverHosts?: (opts?: { readonly force?: boolean }) => Promise<{ readonly hosts: readonly OrcaCliHostEntry[]; readonly error?: string }>;
   readonly listModels?: (environment: string | null) => Promise<ModelsFetchRes>;
+  readonly listRateLimits?: () => Promise<readonly OrcaAgentQuotaSnapshot[]>;
   readonly listInstalledAgents?: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
   readonly remoteOps?: RemoteHostOps;
   readonly jumpPairedEnv?: (envName: string, req: V1JumpRequest) => Promise<V1JumpResult>;
@@ -111,11 +115,15 @@ function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean
 }
 
 function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
+  const mergedQuotaAgents = base.quota?.agents || next.quota?.agents
+    ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
+    : undefined;
   return {
     ...base,
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
+    ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
   } as PolicySavePatch;
 }
 
@@ -126,6 +134,7 @@ function patchedPolicyKeys(patch: PolicySavePatch): string[] {
   if (patch.roles?.reviewer !== undefined) keys.push("roles.reviewer");
   if (patch.roles?.oracle !== undefined) keys.push("roles.oracle");
   if (patch.review) for (const k of Object.keys(patch.review)) keys.push(`review.${k}`);
+  if (patch.quota?.agents) for (const ag of Object.keys(patch.quota.agents)) keys.push(`quota.agents.${ag}`);
   return keys;
 }
 
@@ -169,6 +178,13 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
     if (k === "enforce") continue;
     fieldSources[k] = src === "repo" ? "repo" : (globalPol.fieldSources?.[k] ?? (hasGlobal ? "global" : "default"));
   }
+  const quotaAgents: Record<string, PolicyAgentQuotaRuleView> = {};
+  const allQuotaAgentKeys = new Set([...Object.keys(globalPol.quota?.agents ?? {}), ...Object.keys(repoPol.quota?.agents ?? {})]);
+  for (const ag of allQuotaAgentKeys) {
+    const key = `quota.agents.${ag}`;
+    const chosen = prev[key] === "repo" ? repoPol.quota?.agents?.[ag] : globalPol.quota?.agents?.[ag];
+    if (chosen) quotaAgents[ag] = chosen;
+  }
   return {
     ...repoPol,
     layers: { global: globalPol.layers?.global ?? null, repo: repoPol.layers?.repo ?? repoPol.path },
@@ -179,6 +195,7 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
       oracle: pick("cross_family.oracle", repoPol.crossFamily.oracle, globalPol.crossFamily.oracle),
     },
     review: Object.fromEntries(REVIEW_FIELDS.map((k) => [k, pick(`review.${k}`, repoPol.review[k], globalPol.review[k])])) as unknown as PolicySummaryView["review"],
+    quota: { agents: quotaAgents },
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules),
@@ -286,7 +303,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     let diagHydrated = false, diagDirty = false, cacheHydrated = false, activeHostExplicitlySet = false;
     let diagFlushTimer: ReturnType<typeof setTimeout> | null = null, agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
-    let localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[] } | null = null;
+    let localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[]; readonly fromModelCatalog: boolean } | null = null;
     let cacheHydratePromise: Promise<void> | null = null, latestRemoteVersion: string | null = null, activeHostId = "local";
 
     const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync;
@@ -459,9 +476,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       unrefTimer(diagFlushTimer);
     };
 
-    const resolveLocalInstalledAgentsAsync = async (force = false): Promise<readonly { readonly id: string; readonly name: string }[]> => {
-      if (!force && localAgentsCache && isFresh(localAgentsCache.atMs, MODEL_TTL_MS)) return localAgentsCache.agents;
-      if (!force && !deps.listInstalledAgents) {
+    const resolveLocalInstalledAgentsAsync = async (
+      force = false,
+      opts?: { readonly allowModelDerived?: boolean },
+    ): Promise<readonly { readonly id: string; readonly name: string }[]> => {
+      const allowModelDerived = opts?.allowModelDerived ?? true;
+      if (
+        !force
+        && localAgentsCache
+        && isFresh(localAgentsCache.atMs, MODEL_TTL_MS)
+        && (allowModelDerived || !localAgentsCache.fromModelCatalog)
+      ) {
+        return localAgentsCache.agents;
+      }
+      if (!force && allowModelDerived) {
         const mc = modelCacheByHost.get("local");
         if (mc && mc.ttlMs > 0 && isFresh(mc.atMs, mc.ttlMs) && mc.models.length > 0 && !mc.error && !mc.warnings?.length) {
           const seen = new Set<string>(), derived: { readonly id: string; readonly name: string }[] = [];
@@ -469,11 +497,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             const id = m.agent.trim().toLowerCase();
             if (id && !seen.has(id)) { seen.add(id); derived.push({ id, name: LOCAL_AGENT_NAMES[id] ?? m.agent }); }
           }
-          if (derived.length > 0) return (localAgentsCache = { atMs: nowFn(), agents: derived }).agents;
+          if (derived.length > 0) return (localAgentsCache = { atMs: nowFn(), agents: derived, fromModelCatalog: true }).agents;
         }
       }
       const agents = await listInstalledAgentsFn().catch(() => [] as readonly { readonly id: string; readonly name: string }[]);
-      return (localAgentsCache = { atMs: nowFn(), agents }).agents;
+      return (localAgentsCache = { atMs: nowFn(), agents, fromModelCatalog: false }).agents;
     };
 
     activeWorkerCleanups.add(async () => {
@@ -1362,6 +1390,58 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       persistGuidanceCache();
     };
 
+    const quotaCacheByHost = new Map<string, CachedQuotaEntry>();
+    const inFlightQuotas = new Map<string, Promise<V1QuotasListResponse>>();
+
+    const fetchHostQuotas = async (targetHost: string, force: boolean, cachedOnly = false): Promise<V1QuotasListResponse> => {
+      const cached = quotaCacheByHost.get(targetHost);
+      if (cachedOnly) {
+        return cached
+          ? { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.installedAgents ? { installedAgents: cached.installedAgents } : {}), ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true }
+          : { ok: false, hostId: targetHost, agents: [], cached: false };
+      }
+      if (!force && cached && isFresh(cached.atMs, QUOTA_TTL_MS)) {
+        return { ok: true, hostId: targetHost, agents: cached.agents, ...(cached.installedAgents ? { installedAgents: cached.installedAgents } : {}), ...(cached.fetchedAt ? { fetchedAt: cached.fetchedAt } : {}), cached: true };
+      }
+      const parsed = parseHostKey(targetHost);
+      return dedupeInFlight(inFlightQuotas, targetHost, force, async () => {
+        if (parsed.kind === "local") {
+          try {
+            const [agents, installedRaw] = await Promise.all([
+              deps.listRateLimits ? deps.listRateLimits() : new OrcaCliPort().listRateLimits(),
+              resolveLocalInstalledAgentsAsync(force, { allowModelDerived: false }).catch(() => [] as readonly { readonly id: string }[]),
+            ]);
+            const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
+            const fetchedAt = new Date(nowFn()).toISOString();
+            quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, installedAgents, fetchedAt });
+            return { ok: true, hostId: targetHost, agents, installedAgents, fetchedAt };
+          } catch (err) {
+            return { ok: false, hostId: targetHost, agents: [], error: errText(err, "读取本机配额失败") };
+          }
+        }
+        await ensurePairedHostIdentity(parsed);
+        const r = await loadRemoteQuotas(parsed.envName, effectiveRemoteOps);
+        if (r.ok) {
+          quotaCacheByHost.set(targetHost, {
+            atMs: nowFn(), agents: r.agents,
+            ...(r.installedAgents ? { installedAgents: r.installedAgents } : {}),
+            ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}),
+          });
+        }
+        return {
+          ok: r.ok, hostId: targetHost, agents: r.agents,
+          ...(r.installedAgents ? { installedAgents: r.installedAgents } : {}),
+          ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}),
+          ...(r.unsupported ? { unsupported: true } : {}),
+          ...(r.error ? { error: r.error } : {}),
+        };
+      });
+    };
+
+    on<{ readonly hostId?: string; readonly force?: boolean; readonly cachedOnly?: boolean }, V1QuotasListResponse>("v1.quotas.list", async (req) => {
+      return fetchHostQuotas(resolveTargetHost(req?.hostId), Boolean(req?.force), Boolean(req?.cachedOnly));
+    });
+
     on<{ readonly hostId?: string; readonly force?: boolean; readonly cachedOnly?: boolean }, V1GuidanceStatusResponse>("v1.guidance.status", async (req) => {
       await ensureCacheHydrated();
       const targetHost = resolveTargetHost(req?.hostId), cached = guidanceCacheByHost.get(targetHost), force = Boolean(req?.force);
@@ -1543,6 +1623,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return runV1PolicyTest(repoRoot, {
         ...(freshModels ? { availableModels: freshModels } : {}),
         listModels: async () => { const res = await listModelsFn(null); storeModelCache("local", res); return res.models; },
+        listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
         listWorktreeAgents: async () => {
           const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
           if (targetWsId) {

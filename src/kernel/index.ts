@@ -7,6 +7,7 @@ export * from "./hook-match.js";
 export * from "./model-family.js";
 export * from "./oracle-roles.js";
 export * from "./policy.js";
+export * from "./quota.js";
 export * from "./review-loop.js";
 export * from "./risk.js";
 export * from "./roles.js";
