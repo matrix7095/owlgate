@@ -41,20 +41,41 @@ function makeCase(overrides: Partial<CaseRecord> = {}): CaseRecord {
   };
 }
 
+function extractConclusionPath(specPath: string): string {
+  const text = readFileSync(specPath, "utf8");
+  const m = /conclusion_path:\s*`([^`]+)`/.exec(text);
+  if (!m?.[1]) throw new Error(`conclusion_path missing in spec: ${specPath}`);
+  return m[1];
+}
+
+function normTestPath(p: string): string {
+  return p.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
+
 function createFakeWorktreeOrca(initial: Record<string, OrcaWorktreeDisplayInfo>) {
   const state = new Map<string, OrcaWorktreeDisplayInfo>();
   for (const info of Object.values(initial)) state.set(info.path, { ...info });
   const setCalls: OrcaWorktreeDisplayUpdateRequest[] = [];
   const renameCalls: Array<{ readonly terminal: string; readonly title: string }> = [];
 
+  const findByPath = (targetPath: string): OrcaWorktreeDisplayInfo | null => {
+    const exact = state.get(targetPath);
+    if (exact) return exact;
+    const targetNorm = normTestPath(targetPath);
+    for (const info of state.values()) {
+      if (normTestPath(info.path) === targetNorm) return info;
+    }
+    return null;
+  };
+
   const findBySelector = (selector: string, cwd?: string): OrcaWorktreeDisplayInfo | null => {
-    if (selector === "current" && cwd) return state.get(cwd) ?? null;
+    if (selector === "current" && cwd) return findByPath(cwd);
     const rawId = selector.startsWith("id:") ? selector.slice(3) : selector;
     const rawPath = selector.startsWith("path:") ? selector.slice(5) : null;
     for (const info of state.values()) {
-      if (info.id === rawId || (rawPath && info.path === rawPath)) return info;
+      if (info.id === rawId || (rawPath && normTestPath(info.path) === normTestPath(rawPath))) return info;
     }
-    return cwd ? (state.get(cwd) ?? null) : null;
+    return cwd ? findByPath(cwd) : null;
   };
 
   const orca: OrcaPort = {
@@ -84,7 +105,7 @@ function createFakeWorktreeOrca(initial: Record<string, OrcaWorktreeDisplayInfo>
         ...found,
         ...(req.displayName !== undefined
           ? req.displayName === ""
-            ? { displayName: found.path.split("/").pop() ?? found.displayName, displayNameMode: "auto" as const }
+            ? { displayName: found.path.split(/[\\/]/).pop() ?? found.displayName, displayNameMode: "auto" as const }
             : { displayName: req.displayName, displayNameMode: "fixed" as const }
           : {}),
         ...(req.unread !== undefined ? { isUnread: req.unread } : {}),
@@ -378,17 +399,13 @@ describe("worktree badge kernel & lease lifecycle", () => {
           }
           // While running, badge must already be set to 🔦 Feat badge
           expect(state.get(repoDir)?.displayName).toBe("🔦 Feat badge");
-          const spec = readFileSync(req.specPath, "utf8");
-          const m = /conclusion\.json/.test(spec) ? spec.match(/(\/[^\s`"]+conclusion\.json)/) : null;
-          if (m?.[1]) {
-            writeFileSync(m[1], JSON.stringify({
-              verdict: "BLOCK",
-              head_sha: headSha,
-              summary: "Need fix",
-              findings: [{ id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "bad value", evidence: "a.ts:1 changed to 2", repro: null, acceptance_criteria: "fix it", prior_id: null }],
-              resolved_prior_ids: [],
-            }), "utf8");
-          }
+          writeFileSync(extractConclusionPath(req.specPath), JSON.stringify({
+            verdict: "BLOCK",
+            head_sha: headSha,
+            summary: "Need fix",
+            findings: [{ id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "bad value", evidence: "a.ts:1 changed to 2", repro: null, acceptance_criteria: "fix it", prior_id: null }],
+            resolved_prior_ids: [],
+          }), "utf8");
           return { status: "ready", recoverableStartUnknown: false, runId: "run-1", taskId: "task-1", dispatchId: "disp-1", terminal: "term-rev-1", notes: [] };
         },
         workerRead: async () => ({ ok: true, dispatchId: "disp-1", workerState: "completed", outcome: "succeeded", attention: [] }),
@@ -787,15 +804,11 @@ describe("worktree badge kernel & lease lifecycle", () => {
             return { status: "failed", recoverableStartUnknown: false, errorMessage: "oracle start boom", notes: [] };
           }
           if (!isOracle && reviewerMode === "block") {
-            const spec = readFileSync(req.specPath, "utf8");
-            const m = spec.match(/(\/[^\s`"]+conclusion\.json)/);
-            if (m?.[1]) {
-              writeFileSync(m[1], JSON.stringify({
-                verdict: "BLOCK", head_sha: headSha, summary: "Need fix",
-                findings: [{ id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "bad", evidence: "a.ts:1", repro: null, acceptance_criteria: "fix", prior_id: null }],
-                resolved_prior_ids: [],
-              }), "utf8");
-            }
+            writeFileSync(extractConclusionPath(req.specPath), JSON.stringify({
+              verdict: "BLOCK", head_sha: headSha, summary: "Need fix",
+              findings: [{ id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "bad", evidence: "a.ts:1", repro: null, acceptance_criteria: "fix", prior_id: null }],
+              resolved_prior_ids: [],
+            }), "utf8");
           }
           return { status: "ready", recoverableStartUnknown: false, runId: `run-${callCount}`, taskId: `task-${callCount}`, dispatchId: `disp-${callCount}`, terminal: `term-${callCount}`, notes: [] };
         },
@@ -887,15 +900,11 @@ describe("worktree badge kernel & lease lifecycle", () => {
         workerStart: async (req) => {
           planRound += 1;
           if (planRound === 1) {
-            const spec = readFileSync(req.specPath, "utf8");
-            const m = spec.match(/(\/[^\s`"]+conclusion\.json)/);
-            if (m?.[1]) {
-              writeFileSync(m[1], JSON.stringify({
-                kind: "plan", result: "REVISE",
-                findings: [{ id: "P1", severity: "blocker", section: "1. Design", claim: "Need rollback detail", acceptance_criteria: "Add rollback", prior_id: null }],
-                resolved_prior_ids: [],
-              }), "utf8");
-            }
+            writeFileSync(extractConclusionPath(req.specPath), JSON.stringify({
+              kind: "plan", result: "REVISE",
+              findings: [{ id: "P1", severity: "blocker", section: "1. Design", claim: "Need rollback detail", acceptance_criteria: "Add rollback", prior_id: null }],
+              resolved_prior_ids: [],
+            }), "utf8");
           }
           return { status: "ready", recoverableStartUnknown: false, runId: `run-p-${planRound}`, taskId: `task-p-${planRound}`, dispatchId: `disp-p-${planRound}`, terminal: `term-p-${planRound}`, notes: [] };
         },
