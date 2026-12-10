@@ -94,6 +94,16 @@ export interface V1JumpRequest {
   readonly running?: boolean; readonly allowResume?: boolean;
 }
 export interface V1JumpResult { readonly ok: boolean; readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error"; readonly message?: string }
+export interface V1OpenFileRequest {
+  readonly hostId?: string;
+  readonly worktreePath: string;
+  readonly file: string;
+  readonly line?: number | null;
+}
+export interface V1OpenFileResponse {
+  readonly ok: boolean;
+  readonly message?: string;
+}
 
 export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
 const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
@@ -152,9 +162,11 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi, opts: { readonly inc
     const listed = (await orca.host.call("workspace.list", {})) as { readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & { readonly hostId?: string | null })[] } | null;
     for (const w of listed?.workspaces ?? []) {
       if (!w?.path) continue;
+      const rawHost = typeof w.hostId === "string" ? w.hostId.trim() : "";
+      if (rawHost && rawHost !== "local") continue;
       const norm = normalizeWorktreePath(w.path);
       if (w.id && norm) pathsById.set(w.id, norm);
-      if ((!w.hostId || w.hostId === "local") && !seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
+      if (!seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
     }
   } catch {}
   if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {

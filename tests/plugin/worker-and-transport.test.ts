@@ -118,7 +118,7 @@ function createFakeOrca(opts: {
     },
     events: {
       on: (event, fn) => {
-        events.set(event, fn);
+        events.set(event, fn as (payload?: unknown) => Promise<void> | void);
       },
     },
     storage: {

@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { OrcaToolBeforeEvent, OrcaWorkerApi, OrcaWorkspaceContext } from "orca/worker";
+import type {
+  OrcaAgentStatusChangedEvent, OrcaToolBeforeEvent, OrcaWorkerApi, OrcaWorkspaceChangedEvent,
+  OrcaWorkspaceContext, OrcaWorkspaceCreatedEvent, OrcaWorkspaceRemovedEvent,
+} from "orca/worker";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
@@ -9,11 +12,12 @@ import { guidanceActionMessage, parseCodexTrustReceipt } from "../../kernel/guid
 import { parseCliArgs } from "../cli/args.js";
 import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
+import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
 import { evaluateToolBeforeHook } from "./hook.js";
 import {
   activateSyncTerminals, clearSyncTerminals, compareSemver, copyToSystemClipboard, discoverOrcaCliHostsAsync,
-  ensureLocalCliAutoInstalled, fetchLatestReleaseTag, invalidatePairedEnvRepos, jumpPairedEnvViaCli,
+  ensureLocalCliAutoInstalled, fetchLatestReleaseTag, invalidateHostApiWorkspaceCache, invalidatePairedEnvRepos, jumpPairedEnvViaCli,
   listInstalledOrcaAgentsAsync, listModelsViaOrca, listPairedEnvWorktreesAsync, listWorktreeAgentsAsync,
   normalizeVersion, PLUGIN_VERSION, repairStaleManagedLocalCliShim, resolveLocalCliPath,
   type ModelOptionView, type OrcaCliHostEntry, type PairedEnvWorktreeEntry,
@@ -30,7 +34,7 @@ import {
   type PolicyTestView, type V1ActionResult, type V1CheckUpdateResponse, type V1ConfigShowResponse,
   type V1DiagnosticsExportResponse, type V1DiagnosticsListResponse, type V1GuidanceActionResponse,
   type V1GuidanceStatusResponse, type V1JumpRequest, type V1JumpResult, type V1ModelsListResponse,
-  type V1PanelSnapshot, type V1PingResult, type V1QuotasListResponse, type V1WorkspaceHostResponse,
+  type V1OpenFileRequest, type V1OpenFileResponse, type V1PanelSnapshot, type V1PingResult, type V1QuotasListResponse, type V1WorkspaceHostResponse,
 } from "./v1-panel-service.js";
 import { extractPathFromWorktreeId, extractRepoIdFromWorktreeId, normalizeWorktreePath } from "./worktree-path.js";
 
@@ -40,7 +44,8 @@ const STORAGE = {
 } as const;
 const GLOBAL_SCOPE_KEY = "__global__";
 const MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10, MAX_PERSISTED_PIPELINES = 50, DIAG_COPY_MAX_CHARS = 256_000;
-const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, DIAG_FLUSH_MS = 1_000;
+const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1_000;
+const MAX_LIVE_TERMINAL_ENTRIES = 200;
 const FAIL_COOLDOWN_MS = 60_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
 const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
@@ -164,7 +169,7 @@ function canonicalizeWorkspaceHost(rawHostId: string | null | undefined, entries
   }
   const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
   return entries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken))?.hostId
-    ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? "local";
+    ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? null;
 }
 
 function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: PolicySummaryView): PolicySummaryView | null {
@@ -299,12 +304,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const hostFetchSeq = new Map<string, number>(), hostPlatformById = new Map<string, string>(), execDiagSeqByHost = new Map<string, number>();
     const hostBackoff = new Map<string, { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableOutdatedCli?: boolean }>();
     const persistChains = new Map<string, Promise<void>>();
+    const liveTerminalBySessionId = new Map<string, { readonly terminalId: string; readonly workspaceId?: string }>();
     const diagBuffer = new DiagnosticRingBuffer(150), timingTracker = new HostTimingTracker(20);
 
     let diagHydrated = false, diagDirty = false, cacheHydrated = false, activeHostExplicitlySet = false;
     let diagFlushTimer: ReturnType<typeof setTimeout> | null = null, agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
+    let wsIndexRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     let localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[]; readonly fromModelCatalog: boolean } | null = null;
     let cacheHydratePromise: Promise<void> | null = null, latestRemoteVersion: string | null = null, activeHostId = "local";
+    let lastStatusBarKey = "", lastFocusedWorkspaceId: string | null = null;
+    let cachedHostEntries: readonly OrcaCliHostEntry[] = [];
 
     const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(undefined, opts));
@@ -325,6 +334,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const freshMeta = (nowIso: string) => ({ refreshedAt: nowIso, lastSuccessAt: nowIso, dataStale: false, hostError: null as null });
     const latestCliVer = () => (latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION);
 
+    const syncStatusBar = (snap: V1PanelSnapshot | null): void => {
+      if (!orca.host.has?.("statusBar.update")) return;
+      const payload = deriveStatusBarUpdate(snap);
+      const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
+      if (key === lastStatusBarKey) return;
+      lastStatusBarKey = key;
+      void orca.host.call("statusBar.update", payload as unknown as Record<string, unknown>).catch(() => {});
+    };
+
     const setActiveHost = (hostId?: string, repoRoot?: string | null): string => {
       const targetHost = resolveTargetHost(hostId);
       if (hostId !== undefined) activeHostExplicitlySet = true;
@@ -333,6 +351,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         void orca.storage.set(STORAGE.activeHost, targetHost).catch(() => {});
       }
       if (repoRoot) selectedRepoByHost.set(targetHost, repoRoot);
+      syncStatusBar(lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap ?? null);
       return targetHost;
     };
 
@@ -506,6 +525,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     activeWorkerCleanups.add(async () => {
       if (agentStatusTimer !== null) { clearTimeout(agentStatusTimer); agentStatusTimer = null; }
+      if (wsIndexRefreshTimer !== null) { clearTimeout(wsIndexRefreshTimer); wsIndexRefreshTimer = null; }
       await flushDiagToStorage();
     });
 
@@ -577,6 +597,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           persistSnapshotCache();
         }
       }
+      if (decorated.hostId === activeHostId) syncStatusBar(decorated);
       return decorated;
     };
 
@@ -602,6 +623,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const discoverHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
       try {
         const { hosts } = await discoverHostsFn({ force });
+        cachedHostEntries = hosts;
         if (hosts.length > 0) knownHostEntryByKey.clear();
         for (const h of hosts) {
           knownHostEntryByKey.set(h.hostId.toLowerCase(), h);
@@ -692,6 +714,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       try {
         const ctx = (await orca.host.call("workspace.readContext", {})) as OrcaWorkspaceContext | null;
         const wsId = ctx?.workspaceId?.trim() || null;
+        lastFocusedWorkspaceId = wsId;
         const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
         const branch = typeof ctx?.branch === "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
         if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...(branch ? { branch } : {}) };
@@ -916,9 +939,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         else if (res.reason === "error" && res.error) logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: res.error });
       }).catch((err) => logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) }));
     }
-    void orca.storage.get(STORAGE.activeHost).then((saved) => {
+    const activeHostReady = orca.storage.get(STORAGE.activeHost).then((saved) => {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
     }).catch(() => {});
+    if (orca.host.has?.("statusBar.update")) {
+      void Promise.all([activeHostReady, ensureCacheHydrated()]).then(async () => {
+        syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
+        if (activeHostId === "local") await buildSnapshotForHost({}).catch(() => {});
+      });
+    }
 
     orca.hooks.on("agent.tool.before", (event: OrcaToolBeforeEvent) => {
       const res = evaluateToolBeforeHook(event, {
@@ -1565,15 +1594,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const targetNorm = normalizeWorktreePath(worktreePath);
       if (!targetNorm) return null;
       await ensureCacheHydrated();
+      const matchesHost = (id: string, entries: readonly OrcaCliHostEntry[]): boolean => {
+        const rawWsHost = wtIdx.workspaceHostById.get(id);
+        if (targetHost === "local") return rawWsHost === "local";
+        return Boolean(rawWsHost) && canonicalizeWorkspaceHost(rawWsHost, entries) === targetHost;
+      };
       const matchesRow = (id: string, entries: readonly OrcaCliHostEntry[]): boolean => {
         const rawPath = wtIdx.workspacePathById.get(id);
-        return Boolean(rawPath && normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost);
+        return Boolean(rawPath && normalizeWorktreePath(rawPath) === targetNorm && matchesHost(id, entries));
       };
       const scan = (entries: readonly OrcaCliHostEntry[]): string | null => {
         const hint = workspaceIdHint?.trim() || "";
         if (hint && matchesRow(hint, entries)) return hint;
         for (const [id, rawPath] of wtIdx.workspacePathById) {
-          if (normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost) return id;
+          if (normalizeWorktreePath(rawPath) === targetNorm && matchesHost(id, entries)) return id;
         }
         return null;
       };
@@ -1600,17 +1634,45 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     on<V1JumpRequest & { readonly hostId?: string }, V1JumpResult>("v1.jump", async (req) => {
       const startedAt = nowFn(), targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "", req?.workspaceId);
+      const fallbackTid = !req?.terminalHandle && req?.running !== false && req?.sessionId
+        ? (liveTerminalBySessionId.get(`${targetHost}\0${req.sessionId}`)?.terminalId ?? null)
+        : null;
+      const effectiveReq = fallbackTid ? { ...req, terminalHandle: fallbackTid } : req;
+      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, effectiveReq?.worktreePath ?? "", effectiveReq?.workspaceId);
       const resolveWsMs = Math.max(0, Math.round(nowFn() - startedAt));
       const via = parsed.kind === "paired" && !workspaceIdHint ? "cli_fallback" : "host_api";
       const res = via === "cli_fallback" && parsed.kind === "paired"
-        ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req)
-        : await jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+        ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, effectiveReq)
+        : await jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint });
       logDiag({
         level: res.ok ? "info" : "warn", event: "v1.jump", hostId: targetHost, durationMs: Math.max(0, Math.round(nowFn() - startedAt)),
-        detail: `via=${via} mode=${res.mode} resolveWsMs=${resolveWsMs} running=${Boolean(req?.running)} allowResume=${req?.allowResume !== false}${res.message ? ` msg=${res.message}` : ""}`,
+        detail: `via=${via} mode=${res.mode} resolveWsMs=${resolveWsMs} running=${Boolean(effectiveReq?.running)} allowResume=${effectiveReq?.allowResume !== false}${res.message ? ` msg=${res.message}` : ""}`,
       });
       return res;
+    });
+
+    on<V1OpenFileRequest, V1OpenFileResponse>("v1.openFile", async (req) => {
+      if (orca.host.has && !orca.host.has("editor.open")) {
+        return { ok: false, message: "当前 Orca 环境不支持在编辑器中打开文件" };
+      }
+      const targetHost = resolveTargetHost(req?.hostId);
+      const worktreePath = typeof req?.worktreePath === "string" ? req.worktreePath : "";
+      const rawFile = typeof req?.file === "string" ? req.file : "";
+      const relPath = normalizeFindingPathForEditor(worktreePath, rawFile);
+      if (!relPath) return { ok: false, message: "文件路径无效或超出工作区范围" };
+      const workspaceId = await resolveWorkspaceIdForHost(targetHost, worktreePath);
+      if (!workspaceId) return { ok: false, message: "未找到对应的 Orca 工作区，请先在左侧打开该工作区" };
+      try {
+        await orca.host.call("editor.open", { workspaceId, path: relPath });
+        if (lastFocusedWorkspaceId !== workspaceId && (!orca.host.has || orca.host.has("workspace.open"))) {
+          await orca.host.call("workspace.open", { workspaceId }).catch(() => {});
+        }
+        return { ok: true };
+      } catch (err) {
+        const detail = errText(err);
+        logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
+        return { ok: false, message: `无法打开文件：${detail}` };
+      }
     });
 
     on<{ readonly hostId?: string; readonly repoRoot?: string }, PolicyTestView>("v1.policyTest", async (req) => {
@@ -1626,9 +1688,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         listRateLimits: async () => (await fetchHostQuotas("local", false)).agents,
         listWorktreeAgents: async () => {
           const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
-          if (targetWsId) {
+          if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
             try {
-              const raw = (await orca.host.call("agents.list", { workspaceId: targetWsId })) as { readonly agents?: ReadonlyArray<{ readonly agent?: string | null; readonly state?: string; readonly workspaceId?: string; readonly worktreePath?: string }> } | null;
+              const raw = (await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {})) as { readonly agents?: ReadonlyArray<{ readonly agent?: string | null; readonly state?: string; readonly workspaceId?: string; readonly worktreePath?: string }> } | null;
               const mapped = (raw?.agents ?? [])
                 .filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot))
                 .map((a) => ({ agent: a.agent!.trim(), ...(a.state ? { state: a.state } : {}) }));
@@ -1640,8 +1702,81 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       });
     });
 
+    const setLiveTerminal = (hostId: string, sessionId: string, terminalId: string, workspaceId?: string): void => {
+      const key = `${hostId}\0${sessionId}`;
+      if (liveTerminalBySessionId.has(key)) liveTerminalBySessionId.delete(key);
+      liveTerminalBySessionId.set(key, { terminalId, ...(workspaceId ? { workspaceId } : {}) });
+      while (liveTerminalBySessionId.size > MAX_LIVE_TERMINAL_ENTRIES) {
+        const oldest = liveTerminalBySessionId.keys().next().value;
+        if (oldest !== undefined) liveTerminalBySessionId.delete(oldest);
+        else break;
+      }
+    };
+
+    const resolveKnownHostToken = (rawHostId: string): string | null => {
+      const raw = rawHostId.trim();
+      if (!raw || raw === "local") return "local";
+      if (raw.startsWith("env:")) return canonicalizeWorkspaceHost(raw, cachedHostEntries);
+      if (raw.startsWith("ssh:")) {
+        const sshName = raw.slice(4).toLowerCase();
+        return cachedHostEntries.find((e) => e.kind === "environment" && !e.runtimeId && !e.envId && e.envName?.toLowerCase() === sshName)?.hostId ?? null;
+      }
+      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
+      return cachedHostEntries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken || e.envName?.toLowerCase() === idToken.toLowerCase()))?.hostId ?? null;
+    };
+
+    const resolveKnownEventHost = (wsListId: string | null, wsId: string | null): string | null => {
+      for (const id of [wsListId, wsId]) {
+        if (!id) continue;
+        const rawWsHost = wtIdx.workspaceHostById.get(id);
+        if (rawWsHost) {
+          const resolved = resolveKnownHostToken(rawWsHost);
+          if (resolved) return resolved;
+        }
+        const byId = wtIdx.byWorktreeId.get(id);
+        if (byId) return byId;
+        const repoId = extractRepoIdFromWorktreeId(id);
+        if (repoId) {
+          if (wtIdx.localRepoIdSet.has(repoId)) return "local";
+          const byRepo = wtIdx.byRepoId.get(repoId);
+          if (byRepo) return byRepo;
+        }
+        if (id.includes("|")) {
+          const resolved = resolveKnownHostToken(id.slice(0, id.indexOf("|")));
+          if (resolved && resolved !== "local") return resolved;
+        }
+      }
+      return null;
+    };
+
+    const scheduleWorkspaceIndexRefresh = (): void => {
+      if (wsIndexRefreshTimer !== null) clearTimeout(wsIndexRefreshTimer);
+      wsIndexRefreshTimer = setTimeout(() => {
+        wsIndexRefreshTimer = null;
+        void refreshWorkspaceIndex();
+      }, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS);
+      unrefTimer(wsIndexRefreshTimer);
+    };
+
     let workspaceChangedSeq = 0;
-    orca.events?.on("agent.status.changed", () => {
+    orca.events?.on("agent.status.changed", (raw) => {
+      const ev = isObj(raw) ? (raw as Partial<OrcaAgentStatusChangedEvent>) : null;
+      const evWsId = nonEmptyStr(ev?.workspaceId);
+      const evWsListId = nonEmptyStr(ev?.workspaceListId);
+      const evState = nonEmptyStr(ev?.state);
+      const evSessionId = nonEmptyStr(ev?.sessionId);
+      const evTerminalId = nonEmptyStr(ev?.terminalId);
+      const sourceHost = resolveKnownEventHost(evWsListId, evWsId);
+
+      if (sourceHost !== null && evSessionId) {
+        if (evState === "done") liveTerminalBySessionId.delete(`${sourceHost}\0${evSessionId}`);
+        else if ((evState === "working" || evState === "blocked" || evState === "waiting") && evTerminalId) {
+          setLiveTerminal(sourceHost, evSessionId, evTerminalId, evWsListId ?? evWsId ?? undefined);
+        }
+      }
+
+      if (sourceHost !== null && sourceHost !== activeHostId) return;
+
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
       agentStatusTimer = setTimeout(() => {
         agentStatusTimer = null;
@@ -1650,17 +1785,56 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         } else {
           // Signal a visible panel on the active paired host without issuing background remote RPCs here.
           // hostId is the worker's activeHostId (not the event's source host) so the panel can ignore host-switch races.
-          orca.panels.post("v1.agentStatus.changed", { hostId: activeHostId });
+          orca.panels.post("v1.agentStatus.changed", {
+            hostId: activeHostId,
+            ...(evWsId ? { workspaceId: evWsId } : {}),
+            ...(evWsListId ? { workspaceListId: evWsListId } : {}),
+            ...(evState ? { state: evState } : {}),
+            ...(evTerminalId ? { terminalId: evTerminalId } : {}),
+            ...(evSessionId ? { sessionId: evSessionId } : {}),
+          });
         }
       }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
-    orca.events?.on("workspace.changed", async () => {
+    orca.events?.on("workspace.created", (raw) => {
+      invalidateHostApiWorkspaceCache();
+      const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceCreatedEvent>) : null;
+      const wsPath = nonEmptyStr(ev?.path);
+      const hasHostField = Boolean(ev && "hostId" in ev);
+      const wsHost = hasHostField ? (nonEmptyStr(ev?.hostId) ?? "local") : null;
+      for (const id of [nonEmptyStr(ev?.workspaceListId), nonEmptyStr(ev?.workspaceId)]) {
+        if (!id) continue;
+        if (wsPath) wtIdx.workspacePathById.set(id, wsPath);
+        if (wsHost) wtIdx.workspaceHostById.set(id, wsHost);
+      }
+      scheduleWorkspaceIndexRefresh();
+    });
+    orca.events?.on("workspace.removed", (raw) => {
+      invalidateHostApiWorkspaceCache();
+      const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceRemovedEvent>) : null;
+      const removedIds = new Set([nonEmptyStr(ev?.workspaceListId), nonEmptyStr(ev?.workspaceId)].filter((x): x is string => Boolean(x)));
+      for (const id of removedIds) {
+        wtIdx.workspacePathById.delete(id);
+        wtIdx.workspaceHostById.delete(id);
+      }
+      if (removedIds.size > 0) {
+        for (const [key, entry] of liveTerminalBySessionId) {
+          if (entry.workspaceId && removedIds.has(entry.workspaceId)) liveTerminalBySessionId.delete(key);
+        }
+        if (lastFocusedWorkspaceId && removedIds.has(lastFocusedWorkspaceId)) lastFocusedWorkspaceId = null;
+      }
+      scheduleWorkspaceIndexRefresh();
+    });
+    orca.events?.on("workspace.changed", async (raw) => {
+      const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceChangedEvent>) : null;
+      if (ev && "context" in ev) lastFocusedWorkspaceId = nonEmptyStr(ev.context?.workspaceId);
       const seq = ++workspaceChangedSeq;
       await refreshWorkspaceIndex();
       if (seq !== workspaceChangedSeq) return;
       const wsHost = await resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: true });
       if (seq !== workspaceChangedSeq) return;
+      if (wsHost.workspaceId) lastFocusedWorkspaceId = wsHost.workspaceId;
       if (wsHost.hostId && wsHost.repoRoot) { activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot); selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot); }
       if (wsHost.workspaceId) orca.panels.post("v1.workspaceHost.changed", wsHost);
       if (wsHost.hostId === "local" && activeHostId === "local") await pushSnapshotUpdate();

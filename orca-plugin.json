@@ -46,6 +46,12 @@
       },
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
       }
     ],
     "commands": [

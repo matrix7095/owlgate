@@ -1,4 +1,16 @@
 declare module "orca/worker" {
+  export interface OrcaApiVersion {
+    readonly major: number;
+    readonly minor: number;
+  }
+
+  export interface OrcaWorkspaceStatus {
+    readonly state?: string;
+    readonly unread?: boolean;
+    readonly terminalCount?: number;
+    readonly lastActivityAt?: string | number | null;
+  }
+
   export interface OrcaWorkspaceInfo {
     readonly id: string;
     readonly kind?: "worktree" | "folder";
@@ -8,6 +20,7 @@ declare module "orca/worker" {
     readonly hostId: string | null;
     readonly path: string;
     readonly branch?: string | null;
+    readonly status?: OrcaWorkspaceStatus;
   }
 
   export interface OrcaProjectInfo {
@@ -30,6 +43,48 @@ declare module "orca/worker" {
     readonly context: OrcaWorkspaceContext | null;
   }
 
+  export interface OrcaWorkspaceCreatedEvent {
+    readonly workspaceId?: string;
+    readonly workspaceListId?: string;
+    readonly path?: string;
+    readonly branch?: string | null;
+    readonly name?: string;
+    readonly project?: string | null;
+    readonly projectId?: string | null;
+    readonly hostId?: string | null;
+    readonly kind?: "worktree" | "folder";
+  }
+
+  export interface OrcaWorkspaceRemovedEvent {
+    readonly workspaceId?: string;
+    readonly workspaceListId?: string;
+    readonly path?: string;
+    readonly hostId?: string | null;
+  }
+
+  export interface OrcaAgentStatusChangedEvent {
+    readonly workspaceId?: string;
+    readonly workspaceListId?: string;
+    readonly state?: "working" | "blocked" | "waiting" | "done" | string;
+    readonly sessionId?: string | null;
+    readonly terminalId?: string | null;
+    readonly agent?: string | null;
+  }
+
+  export interface OrcaStatusBarUpdateParams {
+    readonly id: string;
+    readonly text?: string;
+    readonly icon?: string;
+    readonly tone?: "neutral" | "accent" | "success" | "warning" | "danger";
+    readonly tooltip?: string;
+    readonly visible?: boolean;
+  }
+
+  export interface OrcaEditorOpenParams {
+    readonly workspaceId: string;
+    readonly path: string;
+  }
+
   export interface OrcaToolBeforeEvent {
     readonly agent?: string;
     readonly workspaceId?: string | null;
@@ -46,6 +101,7 @@ declare module "orca/worker" {
   }
 
   export interface OrcaWorkerApi {
+    readonly api?: OrcaApiVersion;
     log(message: string): void;
     host: {
       call(method: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -67,6 +123,10 @@ declare module "orca/worker" {
       ): void;
     };
     events?: {
+      on(event: "workspace.created", handler: (payload: OrcaWorkspaceCreatedEvent) => void | Promise<void>): OrcaDisposable | void;
+      on(event: "workspace.removed", handler: (payload: OrcaWorkspaceRemovedEvent) => void | Promise<void>): OrcaDisposable | void;
+      on(event: "agent.status.changed", handler: (payload: OrcaAgentStatusChangedEvent) => void | Promise<void>): OrcaDisposable | void;
+      on(event: "workspace.changed", handler: (payload: OrcaWorkspaceChangedEvent) => void | Promise<void>): OrcaDisposable | void;
       on(event: string, handler: (payload: unknown) => void | Promise<void>): OrcaDisposable | void;
     };
     storage: {
@@ -96,10 +156,32 @@ declare module "orca" {
     readonly panel?: { readonly id: string };
   }
   export function atom<T>(initial: T): Atom<T>;
-  export function atom<T>(key: string, initial: T, opts?: { persist?: "memory" | "plugin" | "workspace" | "storage" }): Atom<T>;
+  export function atom<T>(
+    key: string,
+    initial: T,
+    opts?: {
+      readonly persist?: "memory" | "plugin" | "workspace" | "storage";
+      readonly version?: number;
+      readonly migrate?: (stored: unknown, fromVersion: number) => T;
+    },
+  ): Atom<T>;
+  export function derived<T>(fn: () => T): ReadonlyAtom<T>;
   export function read<T>(a: ReadonlyAtom<T>): T;
   export function set<T>(a: Atom<T>, value: T): void;
   export function update<T>(a: Atom<T>, fn: (prev: T) => T): void;
+  export const api: { readonly major: number; readonly minor: number };
+  export const host: {
+    call(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    has?(method: string): boolean;
+  };
+  export const ui: {
+    readonly catalog: number;
+    has?(component: string): boolean;
+  };
+  export function on(event: string, cb: (payload: unknown) => void): Disposable;
+  export const shell: {
+    openExternal(url: string): Promise<void>;
+  };
   export const env: {
     readonly locale: string;
     readonly theme: { readonly colorScheme: "light" | "dark" };
@@ -328,6 +410,16 @@ declare module "orca" {
     readonly gap?: OrcaGap;
   }
 
+  export interface LinkProps extends OrcaCommonProps {
+    readonly href: string;
+    readonly label?: string;
+    readonly tone?: OrcaTone;
+  }
+
+  export interface MarkdownProps extends OrcaCommonProps {
+    readonly content: string;
+  }
+
   export function Stack(props: StackProps): unknown;
   export function Row(props: RowProps): unknown;
   export function Box(props: BoxProps): unknown;
@@ -366,6 +458,8 @@ declare module "orca" {
   export function Field(props: FieldProps): unknown;
   export function Toolbar(props: ToolbarProps): unknown;
   export function Separator(props: SeparatorProps): unknown;
+  export function Link(props: LinkProps): unknown;
+  export function Markdown(props: MarkdownProps): unknown;
   export const files: {
     saveAs(options: {
       readonly suggestedName?: string;
