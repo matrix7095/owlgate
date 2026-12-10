@@ -229,6 +229,7 @@ describe("panel quota helpers & remote quota transport", () => {
 
       const future = Date.now() + 60_000;
       let rateLimitCalls = 0;
+      let installedAgentCalls = 0;
       createPluginWorker({
         v1DbPath: join(base, "state.sqlite"),
         discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }, { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" }] }),
@@ -238,17 +239,21 @@ describe("panel quota helpers & remote quota transport", () => {
             { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["high"] },
           ],
         }),
-        listInstalledAgents: async () => [
-          { id: "claude", name: "Claude" },
-          { id: "codex", name: "Codex" },
-          { id: "cursor", name: "Cursor" },
-        ],
+        listInstalledAgents: async () => {
+          installedAgentCalls += 1;
+          return [
+            { id: "claude", name: "Claude" },
+            { id: "codex", name: "Codex" },
+            { id: "cursor", name: "Cursor" },
+          ];
+        },
         listRateLimits: async () => {
           rateLimitCalls += 1;
           return [
             { agent: "codex", status: "ok", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } },
             { agent: "claude", status: "ok", weekly: { remainingPct: 80, usedPercent: 20, resetsAt: future } },
-            { agent: "cursor", status: "ok", weekly: { remainingPct: 75, usedPercent: 25, resetsAt: future } },
+            // 5th agent "cursor" has unavailable quota and no model/candidate/policy entry
+            { agent: "cursor", status: "unavailable" },
           ];
         },
         remoteOps: {
@@ -259,7 +264,7 @@ describe("panel quota helpers & remote quota transport", () => {
                 output: {
                   schema_version: 1, ok: true, command: "quotas", protocol_version: 1,
                   data: {
-                    agents: [{ agent: "cursor", status: "ok", weekly: { remainingPct: 60, usedPercent: 40, resetsAt: future } }],
+                    agents: [{ agent: "cursor", status: "unavailable" }],
                     installedAgents: ["claude", "codex", "cursor"],
                     fetchedAt: "2026-12-10T00:00:00.000Z",
                   },
@@ -271,26 +276,60 @@ describe("panel quota helpers & remote quota transport", () => {
         },
       })(orca);
       try {
-        // Cold model cache -> v1.policyTest skips exhausted codex and selects claude
-        const coldRes = (await handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
-        expect(coldRes.ok).toBe(true);
-        expect(coldRes.agent).toBe("claude");
-        expect(rateLimitCalls).toBe(1);
-
-        // Warm model cache (after v1.models.list) -> v1.policyTest STILL skips exhausted codex and selects claude
+        // Warm allowlisted model catalog (only codex/claude) and trigger guidance so guidance caches the model-derived list
         await handlers.get("v1.models.list")!({ hostId: "local" });
+        await handlers.get("v1.guidance.status")!({ hostId: "local" });
+        expect(installedAgentCalls).toBe(0);
+
+        // Non-forced v1.quotas.list must bypass the model-derived guidance cache and return the real installed 5th agent ("cursor")
+        const localQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "local" })) as { ok: boolean; installedAgents?: string[] };
+        expect(localQuotas.ok).toBe(true);
+        expect(installedAgentCalls).toBe(1);
+        expect(localQuotas.installedAgents).toContain("cursor");
+
+        // Warm model cache -> v1.policyTest skips exhausted codex and selects claude
         const warmRes = (await handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
         expect(warmRes.ok).toBe(true);
         expect(warmRes.agent).toBe("claude");
 
-        // F5: 5th installed agent ("cursor") returned by v1.quotas.list on both local and paired hosts
-        const localQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "local" })) as { ok: boolean; installedAgents?: string[] };
-        expect(localQuotas.ok).toBe(true);
-        expect(localQuotas.installedAgents).toContain("cursor");
-
+        // Paired-host installedAgents path preserves 5th installed agent even with unavailable quota
         const remoteQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "env:Gcp" })) as { ok: boolean; installedAgents?: string[] };
         expect(remoteQuotas.ok).toBe(true);
         expect(remoteQuotas.installedAgents).toContain("cursor");
+      } finally {
+        deactivate();
+      }
+
+      // Cold model cache -> v1.policyTest also skips exhausted codex and selects claude
+      const coldHandlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
+      const coldOrca: OrcaWorkerApi = {
+        ...orca,
+        panels: { handle: (m, fn) => { coldHandlers.set(m, fn as (payload: unknown) => Promise<unknown> | unknown); }, post: () => {} },
+      };
+      const beforeColdCalls = rateLimitCalls;
+      createPluginWorker({
+        v1DbPath: join(base, "state-cold.sqlite"),
+        discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }] }),
+        listModels: async () => ({
+          models: [
+            { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
+            { id: "claude/claude-opus-5-5", agent: "claude", model: "claude-opus-5-5", family: "claude", efforts: ["high"] },
+          ],
+        }),
+        listInstalledAgents: async () => [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }],
+        listRateLimits: async () => {
+          rateLimitCalls += 1;
+          return [
+            { agent: "codex", status: "ok", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } },
+            { agent: "claude", status: "ok", weekly: { remainingPct: 80, usedPercent: 20, resetsAt: future } },
+          ];
+        },
+      })(coldOrca);
+      try {
+        const coldRes = (await coldHandlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
+        expect(coldRes.ok).toBe(true);
+        expect(coldRes.agent).toBe("claude");
+        expect(rateLimitCalls).toBe(beforeColdCalls + 1);
       } finally {
         deactivate();
       }

@@ -10528,12 +10528,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
             ],
           }),
-          // Installed agents from host include 5th agent "cursor" with a live quota snapshot
+          // Installed agents include 5th agent "cursor" with missing (local) or unavailable (paired) quota and no candidate/model/policy entry
           "v1.quotas.list": () => ({
             ok: true,
             hostId,
             installedAgents: ["claude", "codex", "cursor"],
-            agents: [{ agent: "cursor", status: "ok", weekly: { remainingPct: 65, usedPercent: 35, windowMinutes: 10080 } }],
+            agents: hostId === "local" ? [] : [{ agent: "cursor", status: "unavailable" }],
           }),
           "v1.config.save": (req: unknown) => {
             savedPatches.push((req as { patch: Record<string, unknown> }).patch);
@@ -10547,7 +10547,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       const tree = h.Panel();
       expect(collectText(tree)).toContain("cursor");
-      expect(collectText(tree)).toContain("周剩 65%");
+      expect(collectText(tree)).toContain("暂无额度数据（默认放行）");
       const cursorWeekly = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "cursor 周额度阈值")[0]!;
       (cursorWeekly.props["onChange"] as (v: string) => void)("20");
       const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;

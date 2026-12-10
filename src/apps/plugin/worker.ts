@@ -302,7 +302,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     let diagHydrated = false, diagDirty = false, cacheHydrated = false, activeHostExplicitlySet = false;
     let diagFlushTimer: ReturnType<typeof setTimeout> | null = null, agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
-    let localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[] } | null = null;
+    let localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[]; readonly fromModelCatalog: boolean } | null = null;
     let cacheHydratePromise: Promise<void> | null = null, latestRemoteVersion: string | null = null, activeHostId = "local";
 
     const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync;
@@ -475,9 +475,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       unrefTimer(diagFlushTimer);
     };
 
-    const resolveLocalInstalledAgentsAsync = async (force = false): Promise<readonly { readonly id: string; readonly name: string }[]> => {
-      if (!force && localAgentsCache && isFresh(localAgentsCache.atMs, MODEL_TTL_MS)) return localAgentsCache.agents;
-      if (!force && !deps.listInstalledAgents) {
+    const resolveLocalInstalledAgentsAsync = async (
+      force = false,
+      opts?: { readonly allowModelDerived?: boolean },
+    ): Promise<readonly { readonly id: string; readonly name: string }[]> => {
+      const allowModelDerived = opts?.allowModelDerived ?? true;
+      if (
+        !force
+        && localAgentsCache
+        && isFresh(localAgentsCache.atMs, MODEL_TTL_MS)
+        && (allowModelDerived || !localAgentsCache.fromModelCatalog)
+      ) {
+        return localAgentsCache.agents;
+      }
+      if (!force && allowModelDerived) {
         const mc = modelCacheByHost.get("local");
         if (mc && mc.ttlMs > 0 && isFresh(mc.atMs, mc.ttlMs) && mc.models.length > 0 && !mc.error && !mc.warnings?.length) {
           const seen = new Set<string>(), derived: { readonly id: string; readonly name: string }[] = [];
@@ -485,11 +496,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             const id = m.agent.trim().toLowerCase();
             if (id && !seen.has(id)) { seen.add(id); derived.push({ id, name: LOCAL_AGENT_NAMES[id] ?? m.agent }); }
           }
-          if (derived.length > 0) return (localAgentsCache = { atMs: nowFn(), agents: derived }).agents;
+          if (derived.length > 0) return (localAgentsCache = { atMs: nowFn(), agents: derived, fromModelCatalog: true }).agents;
         }
       }
       const agents = await listInstalledAgentsFn().catch(() => [] as readonly { readonly id: string; readonly name: string }[]);
-      return (localAgentsCache = { atMs: nowFn(), agents }).agents;
+      return (localAgentsCache = { atMs: nowFn(), agents, fromModelCatalog: false }).agents;
     };
 
     activeWorkerCleanups.add(async () => {
@@ -1395,7 +1406,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           try {
             const [agents, installedRaw] = await Promise.all([
               deps.listRateLimits ? deps.listRateLimits() : new OrcaCliPort().listRateLimits(),
-              resolveLocalInstalledAgentsAsync(force).catch(() => [] as readonly { readonly id: string }[]),
+              resolveLocalInstalledAgentsAsync(force, { allowModelDerived: false }).catch(() => [] as readonly { readonly id: string }[]),
             ]);
             const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
             const fetchedAt = new Date(nowFn()).toISOString();
