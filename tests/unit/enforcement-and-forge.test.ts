@@ -52,7 +52,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
     expect(matchGatedShellCommand("rg 'git push' src/")).toBeNull();
   });
 
-  it("enforces HEAD pass/change, enforce:false, invalid config pass+notify, zero network, and <500ms latency", () => {
+  it("enforces HEAD pass/change, retired enforce fail-closed, invalid config pass+notify, zero network, and <500ms latency", () => {
     const { dir, headSha } = createTestRepo();
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-phase4-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
@@ -130,26 +130,28 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
       expect(afterChange?.deny).toContain(newHead.slice(0, 7));
 
       mkdirSync(join(dir, ".owlgate"), { recursive: true });
-      writeFileSync(
-        join(dir, ".owlgate", "policy.yaml"),
-        [
-          "version: 1",
-          "enforce: false",
-          "roles:",
-          "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
-          "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
-          "rules:",
-          "  - default:",
-          "    then: { action: review }",
-        ].join("\n"),
-        "utf8",
-      );
-      notifications.length = 0;
-      expect(
-        evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push" } }, hookOpts),
-      ).toBeUndefined();
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]?.title).toContain("enforce=false");
+      for (const retiredEnforceVal of ["false", "true"]) {
+        writeFileSync(
+          join(dir, ".owlgate", "policy.yaml"),
+          [
+            "version: 1",
+            `enforce: ${retiredEnforceVal}`,
+            "roles:",
+            "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
+            "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
+            "rules:",
+            "  - default:",
+            "    then: { action: review }",
+          ].join("\n"),
+          "utf8",
+        );
+        notifications.length = 0;
+        const retiredRes = evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push" } }, hookOpts);
+        expect(retiredRes?.deny).toContain("`enforce`");
+        expect(retiredRes?.deny).toContain("手动删除");
+        expect(notifications).toHaveLength(1);
+        expect(notifications[0]?.title).toContain("已移除配置键");
+      }
 
       writeFileSync(join(dir, ".owlgate", "policy.yaml"), "version: 999\n", "utf8");
       notifications.length = 0;

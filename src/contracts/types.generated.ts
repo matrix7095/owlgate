@@ -52,7 +52,6 @@ export type OverlayPolicyRule = OverlayConditionalPolicyRule | OverlayDefaultPol
 
 export interface OwlGatePolicyOverlay {
   version?: 1;
-  enforce?: boolean;
   cross_family?: {
     reviewer?: "prefer_cross" | "require_cross" | "any";
     oracle?: "prefer_cross" | "require_cross" | "any";
@@ -120,7 +119,6 @@ export type PolicyRule = ConditionalPolicyRule | DefaultPolicyRule;
 
 export interface OwlGatePolicy {
   version: 1;
-  enforce?: boolean;
   cross_family?: {
     reviewer?: "prefer_cross" | "require_cross" | "any";
     oracle?: "prefer_cross" | "require_cross" | "any";

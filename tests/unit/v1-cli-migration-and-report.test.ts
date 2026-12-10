@@ -119,9 +119,9 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(cfgShow.exitCode).toBe(0);
       expect(cfgShow.output.data?.["source"]).toBe("default");
 
-      const cfgSet = await runCli(["config", "set", "enforce", "false", "--json"], { cwd: dir });
+      const cfgSet = await runCli(["config", "set", "review.max_rounds", "4", "--json"], { cwd: dir });
       expect(cfgSet.exitCode).toBe(0);
-      expect(readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8")).toContain("enforce: false");
+      expect(readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8")).toContain("max_rounds: 4");
 
       const cfgBad = await runCli(
         ["config", "set", "review.reviewer_family", "invalid_mode", "--json"],
@@ -130,8 +130,11 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(cfgBad.exitCode).toBe(2);
       expect(cfgBad.output.error?.code).toBe("INVALID_POLICY_VALUE");
 
+      const cfgRetiredEnforce = await runCli(["config", "set", "enforce", "false", "--json"], { cwd: dir });
+      expect(cfgRetiredEnforce.exitCode).toBe(2);
+      expect(cfgRetiredEnforce.output.error?.code).toBe("INVALID_POLICY_VALUE");
+
       const patchPayload = JSON.stringify({
-        enforce: true,
         roles: {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -180,7 +183,7 @@ describe("CLI unknown commands, status/report/config", () => {
       };
       expect(stPolicy?.ok).toBe(true);
       expect(stPolicy?.source).toBe("repo");
-      expect(stPolicy?.fieldSources?.["enforce"]).toBe("repo");
+      expect(stPolicy?.fieldSources?.["cross_family.reviewer"]).toBe("repo");
       expect(stPolicy?.layers?.repo).toBe(join(dir, ".owlgate", "policy.yaml"));
       expect(stPolicy?.hashes?.repo).toMatch(/^[0-9a-f]{64}$/);
     } finally {
@@ -298,7 +301,7 @@ describe("CLI unknown commands, status/report/config", () => {
       const afterUnset = await runCli(["config", "show", "--json"], { cwd: repo, env });
       expect((afterUnset.output.data?.["fieldSources"] as Record<string, string>)["review.max_rounds"]).toBe("global");
 
-      const blocked = await runCli(["config", "set", "enforce", "false", "--json"], {
+      const blocked = await runCli(["config", "set", "review.max_rounds", "4", "--json"], {
         cwd: repo,
         env: { ...env, OWLGATE_ACTIVE: "1" },
       });

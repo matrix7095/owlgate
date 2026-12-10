@@ -308,7 +308,6 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
         join(repo, ".owlgate", "policy.yaml"),
         [
           "version: 1",
-          "enforce: true",
           "roles:",
           "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: xhigh }]",
           "  reviewer: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",

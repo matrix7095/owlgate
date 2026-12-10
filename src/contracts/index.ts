@@ -69,4 +69,4 @@ export function validateReviewerConclusion(input: unknown): ContractValidationRe
   return runValidator(raw_validateReviewerConclusion, input);
 }
 
-export const CONTRACTS_SCHEMA_DIGEST = "54c1a8500ed6ce1b82d81b9f7e57f91de1135344fadccf91f8750d17df67f9ea";
+export const CONTRACTS_SCHEMA_DIGEST = "b71da369f4541fa2a5cad7f8f28ca1c53ef50432e86b993a3e291405709fdff9";

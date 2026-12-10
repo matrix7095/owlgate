@@ -56,7 +56,7 @@ interface NoticeView { readonly tone: Tone; readonly title?: string; readonly te
 interface ScopedPolicyEntry { readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView; }
 interface DraftState {
   readonly dirty: boolean; readonly scope: string; readonly baseline: ScopedPolicyEntry | null;
-  readonly enforce: boolean; readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
+  readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
   readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
   readonly quota: QuotaDraftMap;
   readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
@@ -83,7 +83,10 @@ interface SwitchTrack<T> {
 }
 
 const OWLGATE_ICON_PATH = "assets/icon.png", GLOBAL_SCOPE = "__global__";
-const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000, VISIBLE_KEEPALIVE_MS = 60_000;
+const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000;
+const VISIBLE_KEEPALIVE_MS = 60_000, VISIBLE_REMOTE_TIMELINE_POLL_MS = 15_000;
+const RUNNING_LOCAL_POLL_MS = 5_000, RUNNING_REMOTE_POLL_MS = 8_000;
+const REMOTE_AGENT_DEBOUNCE_MS = 1_500, REMOTE_AGENT_MIN_INTERVAL_MS = 6_000;
 const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA_TTL_MS = 120_000, STALE_RED_BANNER_MS = 60_000;
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
@@ -108,13 +111,13 @@ const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; read
   unsupported: { tone: "neutral", label: "暂不支持" },
 };
 const EMPTY_DRAFT: DraftState = {
-  dirty: false, scope: GLOBAL_SCOPE, baseline: null, enforce: true,
+  dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
   arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, oracle: [], reviewer: [],
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
-  source: "default", path: "", enforce: true, crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+  source: "default", path: "", crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
   quota: { agents: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 };
@@ -214,15 +217,19 @@ const repoFallbackInvalidatedHosts = new Set<string>();
 const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
-type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive";
+type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive" | "agentRefresh";
 const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 let pendingAutoFollowRefresh: {
   readonly hostId: string; readonly switchSeq: number; repoRoot: string | null; readonly silent: boolean; awaitingCache: boolean;
 } | null = null;
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
+let keepAliveIntervalMs: number | null = null;
+let lastRemoteRefreshAtMs = 0;
+let agentRefreshDeferred = false;
 
 function clearTimer(key: TimerKey): void {
   const handle = timers[key];
+  if (key === "keepAlive") keepAliveIntervalMs = null;
   if (handle === undefined) return;
   if (key === "keepAlive") clearInterval(handle);
   else clearTimeout(handle);
@@ -239,7 +246,11 @@ function setTimer(key: TimerKey, fn: () => void, ms: number, interval = false): 
 }
 
 const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); pendingAutoFollowRefresh = null; };
-const clearAllTimers = () => { clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh(); clearTimer("keepAlive"); };
+const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); agentRefreshDeferred = false; };
+const clearAllTimers = () => {
+  clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh();
+  clearTimer("keepAlive"); clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0;
+};
 
 const curHost = (): string => read(selectedHostAtom) || "local";
 const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
@@ -316,16 +327,49 @@ function syncWorkerActiveHost(hostId: string, repoRoot?: string | null): void {
   void plugin.request("v1.activeHost.set", { hostId, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 }).catch(() => {});
 }
 
+function isPanelVisible(): boolean {
+  if (!panelVisibleAtom) return false;
+  try { return Boolean(read(panelVisibleAtom)); } catch { return false; }
+}
+
+const hasRunningPipeline = (snap: V1PanelSnapshot | null | undefined, hostId: string): boolean =>
+  Boolean(isHostSnap(snap, hostId) && snap.pipelines?.some((p) => p.state === "running"));
+
+function resolveKeepAliveIntervalMs(visible: boolean): number | null {
+  if (!visible) return null;
+  const host = curHost(), running = hasRunningPipeline(readDisplayedSnapshot(), host);
+  if (host === "local") return running ? RUNNING_LOCAL_POLL_MS : null;
+  if (running) return RUNNING_REMOTE_POLL_MS;
+  return isSettingsTabActive() ? VISIBLE_KEEPALIVE_MS : VISIBLE_REMOTE_TIMELINE_POLL_MS;
+}
+
 function syncKeepAliveTimer(visible: boolean): void {
-  if (!visible) { clearTimer("keepAlive"); return; }
-  if (timers.keepAlive !== undefined) return;
+  const desiredMs = resolveKeepAliveIntervalMs(visible);
+  if (desiredMs === null) { clearTimer("keepAlive"); return; }
+  if (timers.keepAlive !== undefined && keepAliveIntervalMs === desiredMs) return;
   setTimer("keepAlive", () => {
-    if (!panelVisibleAtom) return;
-    let isVis = false;
-    try { isVis = Boolean(read(panelVisibleAtom)); } catch { isVis = false; }
-    if (!isVis) { clearTimer("keepAlive"); return; }
-    if (curHost() !== "local" && !read(refreshingAtom)) void refreshSnapshot(undefined, false, { silent: true });
-  }, VISIBLE_KEEPALIVE_MS, true);
+    if (!isPanelVisible()) { clearTimer("keepAlive"); return; }
+    const h = curHost();
+    if ((h !== "local" || hasRunningPipeline(readDisplayedSnapshot(), h)) && !read(refreshingAtom)) {
+      void refreshSnapshot(undefined, false, { silent: true });
+    }
+  }, desiredMs, true);
+  keepAliveIntervalMs = desiredMs;
+}
+
+function scheduleRemoteAgentRefresh(expectedHostId?: string): void {
+  if (!isPanelVisible()) return;
+  const host = curHost();
+  if (host === "local") return;
+  if (expectedHostId && expectedHostId !== host) return;
+  if (timers.agentRefresh !== undefined) return;
+  const waitForCooldown = lastRemoteRefreshAtMs > 0 ? Math.max(0, lastRemoteRefreshAtMs + REMOTE_AGENT_MIN_INTERVAL_MS - Date.now()) : 0;
+  const delayMs = Math.max(REMOTE_AGENT_DEBOUNCE_MS, waitForCooldown);
+  setTimer("agentRefresh", () => {
+    if (!isPanelVisible() || curHost() !== host) return;
+    if (read(refreshingAtom)) { agentRefreshDeferred = true; return; }
+    void refreshSnapshot(undefined, false, { silent: true });
+  }, delayMs);
 }
 
 function resolveWorktreeDisplayName(path: string, explicitDisplayName?: string | null, snap?: V1PanelSnapshot | null): string {
@@ -387,7 +431,6 @@ function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): Polic
     : undefined;
   return {
     ...base,
-    ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
@@ -404,7 +447,6 @@ function omitSubKeys(src: Record<string, unknown> | undefined, sup: Record<strin
 
 function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
   const out: Record<string, unknown> = {};
-  if (failed.enforce !== undefined && supersededBy.enforce === undefined) out["enforce"] = failed.enforce;
   for (const key of ["cross_family", "roles", "review"] as const) {
     const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
     if (rem) out[key] = rem;
@@ -426,7 +468,7 @@ const normCandidates = (
 function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
   return {
     dirty: false, scope: scopeKey, baseline: { hostId, scopeKey, policy: pol },
-    enforce: pol.enforce, reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
+    reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
     oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle),
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
@@ -446,16 +488,31 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
         : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
   return {
     ...curDraft, dirty: true, scope: scopeKey, baseline: { hostId, scopeKey, policy: nextPol },
-    enforce: pick("enforce"), reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
+    reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
     rotateTokens: pick("rotateTokens"), quota: pick("quota"), oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
+const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
+  const raw = pol as unknown as Record<string, unknown>;
+  const hasEnforceField = "enforce" in raw;
+  const hasEnforceSrc = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
+  if (!hasEnforceField && !hasEnforceSrc) return pol;
+  const next: Record<string, unknown> = { ...raw };
+  delete next["enforce"];
+  if (pol.fieldSources) {
+    const cleanEntries = Object.entries(pol.fieldSources).filter(([k]) => k !== "enforce");
+    if (cleanEntries.length > 0) next["fieldSources"] = Object.fromEntries(cleanEntries);
+    else delete next["fieldSources"];
+  }
+  return next as unknown as PolicySummaryView;
+};
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
 const applyScopedHit = (hostId: string, scopeKey: string, pol: PolicySummaryView, preserveDirty = false): void => {
-  set(scopedPolicyAtom, { hostId, scopeKey, policy: pol }); set(scopedLoadingAtom, false);
+  const cleanPol = sanitizePolicyForPanel(pol);
+  set(scopedPolicyAtom, { hostId, scopeKey, policy: cleanPol }); set(scopedLoadingAtom, false);
   const d = read(draftAtom);
-  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(pol, scopeKey, hostId);
+  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(cleanPol, scopeKey, hostId);
 };
 const scopedCacheKey = (hostId: string, scopeKey: string): string => `${hostId}\0${scopeKey === GLOBAL_SCOPE ? GLOBAL_SCOPE : normalizeScopePath(scopeKey)}`;
 function rememberScopedPolicy(hostId: string, scopeKey: string, policy: PolicySummaryView | undefined, fetchedAtMs = Date.now()): void {
@@ -471,20 +528,20 @@ function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string):
 
 function lookupCachedScopedPolicy(hostId: string, scopeKey: string, snap?: V1PanelSnapshot | null): CachedScopedPolicy | null {
   const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
-  if (cached && isValidPolicySummary(cached.policy)) return cached;
+  if (cached && isValidPolicySummary(cached.policy)) return { ...cached, policy: sanitizePolicyForPanel(cached.policy) };
   if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error" && isValidPolicySummary(snap.globalPolicy)) {
     const parsedAt = parseSnapMs(snap);
-    return { policy: snap.globalPolicy, fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
+    return { policy: sanitizePolicyForPanel(snap.globalPolicy), fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
   }
   return null;
 }
 
 function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatch, scope: "global" | "repo"): PolicySummaryView {
-  const fieldSources: Record<string, PolicyFieldSource> = { ...(base.fieldSources ?? {}) };
+  const fieldSources: Record<string, PolicyFieldSource> = {};
+  for (const [k, v] of Object.entries(base.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
   const targetSource: PolicyFieldSource = scope === "repo" ? "repo" : "global";
   if (scope === "repo" || base.fieldSources) {
     const keys = [
-      ...(patch.enforce !== undefined ? ["enforce"] : []),
       ...(patch.cross_family?.reviewer !== undefined ? ["cross_family.reviewer"] : []),
       ...(patch.cross_family?.oracle !== undefined ? ["cross_family.oracle"] : []),
       ...(patch.roles?.reviewer !== undefined ? ["roles.reviewer"] : []),
@@ -499,7 +556,6 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
     : base.quota?.agents;
   return {
     ...base, source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
-    enforce: patch.enforce !== undefined ? patch.enforce : base.enforce,
     crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily?.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle) },
     review: { ...base.review, ...(patch.review ?? {}) },
     ...(nextQuotaAgents ? { quota: { agents: nextQuotaAgents } } : {}),
@@ -659,6 +715,7 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);
+  if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
 
   const rawScope = curScopeRaw(), { scopeKey: curScope, dirtyForRawScope } = resolveActiveScope(rawScope, effectiveNext, nextHost, hostChanged);
   const scopeRebound = curScope !== rawScope;
@@ -814,6 +871,7 @@ async function refreshSnapshot(
 ): Promise<V1PanelSnapshot | null> {
   clearAutoFollowRefresh();
   const hostId = curHost(), seq = ++seqs.snapshot;
+  if (hostId !== "local") { clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = Date.now(); }
   set(refreshingAtom, true);
   if (!opts.silent && !isHostSnap(readDisplayedSnapshot(), hostId)) scheduleDelayedLoading(seq, hostId);
   try {
@@ -847,7 +905,13 @@ async function refreshSnapshot(
     }
     return null;
   } finally {
-    if (seq === seqs.snapshot) { clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false); }
+    if (seq === seqs.snapshot) {
+      clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false);
+      if (agentRefreshDeferred) {
+        agentRefreshDeferred = false;
+        scheduleRemoteAgentRefresh(hostId);
+      }
+    }
   }
 }
 
@@ -1026,6 +1090,7 @@ async function switchHost(
   const syncAutoRepoScope = Boolean(opts.auto && inSettings && curScopeRaw() !== GLOBAL_SCOPE && !read(draftAtom).dirty && opts.repoRoot);
   const nextScope = syncAutoRepoScope && opts.repoRoot ? opts.repoRoot : GLOBAL_SCOPE;
   set(selectedHostAtom, target); set(displayOverlaySnapshotAtom, null); set(selectedRepoAtom, opts.repoRoot ?? "");
+  clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0;
   syncWorkerActiveHost(target, opts.repoRoot);
   set(settingsScopeAtom, nextScope); set(pendingScopeAtom, null); set(scopedLoadingAtom, syncAutoRepoScope);
   set(scopedPolicyAtom, null); set(noticeAtom, null); set(conflictRetryAtom, null); set(lastFetchErrorAtom, null);
@@ -1178,7 +1243,6 @@ function validateConfigDraft(
   ] as const) if (!baseline || nv !== pv) revPatch[k] = nv;
   const quotaPatch = diffQuotaPatch(d.quota, baseline ? normalizeQuotaMap(baseline.quota?.agents) : null);
   const patch: PolicySavePatch = {
-    ...(!baseline || d.enforce !== baseline.enforce ? { enforce: d.enforce } : {}),
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
@@ -1342,7 +1406,13 @@ export function setup(ctx: PanelContext): void {
       displayName: ev.displayName ?? null, branch: ev.branch ?? null,
     });
   });
-  ctx.subscriptions.push(snapSub, hostSub, { dispose: () => { clearAllTimers(); panelVisibleAtom = null; } });
+  const agentSub = plugin.on("v1.agentStatus.changed", (payload) => {
+    const hostId = payload && typeof payload === "object" && typeof (payload as { hostId?: unknown }).hostId === "string"
+      ? (payload as { hostId: string }).hostId
+      : undefined;
+    scheduleRemoteAgentRefresh(hostId);
+  });
+  ctx.subscriptions.push(snapSub, hostSub, agentSub, { dispose: () => { clearAllTimers(); panelVisibleAtom = null; } });
   void initPanel();
 }
 
@@ -1936,6 +2006,7 @@ export default function Panel() {
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
     set(activeTab, next);
+    if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
     if (next !== "settings") { set(pickerAtom, CLOSED_PICKER); set(pendingScopeAtom, null); return; }
     let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
@@ -2261,7 +2332,7 @@ export default function Panel() {
     const activeRepoDisplayName = currentRepoOption ? stripRepoName(currentRepoOption.label) : null;
     const switchableWorkspaceRepo = !isGlobalScope && workspaceRepoOption && !sameScopePath(workspaceRepoOption.value, scopeKey)
       ? { value: workspaceRepoOption.value, name: stripRepoName(workspaceRepoOption.label) } : null;
-    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([, src]) => src === "repo").map(([k]) => k);
+    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([k, src]) => k !== "enforce" && src === "repo").map(([k]) => k);
     const switchScopeSegment = (nextScope: string) => {
       if (nextScope === scopeKey) return;
       if (isDirty) set(pendingScopeAtom, nextScope);
@@ -2306,11 +2377,6 @@ export default function Panel() {
                   <Row gap="xs"><Btn v="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Btn><Btn onPress={() => set(pendingScopeAtom, null)}>取消</Btn></Row>
                 </Box>
               ) : null}
-              <Separator />
-              <Stack gap="none">
-                <Switch label="未过审禁止推送" checked={draft.enforce} disabled={locked} onChange={(c: boolean) => patchDraft({ enforce: c })} />
-                <HRow wrap><Muted>{draft.enforce ? "可用 --skip 跳过，会留痕" : "仅提示未审查，不阻止推送"}</Muted>{renderSourceBadgeOrReset(["enforce"], locked)}</HRow>
-              </Stack>
               <Separator />
               {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted> : null}
               {renderCandidateEditor("reviewer", "Reviewer", "审查代码", quotaSnapshots)}

@@ -858,7 +858,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePolicy = {
       source: "default" as const,
       path: "/repo/policy/default.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       review: {
         arbitrate_after: 3,
@@ -1206,6 +1205,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(settingsText).not.toContain("匹配规则");
     expect(settingsText).not.toContain("试跑当前改动");
     expect(findNodes(settingsTree, (n) => n.type === "Switch" && String(n.props["label"] ?? "").includes("启用"))).toHaveLength(0);
+    expect(findNodes(settingsTree, (n) => n.type === "Switch" && String(n.props["label"] ?? "").includes("未过审禁止推送"))).toHaveLength(0);
     expect(findNodes(settingsTree, (n) => n.type === "Callout")).toHaveLength(0);
     expect(settingsText).not.toContain("模型目录读取提示");
     expect(settingsText).not.toContain("claude: claude:");
@@ -1226,13 +1226,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(highEffortBtn).toBeDefined();
     (highEffortBtn!.props["onPress"] as () => void)();
 
-    const enforceSwitch = findNodes(
-      Panel(),
-      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
-    )[0];
-    expect(enforceSwitch).toBeDefined();
-    (enforceSwitch!.props["onChange"] as (checked: boolean) => void)(false);
-
     const revCrossSel = findNodes(
       Panel(),
       (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
@@ -1250,7 +1243,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         hostId: "local",
         scope: "global",
         patch: expect.objectContaining({
-          enforce: false,
           cross_family: expect.objectContaining({ reviewer: "require_cross" }),
         }),
       }),
@@ -1371,7 +1363,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePolicy = {
       source: "default" as const,
       path: "/repo/policy/default.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -1483,7 +1474,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "repo", path: "/home/alice/work/owlgate/.owlgate/policy.yaml",
         layers: { global: "/home/alice/.config/owlgate/policy.yaml", repo: "/home/alice/work/owlgate/.owlgate/policy.yaml" },
-        enforce: true, crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [], reviewerCandidates: [], rules: [],
       },
@@ -1713,8 +1704,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const promoteCalls: unknown[] = [];
     const saveCalls: unknown[] = [];
     const globalPol = {
-      source: "global" as const, path: "/home/dev/.config/owlgate/policy.yaml", enforce: true,      crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
-      fieldSources: { enforce: "global" as const, "cross_family.reviewer": "global" as const, "cross_family.oracle": "global" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const, "review.max_rounds": "global" as const },
+      source: "global" as const, path: "/home/dev/.config/owlgate/policy.yaml", crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
+      fieldSources: { "cross_family.reviewer": "global" as const, "cross_family.oracle": "global" as const, "roles.reviewer": "global" as const, "roles.oracle": "global" as const, "review.max_rounds": "global" as const },
       hashes: { global: "hash-g1", repo: null },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -1722,8 +1713,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rules: [{ index: 0, when: "default", then: "review", title: "其余代码改动（兜底）", actionLabel: "标准审查", actionTone: "success" as const }],
     };
     const repoPol = {
-      ...globalPol, source: "repo" as const, path: "/repo-ov/.owlgate/policy.yaml", enforce: false,
-      fieldSources: { ...globalPol.fieldSources, enforce: "repo" as const, "cross_family.reviewer": "repo" as const },
+      ...globalPol, source: "repo" as const, path: "/repo-ov/.owlgate/policy.yaml",
+      crossFamily: { reviewer: "require_cross" as const, oracle: "any" as const },
+      fieldSources: { ...globalPol.fieldSources, "cross_family.reviewer": "repo" as const },
       hashes: { global: "hash-g1", repo: "hash-r1" },
     };
     const snap: V1PanelSnapshot = {
@@ -1744,7 +1736,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       },
       "v1.config.save": (p) => {
         saveCalls.push(p);
-        return { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取", policy: { ...repoPol, enforce: true, hashes: { global: "hash-g1", repo: "hash-r2" } } };
+        return { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取", policy: { ...repoPol, crossFamily: { reviewer: "any" as const, oracle: "any" as const }, hashes: { global: "hash-g1", repo: "hash-r2" } } };
       },
       "v1.config.unset": (p) => {
         unsetCalls.push(p);
@@ -1759,7 +1751,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         return {
           ok: true,
           message: "已设为全局默认并清理仓库覆盖",
-          policy: { ...repoPol, fieldSources: { ...repoPol.fieldSources, enforce: "global" as const } },
+          policy: { ...repoPol, fieldSources: { ...repoPol.fieldSources, "cross_family.reviewer": "global" as const } },
         };
       },
     });
@@ -1802,10 +1794,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     selectSettingsScope(h.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
-    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("any");
     await (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
-    expect(saveCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1", patch: { enforce: true } }));
+    expect(saveCalls[0]).toEqual(expect.objectContaining({ scope: "repo", repoRoot: "/repo-ov", expectHash: "hash-r1", patch: { cross_family: { reviewer: "any" } } }));
     expect(collectText(h.Panel())).toContain("文件已被其他地方修改，已重新读取");
 
     const noHashCalls: Record<string, unknown>[] = [];
@@ -1815,11 +1807,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
       "v1.snapshot": () => ({ ...snap, policy: polWithoutHashes }),
       "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
-      "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string }).scope ?? "global", policy: (p as { scope?: string }).scope === "repo" ? { ...repoPol, enforce: false } : polWithoutHashes }),
+      "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string }).scope ?? "global", policy: (p as { scope?: string }).scope === "repo" ? { ...repoPol, crossFamily: { reviewer: "any" as const, oracle: "any" as const } } : polWithoutHashes }),
       "v1.config.save": (p) => {
         noHashCalls.push(p as Record<string, unknown>);
         return new Promise((resolve) => {
-          releaseSave = () => resolve({ ok: true, message: "ok", policy: { ...polWithoutHashes, enforce: false } });
+          releaseSave = () => resolve({ ok: true, message: "ok", policy: { ...polWithoutHashes, crossFamily: { reviewer: "any" as const, oracle: "any" as const } } });
         });
       },
     });
@@ -1827,18 +1819,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     selectMainTab(hRace.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
-    (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("any");
     const saveP = (findNodes(hRace.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
     expect("expectHash" in noHashCalls[0]!).toBe(false);
     selectSettingsScope(hRace.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
-    (findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    (findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     releaseSave();
     await saveP;
     await Promise.resolve(); await Promise.resolve();
-    const afterRaceSwitch = findNodes(hRace.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(afterRaceSwitch.props["checked"]).toBe(true);
+    const afterRaceSel = findNodes(hRace.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    expect(afterRaceSel.props["value"]).toBe("require_cross");
 
     const hGuard = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo-ov" }),
@@ -1851,11 +1843,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
     expect(collectText(hGuard.Panel())).toContain("模型目录暂不可用");
-    (findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    (findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("any");
     selectMainTab(hGuard.Panel(), "reviewer");
     selectMainTab(hGuard.Panel(), "settings");
     await Promise.resolve(); await Promise.resolve();
-    expect(findNodes(hGuard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["checked"]).toBe(false);
+    expect(findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["value"]).toBe("any");
     selectSettingsScope(hGuard.Panel(), "repo");
     (findNodes(hGuard.Panel(), (n) => n.type === "Button" && collectText(n) === "放弃修改")[0]!.props["onPress"] as () => void)();
     expect(findNodes(hGuard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Oracle 跨家族策略")[0]!.props["disabled"]).toBe(true);
@@ -1871,7 +1863,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve(); await Promise.resolve();
     selectSettingsScope(hF2.Panel(), "repo");
     await Promise.resolve(); await Promise.resolve();
-    (findNodes(hF2.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(true);
+    (findNodes(hF2.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("any");
     expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n) === "清除覆盖")[0]!.props["disabled"]).toBe(true);
     expect(findNodes(hF2.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!.props["disabled"]).toBe(true);
     void promoteCalls;
@@ -1881,7 +1873,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const callOrder: string[] = [];
     let configShowCalls = 0;
     const globalPolLocal = {
-      source: "global" as const, path: "/Users/me/.config/owlgate/policy.yaml", enforce: true,      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      source: "global" as const, path: "/Users/me/.config/owlgate/policy.yaml", crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-loc", repo: null },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -1891,7 +1883,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const globalPolGcp = {
       ...globalPolLocal,
       path: "/home/Administrator/.config/owlgate/policy.yaml",
-      enforce: false,
+      crossFamily: { reviewer: "require_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-gcp", repo: null },
     };
     const hosts = [
@@ -1953,8 +1945,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toBe(0);
     expect(callOrder.indexOf("snapshot:live:env:Gcp")).toBeGreaterThanOrEqual(0);
     expect(callOrder.indexOf("models:live:env:Gcp")).toBeGreaterThan(callOrder.indexOf("snapshot:live:env:Gcp"));
-    const switchEl = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(switchEl.props["checked"]).toBe(false);
+    const revCrossSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    expect(revCrossSel.props["value"]).toBe("require_cross");
 
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
     await Promise.resolve(); await Promise.resolve();
@@ -1983,8 +1975,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (hostSelOff.props["onChange"] as (v: string) => void)("env:Gcp");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(offlineConfigShowCalls).toBe(0);
-    const offSwitch = findNodes(hOff.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(offSwitch.props["checked"]).toBe(false);
+    const offSel = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    expect(offSel.props["value"]).toBe("require_cross");
 
     let resolveInitLive: ((s: V1PanelSnapshot) => void) | null = null;
     const hInit = loadV1PanelHarness(
@@ -2077,10 +2069,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const bothOverriddenPol = {
         source: "repo" as const,
         path: "/repo-ov/.owlgate/policy.yaml",
-        enforce: true,
         crossFamily: { reviewer: "require_cross" as const, oracle: "require_cross" as const },
         fieldSources: {
-          enforce: "global" as const,
           "roles.reviewer": "repo" as const,
           "cross_family.reviewer": "repo" as const,
           "roles.oracle": "repo" as const,
@@ -2222,11 +2212,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false, platform: "darwin" },
       { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false, platform: "linux" },
     ];
-    const makeGlobalPol = (hash: string, maxRounds: number, enforce = true) => ({
+    const makeGlobalPol = (
+      hash: string,
+      maxRounds: number,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any" = "prefer_cross",
+    ) => ({
       source: "global" as const,
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce,
-      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" as const },
       hashes: { global: hash, repo: null },
       review: {
         arbitrate_after: 3,
@@ -2263,8 +2256,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     type UpdateMode = "push" | "refresh" | "scopedReload";
     for (const hostId of ["local", "env:Gcp"] as const) {
       for (const mode of ["push", "refresh", "scopedReload"] as readonly UpdateMode[]) {
-        const polH1 = makeGlobalPol("H1", 6, true);
-        const polH2 = makeGlobalPol("H2", 8, true);
+        const polH1 = makeGlobalPol("H1", 6);
+        const polH2 = makeGlobalPol("H2", 8);
         let serverPol = polH1;
         const includeGlobalPolicy = mode !== "scopedReload";
         const savedPayloads: Array<{ expectHash?: string; patch?: Record<string, unknown> }> = [];
@@ -2306,7 +2299,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         selectMainTab(h.Panel(), "settings");
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-        (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
 
         serverPol = polH2;
         if (mode === "push") {
@@ -2323,12 +2316,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
         expect(savedPayloads).toHaveLength(1);
         expect(savedPayloads[0]?.expectHash).toBe("H1");
-        expect(savedPayloads[0]?.patch).toEqual({ enforce: false });
+        expect(savedPayloads[0]?.patch).toEqual({ cross_family: { reviewer: "require_cross" } });
         const maxRoundsInput = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
         expect(maxRoundsInput.props["value"]).toBe("8");
         expect(collectText(h.Panel())).toContain("POLICY_CONFLICT");
 
-        const polH3 = makeGlobalPol("H3", 10, true);
+        const polH3 = makeGlobalPol("H3", 10);
         serverPol = polH3;
         if (mode === "push") {
           h.emit("v1.snapshot.updated", makeSnap(hostId, polH3, { includeGlobalPolicy }));
@@ -2340,18 +2333,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const cleanMaxRounds = findNodes(h.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
         expect(cleanMaxRounds.props["value"]).toBe("10");
 
-        (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
         expect(savedPayloads).toHaveLength(2);
         expect(savedPayloads[1]?.expectHash).toBe("H3");
-        expect(savedPayloads[1]?.patch).toEqual({ enforce: false });
+        expect(savedPayloads[1]?.patch).toEqual({ cross_family: { reviewer: "require_cross" } });
       }
     }
 
-    const polH1 = makeGlobalPol("H1", 6, true);
-    const polH2 = makeGlobalPol("H2", 8, true);
+    const polH1 = makeGlobalPol("H1", 6);
+    const polH2 = makeGlobalPol("H2", 8);
     const hDiscard = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo" }),
       "v1.snapshot": (p) => ((p as { cachedOnly?: boolean } | undefined)?.cachedOnly ? null : makeSnap("local", polH1)),
@@ -2361,7 +2354,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     selectMainTab(hDiscard.Panel(), "settings");
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
-    (findNodes(hDiscard.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    (findNodes(hDiscard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     hDiscard.emit("v1.snapshot.updated", makeSnap("local", polH2));
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     (findNodes(hDiscard.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!.props["onPress"] as () => void)();
@@ -2378,14 +2371,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         { hostId: "local", label: "本地", kind: "local" as const, platform: "darwin" },
         { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, envName: "Gcp", envId: "env-gcp", runtimeId: "rt-gcp", platform: "linux" },
       ];
-      const makeRemotePolicy = (repoRoot: string, enforce: boolean, maxRounds: number) => ({
+      const makeRemotePolicy = (repoRoot: string, maxRounds: number) => ({
         ok: true,
         source: "repo",
         path: `${repoRoot}/.owlgate/policy.yaml`,
         hashes: { global: "h-global", repo: `h-${repoRoot}` },
         policy: {
           version: 1,
-          enforce,
           review: { arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
           roles: { oracle: [], reviewer: [] },
           rules: [{ default: null, then: { action: "review" } }],
@@ -2398,7 +2390,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         exists: true,
         hash: "h-global",
         hashes: { global: "h-global", repo: null },
-        layer: { enforce: true },
+        layer: {},
       };
 
       const startWorker = (opts: {
@@ -2439,7 +2431,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                     presence: "online",
                     paused: false,
                     pipelines: [],
-                    policy: makeRemotePolicy(targetRepo, targetRepo === "/B", targetRepo === "/B" ? 9 : 4),
+                    policy: makeRemotePolicy(targetRepo, targetRepo === "/B" ? 9 : 4),
                     globalPolicy: globalPolPayload,
                   },
                 },
@@ -2624,7 +2616,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePol = {
       source: "global" as const,
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-1", repo: null },
       review: {
@@ -2711,19 +2702,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(liveModelCalls).toEqual(["env:Gcp"]);
 
-    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
     await flush();
-    const afterSaveSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(afterSaveSwitch.props["checked"]).toBe(false);
+    const afterSaveSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    expect(afterSaveSel.props["value"]).toBe("require_cross");
   });
 
   it("renders Settings -> System Agent auto-reminder card across all 6 states, triggers actions, handles old remote CLI, and resets cleanly on switchHost", async () => {
     const basePol: V1PanelSnapshot["policy"] = {
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [],
@@ -2851,7 +2841,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePol: V1PanelSnapshot["policy"] = {
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       hashes: { global: "h-1", repo: null },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
@@ -3113,7 +3102,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt2", repoRoot: "/home/dev/wt2", worktreePath: "/home/dev/wt2", displayName: "G2" });
       await flush();
       expect(h.atoms.get("settingsScope")?.value).toBe("/home/dev/wt2");
-      (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
       await flush();
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "G1" });
       await flush();
@@ -3139,7 +3128,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             if (conflictSaves.length === 1) {
               return { ok: false, conflict: true, error: "文件已被其他地方修改，已重新读取", policy: { ...basePol, hashes: { global: "h-2", repo: null } }, snapshot: gcpSnap };
             }
-            return { ok: true, message: "配置已覆盖保存", policy: { ...basePol, enforce: false, hashes: { global: "h-3", repo: null } }, snapshot: gcpSnap };
+            return { ok: true, message: "配置已覆盖保存", policy: { ...basePol, crossFamily: { reviewer: "require_cross", oracle: "prefer_cross" }, hashes: { global: "h-3", repo: null } }, snapshot: gcpSnap };
           },
         },
         { initialStorage: { activeHost: "env:Gcp" } },
@@ -3159,7 +3148,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(keepAliveSnaps).toBe(baseKeepSnaps + 1);
       selectMainTab(hKeep.Panel(), "settings");
       await flush();
-      (findNodes(hKeep.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+      (findNodes(hKeep.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
       (findNodes(hKeep.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
       await flush();
       const overwriteBtn = findNodes(hKeep.Panel(), (n) => n.type === "Button" && collectText(n) === "用我的修改覆盖")[0]!;
@@ -3168,7 +3157,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(conflictSaves).toHaveLength(2);
       expect(conflictSaves[1]?.expectHash).toBe("h-2");
-      expect(conflictSaves[1]?.patch).toEqual({ enforce: false });
+      expect(conflictSaves[1]?.patch).toEqual({ cross_family: { reviewer: "require_cross" } });
       for (const s of keepSubs) s.dispose();
 
       selectMainTab(h.Panel(), "reviewer");
@@ -3230,7 +3219,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const mkPol = (repoLayer: string) => ({
       source: "repo" as const,
       path: repoLayer,
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: "h-r" },
@@ -3374,11 +3362,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("F1 & F2 (rev-a8962f39): clears stale dirty draft on bidirectional scope rebind (push/refresh/action) and follows same-host sibling worktree changes on local and paired hosts", async () => {
-    const mkPol = (repoLayer: string, enforce: boolean, hash: string, tokens = 400_000) => ({
+    const mkPol = (
+      repoLayer: string,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any",
+      hash: string,
+      tokens = 400_000,
+    ) => ({
       source: "repo" as const,
       path: repoLayer,
-      enforce,
-      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" as const },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: hash },
       review: {
@@ -3415,7 +3407,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       paused: false,
       pipelines: [],
       policy: pol,
-      globalPolicy: mkPol("/home/dev/.config/owlgate/policy.yaml", true, "h-g"),
+      globalPolicy: mkPol("/home/dev/.config/owlgate/policy.yaml", "prefer_cross", "h-g"),
       refreshedAt: "2026-12-08T10:00:00Z",
     });
 
@@ -3426,7 +3418,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "/worktrees/app/fix",
       "/repos/app",
       ["/worktrees/app/fix", "/worktrees/app/second"],
-      mkPol("/repos/app/.owlgate/policy.yaml", true, "h-primary"),
+      mkPol("/repos/app/.owlgate/policy.yaml", "prefer_cross", "h-primary"),
     );
     let pauseReturnSnap: V1PanelSnapshot | null = null;
     const h = loadV1PanelHarness(
@@ -3441,7 +3433,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               "/worktrees/app/second",
               "/worktrees/app/second",
               ["/repos/app", "/worktrees/app/fix"],
-              mkPol("/worktrees/app/second/.owlgate/policy.yaml", true, "h-gcp-second"),
+              mkPol("/worktrees/app/second/.owlgate/policy.yaml", "prefer_cross", "h-gcp-second"),
             );
           }
           if (req.hostId === "local" && req.repoRoot === "/worktrees/app/second") {
@@ -3450,7 +3442,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               "/worktrees/app/second",
               "/worktrees/app/second",
               ["/repos/app", "/worktrees/app/fix"],
-              mkPol("/worktrees/app/second/.owlgate/policy.yaml", false, "h-local-second"),
+              mkPol("/worktrees/app/second/.owlgate/policy.yaml", "require_cross", "h-local-second"),
             );
           }
           return currentSnap;
@@ -3482,8 +3474,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     selectSettingsScope(h.Panel(), "repo");
     await flush();
-    const enforceSw1 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
-    (enforceSw1.props["onChange"] as (v: boolean) => void)(false);
+    const revCrossSel1 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    (revCrossSel1.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     const tokenInput0 = findNodes(
       h.Panel(),
@@ -3497,7 +3489,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "/worktrees/app/fix",
       "/worktrees/app/fix",
       ["/repos/app", "/worktrees/app/second"],
-      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", false, "h-child", 400_000),
+      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", "require_cross", "h-child", 400_000),
     );
     currentSnap = snapChildOwned;
     h.emit("v1.snapshot.updated", snapChildOwned);
@@ -3533,8 +3525,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }),
     );
 
-    const enforceSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审"))[0]!;
-    (enforceSw2.props["onChange"] as (v: boolean) => void)(true);
+    const revCrossSel2 = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    (revCrossSel2.props["onChange"] as (v: string) => void)("prefer_cross");
     await flush();
     const tokenInputChildDirty = findNodes(
       h.Panel(),
@@ -3548,7 +3540,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "/worktrees/app/fix",
       "/repos/app",
       ["/worktrees/app/fix", "/worktrees/app/second"],
-      mkPol("/repos/app/.owlgate/policy.yaml", false, "h-primary-2", 400_000),
+      mkPol("/repos/app/.owlgate/policy.yaml", "require_cross", "h-primary-2", 400_000),
     );
     currentSnap = snapBackToPrimary;
     pauseReturnSnap = snapBackToPrimary;
@@ -3614,7 +3606,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "/worktrees/app/fix",
       "/worktrees/app/fix",
       ["/repos/app", "/worktrees/app/second"],
-      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", true, "h-gcp-fix"),
+      mkPol("/worktrees/app/fix/.owlgate/policy.yaml", "prefer_cross", "h-gcp-fix"),
     );
     h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "ws-gcp-1", repoRoot: "/worktrees/app/fix" });
     await new Promise((r) => setTimeout(r, 650));
@@ -3637,7 +3629,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     ): PolicySummaryView => ({
       source: "repo",
       path: repoLayer,
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
         arbitrate_after: 3,
@@ -3650,7 +3641,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       rules: [],
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
-      fieldSources: { enforce: "default", "review.max_rounds": "repo" },
+      fieldSources: { "cross_family.reviewer": "default", "review.max_rounds": "repo" },
       hashes: { global: globalHash, repo: repoHash },
     });
 
@@ -3662,7 +3653,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: null },
-      fieldSources: { enforce: "global" },
+      fieldSources: { "cross_family.reviewer": "global" },
       hashes: { global: "h-global", repo: null },
     };
 
@@ -3840,7 +3831,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePol: PolicySummaryView = {
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       hashes: { global: "h-1", repo: null },
       review: {
@@ -4037,11 +4027,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("handles same-host cross-project aliased worktree switch, fresh-cache cross-host hidden/alias canonicalization, push-protected double-toggle rollback, and background runHostAction cache + pendingAction isolation", async () => {
-    const mkPol = (repoLayer: string | null, enforce = true, hash = "h-1"): PolicySummaryView => ({
+    const mkPol = (
+      repoLayer: string | null,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any" = "prefer_cross",
+      hash = "h-1",
+    ): PolicySummaryView => ({
       source: repoLayer ? "repo" : "global",
       path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
-      enforce,
-      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: repoLayer ? hash : null },
       review: {
@@ -4074,7 +4067,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       presence: "online",
       paused: false,
       pipelines: [],
-      policy: mkPol("/repos/other/.owlgate/policy.yaml", true, "h-other"),
+      policy: mkPol("/repos/other/.owlgate/policy.yaml", "prefer_cross", "h-other"),
       globalPolicy: mkPol(null),
       lastSuccessAt: "2026-12-08T10:00:00Z",
       refreshedAt: "2026-12-08T10:00:00Z",
@@ -4090,7 +4083,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       repoRoot: "/gcp/hidden-folder",
       cliVersion: "1.8.0",
       cliUpdateAvailable: true,
-      policy: mkPol("/gcp/app/.owlgate/policy.yaml", true, "h-gcp-app"),
+      policy: mkPol("/gcp/app/.owlgate/policy.yaml", "prefer_cross", "h-gcp-app"),
       globalPolicy: mkPol(null),
     };
 
@@ -4131,7 +4124,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               return {
                 ...gcpSnap,
                 repoRoot: "/gcp/wt-alias",
-                policy: mkPol("/gcp/app/.owlgate/policy.yaml", true, "h-gcp-app"),
+                policy: mkPol("/gcp/app/.owlgate/policy.yaml", "prefer_cross", "h-gcp-app"),
               };
             }
             return gcpSnap;
@@ -4140,7 +4133,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             const snapForWt: V1PanelSnapshot = {
               ...localSnap,
               repoRoot: req.repoRoot,
-              policy: mkPol("/repos/main/.owlgate/policy.yaml", true, "h-main"),
+              policy: mkPol("/repos/main/.owlgate/policy.yaml", "prefer_cross", "h-main"),
             };
             if (holdNextLocalMainSnap) {
               holdNextLocalMainSnap = false;
@@ -4160,7 +4153,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             scope: req.scope ?? "repo",
             policy: mkPol(
               req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`,
-              true,
+              "prefer_cross",
               hashForRepo(req.repoRoot),
             ),
           };
@@ -4183,9 +4176,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           if (holdNextSave) {
             return new Promise((r) => { resolveLocalSave = r; });
           }
+          const cfPatch = req.patch?.["cross_family"] as { reviewer?: "prefer_cross" | "require_cross" | "any" } | undefined;
           const nextPol = mkPol(
             req.scope === "global" ? null : `${req.repoRoot ?? "/repos/main"}/.owlgate/policy.yaml`,
-            Boolean(req.patch?.["enforce"] ?? true),
+            cfPatch?.reviewer ?? "prefer_cross",
             `${hashForRepo(req.repoRoot)}-next`,
           );
           return {
@@ -4221,7 +4215,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(heldLocalMainSnapResolvers).toHaveLength(1);
     const lockedWhileFirstInFlight = findNodes(
       h.Panel(),
-      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
     )[0]!;
     expect(lockedWhileFirstInFlight.props["disabled"]).toBe(true);
     h.emit("v1.workspaceHost.changed", {
@@ -4237,12 +4231,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toContainEqual(
       expect.objectContaining({ hostId: "local", scope: "repo", repoRoot: "/repos/main" }),
     );
-    const mainEnforceSw = findNodes(
+    const mainRevCrossSel = findNodes(
       h.Panel(),
-      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
     )[0]!;
-    expect(mainEnforceSw.props["disabled"]).toBeFalsy();
-    (mainEnforceSw.props["onChange"] as (v: boolean) => void)(false);
+    expect(mainRevCrossSel.props["disabled"]).toBeFalsy();
+    (mainRevCrossSel.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     const mainSaveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
     expect(mainSaveBtn.props["disabled"]).toBeFalsy();
@@ -4255,7 +4249,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         repoRoot: "/repos/main",
         expectPath: "/repos/main/.owlgate/policy.yaml",
         expectHash: "h-main",
-        patch: { enforce: false },
+        patch: { cross_family: { reviewer: "require_cross" } },
       }),
     );
 
@@ -4283,12 +4277,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toContainEqual(
       expect.objectContaining({ hostId: "env:Gcp", scope: "repo", repoRoot: "/gcp/app" }),
     );
-    const gcpEnforceSw = findNodes(
+    const gcpRevCrossSel = findNodes(
       h.Panel(),
-      (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+      (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
     )[0]!;
-    expect(gcpEnforceSw.props["disabled"]).toBeFalsy();
-    (gcpEnforceSw.props["onChange"] as (v: boolean) => void)(false);
+    expect(gcpRevCrossSel.props["disabled"]).toBeFalsy();
+    (gcpRevCrossSel.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     const gcpSaveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
     expect(gcpSaveBtn.props["disabled"]).toBeFalsy();
@@ -4301,7 +4295,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         repoRoot: "/gcp/app",
         expectPath: "/gcp/app/.owlgate/policy.yaml",
         expectHash: "h-gcp-app",
-        patch: { enforce: false },
+        patch: { cross_family: { reviewer: "require_cross" } },
       }),
     );
 
@@ -4329,7 +4323,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "策略")[0]!.props["onPress"] as () => void)();
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!.props["onChange"] as (v: boolean) => void)(false);
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
     await flush();
@@ -4342,7 +4336,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     await flush();
     expect(collectText(h.Panel())).toContain("同步中…");
-    resolveLocalSave!({ ok: true, policy: mkPol(null, false), snapshot: { ...localSnap, globalPolicy: mkPol(null, false) } });
+    resolveLocalSave!({ ok: true, policy: mkPol(null, "require_cross"), snapshot: { ...localSnap, globalPolicy: mkPol(null, "require_cross") } });
     await flush();
 
     liveSnapCalls = [];
@@ -4372,7 +4366,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const mkPol = (repoLayer: string | null, hash = "h-1"): PolicySummaryView => ({
       source: repoLayer ? "repo" : "global",
       path: repoLayer ?? "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoLayer },
       hashes: { global: "h-g", repo: repoLayer ? hash : null },
@@ -4597,11 +4590,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect.objectContaining({ hostId: "env:Gcp", scope: "repo", repoRoot: "/gcp/wt2" }),
       );
       expect(isRefreshDisabled()).toBe(false);
-      const enforceSw = findNodes(
+      const revCrossSel = findNodes(
         h.Panel(),
-        (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"),
+        (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略",
       )[0]!;
-      expect(enforceSw.props["disabled"]).toBeFalsy();
+      expect(revCrossSel.props["disabled"]).toBeFalsy();
 
       const h2LiveCalls: Array<{ hostId?: string; repoRoot?: string | null }> = [];
       const h2ConfigShowCalls: Array<{ hostId?: string; scope?: string; repoRoot?: string }> = [];
@@ -4761,7 +4754,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                       hashes: { global: "h-gcp", repo: null },
                       policy: {
                         version: 1,
-                        enforce: true,
                         review: {
                           arbitrate_after: 3,
                           max_rounds: 6,
@@ -4963,15 +4955,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       path: string,
       globalHash: string,
       repoHash: string | null,
-      enforce = true,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any" = "prefer_cross",
     ): PolicySummaryView => ({
       source,
       path,
       layers: { global: "/cfg/policy.yaml", repo: repoHash ? path : null },
       hashes: { global: globalHash, repo: repoHash },
-      fieldSources: { enforce: source },
-      enforce,
-      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      fieldSources: { "cross_family.reviewer": source },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" },
       review: {
         arbitrate_after: 3,
         max_rounds: 6,
@@ -4984,9 +4975,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rules: [],
     });
 
-    const gcpGlobalPol = makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH1", null, true);
-    const gcpRepoPol = makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH1", true);
-    const localGlobalPol = makePolicy("global", "/Users/lin/.config/owlgate/policy.yaml", "LGH1", null, true);
+    const gcpGlobalPol = makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH1", null, "prefer_cross");
+    const gcpRepoPol = makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH1", "prefer_cross");
+    const localGlobalPol = makePolicy("global", "/Users/lin/.config/owlgate/policy.yaml", "LGH1", null, "prefer_cross");
 
     const makeSnap = (hostId: string): V1PanelSnapshot => ({
       hostId,
@@ -5042,8 +5033,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           const scope = payload["scope"] === "repo" ? "repo" : "global";
           const nextPol =
             scope === "repo"
-              ? makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH2", false)
-              : makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH2", null, false);
+              ? makePolicy("repo", "/home/dev/gcp-repo/.owlgate/policy.yaml", "GGH1", "GRH2", "require_cross")
+              : makePolicy("global", "/home/dev/.config/owlgate/policy.yaml", "GGH2", null, "require_cross");
           return { ok: true, policy: nextPol, snapshot: makeSnap(String(payload["hostId"] ?? "env:Gcp")) };
         },
       },
@@ -5063,16 +5054,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const selectScope = (scopeVal: string) => {
       selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
     };
-    const setEnforceMode = (val: boolean) => {
-      const sw = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-      (sw.props["onChange"] as (v: boolean) => void)(val);
+    const setReviewerFamily = (val: "prefer_cross" | "require_cross" | "any") => {
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+      (sel.props["onChange"] as (v: string) => void)(val);
     };
 
     selectHost("env:Gcp");
     await flush();
     switchMainTab("settings");
     await flush();
-    setEnforceMode(false);
+    setReviewerFamily("require_cross");
     await flush();
     switchMainTab("reviewer");
     await flush();
@@ -5105,12 +5096,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hostId: "env:Gcp",
       scope: "global",
       expectHash: "GGH1",
-      patch: { enforce: false },
+      patch: { cross_family: { reviewer: "require_cross" } },
     });
 
     selectScope("/home/dev/gcp-repo");
     await flush();
-    setEnforceMode(false);
+    setReviewerFamily("require_cross");
     await flush();
     switchMainTab("oracle");
     await flush();
@@ -5143,7 +5134,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       scope: "repo",
       repoRoot: "/home/dev/gcp-repo",
       expectHash: "GRH1",
-      patch: { enforce: false },
+      patch: { cross_family: { reviewer: "require_cross" } },
     });
   });
 
@@ -5169,7 +5160,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "default",
         path: "",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [],
@@ -5334,7 +5324,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                         hashes: { global: "GH1", repo: null },
                         policy: {
                           version: 1,
-                          enforce: true,
                           review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                           roles: { oracle: [], reviewer: [] },
                           rules: [{ default: null, then: { action: "review" } }],
@@ -5489,7 +5478,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "default",
         path: "",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [],
@@ -5845,20 +5833,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       path: string,
       globalHash: string,
       repoHash: string | null,
-      enforce: boolean,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any",
       maxRounds = 6,
-      repoEnforceOverride = false,
+      repoFamilyOverride = false,
     ): PolicySummaryView => ({
       source,
       path,
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoHash ? path : null },
       hashes: { global: globalHash, repo: repoHash },
       fieldSources: {
-        enforce: repoEnforceOverride ? "repo" : "global",
+        "cross_family.reviewer": repoFamilyOverride ? "repo" : "global",
         "review.max_rounds": source === "repo" ? "repo" : "global",
       },
-      enforce,
-      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" },
       review: {
         arbitrate_after: 3,
         max_rounds: maxRounds,
@@ -5878,9 +5865,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false },
       { hostId: "env:Mini", label: "Mini", kind: "environment" as const, reachable: true, stale: false },
     ];
-    let gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-    let gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, false);
-    const localGlobalPol = mkPol("global", "/local/policy.yaml", "LGH1", null, true, 6);
+    let gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+    let gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "prefer_cross", 6, false);
+    const localGlobalPol = mkPol("global", "/local/policy.yaml", "LGH1", null, "prefer_cross", 6);
 
     const mkSnap = (hostId: string, repoRoot: string, refreshedAt = freshIso): V1PanelSnapshot => ({
       hostId,
@@ -5972,8 +5959,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const selectScope = (scopeVal: string) => {
       selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
     };
-    const getEnforceSwitch = () =>
-      findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    const getReviewerFamilySelect = () =>
+      findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
     const getMaxRoundsInput = () =>
       findNodes(h.Panel(), (n) => (n.type === "Input" || n.type === "TextInput") && n.props["label"] === "轮数上限（轮）")[0]!;
 
@@ -5986,7 +5973,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(liveSnapCalls).toHaveLength(0);
     expect(collectText(h.Panel())).toContain("运行中");
     expect(collectText(h.Panel())).not.toContain("连接中…");
-    expect(getEnforceSwitch().props["disabled"]).toBeFalsy();
+    expect(getReviewerFamilySelect().props["disabled"]).toBeFalsy();
 
     miniPersistedSnap = mkSnap("env:Mini", "/mini/app", staleIso);
     failNextMiniLive = true;
@@ -6011,8 +5998,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(hErr.Panel())).toContain("已离线");
     expect(collectText(hErr.Panel())).toContain("mini ssh down");
-    const errSwitch = findNodes(hErr.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-    expect(errSwitch.props["disabled"]).toBe(true);
+    const errSelect = findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    expect(errSelect.props["disabled"]).toBe(true);
 
     selectHost("env:Gcp");
     await flush();
@@ -6020,7 +6007,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(configShowCalls.length).toBe(1);
 
-    (getEnforceSwitch().props["onChange"] as (v: boolean) => void)(false);
+    (getReviewerFamilySelect().props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     const saveBtn1 = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
     (saveBtn1.props["onPress"] as () => void)();
@@ -6028,8 +6015,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(saveResolvers).toHaveLength(1);
     expect(collectText(h.Panel())).toContain("同步中…");
     expect(collectText(h.Panel())).not.toContain("未保存");
-    expect(getEnforceSwitch().props["checked"]).toBe(false);
-    expect(getEnforceSwitch().props["disabled"]).toBeFalsy();
+    expect(getReviewerFamilySelect().props["value"]).toBe("require_cross");
+    expect(getReviewerFamilySelect().props["disabled"]).toBeFalsy();
     const unsetDuringSave = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
     expect(unsetDuringSave.props["disabled"]).toBe(true);
 
@@ -6042,17 +6029,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(getMaxRoundsInput().props["value"]).toBe("9");
     expect(collectText(h.Panel())).toContain("同步中…");
 
-    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", false, 6, true);
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "require_cross", 6, true);
     saveResolvers[0]!.resolve({ ok: true, policy: gcpRepoAPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
     await flush();
     expect(collectText(h.Panel())).toContain("同步中…");
     expect(getMaxRoundsInput().props["value"]).toBe("9");
 
-    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH3", false, 9, true);
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH3", "require_cross", 9, true);
     saveResolvers[1]!.resolve({ ok: true, policy: gcpRepoAPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
     await flush();
     expect(collectText(h.Panel())).not.toContain("同步中…");
-    expect(getEnforceSwitch().props["checked"]).toBe(false);
+    expect(getReviewerFamilySelect().props["value"]).toBe("require_cross");
     expect(getMaxRoundsInput().props["value"]).toBe("9");
 
     (getMaxRoundsInput().props["onChange"] as (v: string) => void)("12");
@@ -6075,7 +6062,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ok: false,
       conflict: true,
       error: "外部已修改",
-      policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", false, 7, true),
+      policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", "require_cross", 7, true),
     });
     await flush();
     expect(getMaxRoundsInput().props["value"]).toBe("15");
@@ -6092,10 +6079,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toHaveLength(0);
     expect(getMaxRoundsInput().props["disabled"]).toBeFalsy();
 
-    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 7, false);
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", "prefer_cross", 7, false);
     selectScope("__global__");
     await flush();
-    (getEnforceSwitch().props["onChange"] as (v: boolean) => void)(false);
+    (getReviewerFamilySelect().props["onChange"] as (v: string) => void)("require_cross");
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
     await flush(4);
@@ -6105,11 +6092,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush(4);
     expect(configShowCalls.length).toBe(1);
     expect(configShowCalls[0]?.["maxAgeMs"]).toBeUndefined();
-    gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, false, 6);
-    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH-EXT", false, 7, false);
+    gcpGlobalPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, "require_cross", 6);
+    gcpRepoAPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH-EXT", "require_cross", 7, false);
     saveResolvers[globalSaveIdx]!.resolve({ ok: true, policy: gcpGlobalPol, snapshot: mkSnap("env:Gcp", "/gcp/repoA") });
     await flush();
-    expect(getEnforceSwitch().props["checked"]).toBe(false);
+    expect(getReviewerFamilySelect().props["value"]).toBe("require_cross");
 
     selectHost("local");
     await flush();
@@ -6151,20 +6138,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       path: string,
       globalHash: string,
       repoHash: string | null,
-      enforce: boolean,
+      reviewerFamily: "prefer_cross" | "require_cross" | "any",
       maxRounds: number,
-      enforceSource: "global" | "repo" = source,
+      familySource: "global" | "repo" = source,
     ): PolicySummaryView => ({
       source,
       path,
       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: repoHash ? path : null },
       hashes: { global: globalHash, repo: repoHash },
       fieldSources: {
-        enforce: enforceSource,
+        "cross_family.reviewer": familySource,
         "review.max_rounds": source === "repo" ? "repo" : "global",
       },
-      enforce,
-      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      crossFamily: { reviewer: reviewerFamily, oracle: "prefer_cross" },
       review: {
         arbitrate_after: 3,
         max_rounds: maxRounds,
@@ -6202,14 +6188,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hostError: null,
     });
 
-    const getEnforce = (Panel: () => unknown) =>
-      findNodes(Panel() as never, (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
+    const getReviewerFamily = (Panel: () => unknown) =>
+      findNodes(Panel() as never, (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
     const getMaxRounds = (Panel: () => unknown) =>
       findNodes(Panel() as never, (n) => (n.type === "Input" || n.type === "TextInput") && n.props["label"] === "轮数上限（轮）")[0]!;
 
     {
-      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6);
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "prefer_cross", 6);
       const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
       const h = loadV1PanelHarness(
         {
@@ -6233,7 +6219,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush(4);
       (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("15");
       await flush();
-      const serverPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", false, 7);
+      const serverPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", "require_cross", 7);
       saveReqs[0]!.resolve({ ok: false, conflict: true, error: "外部已修改", policy: serverPol });
       await flush();
       const retryBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "用我的修改覆盖")[0]!;
@@ -6246,13 +6232,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           patch: { review: { max_rounds: 15 } },
         }),
       );
-      expect("enforce" in (saveReqs[1]!.req["patch"] as Record<string, unknown>)).toBe(false);
-      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
-      const saved15 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-15", false, 15);
+      expect("cross_family" in (saveReqs[1]!.req["patch"] as Record<string, unknown>)).toBe(false);
+      expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
+      const saved15 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-15", "require_cross", 15);
       saveReqs[1]!.resolve({ ok: true, policy: saved15, snapshot: mkSnap(saved15, gPol) });
       await flush();
       expect(getMaxRounds(h.Panel).props["value"]).toBe("15");
-      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+      expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
 
       (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("16");
       await flush();
@@ -6264,10 +6250,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     for (const order of ["first-then-second", "second-then-first"] as const) {
-      const gPol1 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const gPol2 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, false, 6);
-      const rPolOld = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, "global");
-      const rPolNew = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH1", false, 6, "global");
+      const gPol1 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const gPol2 = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH2", null, "require_cross", 6);
+      const rPolOld = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "prefer_cross", 6, "global");
+      const rPolNew = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH2", "RH1", "require_cross", 6, "global");
       const showResolvers: Array<(v: unknown) => void> = [];
       const saveResolvers: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
       const h = loadV1PanelHarness(
@@ -6282,7 +6268,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.setup({ subscriptions: [] });
       await flush();
 
-      (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+      (getReviewerFamily(h.Panel).props["onChange"] as (v: string) => void)("require_cross");
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
       await flush(4);
@@ -6305,7 +6291,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         showResolvers[0]!({ ok: true, scope: "repo", policy: rPolOld });
       }
       await flush();
-      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+      expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
       expect(getMaxRounds(h.Panel).props["disabled"]).toBeFalsy();
       (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("8");
       await flush();
@@ -6316,8 +6302,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     for (const outcome of ["ok", "conflict"] as const) {
-      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo");
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "require_cross", 6, "repo");
       const unsetResolvers: Array<(v: unknown) => void> = [];
       const saveReqs: Array<Record<string, unknown>> = [];
       const h = loadV1PanelHarness(
@@ -6343,10 +6329,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
 
       if (outcome === "ok") {
-        const afterUnset = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 6, "global");
+        const afterUnset = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 6, "global");
         unsetResolvers[0]!({ ok: true, policy: afterUnset, snapshot: mkSnap(afterUnset, gPol) });
         await flush();
-        expect(getEnforce(h.Panel).props["checked"]).toBe(true);
+        expect(getReviewerFamily(h.Panel).props["value"]).toBe("prefer_cross");
         expect(getMaxRounds(h.Panel).props["value"]).toBe("11");
         expect(collectText(h.Panel())).toContain("未保存");
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
@@ -6359,7 +6345,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         );
       } else {
         const conflictPol = {
-          ...mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 6, "global"),
+          ...mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", "prefer_cross", 6, "global"),
           review: {
             arbitrate_after: 5,
             max_rounds: 6,
@@ -6370,7 +6356,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         };
         unsetResolvers[0]!({ ok: false, conflict: true, error: "恢复继承冲突", policy: conflictPol });
         await flush();
-        expect(getEnforce(h.Panel).props["checked"]).toBe(true);
+        expect(getReviewerFamily(h.Panel).props["value"]).toBe("prefer_cross");
         expect(getMaxRounds(h.Panel).props["value"]).toBe("11");
         expect(collectText(h.Panel())).toContain("未保存");
         expect(collectText(h.Panel())).toContain("恢复继承冲突");
@@ -6387,8 +6373,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
     for (const scenario of ["first-fails-second-succeeds", "first-succeeds-second-fails"] as const) {
       for (const replyOrder of ["in-order", "reverse-order"] as const) {
-        const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-        const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+        const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+        const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", "prefer_cross", 6, "repo");
         const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
         const h = loadV1PanelHarness(
           {
@@ -6402,7 +6388,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         h.setup({ subscriptions: [] });
         await flush();
 
-        (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+        (getReviewerFamily(h.Panel).props["onChange"] as (v: string) => void)("require_cross");
         await flush();
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
         await flush(4);
@@ -6417,15 +6403,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             ? { ok: false, error: "save-1-err" }
             : {
                 ok: true,
-                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo"),
-                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", false, 6, "repo"), gPol),
+                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "require_cross", 6, "repo"),
+                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "require_cross", 6, "repo"), gPol),
               };
         const res2 =
           scenario === "first-fails-second-succeeds"
             ? {
                 ok: true,
-                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 9, "repo"),
-                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 9, "repo"), gPol),
+                policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 9, "repo"),
+                snapshot: mkSnap(mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 9, "repo"), gPol),
               }
             : { ok: false, error: "save-2-err" };
 
@@ -6442,14 +6428,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
         if (scenario === "first-fails-second-succeeds") {
           expect(getMaxRounds(h.Panel).props["value"]).toBe("9");
-          expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+          expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
           expect(collectText(h.Panel())).toContain("未保存");
           expect(collectText(h.Panel())).toContain("save-1-err");
           (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
           await flush(4);
-          expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { enforce: false } }));
+          expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { cross_family: { reviewer: "require_cross" } } }));
         } else {
-          expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+          expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
           expect(getMaxRounds(h.Panel).props["value"]).toBe("6");
           expect(collectText(h.Panel())).toContain("save-2-err");
         }
@@ -6457,8 +6443,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     {
-      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", true, 6, "repo");
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const rPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH1", "prefer_cross", 6, "repo");
       let resolveLiveSnap: ((s: V1PanelSnapshot) => void) | null = null;
       let resolveScopedShow: ((v: unknown) => void) | null = null;
       const saveReqs: Array<Record<string, unknown>> = [];
@@ -6475,7 +6461,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           "v1.config.show": () => new Promise((r) => { resolveScopedShow = r; }),
           "v1.config.save": (p) => {
             saveReqs.push((p ?? {}) as Record<string, unknown>);
-            return { ok: true, policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 14, "repo") };
+            return { ok: true, policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 14, "repo") };
           },
         },
         { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
@@ -6499,8 +6485,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     for (const replyOrder of ["in-order", "reverse-order"] as const) {
-      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", "prefer_cross", 6, "repo");
       const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
       const h = loadV1PanelHarness(
         {
@@ -6522,13 +6508,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
       await flush(4);
-      (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+      (getReviewerFamily(h.Panel).props["onChange"] as (v: string) => void)("require_cross");
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
       await flush(4);
       expect(saveReqs).toHaveLength(3);
 
-      const extPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", true, 7, "repo");
+      const extPol = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH-EXT", "prefer_cross", 7, "repo");
       const confRes = { ok: false, conflict: true, error: "文件冲突", policy: extPol };
       const indices = replyOrder === "in-order" ? [0, 1, 2] : [2, 1, 0];
       for (const idx of indices) {
@@ -6544,15 +6530,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(saveReqs[3]!.req).toEqual(
         expect.objectContaining({
           expectHash: "RH-EXT",
-          patch: { enforce: false, review: { max_rounds: 12 } },
+          patch: { cross_family: { reviewer: "require_cross" }, review: { max_rounds: 12 } },
         }),
       );
     }
 
     for (const withIndependent of [false, true] as const) {
       for (const replyOrder of ["in-order", "reverse-order"] as const) {
-        const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-        const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+        const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+        const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", "prefer_cross", 6, "repo");
         const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
         const h = loadV1PanelHarness(
           {
@@ -6567,7 +6553,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         await flush();
 
         (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("9");
-        if (withIndependent) (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+        if (withIndependent) (getReviewerFamily(h.Panel).props["onChange"] as (v: string) => void)("require_cross");
         await flush();
         (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
         await flush(4);
@@ -6577,7 +6563,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         await flush(4);
         expect(saveReqs).toHaveLength(2);
 
-        const pol12 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 12, "repo");
+        const pol12 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 12, "repo");
         const res1 = { ok: false, error: "first-failed" };
         const res2 = { ok: true, policy: pol12, snapshot: mkSnap(pol12, gPol) };
         if (replyOrder === "in-order") {
@@ -6593,11 +6579,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
         expect(getMaxRounds(h.Panel).props["value"]).toBe("12");
         if (withIndependent) {
-          expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+          expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
           expect(collectText(h.Panel())).toContain("未保存");
           (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
           await flush(4);
-          expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { enforce: false } }));
+          expect(saveReqs[2]!.req).toEqual(expect.objectContaining({ expectHash: "RH2", patch: { cross_family: { reviewer: "require_cross" } } }));
         } else {
           expect(collectText(h.Panel())).not.toContain("未保存");
         }
@@ -6605,8 +6591,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
 
     for (const replyOrder of ["in-order", "reverse-order"] as const) {
-      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, true, 6);
-      const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", true, 6, "repo");
+      const gPol = mkPol("global", "/home/dev/.config/owlgate/policy.yaml", "GH1", null, "prefer_cross", 6);
+      const rPol0 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH0", "prefer_cross", 6, "repo");
       const saveReqs: Array<{ readonly req: Record<string, unknown>; readonly resolve: (v: unknown) => void }> = [];
       const h = loadV1PanelHarness(
         {
@@ -6620,7 +6606,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.setup({ subscriptions: [] });
       await flush();
 
-      (getEnforce(h.Panel).props["onChange"] as (v: boolean) => void)(false);
+      (getReviewerFamily(h.Panel).props["onChange"] as (v: string) => void)("require_cross");
       (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("9");
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
@@ -6633,7 +6619,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(saveReqs).toHaveLength(2);
 
-      const pol12 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", true, 12, "repo");
+      const pol12 = mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 12, "repo");
       const res1 = { ok: false, error: "first-failed" };
       const res2 = { ok: true, policy: pol12, snapshot: mkSnap(pol12, gPol) };
       if (replyOrder === "in-order") {
@@ -6647,7 +6633,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
       await flush();
 
-      expect(getEnforce(h.Panel).props["checked"]).toBe(false);
+      expect(getReviewerFamily(h.Panel).props["value"]).toBe("require_cross");
       expect(getMaxRounds(h.Panel).props["value"]).toBe("14");
       expect(collectText(h.Panel())).toContain("未保存");
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!.props["onPress"] as () => void)();
@@ -6655,7 +6641,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(saveReqs[2]!.req).toEqual(
         expect.objectContaining({
           expectHash: "RH2",
-          patch: { enforce: false, review: { max_rounds: 14 } },
+          patch: { cross_family: { reviewer: "require_cross" }, review: { max_rounds: 14 } },
         }),
       );
     }
@@ -6970,7 +6956,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePol: PolicySummaryView = {
       source: "global",
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       review: {
         arbitrate_after: 3,
@@ -7685,7 +7670,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "global",
         path: "/home/dev/.config/owlgate/policy.yaml",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
           arbitrate_after: 3,
@@ -7701,7 +7685,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       globalPolicy: {
         source: "global",
         path: "/home/dev/.config/owlgate/policy.yaml",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
           arbitrate_after: 3,
@@ -8091,7 +8074,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         path: "/gcp/A/.owlgate/policy.yaml",
         layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/A/.owlgate/policy.yaml" },
         hashes: { global: "GH1", repo: "HASH-A" },
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
         review: {
           arbitrate_after: 3,
@@ -8109,7 +8091,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         path: "/gcp/B/.owlgate/policy.yaml",
         layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/gcp/B/.owlgate/policy.yaml" },
         hashes: { global: "GH1", repo: "HASH-B" },
-        enforce: false,
+        crossFamily: { reviewer: "require_cross" as const, oracle: "prefer_cross" as const },
       };
       const exactSnapA: V1PanelSnapshot = {
         hostId: "env:Gcp",
@@ -8602,7 +8584,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const mkPol = (repoPath: string, hasOverride: boolean): PolicySummaryView => ({
       source: hasOverride ? "repo" : "global",
       path: hasOverride ? `${repoPath}/.owlgate/policy.yaml` : "/home/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
       reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
       oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -8616,7 +8597,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       rules: [],
       layers: { global: "/home/.config/owlgate/policy.yaml", repo: hasOverride ? `${repoPath}/.owlgate/policy.yaml` : null },
       fieldSources: {
-        enforce: hasOverride ? "repo" : "global",
+        "cross_family.reviewer": hasOverride ? "repo" : "global",
         "roles.reviewer": "global",
         "roles.oracle": "global",
       },
@@ -8676,7 +8657,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             const req = p as { hostId?: string; repoRoot?: string };
             saveReqs.push({ hostId: req.hostId, repoRoot: req.repoRoot });
             const r = req.repoRoot ?? "/repo-ov";
-            return { ok: true, message: "配置已保存", policy: { ...polByRepo[r]!, enforce: false }, snapshot: snap };
+            return { ok: true, message: "配置已保存", policy: { ...polByRepo[r]!, crossFamily: { reviewer: "require_cross", oracle: "prefer_cross" } }, snapshot: snap };
           },
           "v1.config.unset": (p) => {
             const req = p as { hostId?: string; repoRoot?: string };
@@ -8691,8 +8672,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
 
       // Case 1: dirty draft in /repo-ov while active workspace switches to /repo-plain
-      const sw = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("未过审禁止推送"))[0]!;
-      (sw.props["onChange"] as (v: boolean) => void)(false);
+      const revSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+      (revSel.props["onChange"] as (v: string) => void)("require_cross");
       await flush();
       h.emit("v1.workspaceHost.changed", {
         hostId,
@@ -8765,7 +8746,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "default",
         path: "policy/default.yaml",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         reviewerCandidates: [],
         oracleCandidates: [],
@@ -9524,7 +9504,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "default",
         path: "policy/default.yaml",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         reviewerCandidates: [],
         oracleCandidates: [],
@@ -9729,7 +9708,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const legacyPolicyMissingCrossFamily = {
       source: "default",
       path: "",
-      enforce: true,
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       oracleCandidates: [],
       reviewerCandidates: [],
@@ -9753,7 +9731,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: {
         source: "default",
         path: "policy/default.yaml",
-        enforce: true,
         crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -9763,7 +9740,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       globalPolicy: {
         source: "default",
         path: "policy/default.yaml",
-        enforce: true,
         crossFamily: { reviewer: "require_cross", oracle: "prefer_cross" },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -9856,7 +9832,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const basePolicy = {
       source: "default" as const,
       path: "policy/default.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "any" as const },
       review: { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: null, rotateAfterTokens: null },
       oracleCandidates: [],
@@ -9939,12 +9914,375 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(newerTxt).not.toContain("升级至 v1.10.4");
   });
 
+  it("F1 (rev-0c373ec2): ignores legacy fieldSources.enforce in snapshots and persisted panel cache so phantom overrides are never counted or sent to v1.config.unset", async () => {
+    const basePol = {
+      source: "repo" as const,
+      path: "/remote/repo/.owlgate/policy.yaml",
+      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
+      hashes: { global: "h-g1", repo: "h-r1" },
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      rules: [],
+    };
+    const mkSnap = (fieldSources: Record<string, "default" | "global" | "repo">): V1PanelSnapshot => ({
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      repos: [{ path: "/remote/repo", name: "repo", hasOverride: true }],
+      repoRoot: "/remote/repo",
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      presence: "online",
+      paused: false,
+      pipelines: [],
+      policy: { ...basePol, fieldSources } as unknown as PolicySummaryView,
+      globalPolicy: { ...basePol, source: "global", fieldSources: { enforce: "global", "cross_family.reviewer": "global" } } as unknown as PolicySummaryView,
+      lastSuccessAt: "2026-12-09T00:00:00.000Z",
+      refreshedAt: "2026-12-09T00:00:00.000Z",
+    });
+
+    // Case A: only legacy fieldSources.enforce is "repo" (plus persisted panel cache containing it) -> 0 overrides, no unset button
+    const enforceOnlySnap = mkSnap({ enforce: "repo", "cross_family.reviewer": "global" });
+    const hOnly = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/remote/repo", repoRoot: "/remote/repo", worktreePath: "/remote/repo" }),
+        "v1.snapshot": () => enforceOnlySnap,
+        "v1.config.show": () => ({ ok: true, scope: "repo", policy: enforceOnlySnap.policy }),
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+      },
+      {
+        initialStorage: {
+          activeHost: "env:Gcp",
+          panelTab: "settings",
+          settingsTab: "review",
+          settingsScope: "/remote/repo",
+          followWorkspace: false,
+          "panel.scopedPolicyCache": {
+            "env:Gcp\0/remote/repo": { fetchedAtMs: Date.now(), policy: enforceOnlySnap.policy },
+          },
+        },
+      },
+    );
+    hOnly.setup({ subscriptions: [] });
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    const onlyTree = hOnly.Panel();
+    const onlyTxt = collectText(onlyTree);
+    expect(onlyTxt).toContain("当前仓库全部继承全局默认");
+    expect(onlyTxt).not.toContain("本仓库覆盖");
+    expect(findNodes(onlyTree, (n) => n.type === "Button" && collectText(n).includes("清除覆盖"))).toHaveLength(0);
+
+    // Case B: both legacy enforce and real cross_family.reviewer are "repo" -> count is 1 and "清除覆盖" only unsets cross_family.reviewer
+    const mixedSnap = mkSnap({ enforce: "repo", "cross_family.reviewer": "repo", "review.max_rounds": "global" });
+    const unsetCalls: Array<{ keys?: readonly string[] }> = [];
+    const hMixed = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/remote/repo", repoRoot: "/remote/repo", worktreePath: "/remote/repo" }),
+        "v1.snapshot": () => mixedSnap,
+        "v1.config.show": () => ({ ok: true, scope: "repo", policy: mixedSnap.policy }),
+        "v1.config.unset": (p) => {
+          unsetCalls.push(p as { keys?: readonly string[] });
+          return { ok: true, policy: { ...basePol, fieldSources: { "cross_family.reviewer": "global", "review.max_rounds": "global" } }, snapshot: mixedSnap };
+        },
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+      },
+      {
+        initialStorage: {
+          activeHost: "env:Gcp",
+          panelTab: "settings",
+          settingsTab: "review",
+          settingsScope: "/remote/repo",
+          followWorkspace: false,
+        },
+      },
+    );
+    hMixed.setup({ subscriptions: [] });
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    const mixedTree = hMixed.Panel();
+    const mixedTxt = collectText(mixedTree);
+    expect(mixedTxt).toContain("本仓库覆盖 1 项");
+    const clearBtn = findNodes(mixedTree, (n) => n.type === "Button" && collectText(n).includes("清除覆盖"))[0];
+    expect(clearBtn).toBeDefined();
+    (clearBtn!.props["onPress"] as () => void)();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(unsetCalls).toHaveLength(1);
+    expect(unsetCalls[0]?.keys).toEqual(["cross_family.reviewer"]);
+  });
+
+  it("refreshes visible paired-host panel on v1.agentStatus.changed with rate-limit/deferral and adapts keep-alive polling for timeline, settings, and running gates", async () => {
+    const basePolicy = {
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const makeSnap = (hostId: string, pipelines: V1PanelSnapshot["pipelines"]): V1PanelSnapshot => ({
+      hostId,
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: null,
+      connection: hostId === "local" ? "本机 CLI" : "配对环境 Gcp",
+      refreshedAt: new Date().toISOString(),
+      lastSuccessAt: new Date().toISOString(),
+      repos: [{ path: "/home/dev/harlequin", name: "harlequin" }],
+      repoRoot: "/home/dev/harlequin",
+      presence: "online",
+      paused: false,
+      pipelines,
+      policy: basePolicy,
+    });
+    const runningOraclePipeline: V1PanelSnapshot["pipelines"][number] = {
+      worktreePath: "/home/dev/harlequin",
+      repo: "matrix7095/owlgate",
+      branch: "matrix7095/remove-unused-feature",
+      updatedAt: new Date().toISOString(),
+      state: "running",
+      totals: { durationMs: 3_000, tokens: null, findings: 0, resolved: 0, open: 0 },
+      steps: [{
+        key: "plan-run-1#1",
+        caseId: "plan-run-1",
+        role: "oracle",
+        kind: "plan",
+        label: "方案",
+        round: 1,
+        agent: "claude",
+        model: "opus",
+        effort: "high",
+        family: "claude",
+        startedAt: new Date().toISOString(),
+        endedAt: null,
+        durationMs: 3_000,
+        tokens: null,
+        verdict: "running",
+        conclusion: "RUNNING",
+        summary: null,
+        trigger: { kind: "manual", ruleIndex: null, reason: "Oracle plan review", headSha: "abc1234" },
+        raised: [],
+        resolved: [],
+        sessionId: null,
+        terminalHandle: "term-oracle-1",
+        sessionAlive: true,
+      }],
+      findings: [],
+    };
+    const passedOraclePipeline: V1PanelSnapshot["pipelines"][number] = {
+      ...runningOraclePipeline,
+      state: "pass",
+      steps: [{
+        ...runningOraclePipeline.steps[0]!,
+        endedAt: new Date().toISOString(),
+        verdict: "approve",
+        conclusion: "APPROVE",
+        sessionAlive: false,
+      }],
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    };
+
+    vi.useFakeTimers();
+    const subs: Array<{ dispose(): void }> = [];
+    const localSubs: Array<{ dispose(): void }> = [];
+    try {
+      let currentRemotePipelines: V1PanelSnapshot["pipelines"] = [];
+      let liveSnaps = 0;
+      let holdNextSnap = false;
+      let releaseHeldSnap: (() => void) | null = null;
+      const visibleAtom = { value: true };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "env:Gcp",
+            workspaceId: "gcp::/home/dev/harlequin",
+            repoRoot: "/home/dev/harlequin",
+            worktreePath: "/home/dev/harlequin",
+            displayName: "harlequin",
+            branch: "matrix7095/remove-unused-feature",
+          }),
+          "v1.snapshot": (p) => {
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
+            liveSnaps += 1;
+            const snap = makeSnap("env:Gcp", currentRemotePipelines);
+            if (holdNextSnap) {
+              holdNextSnap = false;
+              return new Promise<V1PanelSnapshot>((resolve) => {
+                releaseHeldSnap = () => resolve(snap);
+              });
+            }
+            return snap;
+          },
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
+          "v1.policyTest": () => ({ ok: false }),
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: true } },
+      );
+      (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: visibleAtom, subscriptions: subs });
+      await flush();
+      h.Panel();
+      expect(collectText(h.Panel())).toContain("还没有门禁记录");
+
+      // 1. Mismatched hostId on v1.agentStatus.changed is ignored.
+      const snapsAfterInit = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Other" });
+      await vi.advanceTimersByTimeAsync(7_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterInit);
+
+      // 2. Visible paired host reacts to v1.agentStatus.changed (coalescing bursts, respecting 6s rate-limit) and displays running Oracle plan.
+      currentRemotePipelines = [runningOraclePipeline];
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(500);
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterInit + 1);
+      expect(collectText(h.Panel())).toContain("方案");
+      expect(collectText(h.Panel())).toContain("进行中");
+
+      // 3. Running paired host polls at 8s cadence (no tick at 7s, 1 tick at 8s).
+      const snapsAtRunning = liveSnaps;
+      await vi.advanceTimersByTimeAsync(7_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAtRunning);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAtRunning + 1);
+
+      // 4. Transition from running -> pass does not trigger an extra immediate fetch and steps down to 15s idle timeline cadence.
+      currentRemotePipelines = [passedOraclePipeline];
+      await vi.advanceTimersByTimeAsync(8_000);
+      await flush();
+      const snapsAfterPass = liveSnaps;
+      expect(collectText(h.Panel())).toContain("批准");
+      h.Panel();
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass);
+      await vi.advanceTimersByTimeAsync(14_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsAfterPass + 1);
+
+      // 5. Switching to Settings tab does not trigger an immediate fetch and steps down to 60s cadence.
+      const snapsBeforeSettings = liveSnaps;
+      selectMainTab(h.Panel(), "settings");
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings);
+      await vi.advanceTimersByTimeAsync(59_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeSettings + 1);
+
+      // 6. Agent activity arriving while a remote refresh is in flight defers one follow-up refresh (before keep-alive ticks).
+      selectMainTab(h.Panel(), "timeline");
+      await flush();
+      await vi.advanceTimersByTimeAsync(2_000);
+      holdNextSnap = true;
+      currentRemotePipelines = [];
+      const snapsBeforeInFlight = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(4_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
+      expect(releaseHeldSnap).not.toBeNull();
+      currentRemotePipelines = [runningOraclePipeline];
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(6_100);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
+      releaseHeldSnap!();
+      releaseHeldSnap = null;
+      await flush();
+      await vi.advanceTimersByTimeAsync(1_600);
+      await flush();
+      expect(liveSnaps).toBe(snapsBeforeInFlight + 2);
+      expect(collectText(h.Panel())).toContain("进行中");
+
+      // 7. Hidden panel ignores v1.agentStatus.changed and stops polling completely.
+      visibleAtom.value = false;
+      h.Panel();
+      const snapsWhileHidden = liveSnaps;
+      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await flush();
+      expect(liveSnaps).toBe(snapsWhileHidden);
+
+      // 8. Local host does not poll while idle, polls at 5s while running, and stops once settled.
+      let localPipelines: V1PanelSnapshot["pipelines"] = [];
+      let localSnaps = 0;
+      const localVisible = { value: true };
+      const hLocal = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "loc::/home/dev/harlequin", repoRoot: "/home/dev/harlequin", worktreePath: "/home/dev/harlequin" }),
+          "v1.snapshot": (p) => {
+            if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
+            localSnaps += 1;
+            return makeSnap("local", localPipelines);
+          },
+          "v1.policyTest": () => ({ ok: false }),
+        },
+        { initialStorage: { activeHost: "local", followWorkspace: true } },
+      );
+      (hLocal.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: localVisible, subscriptions: localSubs });
+      await flush();
+      hLocal.Panel();
+      const localAfterInit = localSnaps;
+      await vi.advanceTimersByTimeAsync(65_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit);
+
+      localPipelines = [runningOraclePipeline];
+      hLocal.emit("v1.snapshot.updated", makeSnap("local", localPipelines));
+      await flush();
+      hLocal.Panel();
+      expect(localSnaps).toBe(localAfterInit);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit);
+      await vi.advanceTimersByTimeAsync(1_100);
+      await flush();
+      expect(localSnaps).toBe(localAfterInit + 1);
+
+      localPipelines = [passedOraclePipeline];
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flush();
+      const localAfterPass = localSnaps;
+      await vi.advanceTimersByTimeAsync(65_000);
+      await flush();
+      expect(localSnaps).toBe(localAfterPass);
+    } finally {
+      for (const s of subs) s.dispose();
+      for (const s of localSubs) s.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("renders inline reorder/delete buttons, per-agent dual-window quota reserve section, and low-quota candidate hints", async () => {
     const savedPatches: Array<Record<string, unknown>> = [];
     const basePol = {
       source: "global" as const,
       path: "/home/dev/.config/owlgate/policy.yaml",
-      enforce: true,
       crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
       quota: { agents: { claude: { session: 20, weekly: 20 } } },
@@ -10025,7 +10363,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(txt).toContain("Claude/GPT 5h 剩 100% · 周剩 100%");
     expect(txt).toContain("kimi");
 
-    // Inline up/down/delete buttons: first up disabled, last down disabled, none are danger
     const revUp1 = findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "上移 Reviewer 候选 1")[0]!;
     const revDown1 = findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "下移 Reviewer 候选 1")[0]!;
     const revDown2 = findNodes(tree, (n) => n.type === "IconButton" && n.props["label"] === "下移 Reviewer 候选 2")[0]!;
@@ -10035,7 +10372,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(revDown2.props["disabled"]).toBe(true);
     expect(revDel2.props["tone"]).not.toBe("danger");
 
-    // Click inline down on Reviewer #1 and adjust Antigravity 5h quota -> verify saved patch includes both
     (revDown1.props["onPress"] as () => void)();
     const agySessionSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Antigravity 5 小时额度阈值")[0]!;
     (agySessionSel.props["onChange"] as (v: string) => void)("20");

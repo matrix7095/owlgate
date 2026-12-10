@@ -18,7 +18,7 @@ import {
   normalizeVersion, PLUGIN_VERSION, repairStaleManagedLocalCliShim, resolveLocalCliPath,
   type ModelOptionView, type OrcaCliHostEntry, type PairedEnvWorktreeEntry,
 } from "./orca-env.js";
-import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
+import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanitizePolicySummaryView, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
 import {
   buildPairedEnvSnapshot, defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
   promoteRemotePolicyKeys, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
@@ -119,7 +119,7 @@ function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): Pol
     ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
     : undefined;
   return {
-    ...base, ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
+    ...base,
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
@@ -129,7 +129,6 @@ function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): Pol
 
 function patchedPolicyKeys(patch: PolicySavePatch): string[] {
   const keys: string[] = [];
-  if (patch.enforce !== undefined) keys.push("enforce");
   if (patch.cross_family?.reviewer !== undefined) keys.push("cross_family.reviewer");
   if (patch.cross_family?.oracle !== undefined) keys.push("cross_family.oracle");
   if (patch.roles?.reviewer !== undefined) keys.push("roles.reviewer");
@@ -173,8 +172,10 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
   if (!prev || !isValidPolicySummary(repoPol) || !isValidPolicySummary(globalPol)) return null;
   const pick = <T>(k: string, rv: T, gv: T): T => (prev[k] === "repo" ? rv : gv);
   const hasGlobal = Boolean(globalPol.hashes?.global);
-  const fieldSources: Record<string, PolicyFieldSource> = { ...(globalPol.fieldSources ?? {}) };
+  const fieldSources: Record<string, PolicyFieldSource> = {};
+  for (const [k, v] of Object.entries(globalPol.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
   for (const [k, src] of Object.entries(prev)) {
+    if (k === "enforce") continue;
     fieldSources[k] = src === "repo" ? "repo" : (globalPol.fieldSources?.[k] ?? (hasGlobal ? "global" : "default"));
   }
   const quotaAgents: Record<string, PolicyAgentQuotaRuleView> = {};
@@ -193,7 +194,6 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
       reviewer: pick("cross_family.reviewer", repoPol.crossFamily.reviewer, globalPol.crossFamily.reviewer),
       oracle: pick("cross_family.oracle", repoPol.crossFamily.oracle, globalPol.crossFamily.oracle),
     },
-    enforce: pick("enforce", repoPol.enforce, globalPol.enforce),
     review: Object.fromEntries(REVIEW_FIELDS.map((k) => [k, pick(`review.${k}`, repoPol.review[k], globalPol.review[k])])) as unknown as PolicySummaryView["review"],
     quota: { agents: quotaAgents },
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
@@ -400,6 +400,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             if (!isValidCachedSnap(s)) return;
             const typed: V1PanelSnapshot = {
               ...s,
+              policy: sanitizePolicySummaryView(s.policy),
+              ...(s.globalPolicy ? { globalPolicy: sanitizePolicySummaryView(s.globalPolicy) } : {}),
               pluginVersion: PLUGIN_VERSION,
               cliUpdateAvailable: Boolean(!s.cliMissing && s.cliVersion && compareSemver(PLUGIN_VERSION, s.cliVersion) > 0),
             };
@@ -419,10 +421,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const isValidScoped = (v: unknown): v is CachedScopedPolicy => isObj(v) && typeof v["fetchedAtMs"] === "number" && isValidPolicySummary(v["policy"]);
           eachObj(storedScoped, (hostId, rawHost) => {
             const h = rawHost as Partial<PersistedHostPolicies>, gKey = `${hostId}\0${GLOBAL_SCOPE_KEY}`;
-            if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) lastScopedPolicyByHostRepo.set(gKey, h.global);
+            if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) {
+              lastScopedPolicyByHostRepo.set(gKey, { ...h.global, policy: sanitizePolicySummaryView(h.global.policy) });
+            }
             if (isObj(h.repos)) for (const [rr, e] of Object.entries(h.repos)) {
               const rKey = `${hostId}\0${rr}`;
-              if (rr && isValidScoped(e) && !lastScopedPolicyByHostRepo.has(rKey)) lastScopedPolicyByHostRepo.set(rKey, e);
+              if (rr && isValidScoped(e) && !lastScopedPolicyByHostRepo.has(rKey)) {
+                lastScopedPolicyByHostRepo.set(rKey, { ...e, policy: sanitizePolicySummaryView(e.policy) });
+              }
             }
           });
           eachObj(storedGuidance, (hostId, raw) => {
@@ -1580,7 +1586,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     let workspaceChangedSeq = 0;
     orca.events?.on("agent.status.changed", () => {
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
-      agentStatusTimer = setTimeout(() => { agentStatusTimer = null; void pushSnapshotUpdate(); }, AGENT_DEBOUNCE_MS);
+      agentStatusTimer = setTimeout(() => {
+        agentStatusTimer = null;
+        if (activeHostId === "local") {
+          void pushSnapshotUpdate();
+        } else {
+          // Signal a visible panel on the active paired host without issuing background remote RPCs here.
+          // hostId is the worker's activeHostId (not the event's source host) so the panel can ignore host-switch races.
+          orca.panels.post("v1.agentStatus.changed", { hostId: activeHostId });
+        }
+      }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
     orca.events?.on("workspace.changed", async () => {

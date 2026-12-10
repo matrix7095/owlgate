@@ -16,7 +16,6 @@ const glob = new PicomatchGlobMatcher();
 
 const BASE_POLICY: OwlGatePolicy = {
   version: 1,
-  enforce: true,
   cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   roles: {
     reviewer: [

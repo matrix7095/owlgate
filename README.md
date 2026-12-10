@@ -44,8 +44,7 @@ owlgate why HEAD
   ```bash
   owlgate review --skip --reason "<reason>"
   ```
-- Set `enforce: false` in `.owlgate/policy.yaml` (or run `owlgate config set enforce false`) to downgrade hooks and `check-push` to warn-only.
-- If `.owlgate/policy.yaml` has a syntax/schema error, `git push` is **not** blocked; Orca notifies you to fix the config.
+- If `.owlgate/policy.yaml` has a syntax/schema error (other than a retired key), `git push` is **not** blocked; Orca notifies you to fix the config.
 
 ## CLI Reference (v1)
 
@@ -83,7 +82,7 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) is an interactive control panel 
   - **Host & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), select repository workspaces, refresh snapshots, toggle dispatch pause/resume, install/sync the bundled CLI, and open **Settings**.
 - **Settings view (3 sub-tabs)**:
   - **Models**: inspect available agent models reported by Orca and edit ordered Oracle / Reviewer candidate chains and effort levels.
-  - **Policy**: review declarative rules, run a live **"试跑当前改动"** dry-run, toggle `enforce`, cross-family policy, round/token limits, and `presence` (`online` / `resting`), and write changes to `.owlgate/policy.yaml` locally or on a paired remote host.
+  - **Policy**: review declarative rules, run a live **"试跑当前改动"** dry-run, edit cross-family policy, round/token limits, and `presence` (`online` / `resting`), and write changes to `.owlgate/policy.yaml` locally or on a paired remote host.
   - **System**: inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check for newer GitHub releases (read-only metadata lookup), inspect/copy/export/clear redacted diagnostic logs, and view prompt templates.
 
 ### Paired-Host Execution & Files Written Outside the Plugin Directory

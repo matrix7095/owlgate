@@ -169,7 +169,7 @@ const snap = {
     },
   ],
   policy: {
-    source: "default", path: "/repo/policy/default.yaml", enforce: true,
+    source: "default", path: "/repo/policy/default.yaml",
     crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
     review: {
       arbitrate_after: 3, max_rounds: 6,
