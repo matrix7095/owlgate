@@ -22,6 +22,7 @@ import {
   type PolicySummaryView,
   type StepVerdict,
   type V1ActionResult,
+  type V1JumpResult,
   type V1PanelSnapshot,
   type WorktreePipelineView,
 } from "../../src/apps/plugin/v1-panel-service.js";
@@ -7175,12 +7176,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(wtText).toContain("weever");
     expect(wtText).toContain("feat-remote-smoothness");
     expect(wtText).toContain("远端快照轮询缺少取消信号");
-    expect(wtText).toContain("问题 2 · 修 0");
+    expect(wtText).toContain("问题 剩 2");
     expect(wtText).toContain("方案");
     expect(wtText).toContain("批准");
     expect(wtText).toContain("零改库复用 rounds.result");
-    expect(wtText).toContain("同项目其他 worktree");
-    expect(wtText).toContain("trevally");
+    expect(wtText).not.toContain("同项目其他 worktree");
+    expect(wtText).not.toContain("trevally");
     expect(wtText).not.toContain("缓存一致性验证通过");
     expect(wtText).not.toContain("其他项目通过");
 
@@ -10275,6 +10276,478 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     }
   });
 
+  it("avoids host discovery CLI spawns on warm paired v1.jump, preserves F3 on cold cache, optimizes closed-session CLI resume, and guards duplicate panel clicks", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-fast-jump-")));
+    const dbPath = join(tmpDir, "v1.sqlite");
+    try {
+      // 1) Warm paired worker: v1.jump resolves workspaceId without calling discoverHosts again.
+      let discoverCalls = 0;
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const hostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+      const worker = createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => {
+          discoverCalls += 1;
+          return {
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", runtimeId: "rt-gcp-1" },
+            ],
+          };
+        },
+      });
+      worker({
+        log: () => {},
+        host: {
+          call: async (method, params) => {
+            hostCalls.push({ method, ...(params ? { params } : {}) });
+            if (method === "workspace.readContext") return { workspaceId: "ws-gcp-1", displayName: "opaleye-2", branch: "main", terminals: [] };
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "ws-ssh-gcp", path: "/home/dev/wt/opaleye-2", hostId: "ssh:Gcp" },
+                  { id: "ws-gcp-1", path: "/home/dev/wt/opaleye-2", hostId: "runtime:rt-gcp-1" },
+                ],
+              };
+            }
+            if (method === "agent.resume") return { terminalId: "term-resumed-1", started: true };
+            if (method === "terminal.focus") return { focused: true };
+            return { ok: true };
+          },
+        },
+        panels: {
+          handle: (m, h) => {
+            workerHandlers.set(m, h as (req?: unknown) => Promise<unknown>);
+          },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Warm up host & workspace cache once via v1.workspaceHost and let startup background warmup settle.
+      const wsHost = await workerHandlers.get("v1.workspaceHost")!({});
+      expect(wsHost).toEqual(expect.objectContaining({ hostId: "env:Gcp", workspaceId: "ws-gcp-1" }));
+      await new Promise((r) => setTimeout(r, 20));
+      const discoverCountAfterWarmup = discoverCalls;
+      hostCalls.length = 0;
+
+      // Now jump with workspaceId hint — must NOT call discoverHosts or workspace.list, and must pick ws-gcp-1 (not ssh:Gcp).
+      const jumpRes = await workerHandlers.get("v1.jump")!({
+        hostId: "env:Gcp",
+        workspaceId: "ws-gcp-1",
+        worktreePath: "/home/dev/wt/opaleye-2",
+        agent: "claude",
+        sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+        running: false,
+        allowResume: true,
+      });
+      expect(jumpRes).toEqual({ ok: true, mode: "resumed" });
+      expect(discoverCalls).toBe(discoverCountAfterWarmup);
+      expect(hostCalls.some((c) => c.method === "workspace.list")).toBe(false);
+      expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-gcp-1")).toBe(true);
+      expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-gcp")).toBe(false);
+
+      // 2) Cold cache F3 guard: when target paired host is not yet cached, v1.jump still discovers hosts and never hijacks ssh:box.
+      let coldDiscoverCalls = 0;
+      const coldHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const coldHostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => {
+          coldDiscoverCalls += 1;
+          return {
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:box", label: "box", kind: "environment", envName: "box", runtimeId: "rt-box-1" },
+            ],
+          };
+        },
+      })({
+        log: () => {},
+        host: {
+          call: async (method, params) => {
+            coldHostCalls.push({ method, ...(params ? { params } : {}) });
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "ws-ssh-box", path: "/srv/app", hostId: "ssh:box" },
+                  { id: "ws-rt-box", path: "/srv/app", hostId: "runtime:rt-box-1" },
+                ],
+              };
+            }
+            if (method === "agent.resume") return { terminalId: "term-box", started: true };
+            if (method === "terminal.focus") return { focused: true };
+            return { ok: true };
+          },
+        },
+        panels: {
+          handle: (m, h) => {
+            coldHandlers.set(m, h as (req?: unknown) => Promise<unknown>);
+          },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const coldRes = await coldHandlers.get("v1.jump")!({
+        hostId: "env:box",
+        workspaceId: "ws-ssh-box",
+        worktreePath: "/srv/app",
+        agent: "claude",
+        sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+        running: false,
+        allowResume: true,
+      });
+      expect(coldRes).toEqual({ ok: true, mode: "resumed" });
+      expect(coldDiscoverCalls).toBeGreaterThanOrEqual(1);
+      expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-rt-box")).toBe(true);
+      expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-box")).toBe(false);
+
+      // 3) F2: jumpPairedEnvViaCli explicit closed resume issues terminal create --focus as the FIRST (and only, when navigated=true) CLI call for all 4 agents.
+      for (const [agent, sess, expectedCmd] of [
+        ["claude", "cc379512-79f7-4f7f-aba7-41d8eb99454a", "claude --resume cc379512-79f7-4f7f-aba7-41d8eb99454a"],
+        ["codex", "01a25e00-27d6-7353-853a-4f809239d633", "codex resume 01a25e00-27d6-7353-853a-4f809239d633"],
+        ["antigravity", "f0869f26-c86a-4470-b92e-907a5147d371", "agy --resume f0869f26-c86a-4470-b92e-907a5147d371"],
+        ["opencode", "ses_01abc_xyz", "opencode --session ses_01abc_xyz"],
+      ] as const) {
+        const calls: string[][] = [];
+        const r = await jumpPairedEnvViaCli(
+          "Gcp",
+          { worktreePath: "/remote/wt", agent, sessionId: sess, terminalHandle: "term-dead", running: false, allowResume: true },
+          {
+            orcaBin: "orca",
+            runJson: async (_bin, args) => {
+              calls.push([...args]);
+              if (args[0] === "terminal" && args[1] === "create") {
+                return { ok: true, result: { terminal: { handle: "t-new" }, focus: { navigated: true } } };
+              }
+              return { ok: false };
+            },
+          },
+        );
+        expect(r).toEqual({ ok: true, mode: "resumed" });
+        expect(calls.length).toBe(1);
+        expect(calls[0]!.slice(0, 2)).toEqual(["terminal", "create"]);
+        expect(calls[0]).toContain("--focus");
+        expect(calls[0]).toContain(expectedCmd);
+        expect(calls.some((a) => a[0] === "terminal" && (a[1] === "list" || a[1] === "switch"))).toBe(false);
+      }
+
+      // 4) Panel UI: clicking 恢复会话 · 会重启 agent shows busy state (正在恢复…), passes workspaceId, and blocks duplicate clicks while in flight.
+      let releaseJump: ((res: V1JumpResult) => void) | null = null;
+      const jumpPayloads: Array<Record<string, unknown>> = [];
+      const snap: V1PanelSnapshot = {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        repos: [{ path: "/home/dev/wt/opaleye-2", name: "owlgate" }],
+        repoRoot: "/home/dev/wt/opaleye-2",
+        pluginVersion: "2.0.0",
+        cliVersion: "2.0.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        pipelines: [
+          {
+            worktreePath: "/home/dev/wt/opaleye-2",
+            repo: "owlgate",
+            branch: "feat-fix",
+            updatedAt: "2026-12-10T03:25:05.004Z",
+            state: "pass",
+            totals: { durationMs: 56_000, tokens: 5_200, findings: 0, resolved: 0, open: 0 },
+            findings: [],
+            steps: [
+              {
+                key: "plan-a94e1a48#1",
+                caseId: "plan-a94e1a48",
+                role: "oracle",
+                kind: "plan",
+                label: "方案",
+                round: 1,
+                agent: "claude",
+                model: "opus",
+                effort: "high",
+                family: "claude",
+                startedAt: "2026-12-10T03:24:08.383Z",
+                endedAt: "2026-12-10T03:25:05.004Z",
+                durationMs: 56_000,
+                tokens: 5_200,
+                verdict: "approve",
+                conclusion: "APPROVE",
+                summary: "ok",
+                trigger: { kind: "manual", ruleIndex: null, reason: "plan", headSha: null },
+                raised: [],
+                resolved: [],
+                sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+                terminalHandle: "term_0c12ba35",
+                sessionAlive: false,
+              },
+            ],
+          },
+        ],
+        policy: {
+          source: "default",
+          path: "policy/default.yaml",
+          crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+          oracleCandidates: [],
+          reviewerCandidates: [],
+          rules: [],
+        },
+        refreshedAt: "2026-12-10T03:25:05.004Z",
+      };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "env:Gcp",
+            workspaceId: "ws-gcp-1",
+            repoRoot: "/home/dev/wt/opaleye-2",
+            worktreePath: "/home/dev/wt/opaleye-2",
+            displayName: "opaleye-2",
+            branch: "feat-fix",
+          }),
+          "v1.snapshot": () => snap,
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.jump": (p) => {
+            jumpPayloads.push(p as Record<string, unknown>);
+            return new Promise<V1JumpResult>((resolve) => {
+              releaseJump = resolve;
+            });
+          },
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: true } },
+      );
+      const panelSubs: Array<{ dispose(): void }> = [];
+      try {
+        (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: { value: true }, subscriptions: panelSubs });
+        await new Promise((r) => setTimeout(r, 20));
+        // Expand the step first
+        const stepRow = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+        (stepRow.props["onPress"] as () => void)();
+        const restoreBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
+        // Click twice rapidly — only one v1.jump should fire, and button enters disabled 正在恢复… state.
+        (restoreBtn.props["onPress"] as () => void)();
+        (restoreBtn.props["onPress"] as () => void)();
+        expect(jumpPayloads.length).toBe(1);
+        expect(jumpPayloads[0]?.["workspaceId"]).toBe("ws-gcp-1");
+        const busyTree = h.Panel();
+        expect(collectText(busyTree)).toContain("正在恢复…");
+        const busyBtn = findNodes(busyTree, (n) => n.type === "Button" && collectText(n).includes("正在恢复…"))[0]!;
+        expect(busyBtn.props["disabled"]).toBe(true);
+
+        // Release in-flight jump -> button returns to 恢复会话 · 会重启 agent
+        releaseJump!({ ok: true, mode: "resumed" });
+        await new Promise((r) => setTimeout(r, 10));
+        expect(collectText(h.Panel())).toContain("恢复会话 · 会重启 agent");
+      } finally {
+        for (const s of panelSubs) s.dispose();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders Option 1 blocker-first metrics across all 4 states, tags approved plan findings as 参考, and omits sibling worktrees in worktree scope", async () => {
+    const nowIso = new Date().toISOString();
+    const basePolicy = {
+      source: "global" as const,
+      path: "/home/dev/.config/owlgate/policy.yaml",
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const mkStep = (over: Partial<V1PanelSnapshot["pipelines"][number]["steps"][number]>): V1PanelSnapshot["pipelines"][number]["steps"][number] => ({
+      key: "step-1#1",
+      caseId: "step-1",
+      role: "reviewer",
+      kind: "review",
+      label: "审查 R1",
+      round: 1,
+      agent: "codex",
+      model: "gpt-6.2-astra",
+      effort: "high",
+      family: "openai",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationMs: 60_000,
+      tokens: 100_000,
+      verdict: "pass",
+      conclusion: "PASS",
+      summary: null,
+      trigger: { kind: "manual", ruleIndex: null, reason: "review", headSha: "abc1234" },
+      raised: [],
+      resolved: [],
+      sessionId: "sess-1",
+      terminalHandle: null,
+      sessionAlive: false,
+      ...over,
+    });
+    const pipelines: V1PanelSnapshot["pipelines"] = [
+      // State 1: 0 blockers, 5 advisory findings (includes a soft-landed blocker on an approved plan; simulates legacy CLI omitting blockers field!)
+      {
+        worktreePath: "/home/dev/wt/advisory-only",
+        repo: "matrix7095/owlgate",
+        branch: "feat/advisory",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 393_000, tokens: 685_100, findings: 5, resolved: 0, open: 5 },
+        steps: [
+          mkStep({ key: "rev-adv#1", caseId: "rev-adv", label: "审查 R1", verdict: "pass", summary: "ok" }),
+          mkStep({
+            key: "plan-adv#1",
+            caseId: "plan-adv",
+            role: "oracle",
+            kind: "plan",
+            label: "方案",
+            agent: "claude",
+            model: "opus",
+            verdict: "approve",
+            conclusion: "APPROVE",
+            summary: null,
+            raised: ["P1", "P2", "P3", "P4", "P5"],
+          }),
+        ],
+        findings: [
+          { caseId: "plan-adv", id: "P1", severity: "blocker", claim: "软着陆观察点", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P2", severity: "major", claim: "补充变更说明", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P3", severity: "major", claim: "补充边界测试", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P4", severity: "minor", claim: "注释写明竞态", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+          { caseId: "plan-adv", id: "P5", severity: "minor", claim: "同步构建产物", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
+        ],
+      },
+      // State 2: active blockers (2 open, 1 resolved)
+      {
+        worktreePath: "/home/dev/wt/blocking",
+        repo: "matrix7095/owlgate",
+        branch: "feat/blocking",
+        updatedAt: nowIso,
+        state: "blocked",
+        totals: { durationMs: 252_000, tokens: 412_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
+        steps: [mkStep({ key: "rev-blk#2", caseId: "rev-blk", label: "审查 R2", round: 2, verdict: "block", conclusion: "BLOCK" })],
+        findings: [],
+      },
+      // State 3: all 3 blockers resolved + passed
+      {
+        worktreePath: "/home/dev/wt/all-fixed",
+        repo: "matrix7095/owlgate",
+        branch: "feat/all-fixed",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 318_000, tokens: 520_400, findings: 3, resolved: 3, open: 0, blockers: 3, blockersResolved: 3, blockersOpen: 0, advisories: 0 },
+        steps: [mkStep({ key: "rev-fix#3", caseId: "rev-fix", label: "审查 R3", round: 3, verdict: "pass" })],
+        findings: [],
+      },
+      // State 4: clean pass (0 blockers, 0 advisories)
+      {
+        worktreePath: "/home/dev/wt/clean-pass",
+        repo: "matrix7095/owlgate",
+        branch: "feat/clean",
+        updatedAt: nowIso,
+        state: "pass",
+        totals: { durationMs: 105_000, tokens: 180_200, findings: 0, resolved: 0, open: 0, blockers: 0, blockersResolved: 0, blockersOpen: 0, advisories: 0 },
+        steps: [mkStep({ key: "rev-ok#1", caseId: "rev-ok", label: "审查 R1", verdict: "pass" })],
+        findings: [],
+      },
+    ];
+
+    const snap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
+      ],
+      pluginVersion: "2.0.0",
+      cliVersion: "2.0.0",
+      cliMissing: false,
+      cliUpdateAvailable: false,
+      localCliPath: null,
+      connection: "配对环境 Gcp",
+      refreshedAt: nowIso,
+      lastSuccessAt: nowIso,
+      repos: [{ path: "/home/dev/wt/advisory-only", name: "owlgate", aliasPaths: pipelines.map((p) => p.worktreePath) }],
+      repoRoot: "/home/dev/wt/advisory-only",
+      presence: "online",
+      paused: false,
+      pipelines,
+      policy: basePolicy,
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+    const h = loadV1PanelHarness(
+      {
+        "v1.workspaceHost": () => ({
+          hostId: "env:Gcp",
+          workspaceId: "gcp::/home/dev/wt/advisory-only",
+          repoRoot: "/home/dev/wt/advisory-only",
+          worktreePath: "/home/dev/wt/advisory-only",
+          displayName: "advisory-only",
+          branch: "feat/advisory",
+        }),
+        "v1.snapshot": (p) => ((p as { cachedOnly?: boolean })?.cachedOnly ? null : snap),
+      },
+      { initialStorage: { activeHost: "env:Gcp", followWorkspace: false, listScope: "worktree" } },
+    );
+    h.setup({ subscriptions: [] });
+    await flush();
+
+    // State 1 (advisory-only): shows 无阻断 · 5 建议, step snippet says 5 条建议, no sibling block
+    const s1Tree = h.Panel();
+    const s1Text = collectText(s1Tree);
+    expect(s1Text).toContain("无阻断 · 5 建议");
+    expect(s1Text).toContain("5 条建议");
+    expect(s1Text).not.toContain("5 · 修 0");
+    expect(s1Text).not.toContain("同项目其他 worktree");
+
+    // Expanding approved plan step tags both non-blockers and soft-landed watchpoint as 参考
+    const planStepItem = findNodes(s1Tree, (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+    (planStepItem.props["onPress"] as () => void)();
+    await flush();
+    const expandedText = collectText(h.Panel());
+    expect(expandedText).toContain("软着陆观察点");
+    expect(expandedText).toContain("参考");
+
+    // Project scope inline totals reflect blocker/advisory split
+    selectTimelineScope(h.Panel(), "project");
+    await flush();
+    const projText = collectText(h.Panel());
+    expect(projText).toContain("无阻断 · 5 建议");
+    expect(projText).toContain("剩 2 阻断 · 修 1");
+    expect(projText).toContain("3 阻断全修");
+
+    // Host scope brief summary uses blocker-only counts
+    selectTimelineScope(h.Panel(), "host");
+    await flush();
+    const hostText = collectText(h.Panel());
+    expect(hostText).toContain("放行 · 3 阻断全修");
+    expect(hostText).toContain("审查 R2 · 拦截 · 2 待修");
+    expect(hostText).not.toContain("5 待修");
+
+    // Select blocking worktree -> State 2: 剩 2 · 修 1
+    const selectWt = (name: string) => {
+      selectTimelineScope(h.Panel(), "project");
+      const item = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes(name))[0]!;
+      (item.props["onPress"] as () => void)();
+    };
+    selectWt("blocking");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 剩 2 · 修 1");
+
+    // Select all-fixed worktree -> State 3: 修 3
+    selectWt("all-fixed");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 修 3");
+
+    // Select clean-pass worktree -> State 4: 无
+    selectWt("clean-pass");
+    await flush();
+    expect(collectText(h.Panel())).toContain("问题 无");
+  });
+
   it("renders expanded finding file:line as a ghost accent button invoking v1.openFile and surfaces warning notice on error", async () => {
     const openFilePayloads: Array<Record<string, unknown>> = [];
     let openFileResponse: { readonly ok: boolean; readonly message?: string } = { ok: true };
@@ -10283,8 +10756,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       hosts: [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }],
       repos: [{ path: "/repo", name: "owlgate" }],
       repoRoot: "/repo",
-      pluginVersion: "2.0.0",
-      cliVersion: "2.0.0",
+      pluginVersion: "3.0.0",
+      cliVersion: "3.0.0",
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",

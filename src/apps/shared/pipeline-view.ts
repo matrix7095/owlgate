@@ -22,7 +22,48 @@ export interface PipelineStepView {
   readonly targetCaseId?: string | null; readonly ruledFindingIds?: readonly string[]; readonly rulings?: readonly PipelineStepRulingView[];
   readonly sessionId: string | null; readonly terminalHandle: string | null; readonly sessionAlive: boolean;
 }
-export interface PipelineTotals { readonly durationMs: number | null; readonly tokens: number | null; readonly findings: number; readonly resolved: number; readonly open: number; }
+export interface PipelineTotals {
+  readonly durationMs: number | null; readonly tokens: number | null;
+  readonly findings: number; readonly resolved: number; readonly open: number;
+  readonly blockers?: number; readonly blockersResolved?: number; readonly blockersOpen?: number; readonly advisories?: number;
+}
+export interface BlockerFindingCounts {
+  readonly blockers: number; readonly resolved: number; readonly open: number; readonly advisories: number;
+}
+export function resolveBlockerCounts(
+  totals: PipelineTotals,
+  findings?: readonly FindingView[],
+  steps?: readonly PipelineStepView[],
+): BlockerFindingCounts {
+  if (typeof totals.blockers === "number") {
+    return {
+      blockers: totals.blockers,
+      resolved: totals.blockersResolved ?? 0,
+      open: totals.blockersOpen ?? 0,
+      advisories: totals.advisories ?? 0,
+    };
+  }
+  if (findings && findings.length > 0) {
+    // Fallback for older remote CLIs that omit blocker/advisory fields: open counts stay exact,
+    // while resolved counts on compacted payloads are best-effort if unreferenced resolved rows were trimmed.
+    const approvedPlanCases = new Set(
+      (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId),
+    );
+    let blockers = 0, resolved = 0, open = 0, advisories = 0;
+    for (const f of findings) {
+      const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
+      if (f.severity === "blocker" && !isSoftLandedPlanNote) {
+        blockers += 1;
+        if (f.status === "resolved" || f.status === "overruled") resolved += 1;
+        else if (f.status === "open" || f.status === "upheld") open += 1;
+      } else {
+        advisories += 1;
+      }
+    }
+    return { blockers, resolved, open, advisories };
+  }
+  return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
+}
 export interface WorktreeDiffSummaryView { readonly worktreePath: string; readonly scope: "working" | "branch" | "clean"; readonly files: number; readonly added: number; readonly deleted: number; }
 export interface WorktreePipelineView {
   readonly worktreePath: string; readonly repo: string; readonly branch: string | null; readonly updatedAt: string;
@@ -216,6 +257,8 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
     steps.sort((a, b) => ((parseMs(b.startedAt) || parseMs(b.endedAt)) - (parseMs(a.startedAt) || parseMs(a.endedAt))) ||
       (a.caseId === b.caseId && b.round !== a.round ? b.round - a.round : a.key.localeCompare(b.key)));
     const findings = [...findingMap.values()], primary = filtered[0] ?? sorted[0]!;
+    const approvedPlanCaseIds = new Set(filtered.filter((i) => i.caseRecord.kind === "plan" && i.caseRecord.status === "approve").map((i) => i.caseRecord.caseId));
+    const blockerList = findings.filter((f) => f.severity === "blocker" && !(f.status === "open" && f.caseId && approvedPlanCaseIds.has(f.caseId)));
     const updatedAt = steps[0]?.endedAt || steps[0]?.startedAt || primary.caseRecord.updatedAt;
     const latestMs = Math.max(parseMs(updatedAt), ...filtered.map((f) => parseMs(f.caseRecord.updatedAt)));
     groups.push({
@@ -226,6 +269,10 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
         durationMs: hasDuration ? totalDuration : null, tokens: hasTokens ? totalTokens : null, findings: findings.length,
         resolved: findings.filter((f) => f.status === "resolved" || f.status === "overruled").length,
         open: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
+        blockers: blockerList.length,
+        blockersResolved: blockerList.filter((f) => f.status === "resolved" || f.status === "overruled").length,
+        blockersOpen: blockerList.filter((f) => f.status === "open" || f.status === "upheld").length,
+        advisories: findings.length - blockerList.length,
       },
       steps, findings,
     });
