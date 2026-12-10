@@ -8921,6 +8921,81 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedReads).toBe(1);
       expect(elapsedMs).toBeLessThan(2_000);
 
+      // Exited terminal with nonempty diagnostic tail (with cursors) fast-fails on first read
+      let exitedDiagCursorReads = 0;
+      const runExitedDiagCursor: RunOrcaJsonFn = async (_bin, args) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-edc", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") return { ok: true, result: { terminal: { handle: "term-exited-dc" } } };
+        if (args[0] === "terminal" && args[1] === "read") {
+          exitedDiagCursorReads += 1;
+          return { ok: true, result: { terminal: { status: "exited", tail: ["zsh: command not found: owlgate"], limited: false, nextCursor: 1, latestCursor: 1, oldestCursor: 0 } } };
+        }
+        return { ok: true };
+      };
+      const exitedDiagCursorRes = await runCliOnPairedEnv("GcpExitedDiagCursor", ["status"], { runJson: runExitedDiagCursor, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
+      expect(exitedDiagCursorRes.ok).toBe(false);
+      expect(exitedDiagCursorRes.error).toContain("远端同步终端已退出");
+      expect(exitedDiagCursorReads).toBe(1);
+
+      // Exited terminal with nonempty diagnostic tail (without cursors) fast-fails on first read
+      let exitedDiagNoCursorReads = 0;
+      const runExitedDiagNoCursor: RunOrcaJsonFn = async (_bin, args) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-ednc", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") return { ok: true, result: { terminal: { handle: "term-exited-dnc" } } };
+        if (args[0] === "terminal" && args[1] === "read") {
+          exitedDiagNoCursorReads += 1;
+          return { ok: true, result: { terminal: { status: "exited", tail: ["fatal: remote shell crashed"], limited: false } } };
+        }
+        return { ok: true };
+      };
+      const exitedDiagNoCursorRes = await runCliOnPairedEnv("GcpExitedDiagNoCursor", ["status"], { runJson: runExitedDiagNoCursor, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
+      expect(exitedDiagNoCursorRes.ok).toBe(false);
+      expect(exitedDiagNoCursorRes.error).toContain("远端同步终端已退出");
+      expect(exitedDiagNoCursorReads).toBe(1);
+
+      // Exited terminal with completion marker on final page succeeds
+      let exitedCompleteNonce = "";
+      let exitedCompleteReads = 0;
+      const runExitedComplete: RunOrcaJsonFn = async (_bin, args) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-ec", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") {
+          const raw = args[args.indexOf("--command") + 1] ?? "";
+          exitedCompleteNonce = /-END:([0-9a-f]+)/.exec(raw)?.[1] ?? "";
+          return { ok: true, result: { terminal: { handle: "term-exited-ok" } } };
+        }
+        if (args[0] === "terminal" && args[1] === "read") {
+          exitedCompleteReads += 1;
+          return { ok: true, result: { terminal: { status: "exited", tail: makeGzPayload(exitedCompleteNonce, 1), limited: false, nextCursor: 3, latestCursor: 3, oldestCursor: 0 } } };
+        }
+        return { ok: true };
+      };
+      const exitedCompleteRes = await runCliOnPairedEnv("GcpExitedComplete", ["status"], { runJson: runExitedComplete, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
+      expect(exitedCompleteRes.ok).toBe(true);
+      expect(exitedCompleteReads).toBe(1);
+
+      // Exited terminal with unread limited page drains remaining pages before succeeding
+      let exitedLimitedNonce = "";
+      let exitedLimitedReads = 0;
+      const runExitedLimited: RunOrcaJsonFn = async (_bin, args) => {
+        if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-el", path: "/remote/repo" }] } };
+        if (args[0] === "terminal" && args[1] === "create") {
+          const raw = args[args.indexOf("--command") + 1] ?? "";
+          exitedLimitedNonce = /-END:([0-9a-f]+)/.exec(raw)?.[1] ?? "";
+          return { ok: true, result: { terminal: { handle: "term-exited-lim" } } };
+        }
+        if (args[0] === "terminal" && args[1] === "read") {
+          exitedLimitedReads += 1;
+          if (exitedLimitedReads === 1) {
+            return { ok: true, result: { terminal: { status: "exited", tail: ["banner line"], limited: true, nextCursor: 1, latestCursor: 4, oldestCursor: 0 } } };
+          }
+          return { ok: true, result: { terminal: { status: "exited", tail: makeGzPayload(exitedLimitedNonce, 2), limited: false, nextCursor: 4, latestCursor: 4, oldestCursor: 0 } } };
+        }
+        return { ok: true };
+      };
+      const exitedLimitedRes = await runCliOnPairedEnv("GcpExitedLimited", ["status"], { runJson: runExitedLimited, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
+      expect(exitedLimitedRes.ok).toBe(true);
+      expect(exitedLimitedReads).toBe(2);
+
       // Host API path also retries transient terminal.read timeout without recreating terminal
       let hostCreates = 0, hostReads = 0, hostNonce = "";
       const hostApiRetry: HostApiBridge = {

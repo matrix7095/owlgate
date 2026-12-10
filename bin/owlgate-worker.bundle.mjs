@@ -20734,7 +20734,7 @@ async function pollSubprocessTerminal(opts) {
     for (let i = 0; i < sliceCount && opts.accumulated.length < MAX_TERMINAL_LINES; i += 1) opts.accumulated.push(tail[i]);
     if (hasCursors) opts.state.cursor = nextCur;
     if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
-    if (term?.status === "exited" && !term?.limited && tail.length === 0 && (latestCur === null || opts.state.cursor === latestCur)) {
+    if (term?.status === "exited" && !term?.limited && (latestCur === null || opts.state.cursor === latestCur)) {
       throw new Error("\u8FDC\u7AEF\u540C\u6B65\u7EC8\u7AEF\u5DF2\u9000\u51FA");
     }
     if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
