@@ -175,7 +175,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       return { ...okOutput("review", { caseId, status: "skipped", headSha, reason: decision.reason, forgeStatus }), plainText: `owlgate review: ${desc}\n` };
     }
     if (decision.action === "human") {
-      recordInstant(caseId, "human", (reusableCase?.round ?? 0) + 1, headSha, decision.reason, { baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: decision.ruleIndex });
+      const humanRound = (reusableCase?.round ?? 0) + 1;
+      recordInstant(caseId, "human", humanRound, headSha, decision.reason, { baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: decision.ruleIndex });
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round: humanRound }).catch(() => {});
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "pending", formatReviewStatusDescription(`需人工处理：${decision.reason}`, caseId));
       return failReview("ESCALATE_HUMAN", `Requires human review: ${decision.reason}`, 3, { caseId, ruleIndex: decision.ruleIndex, risk: risk.tier, forgeStatus });
     }
@@ -286,14 +288,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
     const workerTitle = formatWorkerTerminalTitle("review", round);
-    let badgeSettled = false, pendingForgeWritten = false, forgeFinalized = false;
+    let badgeSettled = false, forgeFinalized = false;
     try {
-      await acquireWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes, isFake }).catch(() => {});
-      const pendingForge = await writeCommitStatusSafe(
+      await acquireWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes }).catch(() => {});
+      await writeCommitStatusSafe(
         forge, headSha, "pending",
         formatReviewStatusDescription(`审核中 R${round} · ${decision.pick.agent}/${decision.pick.model}`, caseId, decision.pick.crossFamily),
       );
-      pendingForgeWritten = pendingForge.written;
 
       const session = await runWorkerSessionLoop<ReviewerConclusion>({
         orca, startWorker: async (req) => await orca.workerStart(req), store, repoRoot,
@@ -323,31 +324,27 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const endIso = new Date().toISOString();
         if (session.kind === "dispatch_failed") {
           store.upsertCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: "error", updatedAt: endIso });
-          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
           badgeSettled = true;
-          if (pendingForgeWritten) {
-            await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription("审查派发失败", caseId)).catch(() => {});
-            forgeFinalized = true;
-          }
+          await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查派发失败", caseId)).catch(() => {});
+          forgeFinalized = true;
           return failReview("ORCA_DISPATCH_FAILED", session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, 10, { caseId, round, notes: session.notes });
         }
         const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
         const fail = {
-          tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "failure" as const, forgeDesc: "审查期间工作区改动，本轮作废" },
-          timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "failure" as const, forgeDesc: `审查超时（${timeoutMinutes}m）` },
+          tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "error" as const, forgeDesc: "审查期间工作区改动，本轮作废" },
+          timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "error" as const, forgeDesc: `审查超时（${timeoutMinutes}m）` },
           question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "审查需人工介入" },
           invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "审查结论无效，需人工介入" },
         }[session.kind];
         store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
         store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
         await settleWorktreeBadge(store, orca, {
-          repoRoot, worktreePath, caseId, outcome: fail.status === "human" ? "human" : "clear", round, isFake,
+          repoRoot, worktreePath, caseId, outcome: fail.status === "human" ? "human" : "clear", round,
         }).catch(() => {});
         badgeSettled = true;
-        if (pendingForgeWritten) {
-          await writeCommitStatusSafe(forge, headSha, fail.forgeState, formatReviewStatusDescription(fail.forgeDesc, caseId)).catch(() => {});
-          forgeFinalized = true;
-        }
+        await writeCommitStatusSafe(forge, headSha, fail.forgeState, formatReviewStatusDescription(fail.forgeDesc, caseId)).catch(() => {});
+        forgeFinalized = true;
         if (fail.close) {
           await teardownAndDrainWorker(orca, {
             dispatchIds: collectTerminalDispatchIds(store, caseId, session.terminalHandle, session.ownedDispatchIds),
@@ -389,7 +386,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
         const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily));
         forgeFinalized = true;
-        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
         const extra = frozen.downgraded.length && conclusion.findings.length ? `\n${formatFindingsForDisplay(conclusion.findings)}` : "";
@@ -399,7 +396,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
         const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
         forgeFinalized = true;
-        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round, isFake }).catch(() => {});
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
         else if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
@@ -414,7 +411,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
         });
         if (!arb.oracleCaseId) {
-          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+          await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
         }
         badgeSettled = true;
         forgeFinalized = true;
@@ -433,7 +430,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
       forgeFinalized = true;
-      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
       badgeSettled = true;
       if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
       return {
@@ -443,10 +440,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       };
     } finally {
       if (!badgeSettled) {
-        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+        await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
       }
-      if (pendingForgeWritten && !forgeFinalized) {
-        await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription("审查异常中断", caseId)).catch(() => {});
+      if (!forgeFinalized) {
+        await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查异常中断", caseId)).catch(() => {});
       }
     }
   } finally { store.close(); }

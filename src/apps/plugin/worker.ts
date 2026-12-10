@@ -300,6 +300,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const presenceWriteLanes = new Map<string, SwitchWriteLane<"online" | "resting">>(), pauseWriteLanes = new Map<string, SwitchWriteLane<boolean>>();
     const badgeWriteLanes = new Map<string, SwitchWriteLane<WorktreeBadgeConfig>>();
     const lastRemoteBgRefreshAtByHost = new Map<string, number>();
+    const pendingRemoteBgRefreshHosts = new Set<string>();
+    const remoteBgRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const watchedInFlightHosts = new Set<string>();
     const modelCacheByHost = new Map<string, CachedModelEntry>(), guidanceCacheByHost = new Map<string, CachedGuidanceEntry>();
     const lastSnapshotByHost = new Map<string, V1PanelSnapshot>();
     const goodHostSnap = new Map<string, GoodSnapEntry>(), goodRepoSnap = new Map<string, GoodSnapEntry>();
@@ -352,7 +355,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const targetHost = resolveTargetHost(hostId);
       if (hostId !== undefined) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
+        const prevHost = activeHostId;
         activeHostId = targetHost;
+        pendingRemoteBgRefreshHosts.delete(prevHost);
+        const prevTimer = remoteBgRefreshTimers.get(prevHost);
+        if (prevTimer !== undefined) { clearTimeout(prevTimer); remoteBgRefreshTimers.delete(prevHost); }
         void orca.storage.set(STORAGE.activeHost, targetHost).catch(() => {});
       }
       if (repoRoot) selectedRepoByHost.set(targetHost, repoRoot);
@@ -531,6 +538,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     activeWorkerCleanups.add(async () => {
       if (agentStatusTimer !== null) { clearTimeout(agentStatusTimer); agentStatusTimer = null; }
       if (wsIndexRefreshTimer !== null) { clearTimeout(wsIndexRefreshTimer); wsIndexRefreshTimer = null; }
+      for (const timer of remoteBgRefreshTimers.values()) clearTimeout(timer);
+      remoteBgRefreshTimers.clear();
+      pendingRemoteBgRefreshHosts.clear();
       await flushDiagToStorage();
     });
 
@@ -925,6 +935,60 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const snapshot = await buildSnapshotForHost({ hostId, ...(repoRoot !== undefined ? { repoRoot } : {}), force: true });
       orca.panels.post("v1.snapshot.updated", snapshot);
       return snapshot;
+    };
+
+    const findInFlightSnapshotForHost = (targetHost: string): Promise<V1PanelSnapshot> | null => {
+      const exact = inFlightSnapshot.get(targetHost);
+      if (exact) return exact;
+      const prefix = `${targetHost}\0`;
+      for (const [k, p] of inFlightSnapshot) if (k.startsWith(prefix)) return p;
+      return null;
+    };
+
+    const schedulePairedBackgroundStatusRefresh = (targetHost: string): void => {
+      if (targetHost === "local" || activeHostId !== targetHost || !orca.host.has?.("statusBar.update")) {
+        pendingRemoteBgRefreshHosts.delete(targetHost);
+        const oldTimer = remoteBgRefreshTimers.get(targetHost);
+        if (oldTimer !== undefined) { clearTimeout(oldTimer); remoteBgRefreshTimers.delete(targetHost); }
+        return;
+      }
+      const inFlight = findInFlightSnapshotForHost(targetHost);
+      if (inFlight) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!watchedInFlightHosts.has(targetHost)) {
+          watchedInFlightHosts.add(targetHost);
+          void inFlight.finally(() => {
+            watchedInFlightHosts.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          });
+        }
+        return;
+      }
+      const nowMs = nowFn();
+      const lastBgAt = lastRemoteBgRefreshAtByHost.get(targetHost) ?? 0;
+      const remaining = REMOTE_BG_STATUS_COOLDOWN_MS - (nowMs - lastBgAt);
+      if (remaining > 0) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!remoteBgRefreshTimers.has(targetHost)) {
+          const t = setTimeout(() => {
+            remoteBgRefreshTimers.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          }, remaining);
+          unrefTimer(t);
+          remoteBgRefreshTimers.set(targetHost, t);
+        }
+        return;
+      }
+      pendingRemoteBgRefreshHosts.delete(targetHost);
+      const oldTimer = remoteBgRefreshTimers.get(targetHost);
+      if (oldTimer !== undefined) { clearTimeout(oldTimer); remoteBgRefreshTimers.delete(targetHost); }
+      lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
+      void buildSnapshotForHost({ hostId: targetHost, force: true })
+        .then((snap) => { if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap); })
+        .catch(() => {})
+        .finally(() => {
+          if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+        });
     };
 
     const pushSnapshotUpdate = async (): Promise<void> => {
@@ -1868,22 +1932,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             ...(evTerminalId ? { terminalId: evTerminalId } : {}),
             ...(evSessionId ? { sessionId: evSessionId } : {}),
           });
-          // When desktop statusBar.update is supported, trigger a cooldown-throttled background refresh
-          // so the status bar stays live for paired remote hosts even while the OwlGate sidebar is collapsed.
+          // When desktop statusBar.update is supported, coalesce qualifying events and run a
+          // cooldown-throttled + trailing background refresh so the status bar stays live while collapsed.
           if (
             orca.host.has?.("statusBar.update")
             && (evState === "working" || evState === "blocked" || evState === "done")
-            && !inFlightSnapshot.has(activeHostId)
           ) {
-            const nowMs = nowFn();
-            const lastBgAt = lastRemoteBgRefreshAtByHost.get(activeHostId) ?? 0;
-            if (nowMs - lastBgAt >= REMOTE_BG_STATUS_COOLDOWN_MS) {
-              lastRemoteBgRefreshAtByHost.set(activeHostId, nowMs);
-              const refreshHost = activeHostId;
-              void buildSnapshotForHost({ hostId: refreshHost, force: true })
-                .then((snap) => { if (activeHostId === refreshHost) orca.panels.post("v1.snapshot.updated", snap); })
-                .catch(() => {});
-            }
+            schedulePairedBackgroundStatusRefresh(activeHostId);
           }
         }
       }, AGENT_DEBOUNCE_MS);

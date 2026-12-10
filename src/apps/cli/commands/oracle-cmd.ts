@@ -95,7 +95,7 @@ async function dispatchOracleSession(input: {
   input.store.upsertCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-    stage, round, timeoutMinutes: input.timeoutMinutes, ...(input.isFakeOrca ? { isFake: true } : {}),
+    stage, round, timeoutMinutes: input.timeoutMinutes,
   }).catch(() => {});
 
   let badgeHandled = false;
@@ -121,7 +121,7 @@ async function dispatchOracleSession(input: {
         persistFail("error", endIso);
         await settleWorktreeBadge(input.store, input.orca, {
           repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-          outcome: "clear", round, ...(input.isFakeOrca ? { isFake: true } : {}),
+          outcome: "clear", round,
         }).catch(() => {});
         badgeHandled = true;
         return { ok: false, exitCode: 10, code: "ORCA_DISPATCH_FAILED", message: session.errorMessage ?? `Failed to start Oracle worker (${session.notes.join("; ")})` };
@@ -136,8 +136,10 @@ async function dispatchOracleSession(input: {
       input.store.upsertRound({ ...session.roundRecord, endedAt: endIso });
       await settleWorktreeBadge(input.store, input.orca, {
         repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-        outcome: fail.status === "human" && !input.restoreOnFailure ? "human" : "clear", round,
-        ...(input.isFakeOrca ? { isFake: true } : {}),
+        outcome: fail.status === "human" ? "human" : "clear", round,
+        ...(fail.status === "human" && input.restoreOnFailure
+          ? { validWhileCaseStatus: input.restoreOnFailure.status, validWhileCaseUpdatedAt: endIso }
+          : {}),
       }).catch(() => {});
       badgeHandled = true;
       await teardownAndDrainWorker(input.orca, {
@@ -157,7 +159,7 @@ async function dispatchOracleSession(input: {
     if (!badgeHandled) {
       await settleWorktreeBadge(input.store, input.orca, {
         repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
-        outcome: "clear", round, ...(input.isFakeOrca ? { isFake: true } : {}),
+        outcome: "clear", round,
       }).catch(() => {});
     }
   }
@@ -205,12 +207,21 @@ export async function runOracleArbitration(input: {
   }
 
   const loadedPolicy = loadPolicy(input.repoRoot, input.env ? { env: input.env } : undefined);
-  if (!loadedPolicy.ok) return arbErr(2, loadedPolicy.error, reviewCase.caseId);
+  if (!loadedPolicy.ok) {
+    await setStatus("error", "Oracle 仲裁策略加载失败");
+    return arbErr(2, loadedPolicy.error, reviewCase.caseId);
+  }
   const pick = pickOracleModel(loadedPolicy.policy, await listAvailableModels(input.orca), {
     authorFamily: input.authorFamily ?? null, avoidFamily: input.store.listRounds(reviewCase.caseId).at(-1)?.family ?? null,
   });
-  if (!pick) return arbErr(4, "No available model matches `roles.oracle` candidates.", reviewCase.caseId);
-  if (!input.isFakeOrca && !input.fromTerminal) return arbErr(2, "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <handle>`.", reviewCase.caseId);
+  if (!pick) {
+    await setStatus("error", "无可用 Oracle 模型，仲裁失败");
+    return arbErr(4, "No available model matches `roles.oracle` candidates.", reviewCase.caseId);
+  }
+  if (!input.isFakeOrca && !input.fromTerminal) {
+    await setStatus("error", "缺少 Orca 终端上下文，仲裁失败");
+    return arbErr(2, "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <handle>`.", reviewCase.caseId);
+  }
 
   const priorArbs = countDecidedArbitrations(input.store, reviewCase.repo, reviewCase.caseId);
   const oracleCaseId = `arb-${randomUUID().slice(0, 8)}`;
@@ -240,7 +251,14 @@ export async function runOracleArbitration(input: {
       diffExcerpt, conclusionPath, ...(retryErrors ? { retryErrors } : {}),
     }),
   });
-  if (!dispatched.ok) return arbErr(dispatched.exitCode, dispatched.message, reviewCase.caseId, oracleCaseId, priorArbs);
+  if (!dispatched.ok) {
+    if (dispatched.code === "ORACLE_QUESTION" || dispatched.code === "INVALID_ORACLE_CONCLUSION") {
+      await setStatus("pending", "Oracle 仲裁需人工介入");
+    } else {
+      await setStatus("error", `Oracle 仲裁失败（${dispatched.code}）`);
+    }
+    return arbErr(dispatched.exitCode, dispatched.message, reviewCase.caseId, oracleCaseId, priorArbs);
+  }
 
   const rulings = dispatched.conclusion.rulings ?? [];
   for (const r of rulings) { const prev = input.store.getFinding(reviewCase.caseId, r.finding_id); if (prev) input.store.upsertFinding({ ...prev, status: r.ruling, rulingReason: r.reason }); }
@@ -266,7 +284,7 @@ export async function runOracleArbitration(input: {
   await settleWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: oracleCase.worktreePath,
     caseId: spec.status === "human" ? reviewCase.caseId : oracleCaseId,
-    outcome: spec.status === "human" ? "human" : "clear", round: reviewCase.round, isFake: input.isFakeOrca,
+    outcome: spec.status === "human" ? "human" : "clear", round: reviewCase.round,
   }).catch(() => {});
   if (spec.close) await closeCaseLastTerminal(input.store, input.orca, reviewCase.caseId);
   await setStatus(spec.forge, spec.desc);
@@ -418,7 +436,7 @@ export async function handleOracle(
         }),
       });
       store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
-      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round, isFake }).catch(() => {});
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
 
       const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, points });
       const nextHint = !approved ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
@@ -464,7 +482,7 @@ export async function handleOracle(
 
       const c = dispatched.conclusion, decided = c.result === "DECIDE", tag = sameFamilySuffix(oracleMode, pick, "tag");
       store.upsertCase({ ...caseRec, status: decided ? "decided" : "human", updatedAt: new Date().toISOString() });
-      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1, isFake }).catch(() => {});
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1 }).catch(() => {});
       return {
         exitCode: decided ? 0 : 3,
         output: okOutput("oracle decide", {

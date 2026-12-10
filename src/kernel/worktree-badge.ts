@@ -16,7 +16,10 @@ export interface WorktreeBadgeLease {
   readonly originalDisplayName: string;
   readonly originalDisplayNameMode: "auto" | "fixed";
   readonly decoratedDisplayName: string;
+  readonly appliedPrefix?: string;
   readonly markedUnread: boolean;
+  readonly validWhileCaseStatus?: string;
+  readonly validWhileCaseUpdatedAt?: string;
   readonly updatedAt: string;
   readonly expiresAt: string;
 }
@@ -94,6 +97,9 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
     ) {
       return null;
     }
+    const appliedPrefix = str("appliedPrefix");
+    const validWhileCaseStatus = str("validWhileCaseStatus");
+    const validWhileCaseUpdatedAt = str("validWhileCaseUpdatedAt");
     return {
       worktreePath,
       worktreeId,
@@ -103,7 +109,10 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
       originalDisplayName,
       originalDisplayNameMode,
       decoratedDisplayName,
+      ...(appliedPrefix ? { appliedPrefix } : {}),
       markedUnread: o["markedUnread"] === true,
+      ...(validWhileCaseStatus ? { validWhileCaseStatus } : {}),
+      ...(validWhileCaseUpdatedAt ? { validWhileCaseUpdatedAt } : {}),
       updatedAt,
       expiresAt,
     };
@@ -146,6 +155,49 @@ export function applyWorktreeBadgePrefix(
   return cleanBase ? `${prefix} ${cleanBase}` : prefix;
 }
 
+export function formatDecoratedWorktreeDisplay(
+  originalDisplayName: string,
+  stage: WorktreeBadgeStage,
+  style: WorktreeBadgeStyle,
+  round?: number,
+): { readonly decoratedDisplayName: string; readonly appliedPrefix: string } {
+  const prefix = formatWorktreeBadgePrefix(stage, style, round);
+  if (!originalDisplayName) return { decoratedDisplayName: prefix, appliedPrefix: prefix };
+  const appliedPrefix = `${prefix} `;
+  return { decoratedDisplayName: `${appliedPrefix}${originalDisplayName}`, appliedPrefix };
+}
+
+export function resolveOwnedLeasePrefix(lease: WorktreeBadgeLease): string | null {
+  if (lease.appliedPrefix) return lease.appliedPrefix;
+  if (lease.originalDisplayName && lease.decoratedDisplayName.endsWith(lease.originalDisplayName)) {
+    const p = lease.decoratedDisplayName.slice(0, lease.decoratedDisplayName.length - lease.originalDisplayName.length);
+    if (p.length > 0) return p;
+  }
+  const match = MANAGED_PREFIX_RE.exec(lease.decoratedDisplayName);
+  return match?.[0] ?? null;
+}
+
+export function extractUserBaselineFromCurrent(
+  currentDisplayName: string,
+  currentMode: "auto" | "fixed",
+  existingLease: WorktreeBadgeLease | null,
+): { readonly originalDisplayName: string; readonly originalDisplayNameMode: "auto" | "fixed" } {
+  if (!existingLease) {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: currentMode };
+  }
+  if (currentDisplayName === existingLease.decoratedDisplayName) {
+    return {
+      originalDisplayName: existingLease.originalDisplayName,
+      originalDisplayNameMode: existingLease.originalDisplayNameMode,
+    };
+  }
+  const ownedPrefix = resolveOwnedLeasePrefix(existingLease);
+  const stripped = ownedPrefix && currentDisplayName.startsWith(ownedPrefix)
+    ? currentDisplayName.slice(ownedPrefix.length)
+    : currentDisplayName;
+  return { originalDisplayName: stripped, originalDisplayNameMode: "fixed" };
+}
+
 export function computeRestoredWorktreeDisplay(
   currentDisplayName: string,
   lease: WorktreeBadgeLease,
@@ -154,9 +206,9 @@ export function computeRestoredWorktreeDisplay(
     if (lease.originalDisplayNameMode === "auto") return { action: "restore_auto", displayName: "" };
     return { action: "restore_fixed", displayName: lease.originalDisplayName };
   }
-  const stripped = stripManagedWorktreeBadgePrefix(currentDisplayName);
-  if (stripped !== currentDisplayName) {
-    return { action: "restore_fixed", displayName: stripped };
+  const ownedPrefix = resolveOwnedLeasePrefix(lease);
+  if (ownedPrefix && currentDisplayName.startsWith(ownedPrefix)) {
+    return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
   }
   return { action: "noop" };
 }

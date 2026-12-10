@@ -10828,6 +10828,9 @@ function parseWorktreeBadgeLease(raw) {
     if (!worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES.has(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt) {
       return null;
     }
+    const appliedPrefix = str2("appliedPrefix");
+    const validWhileCaseStatus = str2("validWhileCaseStatus");
+    const validWhileCaseUpdatedAt = str2("validWhileCaseUpdatedAt");
     return {
       worktreePath,
       worktreeId,
@@ -10837,7 +10840,10 @@ function parseWorktreeBadgeLease(raw) {
       originalDisplayName,
       originalDisplayNameMode,
       decoratedDisplayName,
+      ...appliedPrefix ? { appliedPrefix } : {},
       markedUnread: o["markedUnread"] === true,
+      ...validWhileCaseStatus ? { validWhileCaseStatus } : {},
+      ...validWhileCaseUpdatedAt ? { validWhileCaseUpdatedAt } : {},
       updatedAt,
       expiresAt
     };
@@ -10862,19 +10868,43 @@ function stripManagedWorktreeBadgePrefix(displayName) {
   }
   return out;
 }
-function applyWorktreeBadgePrefix(baseName, stage, style, round) {
-  const cleanBase = stripManagedWorktreeBadgePrefix(baseName).trim();
+function formatDecoratedWorktreeDisplay(originalDisplayName, stage, style, round) {
   const prefix = formatWorktreeBadgePrefix(stage, style, round);
-  return cleanBase ? `${prefix} ${cleanBase}` : prefix;
+  if (!originalDisplayName) return { decoratedDisplayName: prefix, appliedPrefix: prefix };
+  const appliedPrefix = `${prefix} `;
+  return { decoratedDisplayName: `${appliedPrefix}${originalDisplayName}`, appliedPrefix };
+}
+function resolveOwnedLeasePrefix(lease) {
+  if (lease.appliedPrefix) return lease.appliedPrefix;
+  if (lease.originalDisplayName && lease.decoratedDisplayName.endsWith(lease.originalDisplayName)) {
+    const p = lease.decoratedDisplayName.slice(0, lease.decoratedDisplayName.length - lease.originalDisplayName.length);
+    if (p.length > 0) return p;
+  }
+  const match = MANAGED_PREFIX_RE.exec(lease.decoratedDisplayName);
+  return match?.[0] ?? null;
+}
+function extractUserBaselineFromCurrent(currentDisplayName, currentMode, existingLease) {
+  if (!existingLease) {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: currentMode };
+  }
+  if (currentDisplayName === existingLease.decoratedDisplayName) {
+    return {
+      originalDisplayName: existingLease.originalDisplayName,
+      originalDisplayNameMode: existingLease.originalDisplayNameMode
+    };
+  }
+  const ownedPrefix = resolveOwnedLeasePrefix(existingLease);
+  const stripped = ownedPrefix && currentDisplayName.startsWith(ownedPrefix) ? currentDisplayName.slice(ownedPrefix.length) : currentDisplayName;
+  return { originalDisplayName: stripped, originalDisplayNameMode: "fixed" };
 }
 function computeRestoredWorktreeDisplay(currentDisplayName, lease) {
   if (currentDisplayName === lease.decoratedDisplayName) {
     if (lease.originalDisplayNameMode === "auto") return { action: "restore_auto", displayName: "" };
     return { action: "restore_fixed", displayName: lease.originalDisplayName };
   }
-  const stripped = stripManagedWorktreeBadgePrefix(currentDisplayName);
-  if (stripped !== currentDisplayName) {
-    return { action: "restore_fixed", displayName: stripped };
+  const ownedPrefix = resolveOwnedLeasePrefix(lease);
+  if (ownedPrefix && currentDisplayName.startsWith(ownedPrefix)) {
+    return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
   }
   return { action: "noop" };
 }
@@ -16672,6 +16702,7 @@ async function handleGuidance(args, ctx, extraOpts) {
 
 // src/apps/cli/worktree-badge-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+import { spawnSync as spawnSync3 } from "node:child_process";
 var ACTIVE_LEASE_BUFFER_MS = 5 * 6e4;
 var MIN_ACTIVE_LEASE_TTL_MS = 15 * 6e4;
 var HUMAN_LEASE_TTL_MS = 24 * 60 * 6e4;
@@ -16713,7 +16744,13 @@ function shouldReconcileLease(store, lease, nowMs, forceClearAll) {
   if (Number.isFinite(updatedMs) && nowMs - updatedMs < RECONCILE_GRACE_MS) return false;
   const caseRec = store.getCase(lease.caseId);
   if (!caseRec) return true;
-  if (lease.stage === "human") return caseRec.status !== "human";
+  if (lease.stage === "human") {
+    if (caseRec.status === "human") return false;
+    if (lease.validWhileCaseStatus && caseRec.status === lease.validWhileCaseStatus && (!lease.validWhileCaseUpdatedAt || caseRec.updatedAt === lease.validWhileCaseUpdatedAt)) {
+      return false;
+    }
+    return true;
+  }
   return caseRec.status !== "running";
 }
 async function restoreWorktreeFromLease(orca, lease, cwd) {
@@ -16724,13 +16761,12 @@ async function restoreWorktreeFromLease(orca, lease, cwd) {
   const restore = computeRestoredWorktreeDisplay(info.displayName, lease);
   const targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   if (restore.action === "noop" && !lease.markedUnread) return true;
-  const ok = await orca.setWorktreeDisplay({
+  return await orca.setWorktreeDisplay({
     worktree: targetSelector,
     ...restore.action !== "noop" ? { displayName: restore.displayName } : {},
     ...lease.markedUnread ? { unread: false } : {},
     ...cwd ? { cwd } : {}
   }).catch(() => false);
-  return ok;
 }
 async function reconcileWorktreeBadges(store, orca, opts = {}) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
@@ -16752,8 +16788,8 @@ async function reconcileWorktreeBadges(store, orca, opts = {}) {
     if (excludeNorm && normWt === excludeNorm) continue;
     if (!shouldReconcileLease(store, lease, nowMs, forceClearAll)) continue;
     if (store.getSetting(row.key) !== row.value) continue;
-    await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
-    if (store.getSetting(row.key) === row.value) {
+    const restored = await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
+    if (restored && store.getSetting(row.key) === row.value) {
       store.deleteSetting(row.key);
       cleared += 1;
     }
@@ -16772,22 +16808,37 @@ async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}
     const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
     const info = await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null);
     if (!info) continue;
-    const cleanBase = stripManagedWorktreeBadgePrefix(info.displayName) || lease.originalDisplayName;
-    const nextDecorated = applyWorktreeBadgePrefix(cleanBase, lease.stage, style, lease.round);
-    if (nextDecorated === info.displayName) continue;
+    const baseline = extractUserBaselineFromCurrent(info.displayName, info.displayNameMode, lease);
+    const { decoratedDisplayName, appliedPrefix } = formatDecoratedWorktreeDisplay(
+      baseline.originalDisplayName,
+      lease.stage,
+      style,
+      lease.round
+    );
+    if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
+      continue;
+    }
     if (store.getSetting(key) !== raw) continue;
     const nextLease = {
       ...lease,
-      decoratedDisplayName: nextDecorated,
+      originalDisplayName: baseline.originalDisplayName,
+      originalDisplayNameMode: baseline.originalDisplayNameMode,
+      decoratedDisplayName,
+      appliedPrefix,
       updatedAt: new Date(nowMs).toISOString()
     };
-    store.setSetting(key, JSON.stringify(nextLease));
+    const nextRaw = JSON.stringify(nextLease);
+    store.setSetting(key, nextRaw);
     const ok = await orca.setWorktreeDisplay({
       worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
-      displayName: nextDecorated,
+      displayName: decoratedDisplayName,
       cwd: lease.worktreePath
     }).catch(() => false);
-    if (ok) updated += 1;
+    if (ok) {
+      updated += 1;
+    } else if (store.getSetting(key) === nextRaw) {
+      store.setSetting(key, raw);
+    }
   }
   return updated;
 }
@@ -21317,6 +21368,9 @@ function createPluginWorker(deps = {}) {
     const presenceWriteLanes = /* @__PURE__ */ new Map(), pauseWriteLanes = /* @__PURE__ */ new Map();
     const badgeWriteLanes = /* @__PURE__ */ new Map();
     const lastRemoteBgRefreshAtByHost = /* @__PURE__ */ new Map();
+    const pendingRemoteBgRefreshHosts = /* @__PURE__ */ new Set();
+    const remoteBgRefreshTimers = /* @__PURE__ */ new Map();
+    const watchedInFlightHosts = /* @__PURE__ */ new Set();
     const modelCacheByHost = /* @__PURE__ */ new Map(), guidanceCacheByHost = /* @__PURE__ */ new Map();
     const lastSnapshotByHost = /* @__PURE__ */ new Map();
     const goodHostSnap = /* @__PURE__ */ new Map(), goodRepoSnap = /* @__PURE__ */ new Map();
@@ -21365,7 +21419,14 @@ function createPluginWorker(deps = {}) {
       const targetHost = resolveTargetHost(hostId);
       if (hostId !== void 0) activeHostExplicitlySet = true;
       if (targetHost !== activeHostId) {
+        const prevHost = activeHostId;
         activeHostId = targetHost;
+        pendingRemoteBgRefreshHosts.delete(prevHost);
+        const prevTimer = remoteBgRefreshTimers.get(prevHost);
+        if (prevTimer !== void 0) {
+          clearTimeout(prevTimer);
+          remoteBgRefreshTimers.delete(prevHost);
+        }
         void orca.storage.set(STORAGE.activeHost, targetHost).catch(() => {
         });
       }
@@ -21555,6 +21616,9 @@ function createPluginWorker(deps = {}) {
         clearTimeout(wsIndexRefreshTimer);
         wsIndexRefreshTimer = null;
       }
+      for (const timer of remoteBgRefreshTimers.values()) clearTimeout(timer);
+      remoteBgRefreshTimers.clear();
+      pendingRemoteBgRefreshHosts.clear();
       await flushDiagToStorage();
     });
     const describeHostConnection = (hostId) => {
@@ -21966,6 +22030,64 @@ function createPluginWorker(deps = {}) {
       const snapshot = await buildSnapshotForHost({ hostId, ...repoRoot !== void 0 ? { repoRoot } : {}, force: true });
       orca.panels.post("v1.snapshot.updated", snapshot);
       return snapshot;
+    };
+    const findInFlightSnapshotForHost = (targetHost) => {
+      const exact = inFlightSnapshot.get(targetHost);
+      if (exact) return exact;
+      const prefix = `${targetHost}\0`;
+      for (const [k, p] of inFlightSnapshot) if (k.startsWith(prefix)) return p;
+      return null;
+    };
+    const schedulePairedBackgroundStatusRefresh = (targetHost) => {
+      if (targetHost === "local" || activeHostId !== targetHost || !orca.host.has?.("statusBar.update")) {
+        pendingRemoteBgRefreshHosts.delete(targetHost);
+        const oldTimer2 = remoteBgRefreshTimers.get(targetHost);
+        if (oldTimer2 !== void 0) {
+          clearTimeout(oldTimer2);
+          remoteBgRefreshTimers.delete(targetHost);
+        }
+        return;
+      }
+      const inFlight = findInFlightSnapshotForHost(targetHost);
+      if (inFlight) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!watchedInFlightHosts.has(targetHost)) {
+          watchedInFlightHosts.add(targetHost);
+          void inFlight.finally(() => {
+            watchedInFlightHosts.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          });
+        }
+        return;
+      }
+      const nowMs = nowFn();
+      const lastBgAt = lastRemoteBgRefreshAtByHost.get(targetHost) ?? 0;
+      const remaining = REMOTE_BG_STATUS_COOLDOWN_MS - (nowMs - lastBgAt);
+      if (remaining > 0) {
+        pendingRemoteBgRefreshHosts.add(targetHost);
+        if (!remoteBgRefreshTimers.has(targetHost)) {
+          const t = setTimeout(() => {
+            remoteBgRefreshTimers.delete(targetHost);
+            if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+          }, remaining);
+          unrefTimer(t);
+          remoteBgRefreshTimers.set(targetHost, t);
+        }
+        return;
+      }
+      pendingRemoteBgRefreshHosts.delete(targetHost);
+      const oldTimer = remoteBgRefreshTimers.get(targetHost);
+      if (oldTimer !== void 0) {
+        clearTimeout(oldTimer);
+        remoteBgRefreshTimers.delete(targetHost);
+      }
+      lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
+      void buildSnapshotForHost({ hostId: targetHost, force: true }).then((snap) => {
+        if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap);
+      }).catch(() => {
+      }).finally(() => {
+        if (pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);
+      });
     };
     const pushSnapshotUpdate = async () => {
       if (activeHostId !== "local") return;
@@ -22929,17 +23051,8 @@ function createPluginWorker(deps = {}) {
             ...evTerminalId ? { terminalId: evTerminalId } : {},
             ...evSessionId ? { sessionId: evSessionId } : {}
           });
-          if (orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "done") && !inFlightSnapshot.has(activeHostId)) {
-            const nowMs = nowFn();
-            const lastBgAt = lastRemoteBgRefreshAtByHost.get(activeHostId) ?? 0;
-            if (nowMs - lastBgAt >= REMOTE_BG_STATUS_COOLDOWN_MS) {
-              lastRemoteBgRefreshAtByHost.set(activeHostId, nowMs);
-              const refreshHost = activeHostId;
-              void buildSnapshotForHost({ hostId: refreshHost, force: true }).then((snap) => {
-                if (activeHostId === refreshHost) orca.panels.post("v1.snapshot.updated", snap);
-              }).catch(() => {
-              });
-            }
+          if (orca.host.has?.("statusBar.update") && (evState === "working" || evState === "blocked" || evState === "done")) {
+            schedulePairedBackgroundStatusRefresh(activeHostId);
           }
         }
       }, AGENT_DEBOUNCE_MS);

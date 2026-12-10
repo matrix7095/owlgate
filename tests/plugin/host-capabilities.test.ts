@@ -897,4 +897,127 @@ describe("worker Host API 1.10 integrations", () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("[F5] coalesces trailing paired background statusBar refresh across cooldown, in-flight completion, and activeHost switch", async () => {
+    vi.useFakeTimers();
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-f5-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      type RemoteStage = "running" | "idle" | "human";
+      let remoteStage: RemoteStage = "running";
+      let releaseBlockedFetch: (() => void) | null = null;
+      let holdNextStatusFetch = false;
+
+      const makeRemoteStatus = (stage: RemoteStage) => ({
+        ok: true,
+        output: {
+          schema_version: 1 as const, ok: true, command: "status", protocol_version: 1,
+          data: {
+            cliVersion: "3.1.0", presence: "active", paused: false,
+            worktreeBadge: { enabled: true, style: "emoji" },
+            pipelines: stage === "idle"
+              ? []
+              : [{
+                worktreePath: "/srv/handfish", repo: "owner/repo", branch: "feat/live",
+                state: stage === "human" ? "human" : "running",
+                totals: { durationMs: 20_000, tokens: null, openFindings: 0, resolvedFindings: 0 },
+                updatedAt: "2026-12-09T00:00:00.000Z",
+                steps: [{
+                  key: "rev-1#2", caseId: "rev-1", role: "reviewer", kind: "review", label: "审查 R2", round: 2,
+                  agent: "claude", model: "claude-opus", effort: "high", family: "anthropic",
+                  startedAt: "2026-12-09T00:00:00.000Z", endedAt: stage === "human" ? "2026-12-09T00:00:20.000Z" : null,
+                  durationMs: 20_000, tokens: null,
+                  verdict: stage === "human" ? "human" : "running",
+                  conclusion: stage === "human" ? "ESCALATE_HUMAN" : "RUNNING", summary: null,
+                  trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
+                  findings: [], raised: [], resolved: [], resolvedCount: 0, rulings: [], sessionId: null, terminalHandle: null,
+                  sessionAlive: stage === "running", sessionResumable: false,
+                }],
+              }],
+          },
+        },
+        cliMissing: false,
+      });
+
+      const runRemote = vi.fn(async (_env: string, args: readonly string[]) => {
+        if (args[0] === "status" && holdNextStatusFetch) {
+          holdNextStatusFetch = false;
+          await new Promise<void>((resolve) => { releaseBlockedFetch = resolve; });
+        }
+        return makeRemoteStatus(remoteStage);
+      });
+
+      const mock = createMockWorkerOrca({
+        supportedMethods: new Set(["statusBar.update", "workspace.list", "workspace.readContext"]),
+        workspaces: [
+          { id: "ws::local", path: tmpDir, hostId: "local" },
+          { id: "ws::gcp", path: "/srv/handfish", hostId: "env:Gcp" },
+        ],
+        activeWorkspaceId: "ws::local",
+      });
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: { runRemote, listRepos: async () => [{ path: "/srv/handfish", name: "owlgate", hasOverride: false }] },
+      })(mock.api);
+      await vi.advanceTimersByTimeAsync(20);
+      await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
+      runRemote.mockClear();
+
+      // (a) `working` fetches running state; `done` arrives 2s later (inside 5s cooldown) with no further events -> trailing refresh fires after cooldown
+      remoteStage = "running";
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(1);
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · 审核中 R2" });
+
+      remoteStage = "idle";
+      await vi.advanceTimersByTimeAsync(2_000);
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
+      await vi.advanceTimersByTimeAsync(600);
+      // Still inside 5s cooldown -> no immediate second RPC yet
+      expect(runRemote).toHaveBeenCalledTimes(1);
+
+      // Advance past remaining cooldown -> trailing refresh fires and clears stale running status
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(runRemote).toHaveBeenCalledTimes(2);
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate" });
+
+      // (b) `blocked` arrives while a status fetch is in-flight -> trailing refresh runs after in-flight finishes + cooldown
+      await vi.advanceTimersByTimeAsync(6_000);
+      remoteStage = "running";
+      holdNextStatusFetch = true;
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s2", terminalId: "t2" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(3);
+
+      // While fetch #3 is in-flight, agent becomes blocked (human)
+      remoteStage = "human";
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "blocked", sessionId: "s2", terminalId: "t2" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(3);
+
+      // Resolve fetch #3 and advance past 5s cooldown -> trailing refresh #4 fetches human state
+      releaseBlockedFetch!();
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(runRemote).toHaveBeenCalledTimes(4);
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · 需人工" });
+
+      // (c) Pending trailing refresh is cancelled if activeHostId switches away from env:Gcp
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s2", terminalId: "t2" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(4);
+      await mock.handlers.get("v1.activeHost.set")!({ hostId: "local" });
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(runRemote).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

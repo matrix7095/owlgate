@@ -30,7 +30,7 @@ export async function handleBadge(
   const sub = (args.positionals[1] ?? "status").toLowerCase();
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
-    const { orca, isFake } = resolveOrcaPort(ctx, ctx.cwd);
+    const { orca } = resolveOrcaPort(ctx, ctx.cwd);
     const render = (extra?: Record<string, unknown>, message?: string) => {
       const cfg = loadWorktreeBadgeConfig(store);
       const activeLeases = listWorktreeBadgeLeases(store).length;
@@ -45,7 +45,7 @@ export async function handleBadge(
     };
 
     if (sub === "status" || sub === "show") {
-      const cleared = await reconcileWorktreeBadges(store, orca, { isFake }).catch(() => 0);
+      const cleared = await reconcileWorktreeBadges(store, orca).catch(() => 0);
       return render(cleared > 0 ? { reconciled: cleared } : undefined);
     }
 
@@ -56,7 +56,7 @@ export async function handleBadge(
 
     if (sub === "off" || sub === "disable") {
       saveWorktreeBadgeConfig(store, { enabled: false });
-      const cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true, isFake }).catch(() => 0);
+      const cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true }).catch(() => 0);
       return render({ cleared }, cleared > 0 ? `已关闭工作区状态图标，并还原 ${cleared} 个工作区标题。` : "已关闭工作区状态图标。");
     }
 
@@ -66,7 +66,7 @@ export async function handleBadge(
         return errorOutput("badge", "INVALID_BADGE_STYLE", `无效样式 "${rawStyle}"。可选：emoji | minimal | text`, 2);
       }
       const next = saveWorktreeBadgeConfig(store, { style: rawStyle });
-      const refreshed = next.enabled ? await refreshActiveWorktreeBadgesForStyle(store, orca, rawStyle, { isFake }).catch(() => 0) : 0;
+      const refreshed = next.enabled ? await refreshActiveWorktreeBadgesForStyle(store, orca, rawStyle).catch(() => 0) : 0;
       return render({ refreshed }, `已切换工作区状态图标样式为：${STYLE_LABELS[rawStyle]}。`);
     }
 
@@ -92,9 +92,9 @@ export async function handleBadge(
       let cleared = 0;
       let refreshed = 0;
       if (!next.enabled) {
-        cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true, isFake }).catch(() => 0);
+        cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true }).catch(() => 0);
       } else if (styleFlag !== undefined && styleFlag !== prev.style) {
-        refreshed = await refreshActiveWorktreeBadgesForStyle(store, orca, styleFlag, { isFake }).catch(() => 0);
+        refreshed = await refreshActiveWorktreeBadgesForStyle(store, orca, styleFlag).catch(() => 0);
       }
       return render({ cleared, refreshed }, "已更新工作区状态图标配置。");
     }

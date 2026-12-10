@@ -117,7 +117,7 @@ export class GitLabForgePort extends BaseHttpForgePort {
     if (!this.encodedProject) return { ok: false, message: "GitLab project path missing" };
     if (!this.token) return { ok: false, message: "GitLab token unavailable" };
     return this.postJsonStatus(`${this.apiBaseUrl}/projects/${this.encodedProject}/statuses/${input.sha}`, {
-      state: input.state === "failure" ? "failed" : input.state, name: input.context, description: input.description.slice(0, 255),
+      state: input.state === "failure" || input.state === "error" ? "failed" : input.state, name: input.context, description: input.description.slice(0, 255),
       ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
     }, "GitLab");
   }

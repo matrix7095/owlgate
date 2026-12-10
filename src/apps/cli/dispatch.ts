@@ -11,7 +11,7 @@ import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
-import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
+import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cmd.js";
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
@@ -58,7 +58,7 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
       remind: () => handleRemind(parsed, rCtx), policy: () => handlePolicy(parsed, rCtx),
       why: () => handleWhy(parsed, rCtx), review: () => handleReview(parsed, rCtx),
       oracle: () => handleOracle(parsed, rCtx), dispute: () => handleV1Dispute(parsed, rCtx),
-      status: () => handleV1Status(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
+      status: () => handleV1StatusAsync(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION), report: () => handleV1Report(parsed, rCtx),
       "check-push": () => handleCheckPush(parsed, rCtx), presence: () => handleV1Presence(parsed, rCtx),
       pause: () => handleV1PauseResume("pause", rCtx), resume: () => handleV1PauseResume("resume", rCtx),
       upgrade: () => handleV1Upgrade(parsed, rCtx, rCtx.cliVersion ?? CLI_VERSION),
