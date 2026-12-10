@@ -222,6 +222,52 @@ export class SqliteV1Store implements StorePort {
     return row ? mapLeaseRow(row) : null;
   }
 
+  settleDelegatedDecisionAtomically(input: {
+    readonly leaseId: string | null;
+    readonly nowIso: string;
+    readonly caseRecord: CaseRecord;
+    readonly decisionRecord: DelegationDecisionRecord;
+  }): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.getSetting("paused") === "1") {
+        this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+        this.db.exec("COMMIT");
+        return { settled: false, reason: "owlgate dispatches were paused before decision settlement." };
+      }
+      let lease: DelegationLeaseRecord | null = null;
+      if (input.leaseId) {
+        const res = this.db.prepare(
+          "UPDATE delegation_leases SET used_decisions = used_decisions + 1 " +
+          "WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions",
+        ).run(input.leaseId, input.nowIso);
+        if (Number(res.changes ?? 0) !== 1) {
+          const curRow = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+          const cur = curRow ? mapLeaseRow(curRow) : null;
+          const reason = !cur
+            ? `Delegation lease "${input.leaseId}" no longer exists.`
+            : cur.revokedAt !== null
+              ? `Delegation lease "${input.leaseId}" was revoked before Oracle returned.`
+              : cur.expiresAt <= input.nowIso
+                ? `Delegation lease "${input.leaseId}" expired before Oracle returned.`
+                : `Delegation lease "${input.leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
+          this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+          this.db.exec("COMMIT");
+          return { settled: false, reason };
+        }
+        const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+        lease = row ? mapLeaseRow(row) : null;
+      }
+      this.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso });
+      this.upsertDelegationDecision(input.decisionRecord);
+      this.db.exec("COMMIT");
+      return { settled: true, lease };
+    } catch (err) {
+      try { this.db.exec("ROLLBACK"); } catch {}
+      throw err;
+    }
+  }
+
   upsertDelegationDecision(r: DelegationDecisionRecord): void {
     this.db.prepare(
       "INSERT INTO delegation_decisions (case_id, lease_id, route, option_id, confidence, rationale, compensation_json, review_status, reviewed_at, created_at) " +

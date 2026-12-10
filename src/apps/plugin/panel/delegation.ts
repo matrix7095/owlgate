@@ -198,7 +198,7 @@ export function parseCompensationSummary(compensationJson: string | null | undef
     if (kind === "git_revert") {
       const rawSha = typeof parsed.base_sha === "string" ? parsed.base_sha : typeof parsed.baseSha === "string" ? parsed.baseSha : "";
       const sha = rawSha.trim() ? rawSha.trim().slice(0, 7) : null;
-      return { kind, label: "Git 回滚", detail: sha ? `git revert ${sha}..HEAD` : "git revert" };
+      return { kind, label: "按提交归属回滚", detail: sha ? `基准 ${sha} · 仅回滚本决策提交` : "按提交归属回滚" };
     }
     if (kind === "command") {
       const cmd = typeof parsed.command === "string" && parsed.command.trim() ? parsed.command.trim() : "需手动执行补偿命令";
@@ -208,6 +208,6 @@ export function parseCompensationSummary(compensationJson: string | null | undef
     const note = rawNote.trim() || "需人工审阅并回滚";
     return { kind: "manual_steps", label: "人工处理", detail: note };
   } catch {
-    return null;
+    return { kind: "manual_steps", label: "人工处理", detail: compensationJson.trim() };
   }
 }

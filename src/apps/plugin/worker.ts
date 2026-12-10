@@ -1502,14 +1502,53 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
 
       if (req?.syncRemoteHosts) {
-        const allRemoteHostIds = Array.from(new Set([
-          ...Array.from(knownHostEntryByKey.keys()),
-          ...Array.from(discoveredEnvNames).map((n) => `env:${n}`),
-        ])).filter((hk) => hk !== targetHost && parseHostKey(hk).kind === "paired");
+        const discoveredHosts = await discoverHostEntries(false).catch(() => []);
+        const primaryRepoName = scopeType === "repo"
+          ? (resolveLocalRepoSlug(req.repoRoot)?.split("/").pop()?.toLowerCase()
+            || (req.repoRoot ? req.repoRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? null : null))
+          : null;
+        const seenRemoteLower = new Set<string>([toHostKey(targetHost).toLowerCase()]);
+        const allRemoteHostIds: string[] = [];
+        for (const rawHk of [
+          ...discoveredHosts.map((h) => toHostKey(h.hostId)),
+          ...Array.from(knownHostEntryByKey.keys()).map((k) => toHostKey(k)),
+          ...Array.from(discoveredEnvNames).map((n) => toHostKey(`env:${n}`)),
+        ]) {
+          const low = rawHk.toLowerCase();
+          if (seenRemoteLower.has(low) || parseHostKey(rawHk).kind !== "paired") continue;
+          seenRemoteLower.add(low);
+          allRemoteHostIds.push(rawHk);
+        }
         for (const remoteHk of allRemoteHostIds) {
-          const synced = await grantOneHost(remoteHk, "global", null);
+          const parsedRemote = parseHostKey(remoteHk);
+          const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
+          let remoteRepoRoot: string | null = null;
+          if (scopeType === "repo") {
+            if (!primaryRepoName) {
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "无法识别当前仓库名称，已跳过（仓库级租约不会自动放大为全局）" });
+              continue;
+            }
+            const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
+            let remoteRepos = existingSnap?.repos ?? [];
+            if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
+              remoteRepos = (await effectiveRemoteOps.listRepos?.(parsedRemote.envName).catch(() => []) ?? []).map((r) => ({ path: r.path, name: r.name }));
+            }
+            const matches = remoteRepos.filter((r) => {
+              const rName = r.name.trim().toLowerCase();
+              const rLeaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
+              return rName === primaryRepoName || rLeaf === primaryRepoName;
+            });
+            if (matches.length !== 1) {
+              const detail = matches.length === 0
+                ? `远端主机 ${lbl} 未找到仓库 ${primaryRepoName}，已跳过（仅当前仓库租约不会放大为全局）`
+                : `远端主机 ${lbl} 存在多个同名仓库 ${primaryRepoName}，无法唯一识别，已跳过`;
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
+              continue;
+            }
+            remoteRepoRoot = matches[0]!.path;
+          }
+          const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
           if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {
-            const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
             skippedHosts.push({ hostId: remoteHk, label: lbl, reason: synced.error });
           }
         }
@@ -1582,6 +1621,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}) });
           const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
           orca.panels.post("v1.snapshot.updated", snapshot);
+          const data = cliRes.output.data;
+          if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false && data?.["alreadyRolledBack"] !== true)) {
+            return { ok: false, error: cliRes.plainText?.trim() || "该补偿动作需人工执行", snapshot };
+          }
           if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || "已更新决策审阅状态", snapshot };
           return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? "提交决策反馈失败", snapshot };
         }

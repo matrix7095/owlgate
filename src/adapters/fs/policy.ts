@@ -6,10 +6,10 @@ import { parse as parseYaml } from "yaml";
 import { validateOwlGatePolicy, validateOwlGatePolicyOverlay, type ContractValidationIssue, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
 import { findForbiddenRepoDelegationKeys, isValidIanaTimezone } from "../../kernel/delegation.js";
 import { resolveCrossFamilyConfig } from "../../kernel/policy.js";
-import { detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
+import { detectDelegationRelaxation, detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
 import { isSameFsPath, resolvePrimaryRepoRoot } from "../git/index.js";
-import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "./l2-rules.js";
-import { resolvePackagedAsset } from "./package-asset.js";
+import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "./l2-rules.js";
+import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset.js";
 
 declare const __OWLGATE_EMBEDDED_DEFAULT_POLICY__: string | undefined;
 
@@ -221,12 +221,15 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src: Record<string, unknown> | undefined, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => src?.[k] !== undefined).map((k) => [k, src![k]]));
   const rev = pickScalars(base.review as Record<string, unknown> | undefined, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle as Record<string, unknown> | undefined, ORACLE_SCALAR_KEYS);
+  const baseDelegation = base.delegation
+    ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script"))
+    : undefined;
   const acc: Record<string, unknown> = {
     version: 1, cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
     ...(Object.keys(rev).length > 0 ? { review: rev } : {}), ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}),
     ...(base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {}),
-    ...(base.delegation && Object.keys(base.delegation).length > 0 ? { delegation: structuredClone(base.delegation) } : {}),
+    ...(baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {}),
     rules: structuredClone(base.rules),
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
@@ -268,6 +271,18 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     const err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${formatIssues(finalChecked.issues)}`, finalChecked.issues);
     return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
   }
+  if (repoParsed) {
+    const delRelax = detectDelegationRelaxation(policyBeforeRepo, finalChecked.value, new PicomatchGlobMatcher());
+    if (delRelax.length > 0) {
+      const err = failLoad(
+        "repo",
+        topPath,
+        `Repo policy ${topPath} cannot relax global delegation boundary: ${delRelax.join("; ")}`,
+        [{ path: "/delegation", keyword: "gate_relaxation", message: delRelax.join("; ") }],
+      );
+      return inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
+    }
+  }
   let inheritedRepoRelaxations: readonly string[] = [];
   if (inheritedFromPrimary && repoParsed) {
     const rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
@@ -297,8 +312,40 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
   return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: 策略配置有误（本次放行）", notifyBody: `${cur.error}。请修复后运行 \`owlgate policy test\` 验证。`, issues: cur.issues };
 }
 
-export function loadBundledL2Rules(repoRoot: string): L2RuleSet {
+function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
+  const dedupe = <T,>(base: readonly T[], add: readonly T[], keyFn: (x: T) => string): readonly T[] => {
+    const seen = new Set(base.map(keyFn));
+    const out = [...base];
+    for (const item of add) {
+      const k = keyFn(item);
+      if (!seen.has(k)) { seen.add(k); out.push(item); }
+    }
+    return out;
+  };
+  return {
+    version: 1,
+    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
+    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`),
+  };
+}
+
+export function loadTrustedBaselineL2Rules(): L2RuleSet {
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  if (packaged) return loadL2RulesFromYaml(packaged);
+  const embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
+  if (embedded) return parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>");
+  throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
+}
+
+export function loadBundledL2Rules(repoRoot?: string): L2RuleSet {
+  const baseline = loadTrustedBaselineL2Rules();
+  if (!repoRoot) return baseline;
   const repoRules = join(repoRoot, "policy", "l2-rules.yaml");
-  const path = existsSync(repoRules) ? repoRules : resolvePackagedAsset("policy", "l2-rules.yaml");
-  return path ? loadL2RulesFromYaml(path) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+  if (!existsSync(repoRules)) return baseline;
+  try {
+    return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
+  } catch {
+    return baseline;
+  }
 }

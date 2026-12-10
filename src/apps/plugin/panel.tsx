@@ -2004,7 +2004,10 @@ export default function Panel() {
       if (res?.snapshot) applySnapshot(res.snapshot, false);
       set(noticeAtom, res?.ok
         ? { tone: "success", text: res.message ?? (action === "accept" ? "已确认采纳该决策" : "已推翻并回滚该决策") }
-        : { tone: "danger", text: res?.error ?? res?.message ?? "提交决策反馈失败" });
+        : {
+          tone: (res?.error ?? "").includes("需人工执行") ? "warning" : "danger",
+          text: res?.error ?? res?.message ?? "提交决策反馈失败",
+        });
     } catch (err) {
       if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "提交决策反馈失败") });
     } finally {

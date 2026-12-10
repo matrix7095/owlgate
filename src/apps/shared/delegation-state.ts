@@ -7,7 +7,7 @@ import {
   type DelegationScriptProbeResult, type EffectivePresenceMode,
 } from "../../kernel/delegation.js";
 import type { DelegationDecisionRecord, DelegationLeaseRecord, DelegationLeaseScope, StorePort } from "../../ports/store.js";
-import { getCachedDelegationScriptProbe, runDelegationScriptProbe } from "../../adapters/probe/index.js";
+import { runDelegationScriptProbe, runDelegationScriptProbeSync } from "../../adapters/probe/index.js";
 
 export interface DelegationStatusView {
   readonly supported: true;
@@ -69,7 +69,7 @@ export function syncAndResolveDelegationSync(input: {
   const paused = input.store.getSetting("paused") === "1";
   const activeLease = syncPresenceMirror(input.store, nowMs, input.repo ?? null);
   const scriptProbe = cfg.script && !activeLease && !paused
-    ? getCachedDelegationScriptProbe({
+    ? runDelegationScriptProbeSync({
       script: cfg.script,
       nowMs,
       timezone: cfg.quiet_window?.timezone ?? "UTC",

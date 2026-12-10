@@ -46,8 +46,10 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // <define:__OWLGATE_EMBEDDED_ASSETS__>
+var define_OWLGATE_EMBEDDED_ASSETS_default;
 var init_define_OWLGATE_EMBEDDED_ASSETS = __esm({
   "<define:__OWLGATE_EMBEDDED_ASSETS__>"() {
+    define_OWLGATE_EMBEDDED_ASSETS_default = { "policy/default.yaml": 'version: 1\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n', "policy/l2-rules.yaml": 'version: 1\npath_globs:\n  - id: L2-PATH-MIGRATIONS\n    pattern: "**/migrations/**"\n    reason: Database migrations require explicit human sign-off.\n  - id: L2-PATH-AUTH\n    pattern: "auth/**"\n    reason: Authentication and authorization paths are L2 protected.\n  - id: L2-PATH-BILLING\n    pattern: "billing/**"\n    reason: Billing and payment code requires human approval.\n  - id: L2-PATH-SQL\n    pattern: "**/*.sql"\n    reason: Raw SQL files can alter schemas or data irreversibly.\n  - id: L2-PATH-POLICY-L2\n    pattern: "policy/l2-rules.yaml"\n    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).\n  - id: L2-PATH-SECRETS\n    pattern: "**/{.env,.env.*,*.pem,*.key}"\n    reason: Secret and key files require explicit human handling.\n\ncommand_patterns:\n  - id: L2-CMD-FORCE-PUSH-DEFAULT\n    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"\n    reason: Force pushing to a default branch is irreversible.\n  - id: L2-CMD-DROP-TABLE\n    regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"\n    reason: Destructive DDL command requires human approval.\n  - id: L2-CMD-RM-ROOT\n    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"\n    reason: Destructive root filesystem removal is forbidden without human approval.\n  - id: L2-CMD-NO-VERIFY\n    regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"\n    reason: Bypassing git pre-push hooks requires human review.\n\nchange_types:\n  - id: L2-TYPE-SCHEMA\n    type: schema_change\n    reason: Persistent schema changes require human approval.\n  - id: L2-TYPE-DATA-DELETE\n    type: data_deletion\n    reason: Destructive data deletion requires human approval.\n  - id: L2-TYPE-EXTERNAL-SEND\n    type: external_send\n    reason: External communications or broadcasts require human approval.\n  - id: L2-TYPE-SECRET-FILE\n    type: secret_file\n    reason: Secret material changes require human approval.\n  - id: L2-TYPE-GATE-RELAXATION\n    type: gate_relaxation\n    reason: Relaxing gate policy, thresholds, or required checks is always L2.\n', "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - A finding may be marked `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\n1. Write valid JSON matching the exact schema in the task spec to the specified conclusion file path, setting `"head_sha"` to the exact 40-character commit SHA being reviewed.\n2. Immediately finish by running the `orca orchestration send --type worker_done --outcome succeeded ...` command from your Orca worker preamble, then stop and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n' };
   }
 });
 
@@ -13878,9 +13880,28 @@ import { fileURLToPath } from "node:url";
 var CURRENT_FILE = fileURLToPath(import.meta.url);
 var CURRENT_DIR = dirname2(CURRENT_FILE);
 var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve2(CURRENT_DIR, "..", "..", "..") : resolve2(CURRENT_DIR, "..");
+var PACKAGED_ASSET_REL_PATHS = [
+  "policy/default.yaml",
+  "policy/l2-rules.yaml",
+  "prompts/reviewer.md",
+  "prompts/oracle-plan.md",
+  "prompts/oracle-decide.md",
+  "prompts/oracle-arbitrate.md"
+];
 function resolvePackagedAsset(...segments) {
   const candidate = join2(PACKAGE_ROOT, ...segments);
   return existsSync2(candidate) ? candidate : null;
+}
+function getEmbeddedPackagedAssets() {
+  if (typeof define_OWLGATE_EMBEDDED_ASSETS_default !== "undefined" && define_OWLGATE_EMBEDDED_ASSETS_default) {
+    return define_OWLGATE_EMBEDDED_ASSETS_default;
+  }
+  const assets = {};
+  for (const rel of PACKAGED_ASSET_REL_PATHS) {
+    const abs = join2(PACKAGE_ROOT, ...rel.split("/"));
+    if (existsSync2(abs)) assets[rel] = readFileSync3(abs, "utf8");
+  }
+  return assets;
 }
 
 // src/adapters/fs/policy.ts
@@ -14082,6 +14103,7 @@ function loadPolicy(repoRoot, options) {
   const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]]));
   const rev = pickScalars(base.review, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS);
+  const baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0;
   const acc = {
     version: 1,
     cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
@@ -14089,7 +14111,7 @@ function loadPolicy(repoRoot, options) {
     ...Object.keys(rev).length > 0 ? { review: rev } : {},
     ...Object.keys(ora).length > 0 ? { oracle: ora } : {},
     ...base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {},
-    ...base.delegation && Object.keys(base.delegation).length > 0 ? { delegation: structuredClone(base.delegation) } : {},
+    ...baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {},
     rules: structuredClone(base.rules)
   };
   const fieldSources = {
@@ -14152,6 +14174,18 @@ function loadPolicy(repoRoot, options) {
     const err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${formatIssues(finalChecked.issues)}`, finalChecked.issues);
     return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
   }
+  if (repoParsed) {
+    const delRelax = detectDelegationRelaxation(policyBeforeRepo, finalChecked.value, new PicomatchGlobMatcher());
+    if (delRelax.length > 0) {
+      const err = failLoad(
+        "repo",
+        topPath,
+        `Repo policy ${topPath} cannot relax global delegation boundary: ${delRelax.join("; ")}`,
+        [{ path: "/delegation", keyword: "gate_relaxation", message: delRelax.join("; ") }]
+      );
+      return inheritedFromPrimary ? { ...err, inheritedFromPrimary: true } : err;
+    }
+  }
   let inheritedRepoRelaxations = [];
   if (inheritedFromPrimary && repoParsed) {
     const rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
@@ -14202,30 +14236,59 @@ function resolvePolicyForHook(repoRoot, options) {
   }
   return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09", notifyBody: `${cur.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`, issues: cur.issues };
 }
+function mergeL2RuleSetsMonotonic(baseline, extra) {
+  const dedupe = (base, add, keyFn) => {
+    const seen = new Set(base.map(keyFn));
+    const out = [...base];
+    for (const item of add) {
+      const k = keyFn(item);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+  return {
+    version: 1,
+    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
+    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`)
+  };
+}
+function loadTrustedBaselineL2Rules() {
+  const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  if (packaged) return loadL2RulesFromYaml(packaged);
+  const embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
+  if (embedded) return parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>");
+  throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
+}
 function loadBundledL2Rules(repoRoot) {
+  const baseline = loadTrustedBaselineL2Rules();
+  if (!repoRoot) return baseline;
   const repoRules = join3(repoRoot, "policy", "l2-rules.yaml");
-  const path = existsSync3(repoRules) ? repoRules : resolvePackagedAsset("policy", "l2-rules.yaml");
-  return path ? loadL2RulesFromYaml(path) : { version: 1, path_globs: [], command_patterns: [], change_types: [] };
+  if (!existsSync3(repoRules)) return baseline;
+  try {
+    return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
+  } catch {
+    return baseline;
+  }
 }
 
 // src/adapters/probe/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFile } from "node:child_process";
+import { execFile, execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { isAbsolute, join as join4, resolve as resolve3 } from "node:path";
+import { dirname as dirname3, isAbsolute, join as join4, relative, resolve as resolve3 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 2e3;
 var DEFAULT_CACHE_TTL_MS = 6e4;
 var probeCache = /* @__PURE__ */ new Map();
-function getCachedDelegationScriptProbe(opts) {
-  const nowMs = opts.nowMs ?? Date.now();
-  const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
-  if (cacheTtlMs === 0) return null;
-  const resolved = resolveProbeScriptPath(opts.script, opts.env);
-  const tz = opts.timezone?.trim() || "UTC";
-  const repo = opts.repo?.trim() || "";
-  const hit = probeCache.get(`${resolved}::${tz}::${repo}`);
-  return hit && nowMs - hit.fetchedAtMs < cacheTtlMs ? hit.result : null;
+function resolveTrustedProbeBaseDir(env) {
+  const globalPolicyPath = resolveGlobalPolicyPath(env);
+  if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname3(globalPolicyPath);
+  const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
+  return join4(home, ".config", "owlgate");
 }
 function resolveProbeScriptPath(rawScript, env) {
   const trimmed = rawScript.trim();
@@ -14233,7 +14296,71 @@ function resolveProbeScriptPath(rawScript, env) {
     const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
     return join4(home, trimmed.slice(2));
   }
-  return isAbsolute(trimmed) ? trimmed : resolve3(trimmed);
+  if (isAbsolute(trimmed)) return trimmed;
+  const baseDir = resolveTrustedProbeBaseDir(env);
+  const candidate = resolve3(baseDir, trimmed);
+  const rel = relative(baseDir, candidate);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    return join4(baseDir, ".invalid-probe-traversal");
+  }
+  return candidate;
+}
+function resolveProbeCommand(resolved) {
+  const isJs = /\.(mjs|cjs|js)$/i.test(resolved);
+  const isPy = /\.py$/i.test(resolved);
+  const isPs1 = /\.ps1$/i.test(resolved);
+  return isJs ? [process.execPath, [resolved]] : isPy ? [process.platform === "win32" ? "python" : "python3", [resolved]] : isPs1 ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]] : [resolved, []];
+}
+function buildProbeEnv(opts) {
+  return {
+    ...opts.env ?? process.env,
+    OWLGATE_NOW_ISO: new Date(opts.nowMs).toISOString(),
+    OWLGATE_TIMEZONE: opts.tz,
+    ...opts.repo ? { OWLGATE_REPO: opts.repo } : {}
+  };
+}
+function runDelegationScriptProbeSync(opts) {
+  const nowMs = opts.nowMs ?? Date.now();
+  const timeoutMs = Math.max(200, Math.min(5e3, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
+  const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
+  const resolved = resolveProbeScriptPath(opts.script, opts.env);
+  const tz = opts.timezone?.trim() || "UTC";
+  const repo = opts.repo?.trim() || "";
+  const cacheKey = `${resolved}::${tz}::${repo}`;
+  if (!opts.bypassCache && cacheTtlMs > 0) {
+    const hit = probeCache.get(cacheKey);
+    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return hit.result;
+  }
+  if (!existsSync4(resolved)) {
+    const res = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
+    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
+    return res;
+  }
+  const startedAt = Date.now();
+  const [cmd, args] = resolveProbeCommand(resolved);
+  const childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
+  let result;
+  try {
+    const stdout = execFileSync2(cmd, args, {
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024,
+      encoding: "utf8",
+      env: childEnv,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const parsed = parseAvailabilityScriptOutput(stdout ?? "");
+    result = parsed ? { ok: true, state: parsed.state, reason: parsed.reason, durationMs } : { ok: false, error: `Invalid script output (expected online|resting|default or JSON): ${(stdout ?? "").trim().slice(0, 120) || "(empty)"}`, durationMs };
+  } catch (err) {
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const e = err;
+    const timedOut = e.killed === true || e.code === "ETIMEDOUT";
+    const stderrText = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
+    result = { ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : stderrText || e.message || String(err), durationMs };
+  }
+  if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result });
+  return result;
 }
 async function runDelegationScriptProbe(opts) {
   const nowMs = opts.nowMs ?? Date.now();
@@ -14249,21 +14376,13 @@ async function runDelegationScriptProbe(opts) {
   }
   if (!existsSync4(resolved)) {
     const res = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
-    if (!opts.bypassCache && cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
+    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
     return res;
   }
   const startedAt = Date.now();
-  const childEnv = {
-    ...opts.env ?? process.env,
-    OWLGATE_NOW_ISO: new Date(nowMs).toISOString(),
-    OWLGATE_TIMEZONE: tz,
-    ...repo ? { OWLGATE_REPO: repo } : {}
-  };
+  const childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
+  const [cmd, args] = resolveProbeCommand(resolved);
   const result = await new Promise((done) => {
-    const isJs = /\.(mjs|cjs|js)$/i.test(resolved);
-    const isPy = /\.py$/i.test(resolved);
-    const isPs1 = /\.ps1$/i.test(resolved);
-    const [cmd, args] = isJs ? [process.execPath, [resolved]] : isPy ? [process.platform === "win32" ? "python" : "python3", [resolved]] : isPs1 ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]] : [resolved, []];
     execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: childEnv, windowsHide: true }, (err, stdout, stderr) => {
       const durationMs = Math.max(0, Date.now() - startedAt);
       if (err) {
@@ -14280,7 +14399,7 @@ async function runDelegationScriptProbe(opts) {
       done({ ok: true, state: parsed.state, reason: parsed.reason, durationMs });
     });
   });
-  if (!opts.bypassCache && cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result });
+  if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result });
   return result;
 }
 
@@ -14288,7 +14407,7 @@ async function runDelegationScriptProbe(opts) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { mkdirSync as mkdirSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname3, join as join5 } from "node:path";
+import { dirname as dirname4, join as join5 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // src/adapters/fs/path.ts
@@ -14449,7 +14568,7 @@ var mapDecisionRow = (r) => ({
 var SqliteV1Store = class {
   db;
   constructor(dbPath = defaultV1DbPath()) {
-    if (dbPath !== ":memory:") mkdirSync2(dirname3(dbPath), { recursive: true });
+    if (dbPath !== ":memory:") mkdirSync2(dirname4(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
@@ -14574,6 +14693,42 @@ var SqliteV1Store = class {
     this.db.prepare("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?").run(leaseId);
     const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId);
     return row ? mapLeaseRow(row) : null;
+  }
+  settleDelegatedDecisionAtomically(input) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.getSetting("paused") === "1") {
+        this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+        this.db.exec("COMMIT");
+        return { settled: false, reason: "owlgate dispatches were paused before decision settlement." };
+      }
+      let lease = null;
+      if (input.leaseId) {
+        const res = this.db.prepare(
+          "UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_decisions < max_decisions"
+        ).run(input.leaseId, input.nowIso);
+        if (Number(res.changes ?? 0) !== 1) {
+          const curRow = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+          const cur = curRow ? mapLeaseRow(curRow) : null;
+          const reason = !cur ? `Delegation lease "${input.leaseId}" no longer exists.` : cur.revokedAt !== null ? `Delegation lease "${input.leaseId}" was revoked before Oracle returned.` : cur.expiresAt <= input.nowIso ? `Delegation lease "${input.leaseId}" expired before Oracle returned.` : `Delegation lease "${input.leaseId}" budget was exhausted (${cur.usedDecisions}/${cur.maxDecisions}) by a concurrent decision.`;
+          this.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+          this.db.exec("COMMIT");
+          return { settled: false, reason };
+        }
+        const row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
+        lease = row ? mapLeaseRow(row) : null;
+      }
+      this.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso });
+      this.upsertDelegationDecision(input.decisionRecord);
+      this.db.exec("COMMIT");
+      return { settled: true, lease };
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+      }
+      throw err;
+    }
   }
   upsertDelegationDecision(r) {
     this.db.prepare(
@@ -15924,7 +16079,7 @@ var errorOutput = (command, code, message, exitCode = 1, nextCommand, details) =
 
 // src/apps/cli/commands/delegation-cmd.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync5 } from "node:child_process";
 
 // src/apps/shared/delegation-state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -15961,7 +16116,7 @@ function syncAndResolveDelegationSync(input) {
   const cfg = resolveDelegationConfig(effectivePolicy);
   const paused = input.store.getSetting("paused") === "1";
   const activeLease = syncPresenceMirror(input.store, nowMs, input.repo ?? null);
-  const scriptProbe = cfg.script && !activeLease && !paused ? getCachedDelegationScriptProbe({
+  const scriptProbe = cfg.script && !activeLease && !paused ? runDelegationScriptProbeSync({
     script: cfg.script,
     nowMs,
     timezone: cfg.quiet_window?.timezone ?? "UTC",
@@ -16050,15 +16205,15 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/adapters/forge/http.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync as execFileSync2 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 
 // src/adapters/fs/policy-writer.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 import { createHash as createHash3, randomBytes } from "node:crypto";
 import { chmodSync as chmodSync2, closeSync, copyFileSync, existsSync as existsSync6, mkdirSync as mkdirSync3, openSync, readFileSync as readFileSync5, realpathSync as realpathSync3, renameSync, rmSync, statSync as statSync2, writeFileSync as writeFileSync2, writeSync } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join7, resolve as resolve4 } from "node:path";
+import { basename as basename2, dirname as dirname5, join as join7, resolve as resolve4 } from "node:path";
 var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var errMsg = (err) => err instanceof Error ? err.message : String(err);
 var fail = (code, error) => ({ ok: false, code, error });
@@ -16072,7 +16227,7 @@ function canonicalizePolicyFilePath(filePath, platform = process.platform) {
   let cur = resolve4(filePath);
   const tail = [];
   while (!existsSync6(cur)) {
-    const p = dirname4(cur);
+    const p = dirname5(cur);
     if (p === cur) break;
     tail.unshift(basename2(cur));
     cur = p;
@@ -16122,8 +16277,8 @@ function readLockOwner(lockPath) {
 }
 function ensureRepoBackupExcluded(repoRoot) {
   try {
-    const excludePath = resolve4(repoRoot, execFileSync3("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
-    mkdirSync3(dirname4(excludePath), { recursive: true });
+    const excludePath = resolve4(repoRoot, execFileSync4("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
+    mkdirSync3(dirname5(excludePath), { recursive: true });
     const existing = existsSync6(excludePath) ? readFileSync5(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
     const missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
@@ -16141,7 +16296,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
       const lockPath = `${target}.lock`;
       if (HELD_POLICY_LOCKS.has(lockPath)) return { ok: false, code: "POLICY_CONFLICT", error: `Policy file ${target} is currently locked by another concurrent write.` };
       try {
-        mkdirSync3(dirname4(lockPath), { recursive: true });
+        mkdirSync3(dirname5(lockPath), { recursive: true });
       } catch (err) {
         return { ok: false, code: "IO_ERROR", error: `Failed to create policy directory for ${target}: ${errMsg(err)}` };
       }
@@ -16197,7 +16352,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
   }
 }
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
-  mkdirSync3(dirname4(filePath), { recursive: true });
+  mkdirSync3(dirname5(filePath), { recursive: true });
   let mode = null;
   if (existsSync6(filePath)) {
     if (process.platform !== "win32") try {
@@ -16248,7 +16403,7 @@ function resolveTargetPath(repoRoot, scope, env, platform) {
   const effectiveRepoRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
   return { ok: true, path: join7(effectiveRepoRoot, POLICY_REL_PATH), effectiveRepoRoot };
 }
-var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname4(targetPath), {
+var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname5(targetPath), {
   ...input.env ? { env: input.env } : {},
   ...input.platform ? { platform: input.platform } : {},
   ...input.scope === "global" ? { repoPolicyOverride: null } : repoRawOverride !== void 0 ? { repoPolicyOverride: { raw: repoRawOverride, path: targetPath } } : {}
@@ -16290,7 +16445,10 @@ function prepareValidatedLayer(input, targetPath, nextObj) {
 function commitPreparedLayer(input, targetPath, prepared, effectiveRepoRoot) {
   if (input.scope === "repo") {
     const pre = reloadEffectiveForScope(input, targetPath, prepared.yaml);
-    if (!pre.ok) return fail("POLICY_CONFIG_ERROR", pre.error);
+    if (!pre.ok) {
+      const code = pre.issues.some((i) => i.keyword === "gate_relaxation") ? "GATE_RELAXATION_FORBIDDEN" : "POLICY_CONFIG_ERROR";
+      return fail(code, pre.error);
+    }
   }
   try {
     writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? effectiveRepoRoot ?? input.repoRoot ?? void 0 : void 0);
@@ -16801,6 +16959,15 @@ function withV1Store(dbPathOrCtx, fn) {
     store.close();
   }
 }
+function resolveRepoContext(dir) {
+  const repoRoot = resolveRepoRoot(dir);
+  return {
+    repoRoot,
+    worktreePath: normalizeWorktreePath(repoRoot),
+    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
+    branch: resolveCurrentBranch(repoRoot)
+  };
+}
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   const tryBase = (ref) => {
     try {
@@ -16976,7 +17143,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
 
 // src/apps/cli/commands/delegation-cmd.ts
 function parseCompensationJson(raw) {
-  if (!raw) return null;
+  if (!raw || !raw.trim()) return null;
   try {
     const p = JSON.parse(raw);
     if (p && typeof p === "object" && (p.kind === "git_revert" || p.kind === "command" || p.kind === "manual_steps") && typeof p.summary === "string") {
@@ -16988,8 +17155,28 @@ function parseCompensationJson(raw) {
       };
     }
   } catch {
+    return { kind: "manual_steps", summary: raw.trim() };
   }
   return null;
+}
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
+  const raw = runGit2(["log", "--format=%H%x00%B%x1e", `${baseSha}..HEAD`]);
+  const records = raw.split("").map((r) => r.trim()).filter(Boolean);
+  const caseRe = new RegExp(`(?:^|\\b)${escapeRegExp(caseId)}(?:\\b|$)`, "i");
+  const verifiedShas = [];
+  for (const rec of records) {
+    const sep = rec.indexOf("\0");
+    if (sep <= 0) continue;
+    const sha = rec.slice(0, sep).trim();
+    const body = rec.slice(sep + 1);
+    if (/^[0-9a-f]{7,40}$/i.test(sha) && caseRe.test(body)) {
+      verifiedShas.push(sha);
+    }
+  }
+  return { totalCommits: records.length, verifiedShas };
 }
 function handleDecideReview(args, ctx) {
   const caseId = args.positionals[1]?.trim();
@@ -17007,6 +17194,13 @@ function handleDecideReview(args, ctx) {
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     if (accept) {
+      if (decision.reviewStatus === "accepted") {
+        return {
+          ...okOutput("decide-review", { caseId, reviewStatus: "accepted", alreadyAccepted: true, decision }),
+          plainText: `\u51B3\u7B56 ${caseId} \u5DF2\u786E\u8BA4\u91C7\u7EB3\uFF0C\u65E0\u9700\u91CD\u590D\u64CD\u4F5C\u3002
+`
+        };
+      }
       const updated = store.updateDelegationDecisionReview(caseId, "accepted", nowIso);
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "accepted", decision: updated }),
@@ -17014,37 +17208,108 @@ function handleDecideReview(args, ctx) {
 `
       };
     }
+    if (decision.reviewStatus === "rolled_back") {
+      return {
+        ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, alreadyRolledBack: true, decision }),
+        plainText: `\u51B3\u7B56 ${caseId} \u5DF2\u56DE\u6EDA\uFF0C\u8DF3\u8FC7\u91CD\u590D Git \u64CD\u4F5C\u3002
+`
+      };
+    }
     const comp = parseCompensationJson(decision.compensationJson);
     if (!comp) {
       return errorOutput("decide-review", "NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
     }
-    if (comp.kind === "git_revert" && comp.base_sha && /^[0-9a-f]{7,40}$/i.test(comp.base_sha.trim())) {
-      const baseSha = comp.base_sha.trim();
+    const confirmManual = boolFlag(args.flags, "confirm-manual");
+    const manualFallback = (reason) => {
+      if (confirmManual) {
+        const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
+        return {
+          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, compensation: comp, decision: updated }),
+          plainText: `\u5DF2\u6807\u8BB0\u4E3A\u4EBA\u5DE5\u56DE\u6EDA ${caseId}\uFF1A${comp.command ?? comp.summary}
+`
+        };
+      }
+      return {
+        exitCode: 3,
+        output: okOutput("decide-review", {
+          caseId,
+          reviewStatus: decision.reviewStatus,
+          executed: false,
+          manualRequired: true,
+          reason,
+          compensation: comp,
+          nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`
+        }).output,
+        plainText: `\u8BE5\u8865\u507F\u52A8\u4F5C\u9700\u4EBA\u5DE5\u6267\u884C\uFF08${reason}\uFF09\uFF1A
+  \u6458\u8981\uFF1A${comp.summary}${comp.command ? `
+  \u53C2\u8003\u547D\u4EE4\uFF1A${comp.command}` : ""}
+\u5B8C\u6210\u540E\u8FD0\u884C\uFF1Aowlgate decide-review ${caseId} --rollback --confirm-manual
+`
+      };
+    };
+    const trustedBaseSha = caseRec.baseSha?.trim() || null;
+    const compBaseSha = comp.base_sha?.trim() || null;
+    const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
+    if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
+      if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
+        return manualFallback(`\u6A21\u578B\u8BB0\u5F55\u7684 base_sha\uFF08${compBaseSha.slice(0, 7)}\uFF09\u4E0E\u51B3\u7B56\u524D\u57FA\u7EBF\uFF08${trustedBaseSha.slice(0, 7)}\uFF09\u4E0D\u4E00\u81F4`);
+      }
       const wt = caseRec.worktreePath;
-      const runGit2 = (gitArgs) => execFileSync4("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
-      try {
-        const dirty = runGit2(["status", "--porcelain"]).trim();
-        if (dirty.length > 0) {
-          return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2);
-        }
-        const headSha = runGit2(["rev-parse", "HEAD"]).trim();
-        if (headSha === baseSha || headSha.startsWith(baseSha)) {
-          return errorOutput("decide-review", "NOTHING_TO_REVERT", `HEAD (${headSha.slice(0, 7)}) matches pre-decision base_sha (${baseSha.slice(0, 7)}); no delegated commits to revert.`, 2);
-        }
+      const runGit2 = (gitArgs) => execFileSync5("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
+      if (caseRec.repo) {
         try {
-          runGit2(["merge-base", "--is-ancestor", baseSha, "HEAD"]);
+          const curCtx = resolveRepoContext(wt);
+          if (curCtx.repo !== caseRec.repo) {
+            return manualFallback(`\u5F53\u524D\u4ED3\u5E93\uFF08${curCtx.repo}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u4ED3\u5E93\uFF08${caseRec.repo}\uFF09\u4E0D\u4E00\u81F4`);
+          }
         } catch {
-          return errorOutput("decide-review", "BASE_NOT_ANCESTOR", `Pre-decision base_sha ${baseSha.slice(0, 7)} is not an ancestor of current HEAD (${headSha.slice(0, 7)}).`, 2);
+          return manualFallback(`\u65E0\u6CD5\u9A8C\u8BC1\u5DE5\u4F5C\u533A ${wt} \u7684\u4ED3\u5E93\u5F52\u5C5E`);
         }
-        runGit2(["revert", "--no-edit", `${baseSha}..HEAD`]);
+      }
+      let curBranch = "";
+      try {
+        curBranch = runGit2(["rev-parse", "--abbrev-ref", "HEAD"]).trim();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        return errorOutput("decide-review", "ROLLBACK_FAILED", `git revert ${baseSha.slice(0, 7)}..HEAD failed: ${msg}`, 10);
+        return errorOutput("decide-review", "ROLLBACK_FAILED", `git rev-parse failed: ${msg}`, 10);
+      }
+      if (caseRec.branch && caseRec.branch !== "(detached)" && curBranch !== caseRec.branch) {
+        return manualFallback(`\u5F53\u524D\u5206\u652F\uFF08${curBranch || "detached"}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u5206\u652F\uFF08${caseRec.branch}\uFF09\u4E0D\u4E00\u81F4`);
+      }
+      const dirty = runGit2(["status", "--porcelain"]).trim();
+      if (dirty.length > 0) {
+        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2);
+      }
+      const headSha = runGit2(["rev-parse", "HEAD"]).trim();
+      if (headSha === effectiveBaseSha || headSha.startsWith(effectiveBaseSha)) {
+        return errorOutput("decide-review", "NOTHING_TO_REVERT", `HEAD (${headSha.slice(0, 7)}) matches pre-decision base_sha (${effectiveBaseSha.slice(0, 7)}); no delegated commits to revert.`, 2);
+      }
+      try {
+        runGit2(["merge-base", "--is-ancestor", effectiveBaseSha, "HEAD"]);
+      } catch {
+        return errorOutput("decide-review", "BASE_NOT_ANCESTOR", `Pre-decision base_sha ${effectiveBaseSha.slice(0, 7)} is not an ancestor of current HEAD (${headSha.slice(0, 7)}).`, 2);
+      }
+      const { totalCommits, verifiedShas } = findVerifiedCaseCommits(runGit2, effectiveBaseSha, caseId);
+      if (totalCommits === 0) {
+        return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
+      }
+      if (verifiedShas.length === 0) {
+        return manualFallback(`\u5728 ${effectiveBaseSha.slice(0, 7)}..HEAD \u7684 ${totalCommits} \u4E2A\u63D0\u4EA4\u4E2D\u672A\u627E\u5230\u5F52\u5C5E\u4E8E ${caseId} \u7684\u63D0\u4EA4\u6807\u8BB0\uFF08\u9700\u5305\u542B OwlGate-Decision: ${caseId}\uFF09\uFF0C\u62D2\u7EDD\u76F2\u76EE\u56DE\u6EDA\u533A\u95F4`);
+      }
+      try {
+        runGit2(["revert", "--no-edit", ...verifiedShas]);
+      } catch (err) {
+        try {
+          runGit2(["revert", "--abort"]);
+        } catch {
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        return manualFallback(`\u81EA\u52A8\u56DE\u6EDA\u5F52\u5C5E\u63D0\u4EA4\uFF08${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}\uFF09\u53D1\u751F\u51B2\u7A81\uFF0C\u5DF2\u4E2D\u6B62\u5E76\u6062\u590D\u5DE5\u4F5C\u533A\uFF1A${msg}`);
       }
       const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
       return {
-        ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: true, compensation: comp, decision: updated }),
-        plainText: `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}\uFF08git revert ${baseSha.slice(0, 7)}..HEAD\uFF09\u3002
+        ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: true, revertedCommits: verifiedShas, compensation: comp, decision: updated }),
+        plainText: `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}\uFF08\u4EC5\u56DE\u6EDA\u5F52\u5C5E\u63D0\u4EA4\uFF1A${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}\uFF09\u3002
 `
       };
     }
@@ -17055,30 +17320,7 @@ function handleDecideReview(args, ctx) {
         return errorOutput("decide-review", "L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3);
       }
     }
-    if (boolFlag(args.flags, "confirm-manual")) {
-      const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
-      return {
-        ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, compensation: comp, decision: updated }),
-        plainText: `\u5DF2\u6807\u8BB0\u4E3A\u4EBA\u5DE5\u56DE\u6EDA ${caseId}\uFF1A${comp.command ?? comp.summary}
-`
-      };
-    }
-    return {
-      exitCode: 3,
-      output: okOutput("decide-review", {
-        caseId,
-        reviewStatus: decision.reviewStatus,
-        executed: false,
-        manualRequired: true,
-        compensation: comp,
-        nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`
-      }).output,
-      plainText: `\u8BE5\u8865\u507F\u52A8\u4F5C\u9700\u4EBA\u5DE5\u6267\u884C\uFF08\u4E0D\u76F4\u63A5\u901A\u8FC7 shell \u6267\u884C\u6A21\u578B\u751F\u6210\u547D\u4EE4\uFF09\uFF1A
-  \u6458\u8981\uFF1A${comp.summary}${comp.command ? `
-  \u53C2\u8003\u547D\u4EE4\uFF1A${comp.command}` : ""}
-\u5B8C\u6210\u540E\u8FD0\u884C\uFF1Aowlgate decide-review ${caseId} --rollback --confirm-manual
-`
-    };
+    return manualFallback("\u4E0D\u76F4\u63A5\u901A\u8FC7 shell \u6267\u884C\u6A21\u578B\u751F\u6210\u547D\u4EE4\u6216\u4EBA\u5DE5\u6B65\u9AA4");
   } finally {
     store.close();
   }
@@ -17093,19 +17335,19 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, existsSync as existsSync10, mkdirSync as mkdirSync5, readdirSync as readdirSync2, readFileSync as readFileSync9, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync5, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname6, join as join11, resolve as resolve5 } from "node:path";
+import { dirname as dirname7, join as join11, resolve as resolve5 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync9, readFileSync as readFileSync8, realpathSync as realpathSync4, statSync as statSync4 } from "node:fs";
-import { basename as basename3, delimiter, dirname as dirname5, isAbsolute as isAbsolute2, join as join10 } from "node:path";
+import { basename as basename3, delimiter, dirname as dirname6, isAbsolute as isAbsolute2, join as join10 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var hashCodexHookIdentity = (identity) => `sha256:${createHash5("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
-    return join10(realpathSync4(dirname5(hooksJsonPath)), basename3(hooksJsonPath));
+    return join10(realpathSync4(dirname6(hooksJsonPath)), basename3(hooksJsonPath));
   } catch {
     return hooksJsonPath;
   }
@@ -17121,7 +17363,7 @@ function realFile(p) {
 function findGitRoot(start) {
   for (let dir = start; ; ) {
     if (existsSync9(join10(dir, ".git"))) return dir;
-    const parent = dirname5(dir);
+    const parent = dirname6(dir);
     if (parent === dir) return null;
     dir = parent;
   }
@@ -17131,17 +17373,17 @@ function resolveGuidanceLauncher(input) {
   if (input.platform === "win32") return no("Windows \u6682\u4E0D\u652F\u6301\u81EA\u52A8\u4FE1\u4EFB");
   const interp = realFile(input.execPath);
   if (!interp || !isPosixSafeLauncherPath(interp)) return no("\u65E0\u6CD5\u786E\u8BA4 node \u89E3\u91CA\u5668\u8DEF\u5F84");
-  if (findGitRoot(dirname5(interp))) return no("node \u89E3\u91CA\u5668\u4F4D\u4E8E\u4EE3\u7801\u4ED3\u5E93\u5185");
+  if (findGitRoot(dirname6(interp))) return no("node \u89E3\u91CA\u5668\u4F4D\u4E8E\u4EE3\u7801\u4ED3\u5E93\u5185");
   const moduleFile = realFile(input.moduleFile);
   if (!moduleFile) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
-  const modDir = dirname5(moduleFile), modBase = basename3(moduleFile);
+  const modDir = dirname6(moduleFile), modBase = basename3(moduleFile);
   const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join10(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
   if (!entryCandidate) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
   const entry = realFile(entryCandidate);
   if (!entry || !isPosixSafeLauncherPath(entry)) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
-  const entryDirName = basename3(dirname5(entry));
+  const entryDirName = basename3(dirname6(entry));
   if (entryDirName !== "bin" && entryDirName !== "dist") return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
-  const root = dirname5(dirname5(entry));
+  const root = dirname6(dirname6(entry));
   if (findGitRoot(root)) return no("owlgate \u5165\u53E3\u4F4D\u4E8E\u4EE3\u7801\u4ED3\u5E93\u5185\uFF08\u5F00\u53D1\u7248\u672C\uFF09");
   const sameDir = (a, b) => {
     try {
@@ -17151,10 +17393,10 @@ function resolveGuidanceLauncher(input) {
     }
   };
   const pluginsDir = join10(input.orcaUserDataDir, "plugins");
-  const isOrcaPlugin = basename3(entry) === "owlgate.bundle.mjs" && (sameDir(dirname5(root), pluginsDir) || sameDir(dirname5(dirname5(root)), pluginsDir));
+  const isOrcaPlugin = basename3(entry) === "owlgate.bundle.mjs" && (sameDir(dirname6(root), pluginsDir) || sameDir(dirname6(dirname6(root)), pluginsDir));
   const isManagedInstall = sameDir(root, join10(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
-  if (basename3(root) === "owlgate" && basename3(dirname5(root)) === "node_modules" && sameDir(dirname5(root), join10(dirname5(dirname5(interp)), "lib", "node_modules"))) {
+  if (basename3(root) === "owlgate" && basename3(dirname6(root)) === "node_modules" && sameDir(dirname6(root), join10(dirname6(dirname6(interp)), "lib", "node_modules"))) {
     try {
       isGlobalNpm = JSON.parse(readFileSync8(join10(root, "package.json"), "utf8")).name === "owlgate";
     } catch {
@@ -17163,7 +17405,7 @@ function resolveGuidanceLauncher(input) {
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate \u4E0D\u662F\u7528\u6237\u7EA7\u5B89\u88C5\uFF08\u63D2\u4EF6\u3001\u6258\u7BA1\u5B89\u88C5\u6216 npm \u5168\u5C40\uFF09");
   const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
   if (!git) return no("\u672A\u627E\u5230\u4ED3\u5E93\u5916\u7684 git");
-  const path = [.../* @__PURE__ */ new Set([dirname5(git), "/usr/bin", "/bin"])].join(":");
+  const path = [.../* @__PURE__ */ new Set([dirname6(git), "/usr/bin", "/bin"])].join(":");
   if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git \u8DEF\u5F84\u65E0\u6CD5\u5B89\u5168\u5F15\u7528");
   return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
@@ -17196,7 +17438,7 @@ var resolveCodexExecutable = (trustedPath) => resolveExecutable(trustedPath, "co
 function resolveExecutable(trustedPath, name) {
   for (const dir of trustedPath) {
     const real = realFile(join10(dir, name));
-    if (!real || findGitRoot(dirname5(real))) continue;
+    if (!real || findGitRoot(dirname6(real))) continue;
     try {
       if ((statSync4(real).mode & 73) !== 0) return real;
     } catch {
@@ -17437,7 +17679,7 @@ function readJsonObjectStrict(filePath) {
   return parsed;
 }
 function writeTextAtomic(filePath, content) {
-  const dir = dirname6(filePath);
+  const dir = dirname7(filePath);
   mkdirSync5(dir, { recursive: true });
   let prevMode = null;
   if (existsSync10(filePath)) try {
@@ -17568,7 +17810,7 @@ function installClientGuidanceHooks(agentId, opts) {
   const merged = mergeCodexHooksWithSlots(current, platform, resolved.ok ? resolved.launcher : void 0);
   writeJsonAtomic(codex.hooksJsonPath, merged.next);
   updatedPaths.push(codex.hooksJsonPath);
-  const basePending = { hooksJsonPath: codex.hooksJsonPath, codexHome: dirname6(codex.hooksJsonPath), slots: merged.slots };
+  const basePending = { hooksJsonPath: codex.hooksJsonPath, codexHome: dirname7(codex.hooksJsonPath), slots: merged.slots };
   return { updatedPaths, preservedInertSlots: 0, warnings, codexPending: resolved.ok ? { trustable: true, ...basePending } : { trustable: false, ...basePending, skipReason: resolved.reason } };
 }
 async function trustInstalledCodexHooks(pending, opts) {
@@ -18040,8 +18282,8 @@ function normalizeFindingPathForEditor(worktreePath, rawFile) {
       const eq = fileParsed.isWinDrive ? a.toLowerCase() === b.toLowerCase() : a === b;
       if (!eq) return null;
     }
-    const relative = fileParsed.segments.slice(wtParsed.segments.length);
-    return relative.length > 0 ? relative.join("/") : null;
+    const relative2 = fileParsed.segments.slice(wtParsed.segments.length);
+    return relative2.length > 0 ? relative2.join("/") : null;
   }
   return fileParsed.segments.length > 0 ? fileParsed.segments.join("/") : null;
 }
@@ -18416,7 +18658,7 @@ import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync15, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync10, realpathSync as realpathSync6, statSync as statSync6, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname7, join as join12, resolve as resolve6 } from "node:path";
+import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -18492,7 +18734,7 @@ var inFlightClosePromises = /* @__PURE__ */ new Set();
 var envCommandChains = /* @__PURE__ */ new Map();
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
-var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var escapeRegExp2 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var pathSegments = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
 var normalizeWinPath = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 var trimOpt = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
@@ -18552,7 +18794,7 @@ function compareSemver(a, b) {
 }
 var resolvePluginRoot = () => {
   const c = fileURLToPath3(import.meta.url);
-  return c.endsWith(".ts") ? resolve6(dirname7(c), "..", "..", "..") : resolve6(dirname7(c), "..");
+  return c.endsWith(".ts") ? resolve6(dirname8(c), "..", "..", "..") : resolve6(dirname8(c), "..");
 };
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   const entry = join12(pluginRoot, "bin", "owlgate.mjs");
@@ -19416,7 +19658,7 @@ function formatModelCatalogWarning(agent, rawMessage) {
   const prefix = agent.trim();
   let cleaned = rawMessage.trim();
   if (prefix) {
-    const dupRe = new RegExp(`^${escapeRegExp(prefix)}\\s*[:\uFF1A]\\s*`, "i");
+    const dupRe = new RegExp(`^${escapeRegExp2(prefix)}\\s*[:\uFF1A]\\s*`, "i");
     while (dupRe.test(cleaned)) cleaned = cleaned.replace(dupRe, "").trim();
   }
   return prefix ? `${prefix}: ${cleaned || "model_catalog_unavailable"}` : cleaned;
@@ -19588,7 +19830,7 @@ function tryExtractJsonObject(rawText) {
   return null;
 }
 function isMarkedCommandDone(rawLines, nonce) {
-  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
+  const suffix = nonce ? `:${escapeRegExp2(nonce)}` : "";
   const [endRe, errRe] = [new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`), new RegExp(`^@@OG-ERR${suffix}\\b`)];
   return rawLines.some((raw) => {
     const t = cleanTerminalLine(raw).trim();
@@ -19597,7 +19839,7 @@ function isMarkedCommandDone(rawLines, nonce) {
 }
 function extractChunkedManifest(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
+  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp2(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const m = re.exec(lines[i].trim());
     if (!m) continue;
@@ -19607,7 +19849,7 @@ function extractChunkedManifest(rawLines, opts = {}) {
   return null;
 }
 function extractChunkSlice(rawLines, opts = {}) {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp2(suffix);
   const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
   if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "\u8FDC\u7AEF\u5206\u9875\u4E34\u65F6\u6587\u4EF6\u5DF2\u4E22\u5931\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u5206\u7247\u3002" };
   let endIdx = -1;
@@ -19643,7 +19885,7 @@ function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
 function extractMarkedCliJson(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine);
   const suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const esc = escapeRegExp(suffix);
+  const esc = escapeRegExp2(suffix);
   const [errRe, endRe, beginGzB64, beginB64, beginPlain] = [
     new RegExp(`^@@OG-ERR${esc}\\s+127\\b`),
     new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
@@ -21942,11 +22184,14 @@ var runRemoteSimpleCmd = async (envName, args, failMsg, ops = {}) => {
 };
 var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
 async function grantRemoteDelegationLease(envName, opts, ops = {}) {
+  if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
+    return { ok: false, error: `\u8FDC\u7AEF ${envName} \u7F3A\u5C11\u76EE\u6807\u4ED3\u5E93\u8DEF\u5F84\uFF0C\u62D2\u7EDD\u7B7E\u53D1\u4ED3\u5E93\u7EA7\u79DF\u7EA6` };
+  }
   const args = [
     "presence",
     "resting",
     opts.scopeType === "repo" ? "--repo" : "--global",
-    ...opts.scopeType === "repo" && opts.repoRoot ? ["--repo-root", opts.repoRoot] : [],
+    ...opts.scopeType === "repo" && opts.repoRoot?.trim() ? ["--repo-root", opts.repoRoot.trim()] : [],
     ...opts.untilClock ? ["--until", opts.untilClock] : opts.forDuration ? ["--for", opts.forDuration] : [],
     ...opts.maxDecisions !== void 0 && opts.maxDecisions !== null ? ["--max-decisions", String(opts.maxDecisions)] : []
   ];
@@ -21982,11 +22227,19 @@ async function testRemoteDelegationScript(envName, script, ops = {}) {
 async function reviewRemoteDelegationDecision(envName, caseId, action, ops = {}) {
   const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
   const res = await defaultRunRemote(ops)(envName, args);
-  if (res.ok) return { ok: true, message: action === "accept" ? `\u5DF2\u786E\u8BA4\u91C7\u7EB3 ${caseId}` : `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}` };
-  if (res.output?.data?.["manualRequired"] === true) {
-    const comp = isPlainObj2(res.output.data["compensation"]) ? res.output.data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" ? comp["command"] : typeof comp?.["summary"] === "string" ? comp["summary"] : "\u9700\u4EBA\u5DE5\u6267\u884C\u8865\u507F\u52A8\u4F5C";
-    return { ok: false, manualRequired: true, error: `\u9700\u4EBA\u5DE5\u6267\u884C\u56DE\u6EDA\uFF1A${summary}` };
+  const data = isPlainObj2(res.output?.data) ? res.output.data : null;
+  if (data?.["alreadyRolledBack"] === true) {
+    return { ok: true, alreadyRolledBack: true, message: `\u51B3\u7B56 ${caseId} \u5DF2\u56DE\u6EDA\uFF0C\u8DF3\u8FC7\u91CD\u590D\u64CD\u4F5C` };
+  }
+  if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false) {
+    const comp = isPlainObj2(data["compensation"]) ? data["compensation"] : null;
+    const summary = typeof comp?.["command"] === "string" && comp["command"].trim() ? comp["command"].trim() : typeof comp?.["summary"] === "string" && comp["summary"].trim() ? comp["summary"].trim() : "\u9700\u4EBA\u5DE5\u6267\u884C\u8865\u507F\u52A8\u4F5C";
+    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? `\uFF08${data["reason"].trim()}\uFF09` : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `\uFF1B\u5B8C\u6210\u540E\u8FD0\u884C ${data["nextCommand"].trim()}` : "";
+    return { ok: false, manualRequired: true, error: `\u9700\u4EBA\u5DE5\u6267\u884C\u56DE\u6EDA${reason}\uFF1A${summary}${nextCmd}` };
+  }
+  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
+    return { ok: true, message: action === "accept" ? `\u5DF2\u786E\u8BA4\u91C7\u7EB3 ${caseId}` : `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}` };
   }
   return { ok: false, error: res.error ?? `\u8FDC\u7AEF ${envName} \u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25` };
 }
@@ -23571,14 +23824,48 @@ function createPluginWorker(deps = {}) {
         return { ok: false, error: primary.error, ...skippedHosts.length > 0 ? { skippedHosts } : {} };
       }
       if (req?.syncRemoteHosts) {
-        const allRemoteHostIds = Array.from(/* @__PURE__ */ new Set([
-          ...Array.from(knownHostEntryByKey.keys()),
-          ...Array.from(discoveredEnvNames).map((n) => `env:${n}`)
-        ])).filter((hk) => hk !== targetHost && parseHostKey(hk).kind === "paired");
+        const discoveredHosts = await discoverHostEntries(false).catch(() => []);
+        const primaryRepoName = scopeType === "repo" ? resolveLocalRepoSlug(req.repoRoot)?.split("/").pop()?.toLowerCase() || (req.repoRoot ? req.repoRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? null : null) : null;
+        const seenRemoteLower = /* @__PURE__ */ new Set([toHostKey(targetHost).toLowerCase()]);
+        const allRemoteHostIds = [];
+        for (const rawHk of [
+          ...discoveredHosts.map((h) => toHostKey(h.hostId)),
+          ...Array.from(knownHostEntryByKey.keys()).map((k) => toHostKey(k)),
+          ...Array.from(discoveredEnvNames).map((n) => toHostKey(`env:${n}`))
+        ]) {
+          const low = rawHk.toLowerCase();
+          if (seenRemoteLower.has(low) || parseHostKey(rawHk).kind !== "paired") continue;
+          seenRemoteLower.add(low);
+          allRemoteHostIds.push(rawHk);
+        }
         for (const remoteHk of allRemoteHostIds) {
-          const synced = await grantOneHost(remoteHk, "global", null);
+          const parsedRemote = parseHostKey(remoteHk);
+          const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
+          let remoteRepoRoot = null;
+          if (scopeType === "repo") {
+            if (!primaryRepoName) {
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "\u65E0\u6CD5\u8BC6\u522B\u5F53\u524D\u4ED3\u5E93\u540D\u79F0\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4ED3\u5E93\u7EA7\u79DF\u7EA6\u4E0D\u4F1A\u81EA\u52A8\u653E\u5927\u4E3A\u5168\u5C40\uFF09" });
+              continue;
+            }
+            const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
+            let remoteRepos = existingSnap?.repos ?? [];
+            if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
+              remoteRepos = (await effectiveRemoteOps.listRepos?.(parsedRemote.envName).catch(() => []) ?? []).map((r) => ({ path: r.path, name: r.name }));
+            }
+            const matches = remoteRepos.filter((r) => {
+              const rName = r.name.trim().toLowerCase();
+              const rLeaf = r.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()?.toLowerCase() ?? "";
+              return rName === primaryRepoName || rLeaf === primaryRepoName;
+            });
+            if (matches.length !== 1) {
+              const detail = matches.length === 0 ? `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u672A\u627E\u5230\u4ED3\u5E93 ${primaryRepoName}\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u653E\u5927\u4E3A\u5168\u5C40\uFF09` : `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u5B58\u5728\u591A\u4E2A\u540C\u540D\u4ED3\u5E93 ${primaryRepoName}\uFF0C\u65E0\u6CD5\u552F\u4E00\u8BC6\u522B\uFF0C\u5DF2\u8DF3\u8FC7`;
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
+              continue;
+            }
+            remoteRepoRoot = matches[0].path;
+          }
+          const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
           if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {
-            const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
             skippedHosts.push({ hostId: remoteHk, label: lbl, reason: synced.error });
           }
         }
@@ -23648,6 +23935,10 @@ function createPluginWorker(deps = {}) {
           const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {} });
           const snapshot2 = await buildSnapshotForHost({ hostId: targetHost, ...req.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
           orca.panels.post("v1.snapshot.updated", snapshot2);
+          const data = cliRes.output.data;
+          if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false && data?.["alreadyRolledBack"] !== true) {
+            return { ok: false, error: cliRes.plainText?.trim() || "\u8BE5\u8865\u507F\u52A8\u4F5C\u9700\u4EBA\u5DE5\u6267\u884C", snapshot: snapshot2 };
+          }
           if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || "\u5DF2\u66F4\u65B0\u51B3\u7B56\u5BA1\u9605\u72B6\u6001", snapshot: snapshot2 };
           return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? "\u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25", snapshot: snapshot2 };
         }

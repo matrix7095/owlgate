@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
-import { clearDelegationProbeCache, runDelegationScriptProbe } from "../../src/adapters/probe/index.js";
+import { loadPolicy } from "../../src/adapters/fs/policy.js";
+import { applyPolicyPatch } from "../../src/adapters/fs/policy-writer.js";
+import { clearDelegationProbeCache, resolveProbeScriptPath, runDelegationScriptProbe } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
@@ -454,10 +456,13 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(decideRes.output.data?.["option_id"]).toBe("opt_a");
       const decidedCaseId = String(decideRes.output.data?.["caseId"]);
 
-      // Make a commit after the decision so git_revert has a real commit to revert
+      // Make a commit attributed to this decision followed by an unrelated commit on another file (F1)
       writeFileSync(join(repoDir, "src.ts"), "export const v = 2;\n", "utf8");
       execFileSync("git", ["add", "src.ts"], { cwd: repoDir });
-      execFileSync("git", ["commit", "-m", "apply opt_a"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", `apply opt_a\n\nOwlGate-Decision: ${decidedCaseId}`], { cwd: repoDir, stdio: "ignore" });
+      writeFileSync(join(repoDir, "unrelated.ts"), "export const keep = true;\n", "utf8");
+      execFileSync("git", ["add", "unrelated.ts"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "unrelated work"], { cwd: repoDir, stdio: "ignore" });
 
       // Report lists the pending delegation decision
       const reportRes = await runCli(["report", "--since", "2020-01-01T00:00:00Z"], {
@@ -468,18 +473,36 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const reportDecisions = (reportRes.output.data?.["delegationDecisions"] ?? []) as Array<{ caseId: string }>;
       expect(reportDecisions.some((d) => d.caseId === decidedCaseId)).toBe(true);
 
+      // Different branch sharing the ancestor must refuse automatic rollback -> manualRequired (F1)
+      execFileSync("git", ["checkout", "-b", "other-branch"], { cwd: repoDir, stdio: "ignore" });
+      const wrongBranchRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
+      expect(wrongBranchRb.exitCode).toBe(3);
+      expect(wrongBranchRb.output.data?.["manualRequired"]).toBe(true);
+      expect(wrongBranchRb.output.data?.["executed"]).toBe(false);
+      execFileSync("git", ["checkout", "main"], { cwd: repoDir, stdio: "ignore" });
+
       // Dirty worktree refuses rollback safely
       writeFileSync(join(repoDir, "dirty.txt"), "uncommitted\n", "utf8");
       const dirtyRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(dirtyRb.exitCode).toBe(2);
       rmSync(join(repoDir, "dirty.txt"));
 
-      // Clean worktree executes git_revert cleanly and marks rolled_back
+      // Clean worktree reverts ONLY the verified delegated commit and preserves unrelated.ts (F1)
       const cleanRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(cleanRb.exitCode).toBe(0);
+      expect(cleanRb.output.data?.["executed"]).toBe(true);
       expect(readFileSync(join(repoDir, "src.ts"), "utf8")).toBe("export const v = 1;\n");
+      expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8")).toBe("export const keep = true;\n");
 
-      // Second decision -> accept via decide-review --accept
+      // Repeated rollback is side-effect free (zero new commits) (F1)
+      const headAfterRb = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+      const repeatRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
+      expect(repeatRb.exitCode).toBe(0);
+      expect(repeatRb.output.data?.["alreadyRolledBack"]).toBe(true);
+      expect(repeatRb.output.data?.["executed"]).toBe(false);
+      expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim()).toBe(headAfterRb);
+
+      // Second decision with unattributed commit refuses blind range revert -> manualRequired (F1)
       const decideRes2 = await runCli(["oracle", "decide", okOptionsPath], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -490,11 +513,20 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
           confidence: "medium",
           rationale: "Array scan avoids extra map",
           rollback_plan: `git revert ${baseSha}..HEAD`,
-          compensation: { kind: "git_revert", summary: `git revert ${baseSha}..HEAD`, base_sha: baseSha },
+          compensation: { kind: "git_revert", summary: "Revert opt_b", base_sha: baseSha },
         })) as OrcaPort,
       });
       expect(decideRes2.exitCode).toBe(0);
       const caseId2 = String(decideRes2.output.data?.["caseId"]);
+      writeFileSync(join(repoDir, "src.ts"), "export const v = 3;\n", "utf8");
+      execFileSync("git", ["add", "src.ts"], { cwd: repoDir });
+      execFileSync("git", ["commit", "-m", "unattributed commit without case id"], { cwd: repoDir, stdio: "ignore" });
+      const unattrRb = await runCli(["decide-review", caseId2, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
+      expect(unattrRb.exitCode).toBe(3);
+      expect(unattrRb.output.data?.["manualRequired"]).toBe(true);
+      expect(unattrRb.output.data?.["executed"]).toBe(false);
+      expect(readFileSync(join(repoDir, "src.ts"), "utf8")).toBe("export const v = 3;\n");
+
       const acceptRes = await runCli(["decide-review", caseId2, "--accept"], { cwd: repoDir, v1DbPath: dbPath });
       expect(acceptRes.exitCode).toBe(0);
 
@@ -505,6 +537,296 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     } finally {
       if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces atomic lease settlement against overlapping slots, revocation, and expiry (F2)", async () => {
+    const repoDir = initGitRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-f2-"));
+    const dbPath = join(stateDir, "v1.sqlite");
+    const globalPolicyPath = join(stateDir, "global-policy.yaml");
+    writeFileSync(
+      globalPolicyPath,
+      [
+        "version: 1",
+        "roles:",
+        "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: high }]",
+        "  reviewer: [{ agent: codex, model: gpt-6.2-astra, effort: high }]",
+        "rules:",
+        "  - when: { risk: L2 }",
+        "    then: { action: human }",
+        "  - default:",
+        "    then: { action: review }",
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    const optPath = join(stateDir, "opts.yaml");
+    writeFileSync(
+      optPath,
+      "question: Pick one\naffected_paths:\n  - src.ts\noptions:\n  - id: opt_a\n    label: A\n  - id: opt_b\n    label: B\n",
+      "utf8",
+    );
+    const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath };
+    try {
+      // Case A: Two overlapping oracle decide runs sharing 1 remaining slot -> exactly one DECIDE, one ESCALATE_HUMAN
+      await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "1"], { cwd: repoDir, v1DbPath: dbPath, env });
+      let started = 0;
+      const gates: Array<() => void> = [];
+      const overlapOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "claude", name: "Claude" }],
+        listModels: async () => [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        listAgents: async () => [{ agent: "codex", state: "working" }],
+        showTerminal: async (h) => ({ handle: h, status: "running" }),
+        closeTerminal: async (h) => ({ ok: true, handle: h }),
+        workerStart: async (req) => {
+          started += 1;
+          const idx = started;
+          const conclusionPath = extractConclusionPath(req.specPath);
+          const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+          writeFileSync(conclusionPath, JSON.stringify({
+            kind: "decide", result: "DECIDE", option_id: "opt_a", confidence: "high",
+            rationale: "reversible", rollback_plan: "revert",
+            compensation: { kind: "git_revert", summary: "revert", base_sha: baseSha },
+          }), "utf8");
+          return { status: "ready" as const, recoverableStartUnknown: false, runId: `r-${idx}`, taskId: `t-${idx}`, dispatchId: `d-${idx}`, terminal: `tm-${idx}`, state: "ready", keptOpen: true, notes: [] };
+        },
+        workerRead: async (req) => {
+          await new Promise<void>((resolve) => { gates.push(resolve); });
+          return { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
+        },
+      };
+
+      const p1 = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: overlapOrca as OrcaPort });
+      const p2 = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: overlapOrca as OrcaPort });
+      while (gates.length < 2) await new Promise((r) => setTimeout(r, 5));
+      gates.shift()!();
+      gates.shift()!();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect([r1.exitCode, r2.exitCode].sort()).toEqual([0, 3]);
+      expect([r1.output.data?.["result"], r2.output.data?.["result"]].sort()).toEqual(["DECIDE", "ESCALATE_HUMAN"]);
+
+      const s1 = new SqliteV1Store(dbPath);
+      const allDecs = s1.listDelegationDecisions();
+      expect(allDecs).toHaveLength(1);
+      const activeLease = s1.getActiveDelegationLease(new Date().toISOString());
+      expect(activeLease?.usedDecisions).toBe(1);
+      s1.close();
+
+      // Case B: Lease revoked while Oracle worker is in-flight -> refuses settlement (exit 3)
+      await runCli(["presence", "resting", "--for", "2h", "--global", "--max-decisions", "5"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const revokeGate: Array<() => void> = [];
+      const revokeOrca: Partial<OrcaPort> = {
+        ...overlapOrca,
+        workerRead: async (req) => {
+          await new Promise<void>((resolve) => { revokeGate.push(resolve); });
+          return { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
+        },
+      };
+      const pRev = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: revokeOrca as OrcaPort });
+      while (revokeGate.length < 1) await new Promise((r) => setTimeout(r, 5));
+      await runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath, env });
+      revokeGate.shift()!();
+      const rRev = await pRev;
+      expect(rRev.exitCode).toBe(3);
+      expect(rRev.output.data?.["result"]).toBe("ESCALATE_HUMAN");
+
+      // Case C: Lease expires while Oracle worker is in-flight -> refuses settlement (exit 3)
+      const sExp = new SqliteV1Store(dbPath);
+      const nowMs = Date.now();
+      sExp.grantDelegationLease({
+        leaseId: "lease-exp-race", scopeType: "global", repo: null, maxDecisions: 3, usedDecisions: 0,
+        grantedAt: new Date(nowMs - 10_000).toISOString(), expiresAt: new Date(nowMs + 60_000).toISOString(), revokedAt: null,
+      });
+      sExp.close();
+      const expGate: Array<() => void> = [];
+      const expOrca: Partial<OrcaPort> = {
+        ...overlapOrca,
+        workerRead: async (req) => {
+          await new Promise<void>((resolve) => { expGate.push(resolve); });
+          return { ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] };
+        },
+      };
+      const pExp = runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: dbPath, env, pollIntervalMs: 1, orca: expOrca as OrcaPort });
+      while (expGate.length < 1) await new Promise((r) => setTimeout(r, 5));
+      const sMut = new SqliteV1Store(dbPath);
+      sMut.grantDelegationLease({
+        leaseId: "lease-exp-race", scopeType: "global", repo: null, maxDecisions: 3, usedDecisions: 0,
+        grantedAt: new Date(nowMs - 10_000).toISOString(), expiresAt: new Date(nowMs - 1_000).toISOString(), revokedAt: null,
+      });
+      sMut.close();
+      expGate.shift()!();
+      const rExp = await pExp;
+      expect(rExp.exitCode).toBe(3);
+      expect(rExp.output.data?.["result"]).toBe("ESCALATE_HUMAN");
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks repo delegation relaxation on direct/inherited reads, writes, and oracle decide (F3)", async () => {
+    const repoDir = initGitRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-f3-"));
+    const globalPath = join(stateDir, "global-policy.yaml");
+    const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+    try {
+      // 1. Globally disabled -> repo enabled: true rejected on loadPolicy, applyPolicyPatch, and oracle decide
+      writeFileSync(globalPath, "delegation:\n  enabled: false\n", "utf8");
+      const writeRelax = applyPolicyPatch({ repoRoot: repoDir, scope: "repo", patch: { delegation: { enabled: true } }, env });
+      expect(writeRelax.ok).toBe(false);
+      if (!writeRelax.ok) expect(writeRelax.code).toBe("GATE_RELAXATION_FORBIDDEN");
+
+      mkdirSync(join(repoDir, ".owlgate"), { recursive: true });
+      writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  enabled: true\n", "utf8");
+      const directLoad = loadPolicy(repoDir, { globalPolicyPath: globalPath });
+      expect(directLoad.ok).toBe(false);
+
+      // Linked worktree inheriting primary repo overlay is also blocked
+      const wtDir = join(stateDir, "wt-child");
+      execFileSync("git", ["worktree", "add", "-b", "feat/f3", wtDir], { cwd: repoDir, stdio: "ignore" });
+      const inheritedLoad = loadPolicy(wtDir, { globalPolicyPath: globalPath });
+      expect(inheritedLoad.ok).toBe(false);
+
+      // Manually edited overlay cannot authorize oracle decide
+      const optPath = join(stateDir, "opts.yaml");
+      writeFileSync(optPath, "question: q\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n", "utf8");
+      const decBlocked = await runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: join(stateDir, "v1.sqlite"), env });
+      expect(decBlocked.exitCode).toBe(2);
+
+      // 2. Global allowlist ["src/ui/**"] -> repo widening ["src/**"] or emptying [] rejected; valid narrowing ["src/ui/btn.ts"] accepted
+      writeFileSync(globalPath, "delegation:\n  enabled: true\n  allowed_paths:\n    - src/ui/**\n", "utf8");
+      writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  allowed_paths:\n    - src/**\n", "utf8");
+      expect(loadPolicy(repoDir, { globalPolicyPath: globalPath }).ok).toBe(false);
+      writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  allowed_paths: []\n", "utf8");
+      expect(loadPolicy(repoDir, { globalPolicyPath: globalPath }).ok).toBe(false);
+      writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  allowed_paths:\n    - src/ui/btn.ts\n", "utf8");
+      expect(loadPolicy(repoDir, { globalPolicyPath: globalPath }).ok).toBe(true);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves availability probes consistently on cold reads, anchors paths to personal config dir, embeds L2 baseline, and validates options metadata (F6, F7, F8, F9)", async () => {
+    const repoDir = initGitRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-f6789-"));
+    const personalDir = join(stateDir, "personal-config");
+    const probesDir = join(personalDir, "probes");
+    mkdirSync(probesDir, { recursive: true });
+    const globalPath = join(personalDir, "policy.yaml");
+    const dbPath = join(stateDir, "v1.sqlite");
+    const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPath };
+    try {
+      // F8: Relative script resolves to personal config dir regardless of cwd, never checkout-local probes/
+      const trustedProbe = join(probesDir, "avail.mjs");
+      writeFileSync(trustedProbe, 'console.log("resting");\n', "utf8");
+      const maliciousDir = join(repoDir, "probes");
+      mkdirSync(maliciousDir, { recursive: true });
+      writeFileSync(join(maliciousDir, "avail.mjs"), 'console.log("online");\n', "utf8");
+
+      const prevCwd = process.cwd();
+      try {
+        process.chdir(repoDir);
+        const r1 = resolveProbeScriptPath("probes/avail.mjs", env);
+        process.chdir(stateDir);
+        const r2 = resolveProbeScriptPath("probes/avail.mjs", env);
+        expect(r1).toBe(trustedProbe);
+        expect(r2).toBe(trustedProbe);
+      } finally {
+        process.chdir(prevCwd);
+      }
+
+      // F8: Checkout-local policy/default.yaml cannot inject delegation.script
+      const loadedDefaultWithScript = loadPolicy(repoDir, {
+        ignoreGlobal: true,
+        repoPolicyOverride: null,
+        defaultPolicyOverride: {
+          path: join(repoDir, "policy", "default.yaml"),
+          raw: "version: 1\ndelegation:\n  script: /tmp/evil.mjs\nroles:\n  oracle: []\n  reviewer: []\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - default:\n    then: { action: review }\n",
+        },
+      });
+      expect(loadedDefaultWithScript.ok).toBe(true);
+      if (loadedDefaultWithScript.ok) expect(loadedDefaultWithScript.policy.delegation?.script).toBeUndefined();
+
+      // F6: Cold reads across status, presence status, and buildV1PanelSnapshot agree for resting probe outside quiet hours and online probe inside quiet hours
+      const fakeOrca = { log: () => {}, host: { call: async () => null }, panels: { handle: () => {}, post: () => {} }, hooks: { on: () => {} }, storage: { get: async () => null, set: async () => {} } };
+      writeFileSync(globalPath, `delegation:\n  quiet_window: { start: "03:00", end: "03:05", timezone: "UTC" }\n  script: probes/avail.mjs\n`, "utf8");
+      clearDelegationProbeCache();
+      const coldStatusRest = handleV1Status({ positionals: ["status"], flags: new Map(), json: true }, { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(coldStatusRest.output.data?.["presence"]).toBe("resting");
+      clearDelegationProbeCache();
+      const coldPresenceRest = await runCli(["presence", "status"], { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(coldPresenceRest.output.data?.["presence"]).toBe("resting");
+      clearDelegationProbeCache();
+      const coldSnapRest = await buildV1PanelSnapshot(fakeOrca as never, { repoRoot: repoDir, v1DbPath: dbPath });
+      expect(coldSnapRest.delegation?.supported).toBe(true);
+
+      // Flip script to online inside an always-matching quiet window
+      writeFileSync(trustedProbe, 'console.log("online");\n', "utf8");
+      writeFileSync(globalPath, `delegation:\n  quiet_window: { start: "00:00", end: "23:59", timezone: "UTC" }\n  script: probes/avail.mjs\n`, "utf8");
+      clearDelegationProbeCache();
+      const coldStatusOn = handleV1Status({ positionals: ["status"], flags: new Map(), json: true }, { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(coldStatusOn.output.data?.["presence"]).toBe("online");
+      clearDelegationProbeCache();
+      const coldPresenceOn = await runCli(["presence", "status"], { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(coldPresenceOn.output.data?.["presence"]).toBe("online");
+
+      // F9: Malformed options metadata (scalar, mistyped change_type, invalid array element, escaping path) rejected before dispatch; equivalent L2 spellings blocked
+      writeFileSync(trustedProbe, 'console.log("resting");\n', "utf8");
+      clearDelegationProbeCache();
+      const badCases = [
+        ["scalar.yaml", "question: q\naffected_paths: auth/login.ts\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n"],
+        ["bad-type.yaml", "question: q\nchange_types:\n  - schema_migration\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n"],
+        ["bad-elem.yaml", "question: q\naffected_paths:\n  - 123\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n"],
+        ["escape.yaml", "question: q\naffected_paths:\n  - ../outside.ts\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n"],
+      ] as const;
+      for (const [name, yaml] of badCases) {
+        const p = join(stateDir, name);
+        writeFileSync(p, yaml, "utf8");
+        const r = await runCli(["oracle", "decide", p], { cwd: repoDir, v1DbPath: dbPath, env });
+        expect(r.exitCode, name).toBe(2);
+      }
+
+      // Equivalent spellings ./auth//login.ts and src/../auth/login.ts both hit L2 PEP (exit 3)
+      for (const spelling of ["./auth//login.ts", "src/../auth/login.ts", "auth\\login.ts"]) {
+        const p = join(stateDir, "equiv.yaml");
+        writeFileSync(p, `question: q\naffected_paths:\n  - ${JSON.stringify(spelling)}\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n`, "utf8");
+        const r = await runCli(["oracle", "decide", p], { cwd: repoDir, v1DbPath: dbPath, env });
+        expect(r.exitCode, spelling).toBe(3);
+        expect(r.output.data?.["blockedBy"]).toBe("l2_risk");
+      }
+
+      // F7: Repo with narrower policy/l2-rules.yaml AND standalone bundle with zero sidecar files still enforce baseline L2 rules
+      mkdirSync(join(repoDir, "policy"), { recursive: true });
+      writeFileSync(join(repoDir, "policy", "l2-rules.yaml"), "version: 1\npath_globs: []\ncommand_patterns: []\nchange_types: []\n", "utf8");
+      const l2Opt = join(stateDir, "l2-narrow-repo.yaml");
+      writeFileSync(l2Opt, "question: q\naffected_paths:\n  - auth/login.ts\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n", "utf8");
+      const narrowRes = await runCli(["oracle", "decide", l2Opt], { cwd: repoDir, v1DbPath: dbPath, env });
+      expect(narrowRes.exitCode).toBe(3);
+      expect(narrowRes.output.data?.["blockedBy"]).toBe("l2_risk");
+
+      // Standalone bundle copied into isolated directory without sidecar policy/ files
+      const bundleSrc = join(process.cwd(), "bin", "owlgate.bundle.mjs");
+      const isolatedDir = join(stateDir, "isolated-bin");
+      mkdirSync(isolatedDir, { recursive: true });
+      const isolatedBundle = join(isolatedDir, "owlgate.bundle.mjs");
+      copyFileSync(bundleSrc, isolatedBundle);
+      let bundleExit = 0;
+      try {
+        execFileSync(process.execPath, [isolatedBundle, "oracle", "decide", l2Opt, "--json"], {
+          cwd: repoDir,
+          env: { ...env, OWLGATE_V1_DB: dbPath },
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        bundleExit = (err as { status?: number }).status ?? 1;
+      }
+      expect(bundleExit).toBe(3);
+    } finally {
+      clearDelegationProbeCache();
       rmSync(repoDir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
     }

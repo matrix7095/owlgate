@@ -431,10 +431,13 @@ export async function grantRemoteDelegationLease(
   opts: { readonly scopeType: "repo" | "global"; readonly repoRoot?: string | null; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null },
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly lease?: ActiveDelegationLeaseView | null; readonly error?: string }> {
+  if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
+    return { ok: false, error: `远端 ${envName} 缺少目标仓库路径，拒绝签发仓库级租约` };
+  }
   const args = [
     "presence", "resting",
     opts.scopeType === "repo" ? "--repo" : "--global",
-    ...(opts.scopeType === "repo" && opts.repoRoot ? ["--repo-root", opts.repoRoot] : []),
+    ...(opts.scopeType === "repo" && opts.repoRoot?.trim() ? ["--repo-root", opts.repoRoot.trim()] : []),
     ...(opts.untilClock ? ["--until", opts.untilClock] : opts.forDuration ? ["--for", opts.forDuration] : []),
     ...(opts.maxDecisions !== undefined && opts.maxDecisions !== null ? ["--max-decisions", String(opts.maxDecisions)] : []),
   ];
@@ -482,14 +485,26 @@ export async function reviewRemoteDelegationDecision(
   caseId: string,
   action: "accept" | "rollback",
   ops: RemoteHostOps = {},
-): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean }> {
+): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean }> {
   const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
   const res = await defaultRunRemote(ops)(envName, args);
-  if (res.ok) return { ok: true, message: action === "accept" ? `已确认采纳 ${caseId}` : `已执行补偿回滚 ${caseId}` };
-  if (res.output?.data?.["manualRequired"] === true) {
-    const comp = isPlainObj(res.output.data["compensation"]) ? res.output.data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" ? comp["command"] : typeof comp?.["summary"] === "string" ? comp["summary"] : "需人工执行补偿动作";
-    return { ok: false, manualRequired: true, error: `需人工执行回滚：${summary}` };
+  const data = isPlainObj(res.output?.data) ? res.output!.data! : null;
+  if (data?.["alreadyRolledBack"] === true) {
+    return { ok: true, alreadyRolledBack: true, message: `决策 ${caseId} 已回滚，跳过重复操作` };
+  }
+  if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
+    const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
+    const summary = typeof comp?.["command"] === "string" && comp["command"].trim()
+      ? comp["command"].trim()
+      : typeof comp?.["summary"] === "string" && comp["summary"].trim()
+        ? comp["summary"].trim()
+        : "需人工执行补偿动作";
+    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? `（${data["reason"].trim()}）` : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `；完成后运行 ${data["nextCommand"].trim()}` : "";
+    return { ok: false, manualRequired: true, error: `需人工执行回滚${reason}：${summary}${nextCmd}` };
+  }
+  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
+    return { ok: true, message: action === "accept" ? `已确认采纳 ${caseId}` : `已执行补偿回滚 ${caseId}` };
   }
   return { ok: false, error: res.error ?? `远端 ${envName} 提交决策反馈失败` };
 }

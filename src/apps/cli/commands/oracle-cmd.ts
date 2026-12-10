@@ -9,7 +9,7 @@ import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { resolveRepoRoot, runGit, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { evaluateDelegationPep } from "../../../kernel/delegation.js";
+import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec, computePlanSectionDiff,
   enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
@@ -23,7 +23,7 @@ import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
-import { syncAndResolveDelegation } from "../../shared/delegation-state.js";
+import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
@@ -245,14 +245,45 @@ export async function runOracleArbitration(input: {
 
 const VALID_CHANGE_TYPES = new Set<RiskChangeType>(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]);
 
-function parseOptionsFile(filePath: string): {
-  readonly question: string; readonly context?: string; readonly options: readonly DecisionOptionInput[];
-  readonly affectedPaths: readonly string[]; readonly commands: readonly string[]; readonly changeTypes: readonly RiskChangeType[];
-} | null {
-  const parsed = parseYaml(readFileSync(filePath, "utf8")) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+type ParsedOptionsResult =
+  | {
+    readonly ok: true;
+    readonly question: string; readonly context?: string; readonly options: readonly DecisionOptionInput[];
+    readonly affectedPaths: readonly string[]; readonly commands: readonly string[]; readonly changeTypes: readonly RiskChangeType[];
+  }
+  | { readonly ok: false; readonly code: string; readonly error: string };
+
+function parseStrictStringArrayField(obj: Record<string, unknown>, field: string): { readonly ok: true; readonly values: readonly string[] } | { readonly ok: false; readonly error: string } {
+  const raw = obj[field];
+  if (raw === undefined) return { ok: true, values: [] };
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `Field \`${field}\` must be a YAML list of non-empty strings (got ${typeof raw}).` };
+  }
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item !== "string" || !item.trim()) {
+      return { ok: false, error: `Field \`${field}[${i}]\` must be a non-empty string.` };
+    }
+    out.push(item.trim());
+  }
+  return { ok: true, values: out };
+}
+
+function parseOptionsFile(filePath: string): ParsedOptionsResult {
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(readFileSync(filePath, "utf8")) as unknown;
+  } catch (err) {
+    return { ok: false, code: "INVALID_OPTIONS_FILE", error: `Failed to parse YAML options file: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, code: "INVALID_OPTIONS_FILE", error: "Options file must be a YAML mapping." };
+  }
   const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj["options"])) return null;
+  if (!Array.isArray(obj["options"])) {
+    return { ok: false, code: "INSUFFICIENT_OPTIONS", error: "Oracle L1 decide requires at least 2 distinct options with non-empty `id`." };
+  }
   const options: DecisionOptionInput[] = [], seen = new Set<string>();
   for (const item of obj["options"]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -261,12 +292,30 @@ function parseOptionsFile(filePath: string): {
     seen.add(id);
     options.push({ id, ...(typeof o["label"] === "string" ? { label: o["label"] } : {}), ...(typeof o["description"] === "string" ? { description: o["description"] } : {}) });
   }
-  const strList = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : [];
-  const affectedPaths = strList(obj["affected_paths"]);
-  const commands = strList(obj["commands"]);
-  const changeTypes = strList(obj["change_types"]).filter((x): x is RiskChangeType => VALID_CHANGE_TYPES.has(x as RiskChangeType));
+  if (options.length < 2) {
+    return { ok: false, code: "INSUFFICIENT_OPTIONS", error: "Oracle L1 decide requires at least 2 distinct options with non-empty `id`." };
+  }
+  const rawPaths = parseStrictStringArrayField(obj, "affected_paths");
+  if (!rawPaths.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawPaths.error };
+  const affectedPaths: string[] = [];
+  for (const p of rawPaths.values) {
+    const canon = canonicalizeRepoRelativePath(p);
+    if (!canon.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: `Invalid \`affected_paths\` entry: ${canon.reason}` };
+    affectedPaths.push(canon.path);
+  }
+  const rawCommands = parseStrictStringArrayField(obj, "commands");
+  if (!rawCommands.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawCommands.error };
+  const rawTypes = parseStrictStringArrayField(obj, "change_types");
+  if (!rawTypes.ok) return { ok: false, code: "INVALID_OPTIONS_METADATA", error: rawTypes.error };
+  const changeTypes: RiskChangeType[] = [];
+  for (const ct of rawTypes.values) {
+    if (!VALID_CHANGE_TYPES.has(ct as RiskChangeType)) {
+      return { ok: false, code: "INVALID_OPTIONS_METADATA", error: `Invalid \`change_types\` entry "${ct}". Expected one of: ${[...VALID_CHANGE_TYPES].join(", ")}.` };
+    }
+    changeTypes.push(ct as RiskChangeType);
+  }
   const rawQ = typeof obj["question"] === "string" ? obj["question"].trim() : "", rawC = typeof obj["context"] === "string" ? obj["context"].trim() : "";
-  return { question: rawQ || "Select the best reversible option", ...(rawC ? { context: rawC } : {}), options, affectedPaths, commands, changeTypes };
+  return { ok: true, question: rawQ || "Select the best reversible option", ...(rawC ? { context: rawC } : {}), options, affectedPaths, commands: rawCommands.values, changeTypes };
 }
 
 async function prepareOracleDispatch(
@@ -411,7 +460,7 @@ export async function handleOracle(
       const optAbs = resolve(ctx.cwd, target);
       if (!existsSync(optAbs)) return errorOutput("oracle decide", "OPTIONS_NOT_FOUND", `Options file not found: ${optAbs}`, 2);
       const parsedOpts = parseOptionsFile(optAbs);
-      if (!parsedOpts || parsedOpts.options.length < 2) return errorOutput("oracle decide", "INSUFFICIENT_OPTIONS", "Oracle L1 decide requires at least 2 distinct options with non-empty `id`.", 2);
+      if (!parsedOpts.ok) return errorOutput("oracle decide", parsedOpts.code, parsedOpts.error, 2);
 
       const loadedPol = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
       if (!loadedPol.ok) return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPol.error, 2);
@@ -475,29 +524,43 @@ export async function handleOracle(
       const c = dispatched.conclusion, tag = sameFamilySuffix(oracleMode, pick, "tag");
       const compCmdHit = c.compensation?.command ? l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(c.compensation!.command!)) : undefined;
       const forcedEscalate = c.result === "DECIDE" && (c.confidence === "low" || Boolean(compCmdHit));
-      const decided = c.result === "DECIDE" && !forcedEscalate;
-      const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN";
-      const endIso = new Date().toISOString();
-      store.upsertCase({ ...caseRec, status: decided ? "decided" : "human", updatedAt: endIso });
-      if (decided) {
-        if (preRoute.activeLease) store.incrementDelegationLeaseUsed(preRoute.activeLease.leaseId);
+      const wantDecided = c.result === "DECIDE" && !forcedEscalate;
+      const endMs = Date.now(), endIso = new Date(endMs).toISOString();
+      let decided = false;
+      let staleAuthReason: string | undefined;
+      if (wantDecided) {
         const compObj = c.compensation ?? (c.rollback_plan ? { kind: "manual_steps" as const, summary: c.rollback_plan } : null);
-        store.upsertDelegationDecision({
-          caseId,
-          leaseId: preRoute.activeLease?.leaseId ?? null,
-          route: preRoute.route,
-          optionId: c.option_id ?? null,
-          confidence: c.confidence ?? null,
-          rationale: c.rationale ?? null,
-          compensationJson: compObj ? JSON.stringify(compObj) : null,
-          reviewStatus: "pending",
-          reviewedAt: null,
-          createdAt: endIso,
+        const settled = store.settleDelegatedDecisionAtomically({
+          leaseId: preRoute.route === "lease" ? (preRoute.activeLease?.leaseId ?? null) : null,
+          nowIso: endIso,
+          caseRecord: caseRec,
+          decisionRecord: {
+            caseId,
+            leaseId: preRoute.route === "lease" ? (preRoute.activeLease?.leaseId ?? null) : null,
+            route: preRoute.route,
+            optionId: c.option_id ?? null,
+            confidence: c.confidence ?? null,
+            rationale: c.rationale ?? null,
+            compensationJson: compObj ? JSON.stringify(compObj) : null,
+            reviewStatus: "pending",
+            reviewedAt: null,
+            createdAt: endIso,
+          },
         });
+        if (settled.settled) {
+          decided = true;
+        } else {
+          staleAuthReason = settled.reason;
+          syncPresenceMirror(store, endMs, repo);
+        }
+      } else {
+        store.upsertCase({ ...caseRec, status: "human", updatedAt: endIso });
       }
-      const escReason = forcedEscalate
-        ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
-        : undefined;
+      const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN";
+      const escReason = staleAuthReason
+        ?? (forcedEscalate
+          ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
+          : undefined);
       return {
         exitCode: decided ? 0 : 3,
         output: okOutput("oracle decide", {
@@ -511,7 +574,7 @@ export async function handleOracle(
           ...pickFields(pick),
         }).output,
         plainText: decided
-          ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${tag})\nrollback_plan: ${c.rollback_plan ?? c.compensation?.summary ?? ""}\n`
+          ? `DECIDE ${c.option_id} (${caseId}, ${pick.agent}/${pick.model}${tag})\nrollback_plan: ${c.rollback_plan ?? c.compensation?.summary ?? ""}\ncommit_trailer: OwlGate-Decision: ${caseId}\n`
           : `ESCALATE_HUMAN (${caseId}${tag})${escReason ? ` — ${escReason}` : ""}\n`,
       };
     }

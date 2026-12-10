@@ -210,7 +210,13 @@ function prepareValidatedLayer(input: BaseWriteInput, targetPath: string, nextOb
 }
 
 function commitPreparedLayer(input: BaseWriteInput, targetPath: string, prepared: PreparedLayer, effectiveRepoRoot?: string): PolicyWriteResult {
-  if (input.scope === "repo") { const pre = reloadEffectiveForScope(input, targetPath, prepared.yaml); if (!pre.ok) return fail("POLICY_CONFIG_ERROR", pre.error); }
+  if (input.scope === "repo") {
+    const pre = reloadEffectiveForScope(input, targetPath, prepared.yaml);
+    if (!pre.ok) {
+      const code: PolicyWriteErrorCode = pre.issues.some((i) => i.keyword === "gate_relaxation") ? "GATE_RELAXATION_FORBIDDEN" : "POLICY_CONFIG_ERROR";
+      return fail(code, pre.error);
+    }
+  }
   try { writePolicyFileAtomic(targetPath, prepared.yaml, input.scope === "repo" ? (effectiveRepoRoot ?? input.repoRoot ?? undefined) : undefined); }
   catch (err) { return fail("IO_ERROR", `Failed to write ${targetPath}: ${errMsg(err)}`); }
   const reloaded = reloadEffectiveForScope(input, targetPath);

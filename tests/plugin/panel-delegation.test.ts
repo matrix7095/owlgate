@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
 import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 
@@ -360,7 +361,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(activeText).toContain("托管中 · 剩 3h20m");
     expect(activeText).toContain("1 台远端主机已跳过");
     expect(activeText).toContain("待审阅托管决策");
-    expect(activeText).toContain("git revert abcdef1..HEAD");
+    expect(activeText).toContain("基准 abcdef1 · 仅回滚本决策提交");
 
     // Click 确认采纳 in handover section
     const acceptBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "确认采纳")[0]!;
@@ -451,6 +452,124 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(syncRes.skippedHosts).toHaveLength(1);
       expect(syncRes.skippedHosts?.[0]?.label).toBe("OldGcp");
       expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves repo-only scope on remote sync and skips remotes lacking the repo (F4), and surfaces manualRequired on remote/panel rollback (F5)", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4f5-"));
+    const remoteCmds: Array<{ env: string; args: string[] }> = [];
+    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+    try {
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:HasRepo", label: "HasRepo", kind: "environment", envName: "HasRepo" },
+            { hostId: "env:NoRepo", label: "NoRepo", kind: "environment", envName: "NoRepo" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async (envName) =>
+            envName === "HasRepo" ? [{ path: "/srv/owlgate", name: "owlgate" }] : [{ path: "/srv/other", name: "other" }],
+          runRemote: async (envName, args) => {
+            remoteCmds.push({ env: envName, args: [...args] });
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                  data: {
+                    cliVersion: "3.1.0", presence: "online", paused: false, pipelines: [],
+                    delegation: { supported: true, presence: "online", route: "default_online" },
+                    policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                  },
+                },
+              };
+            }
+            if (args[0] === "presence" && args[1] === "resting") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "presence", protocol_version: 1,
+                  data: {
+                    presence: "resting",
+                    lease: { leaseId: "l-rem", scopeType: args.includes("--repo") ? "repo" : "global", repo: args.includes("--repo") ? "owlgate" : null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00Z", expiresAt: "2026-12-09T04:00:00Z" },
+                  },
+                },
+              };
+            }
+            return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "unknown", protocol_version: 1, data: {} } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // F4 Case 1: Repo-only sync -> HasRepo gets --repo --repo-root /srv/owlgate; NoRepo is skipped (never widened to --global!)
+      const repoSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        repoRoot: process.cwd(),
+        scopeType: "repo",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(repoSync.ok).toBe(true);
+      const hasRepoGrant = remoteCmds.find((c) => c.env === "HasRepo" && c.args[0] === "presence" && c.args[1] === "resting");
+      expect(hasRepoGrant?.args).toContain("--repo");
+      expect(hasRepoGrant?.args).toContain("--repo-root");
+      expect(hasRepoGrant?.args).toContain("/srv/owlgate");
+      expect(hasRepoGrant?.args).not.toContain("--global");
+      expect(remoteCmds.some((c) => c.env === "NoRepo" && c.args[0] === "presence")).toBe(false);
+      expect(repoSync.skippedHosts?.some((s) => s.hostId === "env:NoRepo")).toBe(true);
+
+      // F4 Case 2: Explicit global sync -> both remotes receive --global
+      remoteCmds.length = 0;
+      const globalSync = (await handlers.get("v1.delegation.grantLease")!({
+        hostId: "local",
+        scopeType: "global",
+        forDuration: "2h",
+        syncRemoteHosts: true,
+      })) as V1DelegationLeaseActionResult;
+      expect(globalSync.ok).toBe(true);
+      expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(2);
+
+      // F5: Remote reviewDecision inspects executed/manualRequired before res.ok (real CLI envelope for manual rollback vs executed Git rollback)
+      const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {
+        runRemote: async () => ({
+          ok: true,
+          output: {
+            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+            data: {
+              caseId: "dec-manual", reviewStatus: "pending", executed: false, manualRequired: true,
+              compensation: { kind: "command", summary: "Reset cache", command: "rm -rf .cache/idx" },
+              nextCommand: "owlgate decide-review dec-manual --rollback --confirm-manual",
+            },
+          },
+        }),
+      });
+      expect(manualRes.ok).toBe(false);
+      expect(manualRes.manualRequired).toBe(true);
+      expect(manualRes.error).toContain("需人工执行回滚");
+      expect(manualRes.error).toContain("rm -rf .cache/idx");
+
+      const execRes = await reviewRemoteDelegationDecision("HasRepo", "dec-git", "rollback", {
+        runRemote: async () => ({
+          ok: true,
+          output: {
+            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+            data: { caseId: "dec-git", reviewStatus: "rolled_back", executed: true },
+          },
+        }),
+      });
+      expect(execRes.ok).toBe(true);
+      expect(execRes.message).toContain("已执行补偿回滚");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

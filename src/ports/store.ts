@@ -134,6 +134,12 @@ export interface StorePort {
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null;
   revokeActiveDelegationLeases(nowIso: string, repo?: string | null): number;
   incrementDelegationLeaseUsed(leaseId: string): DelegationLeaseRecord | null;
+  settleDelegatedDecisionAtomically(input: {
+    readonly leaseId: string | null;
+    readonly nowIso: string;
+    readonly caseRecord: CaseRecord;
+    readonly decisionRecord: DelegationDecisionRecord;
+  }): { readonly settled: true; readonly lease: DelegationLeaseRecord | null } | { readonly settled: false; readonly reason: string };
 
   upsertDelegationDecision(record: DelegationDecisionRecord): void;
   getDelegationDecision(caseId: string): DelegationDecisionRecord | null;

@@ -208,15 +208,51 @@ export function isLeaseLive(lease: ActiveDelegationLeaseView | null | undefined,
   return Number.isFinite(expMs) && expMs > nowMs;
 }
 
+export function canonicalizeRepoRelativePath(raw: string): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, reason: "empty path" };
+  if (trimmed.includes("\0")) return { ok: false, reason: "path contains NUL byte" };
+  const slashNorm = trimmed.replace(/\\/g, "/");
+  if (slashNorm.startsWith("/") || /^[A-Za-z]:\//.test(slashNorm)) {
+    return { ok: false, reason: `absolute path is not allowed: "${raw}"` };
+  }
+  const stack: string[] = [];
+  for (const part of slashNorm.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length === 0) return { ok: false, reason: `path escapes repository root: "${raw}"` };
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  if (stack.length === 0) return { ok: false, reason: `ambiguous repository root path: "${raw}"` };
+  return { ok: true, path: stack.join("/") };
+}
+
 export function evaluateDelegationPep(
   input: DelegationPepInput,
   l2Rules: L2RuleSet,
   glob: GlobMatcher,
 ): DelegationPepResult {
   const cfg = resolveDelegationConfig(input.policy);
+  const canonicalPaths: string[] = [];
+  for (const rawPath of input.affectedPaths) {
+    const canon = canonicalizeRepoRelativePath(rawPath);
+    if (!canon.ok) {
+      return {
+        allowed: false,
+        blockedBy: "l2_risk",
+        risk: { tier: "L2", deterministicTier: "L2", autoDecisionAllowed: false, matchedRuleIds: ["L2-INVALID-PATH"], reasons: [canon.reason] },
+        matchedRuleIds: ["L2-INVALID-PATH"],
+        reason: `PEP 拒绝非法路径：${canon.reason}`,
+      };
+    }
+    canonicalPaths.push(canon.path);
+  }
   const risk = assessRisk(
     {
-      changedPaths: input.affectedPaths,
+      changedPaths: canonicalPaths,
       ...(input.commands ? { commands: input.commands } : {}),
       ...(input.changeTypes ? { changeTypes: input.changeTypes } : {}),
     },
@@ -241,11 +277,8 @@ export function evaluateDelegationPep(
       reason: "本仓库策略已关闭托管（delegation.enabled = false），转人工处理。",
     };
   }
-  if (cfg.allowed_paths && cfg.allowed_paths.length > 0 && input.affectedPaths.length > 0) {
-    const outside = input.affectedPaths.filter((p) => {
-      const norm = p.replace(/^\/+/, "").replace(/\\/g, "/");
-      return !cfg.allowed_paths!.some((pat) => glob.match(pat, norm));
-    });
+  if (cfg.allowed_paths && cfg.allowed_paths.length > 0 && canonicalPaths.length > 0) {
+    const outside = canonicalPaths.filter((norm) => !cfg.allowed_paths!.some((pat) => glob.match(pat, norm)));
     if (outside.length > 0) {
       return {
         allowed: false,
