@@ -22,6 +22,7 @@ import {
   type PolicySummaryView,
   type StepVerdict,
   type V1ActionResult,
+  type V1JumpResult,
   type V1PanelSnapshot,
   type WorktreePipelineView,
 } from "../../src/apps/plugin/v1-panel-service.js";
@@ -10272,6 +10273,278 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (const s of subs) s.dispose();
       for (const s of localSubs) s.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("avoids host discovery CLI spawns on warm paired v1.jump, preserves F3 on cold cache, optimizes closed-session CLI resume, and guards duplicate panel clicks", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-fast-jump-")));
+    const dbPath = join(tmpDir, "v1.sqlite");
+    try {
+      // 1) Warm paired worker: v1.jump resolves workspaceId without calling discoverHosts again.
+      let discoverCalls = 0;
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const hostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+      const worker = createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => {
+          discoverCalls += 1;
+          return {
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp", runtimeId: "rt-gcp-1" },
+            ],
+          };
+        },
+      });
+      worker({
+        log: () => {},
+        host: {
+          call: async (method, params) => {
+            hostCalls.push({ method, ...(params ? { params } : {}) });
+            if (method === "workspace.readContext") return { workspaceId: "ws-gcp-1", displayName: "opaleye-2", branch: "main", terminals: [] };
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "ws-ssh-gcp", path: "/home/dev/wt/opaleye-2", hostId: "ssh:Gcp" },
+                  { id: "ws-gcp-1", path: "/home/dev/wt/opaleye-2", hostId: "runtime:rt-gcp-1" },
+                ],
+              };
+            }
+            if (method === "agent.resume") return { terminalId: "term-resumed-1", started: true };
+            if (method === "terminal.focus") return { focused: true };
+            return { ok: true };
+          },
+        },
+        panels: {
+          handle: (m, h) => {
+            workerHandlers.set(m, h as (req?: unknown) => Promise<unknown>);
+          },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      // Warm up host & workspace cache once via v1.workspaceHost and let startup background warmup settle.
+      const wsHost = await workerHandlers.get("v1.workspaceHost")!({});
+      expect(wsHost).toEqual(expect.objectContaining({ hostId: "env:Gcp", workspaceId: "ws-gcp-1" }));
+      await new Promise((r) => setTimeout(r, 20));
+      const discoverCountAfterWarmup = discoverCalls;
+      hostCalls.length = 0;
+
+      // Now jump with workspaceId hint — must NOT call discoverHosts or workspace.list, and must pick ws-gcp-1 (not ssh:Gcp).
+      const jumpRes = await workerHandlers.get("v1.jump")!({
+        hostId: "env:Gcp",
+        workspaceId: "ws-gcp-1",
+        worktreePath: "/home/dev/wt/opaleye-2",
+        agent: "claude",
+        sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+        running: false,
+        allowResume: true,
+      });
+      expect(jumpRes).toEqual({ ok: true, mode: "resumed" });
+      expect(discoverCalls).toBe(discoverCountAfterWarmup);
+      expect(hostCalls.some((c) => c.method === "workspace.list")).toBe(false);
+      expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-gcp-1")).toBe(true);
+      expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-gcp")).toBe(false);
+
+      // 2) Cold cache F3 guard: when target paired host is not yet cached, v1.jump still discovers hosts and never hijacks ssh:box.
+      let coldDiscoverCalls = 0;
+      const coldHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const coldHostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => {
+          coldDiscoverCalls += 1;
+          return {
+            hosts: [
+              { hostId: "local", label: "本地", kind: "local" },
+              { hostId: "env:box", label: "box", kind: "environment", envName: "box", runtimeId: "rt-box-1" },
+            ],
+          };
+        },
+      })({
+        log: () => {},
+        host: {
+          call: async (method, params) => {
+            coldHostCalls.push({ method, ...(params ? { params } : {}) });
+            if (method === "workspace.list") {
+              return {
+                workspaces: [
+                  { id: "ws-ssh-box", path: "/srv/app", hostId: "ssh:box" },
+                  { id: "ws-rt-box", path: "/srv/app", hostId: "runtime:rt-box-1" },
+                ],
+              };
+            }
+            if (method === "agent.resume") return { terminalId: "term-box", started: true };
+            if (method === "terminal.focus") return { focused: true };
+            return { ok: true };
+          },
+        },
+        panels: {
+          handle: (m, h) => {
+            coldHandlers.set(m, h as (req?: unknown) => Promise<unknown>);
+          },
+          post: () => {},
+        },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const coldRes = await coldHandlers.get("v1.jump")!({
+        hostId: "env:box",
+        workspaceId: "ws-ssh-box",
+        worktreePath: "/srv/app",
+        agent: "claude",
+        sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+        running: false,
+        allowResume: true,
+      });
+      expect(coldRes).toEqual({ ok: true, mode: "resumed" });
+      expect(coldDiscoverCalls).toBeGreaterThanOrEqual(1);
+      expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-rt-box")).toBe(true);
+      expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-box")).toBe(false);
+
+      // 3) F2: jumpPairedEnvViaCli explicit closed resume issues terminal create --focus as the FIRST (and only, when navigated=true) CLI call for all 4 agents.
+      for (const [agent, sess, expectedCmd] of [
+        ["claude", "cc379512-79f7-4f7f-aba7-41d8eb99454a", "claude --resume cc379512-79f7-4f7f-aba7-41d8eb99454a"],
+        ["codex", "01a25e00-27d6-7353-853a-4f809239d633", "codex resume 01a25e00-27d6-7353-853a-4f809239d633"],
+        ["antigravity", "f0869f26-c86a-4470-b92e-907a5147d371", "agy --resume f0869f26-c86a-4470-b92e-907a5147d371"],
+        ["opencode", "ses_01abc_xyz", "opencode --session ses_01abc_xyz"],
+      ] as const) {
+        const calls: string[][] = [];
+        const r = await jumpPairedEnvViaCli(
+          "Gcp",
+          { worktreePath: "/remote/wt", agent, sessionId: sess, terminalHandle: "term-dead", running: false, allowResume: true },
+          {
+            orcaBin: "orca",
+            runJson: async (_bin, args) => {
+              calls.push([...args]);
+              if (args[0] === "terminal" && args[1] === "create") {
+                return { ok: true, result: { terminal: { handle: "t-new" }, focus: { navigated: true } } };
+              }
+              return { ok: false };
+            },
+          },
+        );
+        expect(r).toEqual({ ok: true, mode: "resumed" });
+        expect(calls.length).toBe(1);
+        expect(calls[0]!.slice(0, 2)).toEqual(["terminal", "create"]);
+        expect(calls[0]).toContain("--focus");
+        expect(calls[0]).toContain(expectedCmd);
+        expect(calls.some((a) => a[0] === "terminal" && (a[1] === "list" || a[1] === "switch"))).toBe(false);
+      }
+
+      // 4) Panel UI: clicking 恢复会话 · 会重启 agent shows busy state (正在恢复…), passes workspaceId, and blocks duplicate clicks while in flight.
+      let releaseJump: ((res: V1JumpResult) => void) | null = null;
+      const jumpPayloads: Array<Record<string, unknown>> = [];
+      const snap: V1PanelSnapshot = {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        repos: [{ path: "/home/dev/wt/opaleye-2", name: "owlgate" }],
+        repoRoot: "/home/dev/wt/opaleye-2",
+        pluginVersion: "2.0.0",
+        cliVersion: "2.0.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        pipelines: [
+          {
+            worktreePath: "/home/dev/wt/opaleye-2",
+            repo: "owlgate",
+            branch: "feat-fix",
+            updatedAt: "2026-12-10T03:25:05.004Z",
+            state: "pass",
+            totals: { durationMs: 56_000, tokens: 5_200, findings: 0, resolved: 0, open: 0 },
+            findings: [],
+            steps: [
+              {
+                key: "plan-a94e1a48#1",
+                caseId: "plan-a94e1a48",
+                role: "oracle",
+                kind: "plan",
+                label: "方案",
+                round: 1,
+                agent: "claude",
+                model: "opus",
+                effort: "high",
+                family: "claude",
+                startedAt: "2026-12-10T03:24:08.383Z",
+                endedAt: "2026-12-10T03:25:05.004Z",
+                durationMs: 56_000,
+                tokens: 5_200,
+                verdict: "approve",
+                conclusion: "APPROVE",
+                summary: "ok",
+                trigger: { kind: "manual", ruleIndex: null, reason: "plan", headSha: null },
+                raised: [],
+                resolved: [],
+                sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a",
+                terminalHandle: "term_0c12ba35",
+                sessionAlive: false,
+              },
+            ],
+          },
+        ],
+        policy: {
+          source: "default",
+          path: "policy/default.yaml",
+          crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+          oracleCandidates: [],
+          reviewerCandidates: [],
+          rules: [],
+        },
+        refreshedAt: "2026-12-10T03:25:05.004Z",
+      };
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({
+            hostId: "env:Gcp",
+            workspaceId: "ws-gcp-1",
+            repoRoot: "/home/dev/wt/opaleye-2",
+            worktreePath: "/home/dev/wt/opaleye-2",
+            displayName: "opaleye-2",
+            branch: "feat-fix",
+          }),
+          "v1.snapshot": () => snap,
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          "v1.jump": (p) => {
+            jumpPayloads.push(p as Record<string, unknown>);
+            return new Promise<V1JumpResult>((resolve) => {
+              releaseJump = resolve;
+            });
+          },
+        },
+        { initialStorage: { activeHost: "env:Gcp", followWorkspace: true } },
+      );
+      const panelSubs: Array<{ dispose(): void }> = [];
+      try {
+        (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: { value: true }, subscriptions: panelSubs });
+        await new Promise((r) => setTimeout(r, 20));
+        // Expand the step first
+        const stepRow = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
+        (stepRow.props["onPress"] as () => void)();
+        const restoreBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
+        // Click twice rapidly — only one v1.jump should fire, and button enters disabled 正在恢复… state.
+        (restoreBtn.props["onPress"] as () => void)();
+        (restoreBtn.props["onPress"] as () => void)();
+        expect(jumpPayloads.length).toBe(1);
+        expect(jumpPayloads[0]?.["workspaceId"]).toBe("ws-gcp-1");
+        const busyTree = h.Panel();
+        expect(collectText(busyTree)).toContain("正在恢复…");
+        const busyBtn = findNodes(busyTree, (n) => n.type === "Button" && collectText(n).includes("正在恢复…"))[0]!;
+        expect(busyBtn.props["disabled"]).toBe(true);
+
+        // Release in-flight jump -> button returns to 恢复会话 · 会重启 agent
+        releaseJump!({ ok: true, mode: "resumed" });
+        await new Promise((r) => setTimeout(r, 10));
+        expect(collectText(h.Panel())).toContain("恢复会话 · 会重启 agent");
+      } finally {
+        for (const s of panelSubs) s.dispose();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
