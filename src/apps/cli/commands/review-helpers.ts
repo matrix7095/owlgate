@@ -569,7 +569,7 @@ export function resolvePolicyDiffForRange(
     const prevK = resolveRefPolicyAndL2Keys(repoRoot, baseSha), nextK = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
     if (prevK && nextK && prevK.policyKey === nextK.policyKey && prevK.l2Key === nextK.l2Key) return undefined;
   }
-  const prevRes = resolvePolicyForRef(repoRoot, baseSha, { ...options, allowHistoricalReviewerFamily: true });
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, { ...options, allowHistoricalPolicyFields: true });
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
     const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);

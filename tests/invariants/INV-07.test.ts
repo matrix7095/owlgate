@@ -145,7 +145,7 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
         }).allowed,
       ).toBe(true);
 
-      const cfgBlocked = await runCli(["config", "set", "enforce", "false", "--json"], {
+      const cfgBlocked = await runCli(["config", "set", "review.max_rounds", "5", "--json"], {
         cwd: dir,
         v1DbPath: dbPath,
         env: { ORCA_TERMINAL_HANDLE: "term-live-worker" },
@@ -312,16 +312,16 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
       }
 
       for (const cfgArgs of [
-        ["config", "set", "enforce", "false", "--json"],
-        ["config", "unset", "enforce", "--json"],
-        ["config", "promote", "enforce", "--json"],
+        ["config", "set", "review.max_rounds", "5", "--json"],
+        ["config", "unset", "review.max_rounds", "--json"],
+        ["config", "promote", "review.max_rounds", "--json"],
       ]) {
         const res = await runCli(cfgArgs, { cwd: repoDir, v1DbPath: dbPath, env: liveEnv });
         expect(res.exitCode, cfgArgs.join(" ")).toBe(2);
         expect(res.output.error?.code, cfgArgs.join(" ")).toBe("RECURSIVE_GATE_BLOCKED");
       }
 
-      const cfgStale = await runCli(["config", "set", "enforce", "false", "--json"], {
+      const cfgStale = await runCli(["config", "set", "review.max_rounds", "5", "--json"], {
         cwd: repoDir,
         v1DbPath: dbPath,
         env: staleEnv,

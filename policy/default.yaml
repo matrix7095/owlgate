@@ -1,5 +1,4 @@
 version: 1
-enforce: true
 
 roles:
   oracle:

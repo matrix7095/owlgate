@@ -44,8 +44,7 @@ owlgate why HEAD
   ```bash
   owlgate review --skip --reason "<原因>"
   ```
-- 需要临时只提醒不拦截时，运行 `owlgate config set enforce false`（或编辑 `.owlgate/policy.yaml`）。
-- `.owlgate/policy.yaml` 写错时，钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
+- `.owlgate/policy.yaml` 写错时（已移除的旧配置键除外），钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
 
 ## v1 全部 CLI 命令
 
@@ -83,7 +82,7 @@ owlgate why HEAD
   - **主机与底栏控制**：切换本机与已配对的 Orca 远程环境（`env:<name>`）、切换仓库、刷新状态、暂停/恢复派发、安装或同步插件内置 CLI，以及打开右下角「设置」。
 - **设置视图（3 个子页签）**：
   - **模型**：读取 Orca 可用模型目录，交互编辑 Oracle 与 Reviewer 候选链及思考强度。
-  - **策略**：查看规则摘要、执行「试跑当前改动」、调整 `enforce`、跨家族策略、轮数/token 上限与 `presence`（在线/休息托管），并将配置保存到本机或配对主机的 `.owlgate/policy.yaml`。
+  - **策略**：查看规则摘要、执行「试跑当前改动」、调整跨家族策略、轮数/token 上限与 `presence`（在线/休息托管），并将配置保存到本机或配对主机的 `.owlgate/policy.yaml`。
   - **系统**：查看插件与 CLI 版本、在本机或配对主机安装/重装插件内置 CLI、只读检查 GitHub 新版本标签、查看/复制/导出/清空脱敏排查日志，以及查看提示词模板。
 
 ### 配对主机执行与插件目录外写入说明

@@ -51,7 +51,7 @@ interface NoticeView { readonly tone: Tone; readonly title?: string; readonly te
 interface ScopedPolicyEntry { readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView; }
 interface DraftState {
   readonly dirty: boolean; readonly scope: string; readonly baseline: ScopedPolicyEntry | null;
-  readonly enforce: boolean; readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
+  readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
   readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
   readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
 }
@@ -103,13 +103,13 @@ const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; read
   unsupported: { tone: "neutral", label: "暂不支持" },
 };
 const EMPTY_DRAFT: DraftState = {
-  dirty: false, scope: GLOBAL_SCOPE, baseline: null, enforce: true,
+  dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
   arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", oracle: [], reviewer: [],
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
-  source: "default", path: "", enforce: true, crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+  source: "default", path: "", crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
   review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
   oracleCandidates: [], reviewerCandidates: [], rules: [],
 };
@@ -418,7 +418,6 @@ const modelDisplayName = (m: ModelOptionView): string =>
 function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
   return {
     ...base,
-    ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
@@ -434,7 +433,6 @@ function omitSubKeys(src: Record<string, unknown> | undefined, sup: Record<strin
 
 function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
   const out: Record<string, unknown> = {};
-  if (failed.enforce !== undefined && supersededBy.enforce === undefined) out["enforce"] = failed.enforce;
   for (const key of ["cross_family", "roles", "review"] as const) {
     const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
     if (rem) out[key] = rem;
@@ -454,7 +452,7 @@ const normCandidates = (
 function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
   return {
     dirty: false, scope: scopeKey, baseline: { hostId, scopeKey, policy: pol },
-    enforce: pol.enforce, reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
+    reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
     oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle),
     arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
@@ -471,16 +469,31 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
       : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
   return {
     ...curDraft, dirty: true, scope: scopeKey, baseline: { hostId, scopeKey, policy: nextPol },
-    enforce: pick("enforce"), reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
+    reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
     rotateTokens: pick("rotateTokens"), oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
+const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
+  const raw = pol as unknown as Record<string, unknown>;
+  const hasEnforceField = "enforce" in raw;
+  const hasEnforceSrc = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
+  if (!hasEnforceField && !hasEnforceSrc) return pol;
+  const next: Record<string, unknown> = { ...raw };
+  delete next["enforce"];
+  if (pol.fieldSources) {
+    const cleanEntries = Object.entries(pol.fieldSources).filter(([k]) => k !== "enforce");
+    if (cleanEntries.length > 0) next["fieldSources"] = Object.fromEntries(cleanEntries);
+    else delete next["fieldSources"];
+  }
+  return next as unknown as PolicySummaryView;
+};
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
 const applyScopedHit = (hostId: string, scopeKey: string, pol: PolicySummaryView, preserveDirty = false): void => {
-  set(scopedPolicyAtom, { hostId, scopeKey, policy: pol }); set(scopedLoadingAtom, false);
+  const cleanPol = sanitizePolicyForPanel(pol);
+  set(scopedPolicyAtom, { hostId, scopeKey, policy: cleanPol }); set(scopedLoadingAtom, false);
   const d = read(draftAtom);
-  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(pol, scopeKey, hostId);
+  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(cleanPol, scopeKey, hostId);
 };
 const scopedCacheKey = (hostId: string, scopeKey: string): string => `${hostId}\0${scopeKey === GLOBAL_SCOPE ? GLOBAL_SCOPE : normalizeScopePath(scopeKey)}`;
 function rememberScopedPolicy(hostId: string, scopeKey: string, policy: PolicySummaryView | undefined, fetchedAtMs = Date.now()): void {
@@ -496,20 +509,20 @@ function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string):
 
 function lookupCachedScopedPolicy(hostId: string, scopeKey: string, snap?: V1PanelSnapshot | null): CachedScopedPolicy | null {
   const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
-  if (cached && isValidPolicySummary(cached.policy)) return cached;
+  if (cached && isValidPolicySummary(cached.policy)) return { ...cached, policy: sanitizePolicyForPanel(cached.policy) };
   if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error" && isValidPolicySummary(snap.globalPolicy)) {
     const parsedAt = parseSnapMs(snap);
-    return { policy: snap.globalPolicy, fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
+    return { policy: sanitizePolicyForPanel(snap.globalPolicy), fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
   }
   return null;
 }
 
 function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatch, scope: "global" | "repo"): PolicySummaryView {
-  const fieldSources: Record<string, PolicyFieldSource> = { ...(base.fieldSources ?? {}) };
+  const fieldSources: Record<string, PolicyFieldSource> = {};
+  for (const [k, v] of Object.entries(base.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
   const targetSource: PolicyFieldSource = scope === "repo" ? "repo" : "global";
   if (scope === "repo" || base.fieldSources) {
     const keys = [
-      ...(patch.enforce !== undefined ? ["enforce"] : []),
       ...(patch.cross_family?.reviewer !== undefined ? ["cross_family.reviewer"] : []),
       ...(patch.cross_family?.oracle !== undefined ? ["cross_family.oracle"] : []),
       ...(patch.roles?.reviewer !== undefined ? ["roles.reviewer"] : []),
@@ -520,7 +533,6 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
   }
   return {
     ...base, source: scope === "repo" ? "repo" : base.source === "default" ? "global" : base.source,
-    enforce: patch.enforce !== undefined ? patch.enforce : base.enforce,
     crossFamily: { reviewer: normalizeFamilyMode(patch.cross_family?.reviewer ?? base.crossFamily?.reviewer), oracle: normalizeFamilyMode(patch.cross_family?.oracle ?? base.crossFamily?.oracle) },
     review: { ...base.review, ...(patch.review ?? {}) },
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
@@ -1159,7 +1171,6 @@ function validateConfigDraft(
     ["rotate_after_rounds", rotateRounds, baseline?.review?.rotate_after_rounds], ["rotate_after_tokens", rotateTokens, baseline?.review?.rotate_after_tokens],
   ] as const) if (!baseline || nv !== pv) revPatch[k] = nv;
   const patch: PolicySavePatch = {
-    ...(!baseline || d.enforce !== baseline.enforce ? { enforce: d.enforce } : {}),
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
@@ -2217,7 +2228,7 @@ export default function Panel() {
     const activeRepoDisplayName = currentRepoOption ? stripRepoName(currentRepoOption.label) : null;
     const switchableWorkspaceRepo = !isGlobalScope && workspaceRepoOption && !sameScopePath(workspaceRepoOption.value, scopeKey)
       ? { value: workspaceRepoOption.value, name: stripRepoName(workspaceRepoOption.label) } : null;
-    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([, src]) => src === "repo").map(([k]) => k);
+    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([k, src]) => k !== "enforce" && src === "repo").map(([k]) => k);
     const switchScopeSegment = (nextScope: string) => {
       if (nextScope === scopeKey) return;
       if (isDirty) set(pendingScopeAtom, nextScope);
@@ -2262,11 +2273,6 @@ export default function Panel() {
                   <Row gap="xs"><Btn v="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Btn><Btn onPress={() => set(pendingScopeAtom, null)}>取消</Btn></Row>
                 </Box>
               ) : null}
-              <Separator />
-              <Stack gap="none">
-                <Switch label="未过审禁止推送" checked={draft.enforce} disabled={locked} onChange={(c: boolean) => patchDraft({ enforce: c })} />
-                <HRow wrap><Muted>{draft.enforce ? "可用 --skip 跳过，会留痕" : "仅提示未审查，不阻止推送"}</Muted>{renderSourceBadgeOrReset(["enforce"], locked)}</HRow>
-              </Stack>
               <Separator />
               {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted> : null}
               {renderCandidateEditor("reviewer", "Reviewer", "审查代码")}

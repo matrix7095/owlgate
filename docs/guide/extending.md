@@ -24,7 +24,6 @@ Place `.owlgate/policy.yaml` in your repository root (or run `owlgate init`). Ru
 
 ```yaml
 version: 1
-enforce: true
 
 roles:
   oracle:

@@ -9,9 +9,6 @@
     "version": {
       "const": 1
     },
-    "enforce": {
-      "type": "boolean"
-    },
     "cross_family": {
       "type": "object",
       "additionalProperties": false,

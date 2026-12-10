@@ -21,9 +21,9 @@ const mkRule = (index: number, when: string, then: string, title: string, action
   ({ index, when, then, title, ...(subtitle ? { subtitle } : {}), actionLabel, actionTone });
 
 const SAMPLE_POLICY: PolicySummaryView = {
-  source: "default", path: "/repo/policy/default.yaml", enforce: true,
+  source: "default", path: "/repo/policy/default.yaml",
   crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
-  fieldSources: { enforce: "global", "cross_family.reviewer": "global", "cross_family.oracle": "global", "roles.reviewer": "global", "roles.oracle": "global", "review.max_rounds": "global" },
+  fieldSources: { "cross_family.reviewer": "global", "cross_family.oracle": "global", "roles.reviewer": "global", "roles.oracle": "global", "review.max_rounds": "global" },
   hashes: { global: "sha-global-1", repo: null },
   review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
   oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }, { agent: "codex", model: "gpt-6.2-astra", effort: "xhigh" }],
@@ -37,7 +37,7 @@ const SAMPLE_POLICY: PolicySummaryView = {
 const REPO_OVERRIDE_POLICY: PolicySummaryView = {
   ...SAMPLE_POLICY, source: "repo", path: "/repo/.owlgate/policy.yaml",
   layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/repo/.owlgate/policy.yaml" },
-  fieldSources: { enforce: "global", "cross_family.reviewer": "repo", "cross_family.oracle": "global", "roles.reviewer": "repo", "roles.oracle": "global", "review.max_rounds": "repo" },
+  fieldSources: { "cross_family.reviewer": "repo", "cross_family.oracle": "global", "roles.reviewer": "repo", "roles.oracle": "global", "review.max_rounds": "repo" },
   hashes: { global: "sha-global-1", repo: "sha-repo-1" },
 };
 

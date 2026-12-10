@@ -42,7 +42,6 @@ const glob = new PicomatchGlobMatcher();
 
 const BASE_POLICY: OwlGatePolicy = {
   version: 1,
-  enforce: true,
   roles: {
     oracle: [
       { agent: "claude", model: "claude-opus-5-5", effort: "xhigh" },
@@ -598,7 +597,7 @@ describe("Phase 2: Risk assessment (src/kernel/risk.ts)", () => {
         changedPaths: [".owlgate/policy.yaml"],
         policyDiff: {
           previous: BASE_POLICY,
-          next: { ...BASE_POLICY, enforce: false },
+          next: { ...BASE_POLICY, cross_family: { reviewer: "any", oracle: "prefer_cross" } },
         },
       },
       l2Rules,
@@ -618,7 +617,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       if (def.ok) {
         expect(def.source).toBe("default");
         expect(def.policy.version).toBe(1);
-        expect(def.policy.enforce).toBe(true);
+        expect(def.policy.roles.reviewer.length).toBeGreaterThan(0);
       }
 
       mkdirSync(join(repo, ".owlgate"), { recursive: true });
@@ -627,7 +626,6 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
         badPath,
         [
           "version: 1",
-          "enforce: true",
           "roles:",
           "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
           "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
@@ -951,7 +949,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       execFileSync("git", ["add", "."], { cwd: repo });
       execFileSync("git", ["commit", "-m", "edit"], { cwd: repo, stdio: "ignore" });
 
-      writeFileSync(globalPath, "enforce: not_a_bool\n", "utf8");
+      writeFileSync(globalPath, "review:\n  max_rounds: not_a_num\n", "utf8");
       const badGlobal = loadPolicy(repo, { globalPolicyPath: globalPath });
       expect(badGlobal.ok).toBe(false);
       if (!badGlobal.ok) expect(badGlobal.source).toBe("global");
@@ -968,10 +966,16 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(deniedGate.notifyBody).toContain(globalPath);
 
       writeFileSync(globalPath, "enforce: false\n", "utf8");
-      const relaxedGate = evaluateLocalReviewGate({ repoRoot: repo, event: "push", v1DbPath: ":memory:" });
-      expect(relaxedGate.decision).toBe("allow");
-      expect(relaxedGate.reason).toBe("enforce_disabled");
-      expect(relaxedGate.notifyBody).toContain(globalPath);
+      const retiredGlobalLoad = loadPolicy(repo, { globalPolicyPath: globalPath });
+      expect(retiredGlobalLoad.ok).toBe(false);
+      if (!retiredGlobalLoad.ok) {
+        expect(retiredGlobalLoad.source).toBe("global");
+        expect(retiredGlobalLoad.error).toContain("manually delete");
+      }
+      const retiredGlobalGate = evaluateLocalReviewGate({ repoRoot: repo, event: "push", v1DbPath: ":memory:" });
+      expect(retiredGlobalGate.decision).toBe("deny");
+      expect(retiredGlobalGate.notifyBody).toContain(globalPath);
+      expect(retiredGlobalGate.notifyBody).toContain("manually delete");
     } finally {
       if (prevEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevEnv;
@@ -1020,7 +1024,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       execFileSync("git", ["checkout", "-b", "feat/relax"], { cwd: repo, stdio: "ignore" });
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: false\ncross_family:\n  oracle: any\n",
+        "version: 1\ncross_family:\n  oracle: any\n",
         "utf8",
       );
       execFileSync("git", ["add", "."], { cwd: repo });
@@ -1030,7 +1034,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const resolved = resolvePolicyForRef(repo, relaxSha, { globalPolicyPath: globalPath });
       expect(resolved.ok).toBe(true);
       if (resolved.ok) {
-        expect(resolved.policy.enforce).toBe(false);
         expect(resolved.policy.cross_family?.oracle).toBe("any");
         expect(resolved.policy.roles.reviewer.length).toBeGreaterThan(0);
       }
@@ -1040,7 +1043,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       });
       expect(diff).toBeDefined();
       const reasons = detectPolicyRelaxation(diff!, glob);
-      expect(reasons.some((r) => r.includes("enforce disabled"))).toBe(true);
       expect(reasons.some((r) => r.includes("cross_family.oracle weakened"))).toBe(true);
 
       const gate = evaluateLocalReviewGate({
@@ -1133,7 +1135,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         join(repo, "policy", "default.yaml"),
         [
           "version: 1",
-          "enforce: true",
           "cross_family: { reviewer: require_cross, oracle: require_cross }",
           "roles:",
           "  oracle: [{ agent: claude, model: claude-opus-5-5, effort: xhigh }]",
@@ -1171,7 +1172,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       writeFileSync(join(repo, "x.ts"), "export const x = 1;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: repo });
       execFileSync("git", ["commit", "-m", "change"], { cwd: repo, stdio: "ignore" });
-      writeFileSync(globalPath, "enforce: not_a_bool\n", "utf8");
+      writeFileSync(globalPath, "review:\n  max_rounds: not_a_num\n", "utf8");
       const pushRes = await runCli(["check-push", "--repo-root", repo, "--json"], {
         cwd: repo,
         v1DbPath: ":memory:",
@@ -1295,7 +1296,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
       const primaryPolicy = join(realPrimary, ".owlgate", "policy.yaml");
-      writeFileSync(primaryPolicy, "enforce: false\nreview:\n  max_rounds: 9\n", "utf8");
+      writeFileSync(primaryPolicy, "cross_family:\n  reviewer: any\nreview:\n  max_rounds: 9\n", "utf8");
 
       expect(resolveEffectiveRepoPolicyPath(realChild)).toBe(primaryPolicy);
       const loadedChild = loadPolicy(realChild, { globalPolicyPath: globalPath });
@@ -1304,7 +1305,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         expect(loadedChild.source).toBe("repo");
         expect(loadedChild.path).toBe(primaryPolicy);
         expect(loadedChild.layers.repo).toBe(primaryPolicy);
-        expect(loadedChild.policy.enforce).toBe(false);
+        expect(loadedChild.policy.cross_family?.reviewer).toBe("any");
         expect(loadedChild.policy.review?.max_rounds).toBe(9);
         expect(loadedChild.inheritedRepoRelaxations?.length).toBeGreaterThan(0);
         expect(loadedChild.warnings?.some((w) => w.includes(primaryPolicy))).toBe(true);
@@ -1350,7 +1351,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       }
 
       const brokenGlobal = join(dir, "broken-global.yaml");
-      writeFileSync(brokenGlobal, "enforce: not-a-boolean\n", "utf8");
+      writeFileSync(brokenGlobal, "review:\n  max_rounds: not-a-number\n", "utf8");
       const hookFallback = resolvePolicyForHook(realChild, { globalPolicyPath: brokenGlobal });
       expect(hookFallback.passThrough).toBe(false);
       if (!hookFallback.passThrough) {
@@ -1359,15 +1360,15 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       }
 
       const gate = evaluateLocalReviewGate({ repoRoot: realChild, event: "push", v1DbPath: dbPath, env: envBase });
-      expect(gate.decision).toBe("allow");
-      expect(gate.reason).toBe("enforce_disabled");
+      expect(gate.decision).toBe("deny");
+      expect(gate.reason).toBe("unreviewed_head");
       expect(gate.notifyTitle).toBeTruthy();
       expect(gate.notifyBody).toContain(primaryPolicy);
 
       const atRef = resolvePolicyForRef(realChild, "HEAD", { globalPolicyPath: globalPath });
       expect(atRef.ok).toBe(true);
       if (atRef.ok) {
-        expect(atRef.policy.enforce).toBe(true);
+        expect(atRef.policy.cross_family?.reviewer).toBe("prefer_cross");
         expect(atRef.policy.review?.max_rounds).not.toBe(11);
       }
 
@@ -1504,7 +1505,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       const nonRelaxGlobal = join(dir, "valid-nonrelax-global.yaml");
       writeFileSync(nonRelaxGlobal, "review:\n  timeout_minutes: 25\n", "utf8");
-      writeFileSync(expectedFirstPath, "enforce: false\n", "utf8");
+      writeFileSync(expectedFirstPath, "cross_family:\n  oracle: any\n", "utf8");
 
       const loadWithValidGlobal = loadPolicy(realChildA, { globalPolicyPath: nonRelaxGlobal });
       expect(loadWithValidGlobal.ok).toBe(true);
@@ -1528,8 +1529,8 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         v1DbPath: dbPath,
         env: { OWLGATE_GLOBAL_POLICY_PATH: nonRelaxGlobal, OWLGATE_V1_DB_PATH: dbPath },
       });
-      expect(gateValidGlobal.decision).toBe("allow");
-      expect(gateValidGlobal.reason).toBe("enforce_disabled");
+      expect(gateValidGlobal.decision).toBe("deny");
+      expect(gateValidGlobal.reason).toBe("unreviewed_head");
       expect(gateValidGlobal.notifyBody).toContain(expectedFirstPath);
 
       writeFileSync(expectedFirstPath, "cross_family:\n  reviewer: any\n", "utf8");
@@ -1545,14 +1546,14 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(loadSkipRelax.ok && (loadSkipRelax.inheritedRepoRelaxations?.length ?? 0) > 0).toBe(true);
 
       const brokenGlobal = join(dir, "broken-global.yaml");
-      writeFileSync(brokenGlobal, "enforce: not-a-boolean\n", "utf8");
-      writeFileSync(expectedFirstPath, "enforce: false\n", "utf8");
+      writeFileSync(brokenGlobal, "review:\n  max_rounds: not-a-number\n", "utf8");
+      writeFileSync(expectedFirstPath, "cross_family:\n  oracle: any\n", "utf8");
       const envBroken = { OWLGATE_GLOBAL_POLICY_PATH: brokenGlobal, OWLGATE_V1_DB_PATH: dbPath };
 
-      const gateBrokenEnforce = evaluateLocalReviewGate({ repoRoot: realChildA, event: "push", v1DbPath: dbPath, env: envBroken });
-      expect(gateBrokenEnforce.reason).toBe("enforce_disabled");
-      expect(gateBrokenEnforce.notifyBody).toContain(brokenGlobal);
-      expect(gateBrokenEnforce.notifyBody).toContain(expectedFirstPath);
+      const gateBrokenDeny = evaluateLocalReviewGate({ repoRoot: realChildA, event: "push", v1DbPath: dbPath, env: envBroken });
+      expect(gateBrokenDeny.reason).toBe("unreviewed_head");
+      expect(gateBrokenDeny.notifyBody).toContain(brokenGlobal);
+      expect(gateBrokenDeny.notifyBody).toContain(expectedFirstPath);
 
       writeFileSync(join(realChildB, "README.md"), "# docs\n", "utf8");
       execFileSync("git", ["add", "README.md"], { cwd: realChildB });
@@ -1563,14 +1564,14 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(gateBrokenSkip.notifyBody).toContain(expectedFirstPath);
 
       const relaxGlobal = join(dir, "relax-global.yaml");
-      writeFileSync(relaxGlobal, "enforce: false\n", "utf8");
+      writeFileSync(relaxGlobal, "cross_family:\n  oracle: any\n", "utf8");
       writeFileSync(expectedFirstPath, "cross_family:\n  reviewer: any\n", "utf8");
       const envRelax = { OWLGATE_GLOBAL_POLICY_PATH: relaxGlobal, OWLGATE_V1_DB_PATH: dbPath };
 
-      const gateBothEnforce = evaluateLocalReviewGate({ repoRoot: realChildA, event: "push", v1DbPath: dbPath, env: envRelax });
-      expect(gateBothEnforce.reason).toBe("enforce_disabled");
-      expect(gateBothEnforce.notifyBody).toContain(relaxGlobal);
-      expect(gateBothEnforce.notifyBody).toContain(expectedFirstPath);
+      const gateBothDeny = evaluateLocalReviewGate({ repoRoot: realChildA, event: "push", v1DbPath: dbPath, env: envRelax });
+      expect(gateBothDeny.reason).toBe("unreviewed_head");
+      expect(gateBothDeny.notifyBody).toContain(relaxGlobal);
+      expect(gateBothDeny.notifyBody).toContain(expectedFirstPath);
 
       const gateBothSkip = evaluateLocalReviewGate({ repoRoot: realChildB, event: "push", v1DbPath: dbPath, env: envRelax });
       expect(gateBothSkip.reason).toBe("policy_skip");
@@ -1604,7 +1605,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(gateBothReviewed.notifyBody).toContain(relaxGlobal);
       expect(gateBothReviewed.notifyBody).toContain(expectedFirstPath);
 
-      writeFileSync(expectedFirstPath, "enforce: false\n", "utf8");
+      writeFileSync(expectedFirstPath, "cross_family:\n  oracle: any\n", "utf8");
       const gateBrokenReviewed = evaluateLocalReviewGate({ repoRoot: realChildA, event: "push", v1DbPath: dbPath, env: envBroken });
       expect(gateBrokenReviewed.reason).toBe("head_reviewed");
       expect(gateBrokenReviewed.notifyBody).toContain(brokenGlobal);
@@ -1724,7 +1725,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       writeFileSync(
         primaryPolicy,
         [
-          "enforce: false",
           "rules:",
           "  - when: { risk: L2 }",
           "    then: { action: human }",
@@ -1784,7 +1784,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(noRefGate.decision).toBe("allow");
       expect(noRefGate.notifyBody).toContain(primaryPolicy);
 
-      writeFileSync(primaryPolicy, "enforce: not-a-boolean\n", "utf8");
+      writeFileSync(primaryPolicy, "review:\n  max_rounds: not-a-number\n", "utf8");
       const diagLoad = loadPolicy(realChild, { globalPolicyPath: absentGlobal });
       expect(diagLoad.ok).toBe(false);
       if (!diagLoad.ok) {
@@ -1798,7 +1798,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const hookBadPrimary = resolvePolicyForHook(realChild, { globalPolicyPath: absentGlobal });
       expect(hookBadPrimary.passThrough).toBe(false);
       if (!hookBadPrimary.passThrough) {
-        expect(hookBadPrimary.policy.enforce).toBe(true);
+        expect(hookBadPrimary.policy.version).toBe(1);
         expect(hookBadPrimary.inheritedRepoWarning?.path).toBe(primaryPolicy);
       }
       const gateBadPrimary = evaluateLocalReviewGate({ repoRoot: realChild, event: "push", v1DbPath: dbPath, env });
@@ -1811,7 +1811,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const hookBothBroken = resolvePolicyForHook(realChild, { globalPolicyPath: brokenGlobal });
       expect(hookBothBroken.passThrough).toBe(false);
       if (!hookBothBroken.passThrough) {
-        expect(hookBothBroken.policy.enforce).toBe(true);
+        expect(hookBothBroken.policy.version).toBe(1);
         expect(hookBothBroken.globalWarning?.path).toBe(brokenGlobal);
         expect(hookBothBroken.inheritedRepoWarning?.path).toBe(primaryPolicy);
       }
@@ -1827,7 +1827,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       mkdirSync(join(realChild, ".owlgate"), { recursive: true });
       const childPolicy = join(realChild, ".owlgate", "policy.yaml");
-      writeFileSync(childPolicy, "enforce: invalid-child\n", "utf8");
+      writeFileSync(childPolicy, "review:\n  max_rounds: invalid-child\n", "utf8");
       const hookBadChild = resolvePolicyForHook(realChild, { globalPolicyPath: absentGlobal });
       expect(hookBadChild.passThrough).toBe(true);
       if (hookBadChild.passThrough) {
@@ -2092,7 +2092,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       writeFileSync(join(repo, "app.ts"), "export const a = 1;\n", "utf8");
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: true\nreview:\n  reviewer_family: require_cross\n",
+        "version: 1\nreview:\n  reviewer_family: require_cross\n",
         "utf8",
       );
       execFileSync("git", ["add", "."], { cwd: repo });
@@ -2128,10 +2128,51 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
       }
 
-      // Migrate to cross_family.reviewer -> restores normal review gate (unreviewed -> UNREVIEWED_HEAD, reviewed -> allow)
+      // Retired `enforce` key (both true and false) must also fail closed across working tree, target-SHA check-push, and tool.before hook
+      for (const enforceVal of ["true", "false"]) {
+        writeFileSync(
+          join(repo, ".owlgate", "policy.yaml"),
+          `version: 1\nenforce: ${enforceVal}\ncross_family:\n  reviewer: require_cross\n`,
+          "utf8",
+        );
+        execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
+        execFileSync("git", ["commit", "-m", `retired enforce=${enforceVal}`], { cwd: repo, stdio: "ignore" });
+        const retiredEnforceSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+        const loadRetired = loadPolicy(repo, { env });
+        expect(loadRetired.ok).toBe(false);
+        if (!loadRetired.ok) expect(loadRetired.error).toContain("manually delete");
+
+        const workingPush = await runCli(["check-push", "--json"], { cwd: repo, env, v1DbPath: dbPath });
+        expect(workingPush.exitCode).toBe(1);
+        expect(workingPush.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+        expect(workingPush.output.error?.message).toContain("`enforce`");
+        expect(workingPush.output.error?.next_command).toContain("delete");
+
+        const targetPush = await runCli(["check-push", "--stdin", "--json"], {
+          cwd: repo,
+          env,
+          v1DbPath: dbPath,
+          stdinText: `refs/heads/main ${retiredEnforceSha} refs/heads/main ${v111Sha}\n`,
+        });
+        expect(targetPush.exitCode).toBe(1);
+        expect(targetPush.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+        expect(targetPush.output.error?.message).toContain("`enforce`");
+
+        process.env["OWLGATE_GLOBAL_POLICY_PATH"] = env.OWLGATE_GLOBAL_POLICY_PATH;
+        try {
+          const hookDeny = evaluateToolBeforeHook({ tool: "bash", command: "git push origin main", input: { cwd: repo } }, { repoRoot: repo, v1DbPath: dbPath });
+          expect(hookDeny?.deny).toContain("`enforce`");
+        } finally {
+          if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+          else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
+        }
+      }
+
+      // Migrate to cross_family.reviewer without enforce -> restores normal review gate (unreviewed -> UNREVIEWED_HEAD)
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: true\ncross_family:\n  reviewer: require_cross\n",
+        "version: 1\ncross_family:\n  reviewer: require_cross\n",
         "utf8",
       );
       execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
@@ -2151,7 +2192,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
     }
   });
 
-  it("rev-9d6941dc F2: preserves historical v1.11 base comparison across migration (flags weakened enforce/cross_family as L2, allows equivalent migration)", async () => {
+  it("rev-9d6941dc F2: preserves historical base comparison across migration (strips legacy enforce & reviewer_family on baseSha, flags weakened cross_family as L2, allows equivalent migration)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-v111-diff-"));
     try {
       const repo = join(dir, "repo");
@@ -2174,7 +2215,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       // 1) Working-copy preview: migrating while relaxing cross_family.reviewer (require_cross -> any) must be flagged as L2
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: true\ncross_family:\n  reviewer: any\n",
+        "version: 1\ncross_family:\n  reviewer: any\n",
         "utf8",
       );
       const loadedWeakWorking = loadPolicy(repo, { env });
@@ -2187,10 +2228,10 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         expect(risk.reasons.some((r) => r.includes("cross_family.reviewer"))).toBe(true);
       }
 
-      // 2) Committed relaxation (enforce: false + reviewer: any) must be flagged as L2 and deny check-push
+      // 2) Committed relaxation (reviewer: any) must be flagged as L2 and deny check-push
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: false\ncross_family:\n  reviewer: any\n",
+        "version: 1\ncross_family:\n  reviewer: any\n",
         "utf8",
       );
       execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });
@@ -2200,7 +2241,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const committedDiff = resolvePolicyDiffForRange(repo, baseSha, relaxedSha, undefined, { env });
       expect(committedDiff).toBeDefined();
       const relaxations = detectPolicyRelaxation(committedDiff!, glob);
-      expect(relaxations.some((r) => r.includes("enforce disabled"))).toBe(true);
       expect(relaxations.some((r) => r.includes("cross_family.reviewer"))).toBe(true);
 
       const gate = evaluateLocalReviewGate({
@@ -2213,11 +2253,11 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       });
       expect(gate.decision).toBe("deny");
 
-      // 3) Equivalent migration (review.reviewer_family: require_cross -> cross_family.reviewer: require_cross) must NOT trigger relaxation
+      // 3) Equivalent migration (dropping enforce: true and moving review.reviewer_family -> cross_family.reviewer) must NOT trigger false relaxation
       execFileSync("git", ["checkout", "-b", "feat/clean-migrate", baseSha], { cwd: repo, stdio: "ignore" });
       writeFileSync(
         join(repo, ".owlgate", "policy.yaml"),
-        "version: 1\nenforce: true\ncross_family:\n  reviewer: require_cross\n",
+        "version: 1\ncross_family:\n  reviewer: require_cross\n",
         "utf8",
       );
       execFileSync("git", ["add", ".owlgate/policy.yaml"], { cwd: repo });

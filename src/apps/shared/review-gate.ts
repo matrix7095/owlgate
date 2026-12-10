@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { resolvePackagedAsset } from "../../adapters/fs/package-asset.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { hasRetiredReviewerFamilyIssue, loadBundledL2Rules, resolvePolicyForHook } from "../../adapters/fs/policy.js";
+import { findRetiredPolicyKeyIssue, loadBundledL2Rules, resolvePolicyForHook, type RetiredPolicyKey } from "../../adapters/fs/policy.js";
 import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
   resolvePrimaryRepoName, resolveRepoRoot, runGit,
@@ -26,19 +26,22 @@ export interface ReviewGateInput {
 }
 export interface ReviewGateResult {
   readonly decision: "allow" | "deny";
-  readonly reason: "head_reviewed" | "clean_sync_carry_forward" | "policy_skip" | "enforce_disabled" | "policy_config_error" | "error_pass_through" | "unreviewed_head";
+  readonly reason: "head_reviewed" | "clean_sync_carry_forward" | "policy_skip" | "policy_config_error" | "error_pass_through" | "unreviewed_head";
   readonly headSha?: string; readonly carriedForwardFrom?: string; readonly carriedForwardFromSha?: string;
   readonly denyMessage?: string; readonly notifyTitle?: string; readonly notifyBody?: string; readonly elapsedMs: number;
 }
 
 const denyMsg = (headSha: string) =>
   `owlgate: HEAD ${headSha.slice(0, 7)} 还没有通过 Reviewer。运行 \`owlgate review\` 审查；如需跳过，运行 \`owlgate review --skip --reason "<原因>"\`。`;
-const retiredKeyDenyMsg = (policyPath: string | undefined) =>
-  `owlgate: 策略文件 ${policyPath ?? ".owlgate/policy.yaml"} 使用了已移除的配置键 \`review.reviewer_family\`，已拦截。请迁移为 \`cross_family.reviewer\` 后重新审查。`;
+const retiredKeyDenyMsg = (policyPath: string | undefined, key: RetiredPolicyKey) => {
+  const p = policyPath ?? ".owlgate/policy.yaml";
+  return key === "enforce"
+    ? `owlgate: 策略文件 ${p} 使用了已移除的配置键 \`enforce\`，已拦截。请手动删除该行后重新审查（单次跳过请运行 \`owlgate review --skip --reason "<原因>"\`）。`
+    : `owlgate: 策略文件 ${p} 使用了已移除的配置键 \`review.reviewer_family\`，已拦截。请迁移为 \`cross_family.reviewer\` 后重新审查。`;
+};
 
 function buildGlobalNotice(
   p: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
-  suppressPath?: string | null,
 ): { readonly notifyTitle: string; readonly notifyBody: string } | null {
   const titles: string[] = [], bodies: string[] = [];
   const push = (t: string, b: string) => { titles.push(t); bodies.push(b); };
@@ -46,9 +49,7 @@ function buildGlobalNotice(
   if (p.inheritedRepoWarning) push(p.inheritedRepoWarning.notifyTitle, p.inheritedRepoWarning.notifyBody);
   if (p.globalRelaxations.length > 0) {
     const gp = p.layers.global ?? "全局 policy.yaml";
-    if (!(suppressPath && gp === suppressPath && p.globalRelaxations.every((r) => r.includes("enforce")))) {
-      push("owlgate: 全局策略已放宽默认门禁", `全局策略 ${gp} 包含放宽项：${p.globalRelaxations.join("；")}`);
-    }
+    push("owlgate: 全局策略已放宽默认门禁", `全局策略 ${gp} 包含放宽项：${p.globalRelaxations.join("；")}`);
   }
   if (p.inheritedRepoRelaxations?.length) {
     push("owlgate: 主仓策略已放宽默认门禁", `继承的主仓策略 ${p.layers.repo ?? "主仓 .owlgate/policy.yaml"} 包含放宽项：${p.inheritedRepoRelaxations.join("；")}`);
@@ -91,8 +92,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     if (useTarget) {
       const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
       if (!refPol.ok) {
-        if (hasRetiredReviewerFamilyIssue(refPol.issues ?? [])) {
-          const msg = retiredKeyDenyMsg(refPol.path);
+        const retiredKey = findRetiredPolicyKeyIssue(refPol.issues ?? []);
+        if (retiredKey) {
+          const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
         }
         return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
@@ -101,8 +103,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
       if (res.passThrough) {
-        if (hasRetiredReviewerFamilyIssue(res.issues)) {
-          const msg = retiredKeyDenyMsg(res.path);
+        const retiredKey = findRetiredPolicyKeyIssue(res.issues);
+        if (retiredKey) {
+          const msg = retiredKeyDenyMsg(res.path, retiredKey);
           return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
         }
         return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
@@ -130,10 +133,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    let baseSha: string | null = null, diffBaseTree: string | null = null, baseUnverified = false;
+    let baseSha: string | null = null, diffBaseTree: string | null = null;
     let branchBaseDetails: ResolvedReviewBase | undefined;
     if (input.targetBaseSha) {
-      try { baseSha = diffBaseTree = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]); } catch { baseUnverified = true; }
+      try { baseSha = diffBaseTree = runGit(repoRoot, ["rev-parse", "--verify", `${input.targetBaseSha}^{commit}`]); } catch {}
     } else if (input.isNewRemoteRef) {
       const remote = input.targetRemote?.trim();
       if (remote) {
@@ -200,18 +203,6 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       }
     }
 
-    if (effectivePolicy.enforce === false && !baseUnverified) {
-      ensurePolicyDiff();
-      if (!gateRelaxed) {
-        const egp = hookPol.fieldSources["enforce"] === "global" ? (hookPol.layers.global ?? null) : null;
-        const body = egp ? `${denyMsg(headSha)}（来源：全局策略 ${egp}）` : denyMsg(headSha);
-        const extra = buildGlobalNotice(hookPol, egp);
-        return allow("enforce_disabled", {
-          notifyTitle: egp ? "owlgate: 提醒（全局 enforce=false 未拦截）" : "owlgate: 提醒（enforce=false 未拦截）",
-          notifyBody: extra ? `${body}\n${extra.notifyBody}` : body,
-        });
-      }
-    }
     return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), ...(globalNotice ?? {}), elapsedMs: elapsed() };
   } catch { return { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() }; }
   finally { (store as SqliteV1Store | null)?.close(); }
