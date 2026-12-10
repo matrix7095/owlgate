@@ -14953,6 +14953,7 @@ import { homedir as homedir5 } from "node:os";
 import { join as join9 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
+var AGY_META_BYTES = 512;
 var AGY_NEEDLE_BYTES = 32768;
 var CLAUDE_NEEDLE_BYTES = 65536;
 var CODEX_NEEDLE_BYTES = 262144;
@@ -15126,13 +15127,18 @@ var LocalTranscriptTokenResolver = class {
         const transcriptPath = join9(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
         try {
           const st = statSync5(transcriptPath);
-          if (st.isFile()) out.push({ convId, transcriptPath, mtimeMs: st.mtimeMs });
+          if (!st.isFile()) continue;
+          const metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES);
+          const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead);
+          const parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN;
+          const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+          out.push({ convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs });
         } catch {
         }
       }
     } catch {
     }
-    out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    out.sort((a, b) => b.createdMs - a.createdMs);
     return this.agyDirsCache = out;
   }
   matchAgySessionId(r, startMs, endMs, needles) {
@@ -15142,29 +15148,11 @@ var LocalTranscriptTokenResolver = class {
       if (existsSync9(directPath)) return stored;
     }
     if (needles.length === 0) return null;
-    const minMtime = startMs - 12e4;
-    const anchorMs = Number.isFinite(endMs) ? endMs : startMs;
-    const eligible = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMtime);
-    const nearWindow = [];
-    const laterResumed = [];
-    for (const d of eligible) {
-      if (!Number.isFinite(endMs) || d.mtimeMs <= endMs + 3e5) nearWindow.push(d);
-      else laterResumed.push(d);
-    }
-    nearWindow.sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs));
-    laterResumed.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const halfCap = Math.floor(AGY_MAX_DIRS / 2);
-    const candidates = [
-      ...nearWindow.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(laterResumed.length, halfCap))),
-      ...laterResumed.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(nearWindow.length, halfCap)))
-    ].slice(0, AGY_MAX_DIRS);
+    const minMs = startMs - 12e4;
+    const maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY;
+    const candidates = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
     for (const c of candidates) {
       const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
-      const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(prefix);
-      if (createdM) {
-        const createdMs = Date.parse(createdM[1]);
-        if (Number.isFinite(createdMs) && (createdMs < startMs - 12e4 || Number.isFinite(endMs) && createdMs > endMs + 12e4)) continue;
-      }
       if (needles.some((n) => prefix.includes(n))) return c.convId;
     }
     return null;

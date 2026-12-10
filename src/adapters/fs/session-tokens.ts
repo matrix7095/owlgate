@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "./path.js";
 
-const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
+const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
 const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
 const UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
@@ -36,7 +36,7 @@ function readSliceUtf8(filePath: string, offset: number, len: number): string {
 }
 
 interface IndexedFile { readonly path: string; readonly startMs: number; readonly mtimeMs: number; readonly size: number; readonly cwdNorm?: string; readonly sessionId?: string; }
-interface AgyDirEntry { readonly convId: string; readonly transcriptPath: string; readonly mtimeMs: number; }
+interface AgyDirEntry { readonly convId: string; readonly transcriptPath: string; readonly createdMs: number; readonly mtimeMs: number; }
 
 function extractClaudeSessionId(fp: string, head: string): string | undefined {
   const m = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
@@ -187,11 +187,16 @@ export class LocalTranscriptTokenResolver {
         const transcriptPath = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
         try {
           const st = statSync(transcriptPath);
-          if (st.isFile()) out.push({ convId, transcriptPath, mtimeMs: st.mtimeMs });
+          if (!st.isFile()) continue;
+          const metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES);
+          const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead);
+          const parsedCreated = createdM ? Date.parse(createdM[1]!) : Number.NaN;
+          const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : (Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs);
+          out.push({ convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs });
         } catch {}
       }
     } catch {}
-    out.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    out.sort((a, b) => b.createdMs - a.createdMs);
     return (this.agyDirsCache = out);
   }
 
@@ -202,30 +207,14 @@ export class LocalTranscriptTokenResolver {
       if (existsSync(directPath)) return stored;
     }
     if (needles.length === 0) return null;
-    const minMtime = startMs - 120_000;
-    const anchorMs = Number.isFinite(endMs) ? endMs : startMs;
-    const eligible = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMtime);
-    const nearWindow: AgyDirEntry[] = [];
-    const laterResumed: AgyDirEntry[] = [];
-    for (const d of eligible) {
-      if (!Number.isFinite(endMs) || d.mtimeMs <= endMs + 300_000) nearWindow.push(d);
-      else laterResumed.push(d);
-    }
-    nearWindow.sort((a, b) => Math.abs(a.mtimeMs - anchorMs) - Math.abs(b.mtimeMs - anchorMs));
-    laterResumed.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    // Reserve slots for both near-round transcripts and later-resumed transcripts whose mtime advanced.
-    const halfCap = Math.floor(AGY_MAX_DIRS / 2);
-    const candidates: AgyDirEntry[] = [
-      ...nearWindow.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(laterResumed.length, halfCap))),
-      ...laterResumed.slice(0, Math.max(halfCap, AGY_MAX_DIRS - Math.min(nearWindow.length, halfCap))),
-    ].slice(0, AGY_MAX_DIRS);
+    const minMs = startMs - 120_000;
+    const maxCreatedMs = Number.isFinite(endMs) ? endMs + 120_000 : Number.POSITIVE_INFINITY;
+    const candidates = this.listAgyBrainDirs()
+      .filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs)
+      .sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs))
+      .slice(0, AGY_MAX_DIRS);
     for (const c of candidates) {
       const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
-      const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(prefix);
-      if (createdM) {
-        const createdMs = Date.parse(createdM[1]!);
-        if (Number.isFinite(createdMs) && (createdMs < startMs - 120_000 || (Number.isFinite(endMs) && createdMs > endMs + 120_000))) continue;
-      }
       if (needles.some((n) => prefix.includes(n))) return c.convId;
     }
     return null;

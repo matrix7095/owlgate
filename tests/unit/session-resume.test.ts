@@ -375,6 +375,21 @@ describe("provider session ID resolution for resume", () => {
     );
     utimesSync(unrelatedPath, new Date(roundEndMs), new Date(roundEndMs));
 
+    // Add 40 newer unrelated Antigravity conversations modified after the resumed target to prove creation-time indexing prevents displacement.
+    for (let i = 0; i < 40; i += 1) {
+      const newerId = `88888888-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      const newerDir = join(home, ".gemini", "antigravity-cli", "brain", newerId, ".system_generated", "logs");
+      mkdirSync(newerDir, { recursive: true });
+      const newerTsMs = roundEndMs + (20 + i) * 60_000;
+      const newerPath = join(newerDir, "transcript.jsonl");
+      writeFileSync(
+        newerPath,
+        JSON.stringify({ step_index: 0, created_at: new Date(newerTsMs).toISOString(), content: `newer conversation ${i}` }) + "\n",
+        "utf8",
+      );
+      utimesSync(newerPath, new Date(newerTsMs), new Date(newerTsMs));
+    }
+
     const resolver = new LocalTranscriptTokenResolver(home);
     const resolved = resolver.resolveCaseRoundTranscripts(wt, [
       {
