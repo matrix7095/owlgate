@@ -7,6 +7,7 @@ import { handleConfig } from "./commands/config-cmd.js";
 import { handleGuidance } from "./commands/guidance-cmd.js";
 import { handleOracle, handleV1Dispute, handleV1PauseResume, handleV1Presence } from "./commands/oracle-cmd.js";
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
+import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1Status } from "./commands/status-report-cmd.js";
@@ -31,6 +32,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   "check-push": { stability: "stable", summary: "pre-push hook entrypoint (reads pushed refs from stdin)" },
   config: { stability: "stable", summary: "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)" },
   guidance: { stability: "stable", summary: "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)" },
+  quotas: { stability: "stable", summary: "Show live per-agent subscription quotas from Orca (`orca account list --json`)" },
   remind: { stability: "experimental", summary: "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders" },
   upgrade: { stability: "stable", summary: "Self-upgrade OwlGate CLI to a pinned or latest verified release (`--version`, `--check`, `--force`)" },
   version: { stability: "stable", summary: "Print CLI version and protocolRange" },
@@ -49,6 +51,7 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
       version: versionRes, "--version": versionRes, "-v": versionRes, help: helpRes, "--help": helpRes, "-h": helpRes,
       init: () => handleV1Init(parsed, rCtx), doctor: () => handleV1Doctor(parsed, rCtx),
       config: () => handleConfig(parsed, rCtx), guidance: () => handleGuidance(parsed, rCtx),
+      quotas: () => handleQuotas(rCtx),
       remind: () => handleRemind(parsed, rCtx), policy: () => handlePolicy(parsed, rCtx),
       why: () => handleWhy(parsed, rCtx), review: () => handleReview(parsed, rCtx),
       oracle: () => handleOracle(parsed, rCtx), dispute: () => handleV1Dispute(parsed, rCtx),

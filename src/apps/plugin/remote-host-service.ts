@@ -1,4 +1,5 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
+import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import {
   closeSyncTerminalForEnv, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
@@ -365,6 +366,27 @@ const runRemoteSimpleCmd = async (envName: string, args: readonly string[], fail
 };
 export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "切换托管状态失败", ops);
 export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "切换暂停状态失败", ops);
+
+export async function loadRemoteQuotas(
+  envName: string,
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string }> {
+  const res = await defaultRunRemote(ops)(envName, ["quotas"]);
+  if (res.output?.error?.code === "UNKNOWN_COMMAND") {
+    return { ok: false, agents: [], unsupported: true };
+  }
+  if (!res.ok || !res.output?.data) {
+    return { ok: false, agents: [], error: res.error ?? `远端 ${envName} 读取配额失败` };
+  }
+  const rawAgents = res.output.data["agents"];
+  const agents = Array.isArray(rawAgents) ? (rawAgents as OrcaAgentQuotaSnapshot[]) : [];
+  const rawInstalled = res.output.data["installedAgents"];
+  const installedAgents = Array.isArray(rawInstalled)
+    ? Array.from(new Set(rawInstalled.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase())))
+    : undefined;
+  const fetchedAt = typeof res.output.data["fetchedAt"] === "string" ? res.output.data["fetchedAt"] : undefined;
+  return { ok: true, agents, ...(installedAgents ? { installedAgents } : {}), ...(fetchedAt ? { fetchedAt } : {}) };
+}
 export interface RemoteInstallOptions {
   readonly reinstall?: boolean;
   readonly cliMissing?: boolean;

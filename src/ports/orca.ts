@@ -5,6 +5,32 @@ export interface OrcaAgentInfo {
   readonly name: string;
 }
 
+export interface OrcaQuotaWindow {
+  readonly remainingPct: number;
+  readonly usedPercent: number;
+  readonly windowMinutes?: number | null;
+  readonly resetsAt?: number | null;
+}
+
+export interface OrcaQuotaPool {
+  readonly poolId: string;
+  readonly label?: string;
+  readonly session?: OrcaQuotaWindow | null;
+  readonly weekly?: OrcaQuotaWindow | null;
+  readonly monthly?: OrcaQuotaWindow | null;
+}
+
+export interface OrcaAgentQuotaSnapshot {
+  readonly agent: string;
+  readonly status: "ok" | "unavailable" | "error";
+  readonly session?: OrcaQuotaWindow | null;
+  readonly weekly?: OrcaQuotaWindow | null;
+  readonly fableWeekly?: OrcaQuotaWindow | null;
+  readonly monthly?: OrcaQuotaWindow | null;
+  readonly pools?: readonly OrcaQuotaPool[];
+  readonly updatedAt?: number | null;
+}
+
 export interface OrcaModelInfo {
   readonly agent: string;
   readonly model: string;
@@ -170,6 +196,7 @@ export interface OrcaPort {
   listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]>;
   listModels(agent: string, environment?: string): Promise<readonly OrcaModelInfo[]>;
   listAgents(worktree?: string): Promise<readonly OrcaWorktreeAgent[]>;
+  listRateLimits?(): Promise<readonly OrcaAgentQuotaSnapshot[]>;
   workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult>;
   workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult>;
   sendMessage(req: OrcaSendMessageRequest): Promise<OrcaSendMessageResult>;

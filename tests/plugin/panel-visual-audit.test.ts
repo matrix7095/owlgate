@@ -196,6 +196,14 @@ test("timeline scopes and settings sub-views pass Orca runtime layout validation
           { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["low", "medium", "high", "xhigh"] },
         ],
       },
+      "v1.quotas.list": {
+        ok: true,
+        hostId: "local",
+        agents: [
+          { agent: "claude", status: "ok", session: { remainingPct: 96, usedPercent: 4, windowMinutes: 300 }, weekly: { remainingPct: 13, usedPercent: 87, windowMinutes: 10080 } },
+          { agent: "codex", status: "ok", session: null, weekly: { remainingPct: 100, usedPercent: 0, windowMinutes: 10080 } },
+        ],
+      },
       "v1.config.show": { ok: true, scope: "global", policy: snap.policy },
       "v1.config.save": { ok: true, message: "配置已保存", policy: snap.policy, snapshot: snap },
       "v1.config.unset": { ok: true, message: "已恢复继承全局设置", policy: snap.policy, snapshot: snap },

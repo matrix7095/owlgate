@@ -194,9 +194,10 @@ export async function runOracleArbitration(input: {
   }
   const template = loadOracleTemplate(input.repoRoot, "oracle-arbitrate.md"), reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFam = sameFamilySuffix(resolveCrossFamilyConfig(loadedPolicy.policy).oracle, pick, "arbitrate");
+  const quotaSuffix = pick.quotaNote ? `（${pick.quotaNote}）` : "";
   const dispatched = await dispatchOracleSession({
     orca: input.orca, store: input.store, repoRoot: input.repoRoot, stateDir: input.stateDir, caseRecord: oracleCase,
-    trigger: input.trigger, reason: `Oracle arbitration for ${reviewCase.caseId}${sameFam}`, pick,
+    trigger: input.trigger, reason: `Oracle arbitration for ${reviewCase.caseId}${sameFam}${quotaSuffix}`, pick,
     headSha: reviewCase.lastReviewedSha, checkTamper: false, fromTerminal: input.fromTerminal, cliVersion: input.cliVersion ?? null,
     promptHash: hashPromptTemplate(template), timeoutMinutes: input.timeoutMinutes ?? reviewCfg.timeout_minutes,
     pollIntervalMs: input.pollIntervalMs ?? 2_000, validationContext: { kind: "arbitrate", openFindingIds: openFindings.map((f) => f.findingId) },
@@ -348,7 +349,7 @@ export async function handleOracle(
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
         ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
-        trigger: "manual", reason: `Oracle plan review (${target}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}`,
+        trigger: "manual", reason: `Oracle plan review (${target}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         validationContext: { kind: "plan" }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
@@ -409,7 +410,7 @@ export async function handleOracle(
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",
-        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}`,
+        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
         pick, headSha: null, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         validationContext: { kind: "decide", validOptionIds: parsedOpts.options.map((o) => o.id) },

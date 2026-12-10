@@ -70,6 +70,11 @@ export interface OwlGatePolicyOverlay {
   oracle?: {
     plan_max_rounds?: number;
   };
+  quota?: {
+    agents?: {
+      [k: string]: OverlayAgentQuotaRule | undefined;
+    };
+  };
   /**
    * @minItems 1
    */
@@ -80,6 +85,10 @@ export interface OverlayRoleCandidate {
   model: string;
   effort?: "low" | "medium" | "high" | "xhigh";
   enabled?: boolean;
+}
+export interface OverlayAgentQuotaRule {
+  session?: number;
+  weekly?: number;
 }
 export interface OverlayConditionalPolicyRule {
   when: OverlayRuleCondition;
@@ -128,6 +137,11 @@ export interface OwlGatePolicy {
   oracle?: {
     plan_max_rounds?: number;
   };
+  quota?: {
+    agents?: {
+      [k: string]: AgentQuotaRule | undefined;
+    };
+  };
   /**
    * @minItems 1
    */
@@ -138,6 +152,10 @@ export interface RoleCandidate {
   model: string;
   effort?: "low" | "medium" | "high" | "xhigh";
   enabled?: boolean;
+}
+export interface AgentQuotaRule {
+  session?: number;
+  weekly?: number;
 }
 export interface ConditionalPolicyRule {
   when: RuleCondition;
