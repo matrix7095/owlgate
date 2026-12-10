@@ -2,6 +2,7 @@ export const PROTOCOL_VERSION = 1;
 export const PROTOCOL_RANGE = ">=1 <2";
 
 export * from "./assert-never.js";
+export * from "./delegation.js";
 export * from "./guidance.js";
 export * from "./hook-match.js";
 export * from "./model-family.js";

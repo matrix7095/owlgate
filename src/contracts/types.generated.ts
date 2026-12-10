@@ -28,10 +28,19 @@ export interface OracleConclusion {
   result: "APPROVE" | "REVISE" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
   option_id?: string | null;
   rollback_plan?: string | null;
+  confidence?: "high" | "medium" | "low" | null;
+  rationale?: string | null;
+  compensation?: null | OracleCompensation;
   points?: string[];
   findings?: OraclePlanFinding[];
   resolved_prior_ids?: string[];
   rulings?: OracleRuling[];
+}
+export interface OracleCompensation {
+  kind: "git_revert" | "command" | "manual_steps";
+  base_sha?: string | null;
+  command?: string | null;
+  summary: string;
 }
 export interface OraclePlanFinding {
   id: string;
@@ -75,6 +84,7 @@ export interface OwlGatePolicyOverlay {
       [k: string]: OverlayAgentQuotaRule | undefined;
     };
   };
+  delegation?: OverlayDelegationPolicy;
   /**
    * @minItems 1
    */
@@ -89,6 +99,19 @@ export interface OverlayRoleCandidate {
 export interface OverlayAgentQuotaRule {
   session?: number;
   weekly?: number;
+}
+export interface OverlayDelegationPolicy {
+  enabled?: boolean;
+  quiet_window?: null | OverlayDelegationQuietWindow;
+  script?: string | null;
+  default_lease_ttl?: string;
+  max_decisions_per_lease?: number;
+  allowed_paths?: string[];
+}
+export interface OverlayDelegationQuietWindow {
+  start: string;
+  end: string;
+  timezone: string;
 }
 export interface OverlayConditionalPolicyRule {
   when: OverlayRuleCondition;
@@ -142,6 +165,7 @@ export interface OwlGatePolicy {
       [k: string]: AgentQuotaRule | undefined;
     };
   };
+  delegation?: DelegationPolicy;
   /**
    * @minItems 1
    */
@@ -156,6 +180,19 @@ export interface RoleCandidate {
 export interface AgentQuotaRule {
   session?: number;
   weekly?: number;
+}
+export interface DelegationPolicy {
+  enabled?: boolean;
+  quiet_window?: null | DelegationQuietWindow;
+  script?: string | null;
+  default_lease_ttl?: string;
+  max_decisions_per_lease?: number;
+  allowed_paths?: string[];
+}
+export interface DelegationQuietWindow {
+  start: string;
+  end: string;
+  timezone: string;
 }
 export interface ConditionalPolicyRule {
   when: RuleCondition;

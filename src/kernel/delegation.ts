@@ -1,0 +1,365 @@
+import type {
+  DelegationPolicy, DelegationQuietWindow, OwlGatePolicy, OwlGatePolicyOverlay,
+} from "../contracts/index.js";
+import {
+  assessRisk, detectDelegationRelaxation, type GlobMatcher, type L2RuleSet, type RiskAssessment, type RiskChangeType,
+} from "./risk.js";
+
+export { detectDelegationRelaxation };
+
+export type EffectivePresenceMode = "online" | "resting";
+export type DelegationRouteKind =
+  | "paused"
+  | "pep_blocked"
+  | "lease"
+  | "script_resting"
+  | "script_online"
+  | "quiet_window"
+  | "default_online";
+
+export type AvailabilityScriptState = "online" | "resting" | "default";
+
+export interface ParsedScriptAvailability {
+  readonly state: AvailabilityScriptState;
+  readonly reason: string | null;
+}
+
+export interface DelegationScriptProbeResult {
+  readonly ok: boolean;
+  readonly state?: AvailabilityScriptState;
+  readonly reason?: string | null;
+  readonly error?: string;
+  readonly durationMs?: number;
+}
+
+export interface ResolvedDelegationConfig {
+  readonly enabled: boolean;
+  readonly quiet_window: DelegationQuietWindow | null;
+  readonly script: string | null;
+  readonly default_lease_ttl: string;
+  readonly max_decisions_per_lease: number;
+  readonly allowed_paths: readonly string[] | null;
+}
+
+export interface ActiveDelegationLeaseView {
+  readonly leaseId: string;
+  readonly scopeType: "repo" | "global";
+  readonly repo: string | null;
+  readonly maxDecisions: number;
+  readonly usedDecisions: number;
+  readonly grantedAt: string;
+  readonly expiresAt: string;
+}
+
+export interface DelegationPepInput {
+  readonly policy: OwlGatePolicy;
+  readonly affectedPaths: readonly string[];
+  readonly commands?: readonly string[];
+  readonly changeTypes?: readonly RiskChangeType[];
+  readonly activeLease?: ActiveDelegationLeaseView | null;
+  readonly nowMs: number;
+}
+
+export interface DelegationPepResult {
+  readonly allowed: boolean;
+  readonly reason: string | null;
+  readonly risk: RiskAssessment;
+  readonly matchedRuleIds: readonly string[];
+  readonly blockedBy: "disabled" | "l2_risk" | "allowed_paths" | "lease_budget" | null;
+}
+
+export interface DelegationRouteInput {
+  readonly policy: OwlGatePolicy;
+  readonly nowMs: number;
+  readonly paused?: boolean;
+  readonly activeLease?: ActiveDelegationLeaseView | null;
+  readonly scriptProbe?: DelegationScriptProbeResult | null;
+  readonly pep?: DelegationPepResult | null;
+}
+
+export interface DelegationRouteResult {
+  readonly presence: EffectivePresenceMode;
+  readonly route: DelegationRouteKind;
+  readonly reason: string;
+  readonly allowOracleDecide: boolean;
+  readonly activeLease: ActiveDelegationLeaseView | null;
+  readonly remainingLeaseMs: number | null;
+  readonly remainingBudget: number | null;
+}
+
+export const DEFAULT_DELEGATION_TTL = "8h";
+export const DEFAULT_MAX_DECISIONS_PER_LEASE = 5;
+export const GLOBAL_ONLY_DELEGATION_KEYS = [
+  "quiet_window",
+  "script",
+  "default_lease_ttl",
+  "max_decisions_per_lease",
+] as const;
+
+export function resolveDelegationConfig(policy: OwlGatePolicy | null | undefined): ResolvedDelegationConfig {
+  const d: DelegationPolicy | undefined = policy?.delegation;
+  const rawScript = typeof d?.script === "string" ? d.script.trim() : "";
+  return {
+    enabled: d?.enabled !== false,
+    quiet_window: d?.quiet_window ? { ...d.quiet_window } : null,
+    script: rawScript.length > 0 ? rawScript : null,
+    default_lease_ttl: d?.default_lease_ttl?.trim() || DEFAULT_DELEGATION_TTL,
+    max_decisions_per_lease: d?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS_PER_LEASE,
+    allowed_paths: Array.isArray(d?.allowed_paths) && d.allowed_paths.length > 0 ? [...d.allowed_paths] : null,
+  };
+}
+
+export function findForbiddenRepoDelegationKeys(overlay: OwlGatePolicyOverlay | Record<string, unknown>): readonly string[] {
+  const raw = (overlay as { delegation?: unknown }).delegation;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+  const d = raw as Record<string, unknown>;
+  const found: string[] = [];
+  for (const key of GLOBAL_ONLY_DELEGATION_KEYS) {
+    if (d[key] !== undefined) found.push(`delegation.${key}`);
+  }
+  return found;
+}
+
+export function parseDurationMs(spec: string): number | null {
+  const m = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
+  if (!m) return null;
+  const value = Number.parseInt(m[1]!, 10);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  const unit = m[2]!.toLowerCase();
+  const mult = unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
+  return value * mult;
+}
+
+export function isValidIanaTimezone(timezone: string): boolean {
+  const tz = timezone.trim();
+  if (!tz) return false;
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseClockMinutes(hhmm: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  if (!m) return null;
+  return Number.parseInt(m[1]!, 10) * 60 + Number.parseInt(m[2]!, 10);
+}
+
+export function getMinutesInTimezone(nowMs: number, timezone: string): number {
+  const safeTz = isValidIanaTimezone(timezone) ? timezone.trim() : "UTC";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: safeTz, hour: "2-digit", minute: "2-digit", hour12: false,
+  }).formatToParts(new Date(nowMs));
+  const hour = Number.parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10) % 24;
+  const minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
+  return hour * 60 + minute;
+}
+
+export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow | null | undefined): boolean {
+  if (!window) return false;
+  const start = parseClockMinutes(window.start);
+  const end = parseClockMinutes(window.end);
+  if (start === null || end === null || start === end) return false;
+  const current = getMinutesInTimezone(nowMs, window.timezone);
+  return start < end ? current >= start && current < end : current >= start || current < end;
+}
+
+export function parseUntilMs(hhmm: string, timezone: string, nowMs: number): number | null {
+  const targetMin = parseClockMinutes(hhmm);
+  if (targetMin === null || !isValidIanaTimezone(timezone)) return null;
+  const safeTz = timezone.trim();
+  const baseMin = getMinutesInTimezone(nowMs, safeTz);
+  const approxDeltaMin = targetMin > baseMin ? targetMin - baseMin : 24 * 60 - baseMin + targetMin;
+  const approxMs = Math.floor(nowMs / 60_000) * 60_000 + approxDeltaMin * 60_000;
+  for (let offsetMin = -180; offsetMin <= 180; offsetMin += 1) {
+    const cand = approxMs + offsetMin * 60_000;
+    if (cand <= nowMs) continue;
+    if (getMinutesInTimezone(cand, safeTz) === targetMin) return cand;
+  }
+  return approxMs > nowMs ? approxMs : nowMs + 60_000;
+}
+
+export function parseAvailabilityScriptOutput(stdout: string): ParsedScriptAvailability | null {
+  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const last = lines.at(-1);
+  if (!last) return null;
+  const lower = last.toLowerCase();
+  if (lower === "online" || lower === "resting" || lower === "default") {
+    return { state: lower, reason: null };
+  }
+  try {
+    const parsed = JSON.parse(last) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    const rawState = typeof obj["state"] === "string" ? obj["state"].trim().toLowerCase() : "";
+    if (rawState !== "online" && rawState !== "resting" && rawState !== "default") return null;
+    const reason = typeof obj["reason"] === "string" && obj["reason"].trim() ? obj["reason"].trim() : null;
+    return { state: rawState, reason };
+  } catch {
+    return null;
+  }
+}
+
+export function isLeaseLive(lease: ActiveDelegationLeaseView | null | undefined, nowMs: number): lease is ActiveDelegationLeaseView {
+  if (!lease) return false;
+  const expMs = Date.parse(lease.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
+export function evaluateDelegationPep(
+  input: DelegationPepInput,
+  l2Rules: L2RuleSet,
+  glob: GlobMatcher,
+): DelegationPepResult {
+  const cfg = resolveDelegationConfig(input.policy);
+  const risk = assessRisk(
+    {
+      changedPaths: input.affectedPaths,
+      ...(input.commands ? { commands: input.commands } : {}),
+      ...(input.changeTypes ? { changeTypes: input.changeTypes } : {}),
+    },
+    l2Rules,
+    glob,
+  );
+  if (risk.tier === "L2") {
+    return {
+      allowed: false,
+      blockedBy: "l2_risk",
+      risk,
+      matchedRuleIds: risk.matchedRuleIds,
+      reason: `PEP 确定性拦截（L2 红线）：${risk.reasons.join("; ")}`,
+    };
+  }
+  if (!cfg.enabled) {
+    return {
+      allowed: false,
+      blockedBy: "disabled",
+      risk,
+      matchedRuleIds: [],
+      reason: "本仓库策略已关闭托管（delegation.enabled = false），转人工处理。",
+    };
+  }
+  if (cfg.allowed_paths && cfg.allowed_paths.length > 0 && input.affectedPaths.length > 0) {
+    const outside = input.affectedPaths.filter((p) => {
+      const norm = p.replace(/^\/+/, "").replace(/\\/g, "/");
+      return !cfg.allowed_paths!.some((pat) => glob.match(pat, norm));
+    });
+    if (outside.length > 0) {
+      return {
+        allowed: false,
+        blockedBy: "allowed_paths",
+        risk,
+        matchedRuleIds: [],
+        reason: `PEP 拦截：路径超出 delegation.allowed_paths 白名单（${outside.slice(0, 3).join(", ")}）。`,
+      };
+    }
+  }
+  const lease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
+  if (lease && lease.usedDecisions >= lease.maxDecisions) {
+    return {
+      allowed: false,
+      blockedBy: "lease_budget",
+      risk,
+      matchedRuleIds: [],
+      reason: `当前托管租约配额已用尽（${lease.usedDecisions}/${lease.maxDecisions}），转人工处理。`,
+    };
+  }
+  return { allowed: true, blockedBy: null, risk, matchedRuleIds: [], reason: null };
+}
+
+export function resolveDelegationRoute(input: DelegationRouteInput): DelegationRouteResult {
+  const cfg = resolveDelegationConfig(input.policy);
+  const liveLease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
+  const remainingLeaseMs = liveLease ? Math.max(0, Date.parse(liveLease.expiresAt) - input.nowMs) : null;
+  const remainingBudget = liveLease ? Math.max(0, liveLease.maxDecisions - liveLease.usedDecisions) : null;
+
+  if (input.paused) {
+    return {
+      presence: liveLease ? "resting" : "online",
+      route: "paused",
+      reason: "owlgate 派发已暂停。",
+      allowOracleDecide: false,
+      activeLease: liveLease,
+      remainingLeaseMs,
+      remainingBudget,
+    };
+  }
+  if (input.pep && !input.pep.allowed) {
+    return {
+      presence: liveLease ? "resting" : "online",
+      route: "pep_blocked",
+      reason: input.pep.reason ?? "PEP 拒绝自动代决。",
+      allowOracleDecide: false,
+      activeLease: liveLease,
+      remainingLeaseMs,
+      remainingBudget,
+    };
+  }
+  if (!cfg.enabled) {
+    return {
+      presence: "online",
+      route: "pep_blocked",
+      reason: "本仓库策略已关闭托管（delegation.enabled = false）。",
+      allowOracleDecide: false,
+      activeLease: liveLease,
+      remainingLeaseMs,
+      remainingBudget,
+    };
+  }
+  if (liveLease) {
+    return {
+      presence: "resting",
+      route: "lease",
+      reason: `命中活跃托管租约 ${liveLease.leaseId}（剩余配额 ${remainingBudget}/${liveLease.maxDecisions}）。`,
+      allowOracleDecide: (remainingBudget ?? 0) > 0,
+      activeLease: liveLease,
+      remainingLeaseMs,
+      remainingBudget,
+    };
+  }
+  const probe = input.scriptProbe;
+  if (probe?.ok && probe.state === "resting") {
+    return {
+      presence: "resting",
+      route: "script_resting",
+      reason: probe.reason ? `自定义脚本判定托管：${probe.reason}` : "自定义脚本判定当前进入托管。",
+      allowOracleDecide: true,
+      activeLease: null,
+      remainingLeaseMs: null,
+      remainingBudget: null,
+    };
+  }
+  if (probe?.ok && probe.state === "online") {
+    return {
+      presence: "online",
+      route: "script_online",
+      reason: probe.reason ? `自定义脚本判定在线：${probe.reason}` : "自定义脚本判定当前在线。",
+      allowOracleDecide: false,
+      activeLease: null,
+      remainingLeaseMs: null,
+      remainingBudget: null,
+    };
+  }
+  if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
+    return {
+      presence: "resting",
+      route: "quiet_window",
+      reason: `当前时间处于默认托管时段（${cfg.quiet_window!.start}–${cfg.quiet_window!.end} ${cfg.quiet_window!.timezone}）。`,
+      allowOracleDecide: true,
+      activeLease: null,
+      remainingLeaseMs: null,
+      remainingBudget: null,
+    };
+  }
+  return {
+    presence: "online",
+    route: "default_online",
+    reason: "当前在线，L1 决策交由人工确认。",
+    allowOracleDecide: false,
+    activeLease: null,
+    remainingLeaseMs: null,
+    remainingBudget: null,
+  };
+}

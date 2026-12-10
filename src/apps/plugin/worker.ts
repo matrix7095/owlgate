@@ -5,12 +5,18 @@ import type {
   OrcaAgentStatusChangedEvent, OrcaToolBeforeEvent, OrcaWorkerApi, OrcaWorkspaceChangedEvent,
   OrcaWorkspaceContext, OrcaWorkspaceCreatedEvent, OrcaWorkspaceRemovedEvent,
 } from "orca/worker";
+import { loadPolicy } from "../../adapters/fs/policy.js";
+import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../adapters/git/index.js";
+import { runDelegationScriptProbe } from "../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
+import { resolveDelegationConfig } from "../../kernel/delegation.js";
 import { guidanceActionMessage, parseCodexTrustReceipt } from "../../kernel/guidance.js";
 import { parseCliArgs } from "../cli/args.js";
+import { handleDecideReview } from "../cli/commands/delegation-cmd.js";
 import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
+import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../shared/delegation-state.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
 import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
@@ -24,14 +30,14 @@ import {
 } from "./orca-env.js";
 import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanitizePolicySummaryView, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
 import {
-  buildPairedEnvSnapshot, defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
-  promoteRemotePolicyKeys, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
-  setRemotePresence, unsetRemotePolicyKeys, type RemoteConfigMutationResult, type RemoteHostOps,
+  buildPairedEnvSnapshot, defaultRunRemote, grantRemoteDelegationLease, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
+  promoteRemotePolicyKeys, reviewRemoteDelegationDecision, revokeRemoteDelegationLease, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
+  testRemoteDelegationScript, unsetRemotePolicyKeys, type RemoteConfigMutationResult, type RemoteHostOps,
 } from "./remote-host-service.js";
 import {
   buildV1PanelSnapshot, emptyPolicySummary, jumpToV1Session, policyHasRepoOverride, runV1PolicyTest,
   type GuidanceStatusPayload, type HostOptionView, type PolicyAgentQuotaRuleView, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView,
-  type PolicyTestView, type V1ActionResult, type V1CheckUpdateResponse, type V1ConfigShowResponse,
+  type PolicyTestView, type V1ActionResult, type V1CheckUpdateResponse, type V1ConfigShowResponse, type V1DelegationLeaseActionResult, type V1DelegationTestScriptResponse,
   type V1DiagnosticsExportResponse, type V1DiagnosticsListResponse, type V1GuidanceActionResponse,
   type V1GuidanceStatusResponse, type V1JumpRequest, type V1JumpResult, type V1ModelsListResponse,
   type V1OpenFileRequest, type V1OpenFileResponse, type V1PanelSnapshot, type V1PingResult, type V1QuotasListResponse, type V1WorkspaceHostResponse,
@@ -295,7 +301,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const repoOverrideByHost = new Map<string, Map<string, boolean>>();
     const selectedRepoByHost = new Map<string, string>(), activeWorkspaceByHost = new Map<string, string>();
     const configWriteLanes = new Map<string, ConfigWriteLane>();
-    const presenceWriteLanes = new Map<string, SwitchWriteLane<"online" | "resting">>(), pauseWriteLanes = new Map<string, SwitchWriteLane<boolean>>();
+    const pauseWriteLanes = new Map<string, SwitchWriteLane<boolean>>();
     const modelCacheByHost = new Map<string, CachedModelEntry>(), guidanceCacheByHost = new Map<string, CachedGuidanceEntry>();
     const lastSnapshotByHost = new Map<string, V1PanelSnapshot>();
     const goodHostSnap = new Map<string, GoodSnapEntry>(), goodRepoSnap = new Map<string, GoodSnapEntry>();
@@ -823,7 +829,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? selectedRepoByHost.get(targetHost) ?? null;
 
       if (parsed.kind === "local") {
-        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, ...localDbOpts });
+        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), ...localDbOpts });
         const snap = decorateSnapshot({
           ...rawLocal,
           policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot),
@@ -1406,8 +1412,193 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return firstResult;
     };
 
+    const resolveLocalRepoSlug = (repoRoot: string | null | undefined): string | null => {
+      if (!repoRoot) return null;
+      try {
+        const root = resolveRepoRoot(repoRoot);
+        return parseRepoSlugFromUrl(resolveOriginUrl(root), resolvePrimaryRepoName(root));
+      } catch {
+        return null;
+      }
+    };
+
+    const ensureRemoteDelegationCapable = async (targetHost: string, envName: string): Promise<{ readonly supported: boolean; readonly label: string; readonly cliVersion: string | null }> => {
+      const existing = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap ?? null;
+      const label = knownHostEntryByKey.get(targetHost)?.label ?? envName;
+      if (existing && !existing.cliMissing && existing.delegation !== undefined) {
+        return { supported: existing.delegation.supported === true, label, cliVersion: existing.cliVersion };
+      }
+      const fresh = await buildSnapshotForHost({ hostId: targetHost, force: true }).catch(() => null);
+      return {
+        supported: Boolean(fresh && !fresh.cliMissing && fresh.delegation?.supported === true),
+        label,
+        cliVersion: fresh?.cliVersion ?? existing?.cliVersion ?? null,
+      };
+    };
+
+    const handleGrantDelegationLease = async (req: {
+      readonly hostId?: string;
+      readonly repoRoot?: string | null;
+      readonly scopeType?: "repo" | "global";
+      readonly forDuration?: string | null;
+      readonly untilClock?: string | null;
+      readonly maxDecisions?: number | null;
+      readonly syncRemoteHosts?: boolean;
+    } | undefined): Promise<V1DelegationLeaseActionResult> => {
+      const targetHost = resolveTargetHost(req?.hostId);
+      const scopeType = req?.scopeType === "repo" ? "repo" : "global";
+      const skippedHosts: Array<{ readonly hostId: string; readonly label: string; readonly reason: string }> = [];
+
+      const grantOneHost = async (hk: string, sType: "repo" | "global", repoRootArg: string | null | undefined) => {
+        const p = parseHostKey(hk);
+        if (p.kind === "local") {
+          const loadedPol = repoRootArg ? loadPolicy(repoRootArg) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+          if (!loadedPol.ok) return { ok: false as const, error: loadedPol.error };
+          const repoSlug = sType === "repo" ? resolveLocalRepoSlug(repoRootArg) : null;
+          const res = withLocalStore(deps.v1DbPath, (store) => grantBoundedDelegationLease({
+            store,
+            policy: loadedPol.policy,
+            scopeType: sType,
+            repo: repoSlug,
+            ...(req?.forDuration ? { forDuration: req.forDuration } : {}),
+            ...(req?.untilClock ? { untilClock: req.untilClock } : {}),
+            ...(req?.maxDecisions !== undefined ? { maxDecisions: req.maxDecisions } : {}),
+            nowMs: nowFn(),
+          }));
+          if (!res.ok) return { ok: false as const, error: res.error };
+          const snapshot = await buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true });
+          syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
+          orca.panels.post("v1.snapshot.updated", snapshot);
+          return { ok: true as const, lease: res.lease, snapshot };
+        }
+        // Strict P2 capability guard: NEVER send bare `presence resting` to an older remote CLI lacking bounded lease support.
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(p);
+        const cap = await ensureRemoteDelegationCapable(hk, p.envName);
+        if (!cap.supported) {
+          const reason = `远端主机 ${cap.label} CLI 版本${cap.cliVersion ? `（v${cap.cliVersion}）` : ""}不支持带过期时间的托管租约，已跳过；请先升级该主机 CLI。`;
+          skippedHosts.push({ hostId: hk, label: cap.label, reason });
+          return { ok: false as const, unsupported: true as const, error: reason };
+        }
+        const remoteRes = await grantRemoteDelegationLease(p.envName, {
+          scopeType: sType,
+          repoRoot: repoRootArg ?? null,
+          forDuration: req?.forDuration ?? null,
+          untilClock: req?.untilClock ?? null,
+          maxDecisions: req?.maxDecisions ?? null,
+        }, effectiveRemoteOps);
+        if (!remoteRes.ok) return { ok: false as const, error: remoteRes.error ?? "签发远端托管租约失败" };
+        const snapshot = await buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true }).catch(() => undefined);
+        if (snapshot) {
+          syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
+          orca.panels.post("v1.snapshot.updated", snapshot);
+        }
+        return { ok: true as const, lease: remoteRes.lease ?? null, ...(snapshot ? { snapshot } : {}) };
+      };
+
+      const primary = await grantOneHost(targetHost, scopeType, req?.repoRoot);
+      if (!primary.ok) {
+        return { ok: false, error: primary.error, ...(skippedHosts.length > 0 ? { skippedHosts } : {}) };
+      }
+
+      if (req?.syncRemoteHosts) {
+        const allRemoteHostIds = Array.from(new Set([
+          ...Array.from(knownHostEntryByKey.keys()),
+          ...Array.from(discoveredEnvNames).map((n) => `env:${n}`),
+        ])).filter((hk) => hk !== targetHost && parseHostKey(hk).kind === "paired");
+        for (const remoteHk of allRemoteHostIds) {
+          const synced = await grantOneHost(remoteHk, "global", null);
+          if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {
+            const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
+            skippedHosts.push({ hostId: remoteHk, label: lbl, reason: synced.error });
+          }
+        }
+      }
+
+      const skipNote = skippedHosts.length > 0 ? `（${skippedHosts.length} 台远端主机已跳过：${skippedHosts.map((s) => s.label).join("、")}）` : "";
+      return {
+        ok: true,
+        lease: primary.lease,
+        message: `已签发托管租约${skipNote}`,
+        ...(primary.snapshot ? { snapshot: primary.snapshot } : {}),
+        ...(skippedHosts.length > 0 ? { skippedHosts } : {}),
+      };
+    };
+
+    const handleRevokeDelegationLease = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly repoOnly?: boolean } | undefined): Promise<V1ActionResult> => {
+      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      if (parsed.kind === "local") {
+        const repoSlug = req?.repoOnly ? resolveLocalRepoSlug(req?.repoRoot) : null;
+        withLocalStore(deps.v1DbPath, (store) => revokeBoundedDelegationLeases(store, repoSlug, nowFn()));
+        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
+        syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
+        orca.panels.post("v1.snapshot.updated", snapshot);
+        return { ok: true, message: "已撤销托管租约，切回在线模式", snapshot };
+      }
+      if (!cacheHydrated) await ensureCacheHydrated();
+      await ensurePairedHostIdentity(parsed);
+      const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? (req?.repoRoot ?? null) : null, effectiveRemoteOps);
+      if (!res.ok) return { ok: false, error: res.error ?? "撤销托管租约失败" };
+      const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true }).catch(() => undefined);
+      if (snapshot) {
+        syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
+        orca.panels.post("v1.snapshot.updated", snapshot);
+      }
+      return { ok: true, message: "已撤销托管租约，切回在线模式", ...(snapshot ? { snapshot } : {}) };
+    };
+
+    on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global"; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null; readonly syncRemoteHosts?: boolean }, V1DelegationLeaseActionResult>(
+      "v1.delegation.grantLease",
+      (req) => handleGrantDelegationLease(req),
+    );
+    on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly repoOnly?: boolean }, V1ActionResult>(
+      "v1.delegation.revokeLease",
+      (req) => handleRevokeDelegationLease(req),
+    );
+    on<{ readonly hostId?: string; readonly script?: string | null; readonly timezone?: string | null }, V1DelegationTestScriptResponse>(
+      "v1.delegation.testScript",
+      async (req) => {
+        const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+        if (parsed.kind === "local") {
+          const loaded = loadPolicy(process.cwd(), { repoPolicyOverride: null });
+          const cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null;
+          const scriptPath = req?.script?.trim() || cfg?.script;
+          if (!scriptPath) return { ok: false, error: "未配置自定义脚本路径。" };
+          const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || "Asia/Shanghai", bypassCache: true });
+          return { script: scriptPath, ...res };
+        }
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        return testRemoteDelegationScript(parsed.envName, req?.script, effectiveRemoteOps);
+      },
+    );
+    on<{ readonly hostId?: string; readonly caseId: string; readonly action: "accept" | "rollback"; readonly repoRoot?: string | null }, V1ActionResult>(
+      "v1.delegation.reviewDecision",
+      async (req) => {
+        const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+        if (!req?.caseId?.trim()) return { ok: false, error: "缺少决策 caseId。" };
+        const action = req.action === "rollback" ? "rollback" : "accept";
+        if (parsed.kind === "local") {
+          const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}) });
+          const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
+          orca.panels.post("v1.snapshot.updated", snapshot);
+          if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || "已更新决策审阅状态", snapshot };
+          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? "提交决策反馈失败", snapshot };
+        }
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        const res = await reviewRemoteDelegationDecision(parsed.envName, req.caseId, action, effectiveRemoteOps);
+        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true }).catch(() => undefined);
+        if (snapshot) orca.panels.post("v1.snapshot.updated", snapshot);
+        return res.ok ? { ok: true, ...(res.message ? { message: res.message } : {}), ...(snapshot ? { snapshot } : {}) } : { ok: false, error: res.error ?? "提交决策反馈失败", ...(snapshot ? { snapshot } : {}) };
+      },
+    );
+
+    // Hardened legacy v1.presence.set (Oracle P2): routes resting through bounded lease + remote capability guard; never calls bare `presence resting`.
     on<{ readonly hostId?: string; readonly mode: "online" | "resting"; readonly repoRoot?: string | null }, V1ActionResult>("v1.presence.set", (req) =>
-      handleSwitchLane(req, req?.mode === "resting" ? "resting" : "online", presenceWriteLanes, "presence", (m) => m, (m) => ({ presence: m }), (env, m) => setRemotePresence(env, m, effectiveRemoteOps), "切换托管状态失败", (m) => (m === "resting" ? "已切为休息托管" : "已切回在线模式")),
+      req?.mode === "resting"
+        ? handleGrantDelegationLease({ ...(req.hostId ? { hostId: req.hostId } : {}), repoRoot: req.repoRoot ?? null, scopeType: "global" })
+        : handleRevokeDelegationLease({ ...(req?.hostId ? { hostId: req.hostId } : {}), repoRoot: req?.repoRoot ?? null }),
     );
     on<{ readonly hostId?: string; readonly paused: boolean; readonly repoRoot?: string | null }, V1ActionResult>("v1.pause.set", (req) =>
       handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => (p ? "1" : "0"), (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), "切换暂停状态失败", (p) => (p ? "已暂停新的审查与 Oracle 派发" : "已恢复审查与 Oracle 派发")),

@@ -47,13 +47,19 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
      owlgate review --skip --reason "<reason>"
      ```
 
-4. **L1 Fork While Resting (Oracle Decide)**:
+4. **L1 Fork While Resting (Bounded Delegation & Oracle Decide)**:
    ```bash
-   owlgate presence resting
+   owlgate presence resting --for 4h --repo
+   owlgate presence status
+   owlgate presence test-script
    owlgate oracle decide <options.yaml>
+   owlgate decide-review <case_id> --accept|--rollback
+   owlgate presence online
    ```
-   - When `presence` is `online`, `oracle decide` never dispatches and returns exit `3` (`ask_human`).
-   - When `resting`, Oracle chooses among `>= 2` reversible options and MUST supply a non-empty `rollback_plan` (or `ESCALATE_HUMAN`).
+   - Delegation uses TTL- and quota-bounded leases (`delegation_leases`), optional global `delegation.quiet_window` + `delegation.script` (`online | resting | default`), and repo-level `delegation.enabled` / `delegation.allowed_paths`.
+   - Before dispatching Oracle, deterministic PEP blocks any L2 `affected_paths`, `commands`, or `change_types` (exit `3`). When effective presence is `online`, `oracle decide` never dispatches and returns exit `3` (`ask_human`).
+   - When `resting`, Oracle chooses among `>= 2` reversible options and MUST supply `rollback_plan` / `compensation` (low confidence or L2 compensation commands automatically downgrade to `ESCALATE_HUMAN`).
+   - Use `owlgate decide-review <case_id> --accept|--rollback` (or the Orca panel handover section) to confirm or safely `git revert` delegated decisions.
 
 5. **Status, Explain, Report, Guidance & Health**:
    ```bash

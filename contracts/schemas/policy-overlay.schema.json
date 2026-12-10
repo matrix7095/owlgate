@@ -51,6 +51,9 @@
         }
       }
     },
+    "delegation": {
+      "$ref": "#/definitions/OverlayDelegationPolicy"
+    },
     "rules": {
       "type": "array",
       "minItems": 1,
@@ -58,6 +61,33 @@
     }
   },
   "definitions": {
+    "OverlayDelegationQuietWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "timezone"],
+      "properties": {
+        "start": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "end": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" },
+        "timezone": { "type": "string", "minLength": 1 }
+      }
+    },
+    "OverlayDelegationPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "quiet_window": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/definitions/OverlayDelegationQuietWindow" }
+          ]
+        },
+        "script": { "type": ["string", "null"] },
+        "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" },
+        "max_decisions_per_lease": { "type": "integer", "minimum": 1 },
+        "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
     "OverlayAgentQuotaRule": {
       "type": "object",
       "additionalProperties": false,

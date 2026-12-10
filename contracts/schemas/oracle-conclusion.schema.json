@@ -20,6 +20,19 @@
     "rollback_plan": {
       "type": ["string", "null"]
     },
+    "confidence": {
+      "type": ["string", "null"],
+      "enum": ["high", "medium", "low", null]
+    },
+    "rationale": {
+      "type": ["string", "null"]
+    },
+    "compensation": {
+      "anyOf": [
+        { "type": "null" },
+        { "$ref": "#/definitions/OracleCompensation" }
+      ]
+    },
     "points": {
       "type": "array",
       "items": {
@@ -48,6 +61,27 @@
     }
   },
   "definitions": {
+    "OracleCompensation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "summary"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["git_revert", "command", "manual_steps"]
+        },
+        "base_sha": {
+          "type": ["string", "null"]
+        },
+        "command": {
+          "type": ["string", "null"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "OraclePlanFinding": {
       "type": "object",
       "additionalProperties": false,

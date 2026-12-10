@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { validateOwlGatePolicy, validateOwlGatePolicyOverlay, type ContractValidationIssue, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
+import { findForbiddenRepoDelegationKeys, isValidIanaTimezone } from "../../kernel/delegation.js";
 import { resolveCrossFamilyConfig } from "../../kernel/policy.js";
 import { detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
 import { isSameFsPath, resolvePrimaryRepoRoot } from "../git/index.js";
@@ -16,6 +17,7 @@ export const POLICY_REL_PATH = ".owlgate/policy.yaml";
 export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
 export const REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
 export const ORACLE_SCALAR_KEYS = ["plan_max_rounds"] as const;
+export const DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"] as const;
 
 export type PolicyLayerSource = "default" | "global" | "repo";
 export interface PolicyLayers { readonly global?: string; readonly repo?: string; }
@@ -126,7 +128,20 @@ function readYaml(filePath: string, source: PolicyLayerSource): { readonly ok: t
 
 const validateParsedOverlay = (parsed: unknown, sha256: string, filePath: string, source: "global" | "repo"): OverlayParseResult => {
   const checked = validateOwlGatePolicyOverlay(parsed);
-  return checked.ok ? { ok: true, overlay: checked.value, sha256 } : { ok: false, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
+  if (!checked.ok) return { ok: false, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
+  if (source === "repo") {
+    const forbidden = findForbiddenRepoDelegationKeys(checked.value);
+    if (forbidden.length > 0) {
+      const issues: PolicyFieldIssue[] = forbidden.map((k) => ({ path: `/${k.replace(/\./g, "/")}`, keyword: "scope", message: `${k} is global-only and cannot be configured in repo policy` }));
+      return { ok: false, err: failLoad(source, filePath, `Invalid repo policy ${filePath}: personal delegation keys (${forbidden.join(", ")}) must be configured in global policy only.`, issues) };
+    }
+  }
+  const qw = checked.value.delegation?.quiet_window;
+  if (qw && !isValidIanaTimezone(qw.timezone)) {
+    const issues: PolicyFieldIssue[] = [{ path: "/delegation/quiet_window/timezone", keyword: "timezone", message: `invalid IANA timezone "${qw.timezone}"` }];
+    return { ok: false, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: invalid IANA timezone "${qw.timezone}".`, issues) };
+  }
+  return { ok: true, overlay: checked.value, sha256 };
 };
 
 const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo", allowHistoricalPolicyFields = false): OverlayParseResult => {
@@ -172,6 +187,17 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
     }
     if (Object.keys(prevAgents).length > 0) acc["quota"] = { agents: prevAgents };
   }
+  if (isPlainObj(layer["delegation"])) {
+    const prevDel = isPlainObj(acc["delegation"]) ? { ...acc["delegation"] } : {};
+    for (const k of DELEGATION_KEYS) {
+      if (layer["delegation"][k] === undefined) continue;
+      if (layer["delegation"][k] === null) delete prevDel[k];
+      else prevDel[k] = structuredClone(layer["delegation"][k]);
+      fieldSources[`delegation.${k}`] = source;
+    }
+    if (Object.keys(prevDel).length > 0) acc["delegation"] = prevDel;
+    else delete acc["delegation"];
+  }
   if (Array.isArray(layer["rules"])) { acc["rules"] = structuredClone(layer["rules"]); fieldSources["rules"] = source; }
 }
 
@@ -200,12 +226,14 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
     ...(Object.keys(rev).length > 0 ? { review: rev } : {}), ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}),
     ...(base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {}),
+    ...(base.delegation && Object.keys(base.delegation).length > 0 ? { delegation: structuredClone(base.delegation) } : {}),
     rules: structuredClone(base.rules),
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
     "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.oracle": "default", "roles.reviewer": "default", rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])), ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
+    ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
   };
   const warnings: string[] = [], globalRelaxations: string[] = [];
   let layers: PolicyLayers = {}, globalHash: string | null = null, repoHash: string | null = null, topSource: PolicyLayerSource = "default", topPath = defaultPath, policyBeforeRepo: OwlGatePolicy = base;

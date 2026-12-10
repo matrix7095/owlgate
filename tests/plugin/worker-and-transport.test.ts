@@ -2495,7 +2495,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { supported: true, presence: "resting", route: "auto_decide" }, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
                 : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
@@ -3162,7 +3162,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         rules: [{ default: null, then: { action: "review" } }],
       };
       let releaseFirstSave: (() => void) | null = null;
-      let releaseFirstPresence: (() => void) | null = null;
       let releaseFirstPause: (() => void) | null = null;
       let saveCallSeq = 0;
       let presenceCallSeq = 0;
@@ -3194,6 +3193,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.0",
                     presence: "online",
                     paused: false,
+                    delegation: { supported: true, presence: "online", route: "ask_human" },
                     pipelines: [],
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
@@ -3248,8 +3248,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             }
             if (args[0] === "presence") {
               presenceCallSeq += 1;
-              if (presenceCallSeq === 1) await new Promise<void>((r) => { releaseFirstPresence = r; });
-              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: args[1] } } };
+              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: args[1] === "resting" ? "resting" : "online" } } };
             }
             if (args[0] === "pause" || args[0] === "resume") {
               pauseCallSeq += 1;
@@ -3297,17 +3296,13 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
       expect(statusCount).toBe(2);
 
-      const pPres1 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" });
-      await new Promise((r) => setImmediate(r));
-      const pPres2 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" });
-      const pPres3 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" });
-      const pPres4 = writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" });
-      releaseFirstPresence!();
-      const presResults = (await Promise.all([pPres1, pPres2, pPres3, pPres4])) as Array<{ ok: boolean; snapshot?: { presence: string } }>;
-      expect(presResults.every((r) => r.ok)).toBe(true);
+      const presGrant = (await writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" })) as { ok: boolean; snapshot?: { presence: string } };
+      const presRevoke = (await writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" })) as { ok: boolean; snapshot?: { presence: string } };
+      expect(presGrant.ok).toBe(true);
+      expect(presRevoke.ok).toBe(true);
       expect(presenceCallSeq).toBe(2);
-      expect(statusCount).toBe(2);
-      expect(presResults[3]?.snapshot?.presence).toBe("online");
+      expect(presRevoke.snapshot?.presence).toBe("online");
+      const statusCountBeforePause = statusCount;
 
       const pPause1 = writeHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", paused: true });
       await new Promise((r) => setImmediate(r));
@@ -3317,7 +3312,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const pauseResults = (await Promise.all([pPause1, pPause2, pPause3])) as Array<{ ok: boolean; snapshot?: { paused: boolean } }>;
       expect(pauseResults.every((r) => r.ok)).toBe(true);
       expect(pauseCallSeq).toBe(1);
-      expect(statusCount).toBe(2);
+      expect(statusCount).toBe(statusCountBeforePause);
       expect(pauseResults[2]?.snapshot?.paused).toBe(true);
 
       const regHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
@@ -6082,6 +6077,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.1",
                     presence: pairedPresence,
                     paused: pairedPaused,
+                    delegation: { supported: true, presence: pairedPresence, route: pairedPresence === "resting" ? "auto_decide" : "ask_human" },
                     reviewers: [],
                     oracles: [],
                     policy: buildEffectivePairedPolicy(repoArg),
