@@ -286,6 +286,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     activateSyncTerminals();
 
     const envIdByName = new Map<string, string>(), runtimeIdByName = new Map<string, string>(), discoveredEnvNames = new Set<string>();
+    const knownHostEntryByKey = new Map<string, OrcaCliHostEntry>();
     const repoOverrideByHost = new Map<string, Map<string, boolean>>();
     const selectedRepoByHost = new Map<string, string>(), activeWorkspaceByHost = new Map<string, string>();
     const configWriteLanes = new Map<string, ConfigWriteLane>();
@@ -601,7 +602,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const discoverHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
       try {
         const { hosts } = await discoverHostsFn({ force });
+        if (hosts.length > 0) knownHostEntryByKey.clear();
         for (const h of hosts) {
+          knownHostEntryByKey.set(h.hostId.toLowerCase(), h);
           if (h.kind !== "environment" || !h.envName) continue;
           const key = h.envName.toLowerCase();
           discoveredEnvNames.add(key);
@@ -1558,29 +1561,56 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return { ok: true };
     });
 
-    const resolveWorkspaceIdForHost = async (targetHost: string, worktreePath: string): Promise<string | null> => {
+    const resolveWorkspaceIdForHost = async (targetHost: string, worktreePath: string, workspaceIdHint?: string | null): Promise<string | null> => {
       const targetNorm = normalizeWorktreePath(worktreePath);
       if (!targetNorm) return null;
       await ensureCacheHydrated();
+      const matchesRow = (id: string, entries: readonly OrcaCliHostEntry[]): boolean => {
+        const rawPath = wtIdx.workspacePathById.get(id);
+        return Boolean(rawPath && normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost);
+      };
       const scan = (entries: readonly OrcaCliHostEntry[]): string | null => {
+        const hint = workspaceIdHint?.trim() || "";
+        if (hint && matchesRow(hint, entries)) return hint;
         for (const [id, rawPath] of wtIdx.workspacePathById) {
           if (normalizeWorktreePath(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries) === targetHost) return id;
         }
         return null;
       };
-      let entries = targetHost === "local" ? [] : await discoverHostEntries(false);
-      const hit = scan(entries);
-      if (hit) return hit;
-      await refreshWorkspaceIndex();
-      if (targetHost !== "local" && entries.length === 0) entries = await discoverHostEntries(false);
-      return scan(entries);
+      const hasKnownTarget = targetHost === "local" || knownHostEntryByKey.has(targetHost.toLowerCase());
+      let entries: readonly OrcaCliHostEntry[] = targetHost === "local" ? [] : hasKnownTarget ? [...knownHostEntryByKey.values()] : [];
+      if (hasKnownTarget) {
+        const fastHit = scan(entries);
+        if (fastHit) return fastHit;
+        await refreshWorkspaceIndex();
+        const afterRefresh = scan(entries);
+        if (afterRefresh) return afterRefresh;
+      }
+      if (targetHost !== "local") {
+        entries = await discoverHostEntries(false);
+        const afterDiscover = scan(entries);
+        if (afterDiscover) return afterDiscover;
+        if (!hasKnownTarget) {
+          await refreshWorkspaceIndex();
+          return scan(entries);
+        }
+      }
+      return null;
     };
 
     on<V1JumpRequest & { readonly hostId?: string }, V1JumpResult>("v1.jump", async (req) => {
-      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
-      if (parsed.kind === "paired" && !workspaceIdHint) return (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req);
-      return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+      const startedAt = nowFn(), targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "", req?.workspaceId);
+      const resolveWsMs = Math.max(0, Math.round(nowFn() - startedAt));
+      const via = parsed.kind === "paired" && !workspaceIdHint ? "cli_fallback" : "host_api";
+      const res = via === "cli_fallback" && parsed.kind === "paired"
+        ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req)
+        : await jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+      logDiag({
+        level: res.ok ? "info" : "warn", event: "v1.jump", hostId: targetHost, durationMs: Math.max(0, Math.round(nowFn() - startedAt)),
+        detail: `via=${via} mode=${res.mode} resolveWsMs=${resolveWsMs} running=${Boolean(req?.running)} allowResume=${req?.allowResume !== false}${res.message ? ` msg=${res.message}` : ""}`,
+      });
+      return res;
     });
 
     on<{ readonly hostId?: string; readonly repoRoot?: string }, PolicyTestView>("v1.policyTest", async (req) => {

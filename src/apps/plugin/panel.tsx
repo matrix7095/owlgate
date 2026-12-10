@@ -65,7 +65,7 @@ interface PickerState { readonly open: { readonly role: RoleKey; readonly index:
 interface ModelsHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null; }
 interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly unsupported: boolean; readonly error: string | null; }
 interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly fetchedAt: number; readonly unsupported: boolean; }
-interface ActiveWorktreeView { readonly hostId: string; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null; }
+interface ActiveWorktreeView { readonly hostId: string; readonly workspaceId?: string | null; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null; }
 interface PanelHostCacheEntry { readonly snapshot: V1PanelSnapshot; readonly liveAtMs: number | null; }
 interface DiagHostState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string; }
 interface GuidanceHostState { readonly hostId: string | null; readonly loading: boolean; readonly status: GuidanceStatusPayload | null; readonly error: string | null; }
@@ -147,6 +147,7 @@ const liveSnapshotAtom = atom<boolean>(false);
 const staleClockTickAtom = atom<number>(0);
 const lastFetchErrorAtom = atom<string | null>(null);
 const pendingActionAtom = atom<string | null>(null);
+const jumpingStepKeyAtom = atom<string | null>(null);
 const guidanceBusyAtom = atom<string | null>(null);
 const pingingAtom = atom<boolean>(false);
 const checkingUpdateAtom = atom<boolean>(false);
@@ -955,14 +956,14 @@ function scheduleAutoFollowRefresh(target: string, switchSeq: number, repoRoot: 
 
 function setActiveWorktree(
   hostId: string, wtPath: string | null,
-  info: { readonly repoRoot?: string | null; readonly displayName?: string | null; readonly branch?: string | null },
+  info: { readonly workspaceId?: string | null; readonly repoRoot?: string | null; readonly displayName?: string | null; readonly branch?: string | null },
   curSnap?: V1PanelSnapshot | null,
 ): void {
   if (!wtPath) { set(activeWorktreeAtom, null); return; }
   const snap = curSnap !== undefined ? curSnap : readDisplayedSnapshot();
   const hintSnap = snap?.hostId === hostId ? snap : (hostCache.get(hostId)?.snapshot ?? null);
   set(activeWorktreeAtom, {
-    hostId, path: wtPath, repoRoot: info.repoRoot ?? null,
+    hostId, workspaceId: info.workspaceId ?? null, path: wtPath, repoRoot: info.repoRoot ?? null,
     displayName: resolveWorktreeDisplayName(wtPath, info.displayName, hintSnap),
     branch: info.branch ?? null,
   });
@@ -1015,9 +1016,9 @@ function finishFreshCacheHit(target: string, snap: V1PanelSnapshot, repoRoot: st
 async function switchHost(
   nextHost: string,
   opts: {
-    readonly manual?: boolean; readonly auto?: boolean; readonly repoRoot?: string | null;
-    readonly worktreePath?: string | null; readonly displayName?: string | null;
-    readonly branch?: string | null; readonly expectedLookupSeq?: number;
+    readonly manual?: boolean; readonly auto?: boolean; readonly workspaceId?: string | null;
+    readonly repoRoot?: string | null; readonly worktreePath?: string | null;
+    readonly displayName?: string | null; readonly branch?: string | null; readonly expectedLookupSeq?: number;
   } = {},
 ): Promise<void> {
   if (opts.expectedLookupSeq !== undefined && opts.expectedLookupSeq !== seqs.workspaceLookup) return;
@@ -1179,18 +1180,24 @@ async function switchHost(
 }
 
 async function handleJump(target: {
+  readonly stepKey?: string; readonly workspaceId?: string | null;
   readonly sessionId: string | null; readonly terminalHandle: string | null; readonly worktreePath: string;
   readonly agent: string | null; readonly startedAt: string; readonly running: boolean; readonly allowResume?: boolean;
 }): Promise<void> {
+  if (read(jumpingStepKeyAtom) !== null) return;
+  const lockKey = target.stepKey || target.sessionId || target.worktreePath || "__jump__";
+  set(jumpingStepKeyAtom, lockKey);
   set(noticeAtom, null);
   try {
     const res = await plugin.request<V1JumpResult>("v1.jump", {
       sessionId: target.sessionId, terminalHandle: target.terminalHandle, worktreePath: target.worktreePath,
+      ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
       agent: target.agent, startedAt: target.startedAt, running: target.running,
       ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(),
     });
     if (res?.message) set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
   } catch (err) { set(noticeAtom, { tone: "danger", text: errMsg(err, "跳转会话失败") }); }
+  finally { if (read(jumpingStepKeyAtom) === lockKey) set(jumpingStepKeyAtom, null); }
 }
 
 async function runHostAction(
@@ -1281,7 +1288,7 @@ async function syncFollowWorkspaceNow(): Promise<void> {
     if (lookupSeq !== seqs.workspaceLookup || !read(followWorkspaceAtom)) return;
     if (wsHost?.hostId && !wsHost.unresolved && wsHost.workspaceId) {
       await switchHost(wsHost.hostId, {
-        manual: false, auto: true, repoRoot: wsHost.repoRoot, worktreePath: wsHost.worktreePath ?? wsHost.repoRoot ?? null,
+        manual: false, auto: true, workspaceId: wsHost.workspaceId, repoRoot: wsHost.repoRoot, worktreePath: wsHost.worktreePath ?? wsHost.repoRoot ?? null,
         displayName: wsHost.displayName ?? null, branch: wsHost.branch ?? null, expectedLookupSeq: lookupSeq,
       });
     }
@@ -1410,7 +1417,7 @@ export function setup(ctx: PanelContext): void {
     set(selectedWorktreeAtom, null); set(expandedStepAtom, null);
     if (!read(followWorkspaceAtom)) return;
     void switchHost(ev.hostId, {
-      manual: false, auto: true, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
+      manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
       displayName: ev.displayName ?? null, branch: ev.branch ?? null,
     });
   });
@@ -2031,10 +2038,13 @@ export default function Panel() {
     hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), hostId, false);
   };
 
+  const jumpingStepKey = read(jumpingStepKeyAtom);
   const handleJumpPipelineStep = (
     step: PipelineStepView, worktreePath: string,
     mode: "open" | "resume" = step.verdict === "running" || step.sessionAlive ? "open" : "resume",
   ) => void handleJump({
+    stepKey: step.key,
+    workspaceId: activeWt && activeWt.hostId === hostId && normalizeWorktreePath(activeWt.path) === normalizeWorktreePath(worktreePath) ? (activeWt.workspaceId ?? null) : null,
     sessionId: step.sessionId, terminalHandle: step.terminalHandle, worktreePath,
     agent: step.agent, startedAt: step.startedAt, running: mode === "open", allowResume: mode !== "open",
   });
@@ -2061,7 +2071,7 @@ export default function Panel() {
     <TimelineView
       snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={requestedScope}
       activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={expandedStepKey}
-      models={models} isStaleSnapshot={isStaleSnapshot}
+      jumpingStepKey={jumpingStepKey} models={models} isStaleSnapshot={isStaleSnapshot}
       lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt) : null}
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
       onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); }}

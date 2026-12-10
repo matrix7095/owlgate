@@ -90,7 +90,8 @@ export interface V1PanelSnapshot {
 }
 export interface V1JumpRequest {
   readonly sessionId?: string | null; readonly terminalHandle?: string | null; readonly worktreePath: string;
-  readonly agent?: string | null; readonly startedAt?: string | null; readonly running?: boolean; readonly allowResume?: boolean;
+  readonly workspaceId?: string | null; readonly agent?: string | null; readonly startedAt?: string | null;
+  readonly running?: boolean; readonly allowResume?: boolean;
 }
 export interface V1JumpResult { readonly ok: boolean; readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error"; readonly message?: string }
 
@@ -259,13 +260,15 @@ export async function buildV1PanelSnapshot(
     const pipelineInputs: PipelineCaseInput[] = casesWithLast.map(({ c, rounds, lastRound }) => {
       const matched = matchOrcaSession(sessions, { sessionId: lastRound?.sessionId ?? null, worktreePath: c.worktreePath, agent: lastRound?.agent ?? null, startedAt: lastRound?.startedAt ?? c.createdAt }, wsScan.pathsById);
       const running = matched?.running ?? c.status === "running";
-      const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
-      const roundMatches = rounds.map((r) => matchOrcaSession(sessions, { sessionId: r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
+      const tokInfo = c.status === "skipped"
+        ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) }
+        : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
+      const roundMatches = rounds.map((r, idx) => matchOrcaSession(sessions, { sessionId: tokInfo.roundSessionIds[idx] ?? r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
       return {
         caseRecord: c, rounds, findings: store.listFindings(c.caseId),
         caseTokens: c.status === "skipped" ? null : (matched?.totalTokens ?? tokInfo.caseTokens), roundTokens: tokInfo.roundTokens,
         sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || (idx === rounds.length - 1 && running && !r.endedAt))),
-        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
+        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? tokInfo.roundSessionIds[idx] ?? rounds[idx]?.sessionId ?? null),
         repoRoot: resolvePrimaryRepoRoot(c.worktreePath),
       };
     });

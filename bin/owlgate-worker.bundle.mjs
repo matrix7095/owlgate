@@ -14309,7 +14309,7 @@ var errorOutput = (command, code, message, exitCode = 1, nextCommand, details) =
 
 // src/apps/cli/commands/guidance-cmd.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync10 } from "node:fs";
+import { existsSync as existsSync11 } from "node:fs";
 
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -15500,8 +15500,8 @@ function readRemindDbState(dbPath, query) {
 // src/apps/cli/commands/review-helpers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync9, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join10 } from "node:path";
 
 // src/adapters/forge/status-port.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -15928,6 +15928,311 @@ function promotePolicyKeys(input) {
   return locked.ok ? locked.value : locked;
 }
 
+// src/adapters/fs/session-tokens.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { closeSync as closeSync2, existsSync as existsSync9, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync8, readSync, statSync as statSync5 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join9 } from "node:path";
+var MATCH_WINDOW_MS = 12e4;
+var HEAD_BYTES = 16384;
+var AGY_META_BYTES = 512;
+var AGY_NEEDLE_BYTES = 32768;
+var CLAUDE_NEEDLE_BYTES = 65536;
+var CODEX_NEEDLE_BYTES = 262144;
+var CODEX_TAIL_BYTES = 131072;
+var MAX_NEEDLE_CANDIDATES = 6;
+var AGY_MAX_DIRS = 40;
+var UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+function readSliceUtf8(filePath, offset, len) {
+  if (len <= 0) return "";
+  const fd = openSync2(filePath, "r");
+  try {
+    const buf = Buffer.alloc(len);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, len, offset));
+  } finally {
+    closeSync2(fd);
+  }
+}
+function extractClaudeSessionId(fp, head) {
+  const m = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
+  if (m?.[1]?.trim()) return m[1].trim();
+  const base = fp.split(/[\\/]/).pop() ?? "";
+  return base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : void 0;
+}
+function extractCodexSessionId(fp, head) {
+  const m = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
+  if (m?.[1]?.trim()) return m[1].trim();
+  return UUID_TAIL_RE.exec(fp)?.[1];
+}
+function collectRoundNeedles(r) {
+  const out = [];
+  for (const v of [r.orcaTaskId, r.terminalHandle, r.orcaDispatchId]) {
+    const t = typeof v === "string" ? v.trim() : "";
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+function scanJsonlDir(dir, parse) {
+  if (!existsSync9(dir)) return [];
+  const out = [];
+  try {
+    for (const name of readdirSync2(dir)) {
+      if (!name.endsWith(".jsonl")) continue;
+      const fp = join9(dir, name);
+      try {
+        const item = parse(fp, statSync5(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
+        if (item) out.push(item);
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return out;
+}
+function pickClosest(items, startedMs, accept) {
+  let best = null, bestDelta = MATCH_WINDOW_MS;
+  for (const f of items) {
+    if (!accept(f)) continue;
+    const delta = Math.abs(f.startMs - startedMs);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      best = f;
+    }
+  }
+  return best;
+}
+function parseClaudeUsageTokens(filePath) {
+  try {
+    const byMsgId = /* @__PURE__ */ new Map();
+    let total = 0;
+    for (const line of readFileSync8(filePath, "utf8").split("\n")) {
+      if (!line.includes('"usage"')) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const u = parsed.message?.usage;
+      if (!u) continue;
+      const tot = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
+      if (tot <= 0) continue;
+      const msgId = typeof parsed.message?.id === "string" && parsed.message.id ? parsed.message.id : null;
+      if (msgId) byMsgId.set(msgId, Math.max(byMsgId.get(msgId) ?? 0, tot));
+      else total += tot;
+    }
+    for (const v of byMsgId.values()) total += v;
+    return total > 0 ? total : null;
+  } catch {
+    return null;
+  }
+}
+function parseCodexUsageTokens(filePath, size) {
+  try {
+    const len = Math.min(size, CODEX_TAIL_BYTES);
+    const lines = readSliceUtf8(filePath, size - len, len).split("\n");
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (!lines[i].includes("total_token_usage")) continue;
+      try {
+        const o = JSON.parse(lines[i]);
+        const t = o.payload?.info?.total_token_usage?.total_tokens;
+        if (typeof t === "number" && Number.isFinite(t) && t > 0) return Math.round(t);
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+var LocalTranscriptTokenResolver = class {
+  homeDir;
+  claudeDirCache = /* @__PURE__ */ new Map();
+  codexDateCache = /* @__PURE__ */ new Map();
+  tokenCache = /* @__PURE__ */ new Map();
+  prefixCache = /* @__PURE__ */ new Map();
+  agyDirsCache = null;
+  constructor(homeDir = homedir5()) {
+    this.homeDir = homeDir;
+  }
+  readPrefixCached(filePath, maxBytes) {
+    const key = `${filePath}\0${maxBytes}`;
+    const cached = this.prefixCache.get(key);
+    if (cached !== void 0) return cached;
+    let text = "";
+    try {
+      text = readSliceUtf8(filePath, 0, maxBytes);
+    } catch {
+    }
+    this.prefixCache.set(key, text);
+    return text;
+  }
+  hasNeedle(filePath, maxBytes, needles) {
+    if (needles.length === 0) return false;
+    const text = this.readPrefixCached(filePath, maxBytes);
+    return needles.some((n) => text.includes(n));
+  }
+  listClaudeFiles(worktreePath) {
+    const encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
+    const cached = this.claudeDirCache.get(encoded);
+    if (cached) return cached;
+    const out = scanJsonlDir(join9(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
+      const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
+      const ts = m ? Date.parse(m[1]) : st.birthtimeMs;
+      const sessionId = extractClaudeSessionId(path, head);
+      return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
+    });
+    this.claudeDirCache.set(encoded, out);
+    return out;
+  }
+  listCodexFilesForDate(d) {
+    const pad = (n) => String(n).padStart(2, "0");
+    const key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+    const cached = this.codexDateCache.get(key);
+    if (cached) return cached;
+    const out = scanJsonlDir(join9(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
+      const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
+      const ts = tsM ? Date.parse(tsM[1]) : Number.NaN;
+      const sessionId = extractCodexSessionId(path, head);
+      return cwdM && Number.isFinite(ts) ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
+    });
+    this.codexDateCache.set(key, out);
+    return out;
+  }
+  listAgyBrainDirs() {
+    if (this.agyDirsCache !== null) return this.agyDirsCache;
+    const brainRoot = join9(this.homeDir, ".gemini", "antigravity-cli", "brain");
+    if (!existsSync9(brainRoot)) return this.agyDirsCache = [];
+    const out = [];
+    try {
+      for (const convId of readdirSync2(brainRoot)) {
+        if (!convId || convId.startsWith(".")) continue;
+        const transcriptPath = join9(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+        try {
+          const st = statSync5(transcriptPath);
+          if (!st.isFile()) continue;
+          const metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES);
+          const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead);
+          const parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN;
+          const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
+          out.push({ convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs });
+        } catch {
+        }
+      }
+    } catch {
+    }
+    out.sort((a, b) => b.createdMs - a.createdMs);
+    return this.agyDirsCache = out;
+  }
+  matchAgySessionId(r, startMs, endMs, needles) {
+    const stored = r.sessionId?.trim() || "";
+    if (stored) {
+      const directPath = join9(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
+      if (existsSync9(directPath)) return stored;
+    }
+    if (needles.length === 0) return null;
+    const minMs = startMs - 12e4;
+    const maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY;
+    const candidates = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
+    for (const c of candidates) {
+      const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+      if (needles.some((n) => prefix.includes(n))) return c.convId;
+    }
+    return null;
+  }
+  getFileTokens(agent, filePath, size = 0) {
+    if (this.tokenCache.has(filePath)) return this.tokenCache.get(filePath) ?? null;
+    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : parseCodexUsageTokens(filePath, size);
+    this.tokenCache.set(filePath, val);
+    return val;
+  }
+  matchTranscriptFile(agent, files, r, startMs, endMs, accept) {
+    const stored = r.sessionId?.trim() || "";
+    if (stored) {
+      const exact = files.find((f) => f.sessionId === stored && accept(f));
+      if (exact) return { file: exact, verifiedSessionId: stored };
+    }
+    const needles = collectRoundNeedles(r);
+    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
+    const inWindow = files.filter((f) => accept(f) && Math.abs(f.startMs - startMs) < MATCH_WINDOW_MS).sort((a, b) => {
+      const aAfter = a.startMs >= startMs - 15e3 ? 0 : 1;
+      const bAfter = b.startMs >= startMs - 15e3 ? 0 : 1;
+      return aAfter - bAfter || Math.abs(a.startMs - startMs) - Math.abs(b.startMs - startMs);
+    });
+    if (needles.length > 0) {
+      const needlePool = inWindow.length > 0 ? inWindow.slice(0, MAX_NEEDLE_CANDIDATES) : files.filter((f) => accept(f) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4)).sort((a, b) => Math.abs(a.mtimeMs - (Number.isFinite(endMs) ? endMs : startMs)) - Math.abs(b.mtimeMs - (Number.isFinite(endMs) ? endMs : startMs))).slice(0, MAX_NEEDLE_CANDIDATES);
+      for (const cand of needlePool) {
+        if (this.hasNeedle(cand.path, maxBytes, needles)) {
+          return { file: cand, verifiedSessionId: cand.sessionId ?? null };
+        }
+      }
+    }
+    const closest = pickClosest(files, startMs, accept);
+    if (!closest) return { file: null, verifiedSessionId: null };
+    const allowUnverifiedSession = !stored && inWindow.length === 1 && closest.startMs >= startMs - 15e3;
+    return { file: closest, verifiedSessionId: allowUnverifiedSession ? closest.sessionId ?? null : null };
+  }
+  resolveCaseRoundTranscripts(worktreePath, rounds) {
+    if (!worktreePath || rounds.length === 0) {
+      return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
+    }
+    const targetNorm = normalizeWorktreePath(worktreePath), seen = /* @__PURE__ */ new Set();
+    const sessionByTerminal = /* @__PURE__ */ new Map();
+    const roundTokens = [], roundSessionIds = [];
+    let total = 0, found = false;
+    for (const r of rounds) {
+      const ag = r.agent?.trim().toLowerCase(), startMs = Date.parse(r.startedAt);
+      const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
+      const handle = r.terminalHandle?.trim() || "";
+      if (!Number.isFinite(startMs)) {
+        roundTokens.push(null);
+        roundSessionIds.push(handle ? sessionByTerminal.get(handle) ?? null : null);
+        continue;
+      }
+      if (ag === "antigravity") {
+        roundTokens.push(null);
+        const inherited = handle ? sessionByTerminal.get(handle) ?? null : null;
+        const agyId = inherited ?? this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r));
+        if (agyId && handle) sessionByTerminal.set(handle, agyId);
+        roundSessionIds.push(agyId);
+        continue;
+      }
+      if (ag !== "claude" && ag !== "codex") {
+        roundTokens.push(null);
+        roundSessionIds.push(handle ? sessionByTerminal.get(handle) ?? null : null);
+        continue;
+      }
+      const inheritedSid = handle ? sessionByTerminal.get(handle) ?? null : null;
+      if (inheritedSid) {
+        roundSessionIds.push(inheritedSid);
+        roundTokens.push(null);
+        continue;
+      }
+      const files = ag === "claude" ? this.listClaudeFiles(worktreePath) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
+      const accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm;
+      const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
+      const resolvedSid = verifiedSessionId;
+      if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);
+      roundSessionIds.push(resolvedSid);
+      if (!matched || seen.has(matched.path)) {
+        roundTokens.push(null);
+        continue;
+      }
+      seen.add(matched.path);
+      const tok = this.getFileTokens(ag, matched.path, matched.size);
+      roundTokens.push(tok);
+      if (tok !== null) {
+        total += tok;
+        found = true;
+      }
+    }
+    return { caseTokens: found ? total : null, roundTokens, roundSessionIds };
+  }
+  resolveCaseRoundTokens(worktreePath, rounds) {
+    const { caseTokens, roundTokens } = this.resolveCaseRoundTranscripts(worktreePath, rounds);
+    return { caseTokens, roundTokens };
+  }
+};
+
 // src/apps/cli/commands/review-helpers.ts
 function withV1Store(dbPathOrCtx, fn) {
   const store = new SqliteV1Store(typeof dbPathOrCtx === "string" ? dbPathOrCtx : dbPathOrCtx.v1DbPath ?? defaultV1DbPath());
@@ -16017,7 +16322,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync9(packaged)) return { raw: readFileSync8(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync10(packaged)) return { raw: readFileSync9(packaged, "utf8"), path: packaged };
   const embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
@@ -16062,7 +16367,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync9(packaged) ? readFileSync8(packaged, "utf8") : null;
+  return packaged && existsSync10(packaged) ? readFileSync9(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let out = "";
@@ -16104,8 +16409,8 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return void 0;
   if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: true };
-  const workingL2Path = join9(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync9(workingL2Path) ? readFileSync8(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const workingL2Path = join10(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync10(workingL2Path) ? readFileSync9(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const norm = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   return { previous: prevRes.policy, next: workingCopyPolicy, ...norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: true } : {} };
 }
@@ -16359,11 +16664,11 @@ function hostKeyLabel(raw) {
 
 // src/apps/plugin/hook.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync11 } from "node:fs";
+import { existsSync as existsSync12 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -16469,7 +16774,7 @@ function buildGlobalNotice(p) {
 }
 function loadPackagedOrEmptyL2() {
   const p = resolvePackagedAsset("policy", "l2-rules.yaml");
-  if (p && existsSync11(p)) {
+  if (p && existsSync12(p)) {
     try {
       return loadL2RulesFromYaml(p);
     } catch {
@@ -16505,7 +16810,7 @@ function evaluateLocalReviewGate(input) {
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
-    const openStore = () => store ?? (dbPath !== ":memory:" && !existsSync11(dbPath) ? null : store = new SqliteV1Store(dbPath));
+    const openStore = () => store ?? (dbPath !== ":memory:" && !existsSync12(dbPath) ? null : store = new SqliteV1Store(dbPath));
     const policyOpts = input.env ? { env: input.env } : void 0;
     let hookPol;
     if (useTarget) {
@@ -16664,13 +16969,13 @@ var BLOCKED_FALLBACK_PATTERNS = [
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
   const cwd = event.input?.["cwd"];
-  if (typeof cwd === "string" && existsSync12(cwd)) return cwd;
+  if (typeof cwd === "string" && existsSync13(cwd)) return cwd;
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync12(resolved)) return resolved;
+    if (resolved && existsSync13(resolved)) return resolved;
     const sep = event.workspaceId.indexOf("::");
     const maybePath = sep !== -1 ? event.workspaceId.slice(sep + 2) : "";
-    if (maybePath && existsSync12(maybePath)) return maybePath;
+    if (maybePath && existsSync13(maybePath)) return maybePath;
   }
   return null;
 }
@@ -16701,9 +17006,9 @@ function evaluateToolBeforeHook(event, options) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile2, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync13, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync9, realpathSync as realpathSync6, statSync as statSync5, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { dirname as dirname7, join as join10, resolve as resolve5 } from "node:path";
+import { chmodSync as chmodSync4, existsSync as existsSync14, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync10, realpathSync as realpathSync6, statSync as statSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { dirname as dirname7, join as join11, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -16751,7 +17056,7 @@ var [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e
 var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 var LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]);
 var [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
-var [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9._:-]{1,160}$/];
+var [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 var BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];
 var BUNDLED_CLI_OPTIONAL_FILES = ["prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md"];
@@ -16801,8 +17106,8 @@ var trackCreate = (p) => {
   inFlightCreatePromises.add(s);
   return p.finally(() => inFlightCreatePromises.delete(s));
 };
-var localShimDir = (homeDir, platform) => platform === "win32" ? join10(process.env["LOCALAPPDATA"] ?? join10(homeDir, "AppData", "Local"), "owlgate") : join10(homeDir, ".local", "bin");
-var localShimPath = (homeDir, platform) => join10(localShimDir(homeDir, platform), platform === "win32" ? "owlgate.cmd" : "owlgate");
+var localShimDir = (homeDir, platform) => platform === "win32" ? join11(process.env["LOCALAPPDATA"] ?? join11(homeDir, "AppData", "Local"), "owlgate") : join11(homeDir, ".local", "bin");
+var localShimPath = (homeDir, platform) => join11(localShimDir(homeDir, platform), platform === "win32" ? "owlgate.cmd" : "owlgate");
 function withHappyEyeballsEnv(baseEnv = process.env) {
   const existing = baseEnv["NODE_OPTIONS"]?.trim() ?? "";
   return /(?:^|\s)--network-family-autoselection-attempt-timeout(?:=|\s|$)/.test(existing) ? baseEnv : { ...baseEnv, NODE_OPTIONS: existing ? `${existing} ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` : HAPPY_EYEBALLS_TIMEOUT_FLAG };
@@ -16842,12 +17147,12 @@ var resolvePluginRoot = () => {
   return c.endsWith(".ts") ? resolve5(dirname7(c), "..", "..", "..") : resolve5(dirname7(c), "..");
 };
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
-  const entry = join10(pluginRoot, "bin", "owlgate.mjs");
-  return existsSync13(entry) && (existsSync13(join10(pluginRoot, "dist", "owlgate.mjs")) || existsSync13(join10(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
+  const entry = join11(pluginRoot, "bin", "owlgate.mjs");
+  return existsSync14(entry) && (existsSync14(join11(pluginRoot, "dist", "owlgate.mjs")) || existsSync14(join11(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 };
-var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform) => {
+var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir6(), platform = process.platform) => {
   const shimPath = localShimPath(homeDir, platform);
-  return existsSync13(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
+  return existsSync14(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
 function parseNextLinkHeader(linkHeader) {
   for (const part of (linkHeader ?? "").split(",")) {
@@ -16918,13 +17223,13 @@ function inspectExistingShim(shimPath, isWin) {
   try {
     const st = lstatSync(shimPath);
     if (st.isSymbolicLink() || !st.isFile()) return { exists: true, managed: false };
-    const content = readFileSync9(shimPath, "utf8");
+    const content = readFileSync10(shimPath, "utf8");
     return { exists: true, managed: hasExactShimMarkerLine(content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin), content };
   } catch (err) {
     return err?.code === "ENOENT" ? { exists: false, managed: true } : { exists: true, managed: false };
   }
 }
-function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform, nodeExec = process.execPath) {
+function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir6(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u5165\u53E3\u6587\u4EF6\u3002" };
   try {
@@ -16969,7 +17274,7 @@ function extractManagedShimEntry(content, isWin) {
   }
   return null;
 }
-function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir5(), platform = process.platform, nodeExec = process.execPath) {
+function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir6(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { repaired: false, installedPath: null, reason: "no_entry" };
   const isWin = platform === "win32";
@@ -16979,7 +17284,7 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
   if (!existing.managed || !existing.content) return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
   const targetEntry = extractManagedShimEntry(existing.content, isWin);
   const norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
-  if (targetEntry && existsSync13(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry))) {
+  if (targetEntry && existsSync14(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry))) {
     return { repaired: false, installedPath: shimPath, reason: "up_to_date" };
   }
   const res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
@@ -16995,7 +17300,7 @@ async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJs
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync13(file)) {
+  if (process.platform !== "win32" && existsSync14(file)) {
     let resolvedFile = file;
     try {
       resolvedFile = realpathSync6(file);
@@ -17005,9 +17310,9 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
       const appMatch = /^(.*\/[^/]+\.app\/Contents)\/Resources\/bin\/[^/]+$/.exec(resolvedFile.replace(/\\/g, "/"));
       if (appMatch?.[1]) {
         const cDir = appMatch[1];
-        const [cliJs, helperNode, appBin] = [join10(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join10(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join10(cDir, "MacOS", "Orca")];
-        const useHelper = existsSync13(helperNode);
-        if (existsSync13(cliJs) && (useHelper || existsSync13(appBin))) {
+        const [cliJs, helperNode, appBin] = [join11(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join11(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join11(cDir, "MacOS", "Orca")];
+        const useHelper = existsSync14(helperNode);
+        if (existsSync14(cliJs) && (useHelper || existsSync14(appBin))) {
           const cleanEnv = { ...baseEnv };
           delete cleanEnv["NODE_OPTIONS"];
           delete cleanEnv["NODE_REPL_EXTERNAL_MODULE"];
@@ -17016,11 +17321,11 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
           return { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
       }
-      const st = statSync5(resolvedFile);
+      const st = statSync6(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
-        const script = readFileSync9(resolvedFile, "utf8");
+        const script = readFileSync10(resolvedFile, "utf8");
         const [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
-        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync13(execMatch[1]) && existsSync13(execMatch[2])) {
+        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync14(execMatch[1]) && existsSync14(execMatch[2])) {
           const cleanEnv = { ...baseEnv };
           for (const token of unsetMatch[1].trim().split(/\s+/)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) delete cleanEnv[token];
           const userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
@@ -17077,17 +17382,17 @@ function extractExecErrorDetail(err) {
   return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
-function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir5()) {
+function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir6()) {
   const custom = env["ORCA_USER_DATA_PATH"]?.trim();
-  if (custom) return join10(custom, "orca-environments.json");
-  if (platform === "win32") return join10(env["APPDATA"] ?? join10(home, "AppData", "Roaming"), "orca", "orca-environments.json");
-  if (platform === "darwin") return join10(home, "Library", "Application Support", "orca", "orca-environments.json");
-  return join10(env["XDG_CONFIG_HOME"] ?? join10(home, ".config"), "orca", "orca-environments.json");
+  if (custom) return join11(custom, "orca-environments.json");
+  if (platform === "win32") return join11(env["APPDATA"] ?? join11(home, "AppData", "Roaming"), "orca", "orca-environments.json");
+  if (platform === "darwin") return join11(home, "Library", "Application Support", "orca", "orca-environments.json");
+  return join11(env["XDG_CONFIG_HOME"] ?? join11(home, ".config"), "orca", "orca-environments.json");
 }
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync13(filePath)) return null;
-    const parsed = JSON.parse(readFileSync9(filePath, "utf8"));
+    if (!existsSync14(filePath)) return null;
+    const parsed = JSON.parse(readFileSync10(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return null;
     const str2 = (v) => typeof v === "string" ? v.trim() : "";
     const normalized = parsed.environments.filter((row) => Boolean(row && typeof row === "object")).map((row) => ({
@@ -17104,8 +17409,8 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync13(filePath)) return [];
-    const parsed = JSON.parse(readFileSync9(filePath, "utf8"));
+    if (!existsSync14(filePath)) return [];
+    const parsed = JSON.parse(readFileSync10(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return [];
     const out = [];
     for (const row of parsed.environments) {
@@ -18572,12 +18877,12 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   const [files, fileNames] = [{}, []];
   for (const [list, req] of [[BUNDLED_CLI_REQUIRED_FILES, true], [BUNDLED_CLI_OPTIONAL_FILES, false]]) {
     for (const rel of list) {
-      const abs = join10(pluginRoot, ...rel.split("/"));
-      if (!existsSync13(abs)) {
+      const abs = join11(pluginRoot, ...rel.split("/"));
+      if (!existsSync14(abs)) {
         if (req) return { ok: false, error: `\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u6587\u4EF6\uFF1A${rel}` };
         continue;
       }
-      files[rel] = readFileSync9(abs, "utf8");
+      files[rel] = readFileSync10(abs, "utf8");
       fileNames.push(rel);
     }
   }
@@ -18668,7 +18973,11 @@ async function installCliOnPairedEnv(envName, opts = {}) {
 var buildRemoteAgentResumeCommand = (agent, sessionId) => {
   const [cleanId, a] = [sessionId.trim(), agent.trim().toLowerCase()];
   if (!SAFE_RESUME_SESSION_ID_RE.test(cleanId)) return null;
-  return a === "claude" ? `claude --resume ${cleanId}` : a === "codex" ? `codex resume ${cleanId}` : null;
+  if (a === "claude") return `claude --resume ${cleanId}`;
+  if (a === "codex") return `codex resume ${cleanId}`;
+  if (a === "antigravity" || a === "agy") return `agy --resume ${cleanId}`;
+  if (a === "opencode") return `opencode --session ${cleanId}`;
+  return null;
 };
 function normJumpPath(p) {
   if (typeof p !== "string") return "";
@@ -18682,6 +18991,8 @@ function normJumpPath(p) {
 async function jumpPairedEnvViaCli(envName, req, opts = {}) {
   const [orcaBin, runJson, wtPath] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, req.worktreePath.trim()];
   const [targetNorm, targetAgent, targetSession, isOpenOnly] = [normJumpPath(wtPath), (req.agent ?? "").trim().toLowerCase(), (req.sessionId ?? "").trim(), req.allowResume === false || req.running === true];
+  const isExplicitResume = req.running === false && req.allowResume === true;
+  const resumeCmd = !isOpenOnly && wtPath && targetAgent && targetSession ? buildRemoteAgentResumeCommand(targetAgent, targetSession) : null;
   const trySwitchTerminal = async (handle) => {
     try {
       const res = await runJson(orcaBin, subTermArgs("switch", envName, handle), 8e3);
@@ -18691,43 +19002,42 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
     }
   };
   const directHandle = req.terminalHandle?.trim() || "";
-  if (directHandle && await trySwitchTerminal(directHandle)) return { ok: true, mode: "focused" };
-  const liveTerms = [];
-  if (wtPath) {
-    try {
-      const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], 8e3);
-      const rawList = listRes?.["result"]?.terminals;
-      for (const item of Array.isArray(rawList) ? rawList : []) {
-        if (!item || typeof item !== "object") continue;
-        const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
-        if (!handle || /^\[owlgate\b/i.test(title)) continue;
-        const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
-        if (targetNorm && itemPath && itemPath !== targetNorm) continue;
-        liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
+  if (!(isExplicitResume && resumeCmd)) {
+    if (directHandle && await trySwitchTerminal(directHandle)) return { ok: true, mode: "focused" };
+    const liveTerms = [];
+    if (wtPath) {
+      try {
+        const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], 8e3);
+        const rawList = listRes?.["result"]?.terminals;
+        for (const item of Array.isArray(rawList) ? rawList : []) {
+          if (!item || typeof item !== "object") continue;
+          const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
+          if (!handle || /^\[owlgate\b/i.test(title)) continue;
+          const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
+          if (targetNorm && itemPath && itemPath !== targetNorm) continue;
+          liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
+        }
+      } catch {
       }
-    } catch {
+    }
+    if (targetSession && liveTerms.length > 0) {
+      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+      if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) return { ok: true, mode: "focused" };
     }
   }
-  if (targetSession && liveTerms.length > 0) {
-    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
-    if (bySession.length === 1 && await trySwitchTerminal(bySession[0].handle)) return { ok: true, mode: "focused" };
-  }
   let resumeError = null;
-  if (!isOpenOnly && wtPath && targetAgent && targetSession) {
-    const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
-    if (resumeCmd) {
-      try {
-        const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate \xB7 ${targetAgent}`, "--command", resumeCmd, "--focus"], 12e3);
-        if (created?.["ok"] === true) {
-          const r = created["result"];
-          const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
-          if (createdHandle) await trySwitchTerminal(createdHandle);
-          return { ok: true, mode: "resumed" };
-        }
-        resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
-      } catch (err) {
-        resumeError = extractExecErrorDetail(err);
+  if (resumeCmd) {
+    try {
+      const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate \xB7 ${targetAgent}`, "--command", resumeCmd, "--focus"], 12e3);
+      if (created?.["ok"] === true) {
+        const r = created["result"];
+        const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
+        if (createdHandle && r?.focus?.navigated !== true) await trySwitchTerminal(createdHandle);
+        return { ok: true, mode: "resumed" };
       }
+      resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
+    } catch (err) {
+      resumeError = extractExecErrorDetail(err);
     }
   }
   if (wtPath) {
@@ -18758,163 +19068,6 @@ import { execFile as execFile3 } from "node:child_process";
 import { existsSync as existsSync15, realpathSync as realpathSync7 } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join as join12 } from "node:path";
-
-// src/adapters/fs/session-tokens.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { closeSync as closeSync2, existsSync as existsSync14, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync10, readSync, statSync as statSync6 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
-import { join as join11 } from "node:path";
-var MATCH_WINDOW_MS = 12e4;
-var HEAD_BYTES = 16384;
-var CODEX_TAIL_BYTES = 131072;
-function readSliceUtf8(filePath, offset, len) {
-  if (len <= 0) return "";
-  const fd = openSync2(filePath, "r");
-  try {
-    const buf = Buffer.alloc(len);
-    return buf.toString("utf8", 0, readSync(fd, buf, 0, len, offset));
-  } finally {
-    closeSync2(fd);
-  }
-}
-function scanJsonlDir(dir, parse) {
-  if (!existsSync14(dir)) return [];
-  const out = [];
-  try {
-    for (const name of readdirSync2(dir)) {
-      if (!name.endsWith(".jsonl")) continue;
-      const fp = join11(dir, name);
-      try {
-        const item = parse(fp, statSync6(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
-        if (item) out.push(item);
-      } catch {
-      }
-    }
-  } catch {
-  }
-  return out;
-}
-function pickClosest(items, startedMs, accept) {
-  let best = null, bestDelta = MATCH_WINDOW_MS;
-  for (const f of items) {
-    if (!accept(f)) continue;
-    const delta = Math.abs(f.startMs - startedMs);
-    if (delta < bestDelta) {
-      bestDelta = delta;
-      best = f;
-    }
-  }
-  return best;
-}
-function parseClaudeUsageTokens(filePath) {
-  try {
-    const byMsgId = /* @__PURE__ */ new Map();
-    let total = 0;
-    for (const line of readFileSync10(filePath, "utf8").split("\n")) {
-      if (!line.includes('"usage"')) continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const u = parsed.message?.usage;
-      if (!u) continue;
-      const tot = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
-      if (tot <= 0) continue;
-      const msgId = typeof parsed.message?.id === "string" && parsed.message.id ? parsed.message.id : null;
-      if (msgId) byMsgId.set(msgId, Math.max(byMsgId.get(msgId) ?? 0, tot));
-      else total += tot;
-    }
-    for (const v of byMsgId.values()) total += v;
-    return total > 0 ? total : null;
-  } catch {
-    return null;
-  }
-}
-function parseCodexUsageTokens(filePath, size) {
-  try {
-    const len = Math.min(size, CODEX_TAIL_BYTES);
-    const lines = readSliceUtf8(filePath, size - len, len).split("\n");
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      if (!lines[i].includes("total_token_usage")) continue;
-      try {
-        const o = JSON.parse(lines[i]);
-        const t = o.payload?.info?.total_token_usage?.total_tokens;
-        if (typeof t === "number" && Number.isFinite(t) && t > 0) return Math.round(t);
-      } catch {
-      }
-    }
-  } catch {
-  }
-  return null;
-}
-var LocalTranscriptTokenResolver = class {
-  homeDir;
-  claudeDirCache = /* @__PURE__ */ new Map();
-  codexDateCache = /* @__PURE__ */ new Map();
-  tokenCache = /* @__PURE__ */ new Map();
-  constructor(homeDir = homedir6()) {
-    this.homeDir = homeDir;
-  }
-  listClaudeFiles(worktreePath) {
-    const encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
-    const cached = this.claudeDirCache.get(encoded);
-    if (cached) return cached;
-    const out = scanJsonlDir(join11(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
-      const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
-      const ts = m ? Date.parse(m[1]) : st.birthtimeMs;
-      return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: 0 } : null;
-    });
-    this.claudeDirCache.set(encoded, out);
-    return out;
-  }
-  listCodexFilesForDate(d) {
-    const pad = (n) => String(n).padStart(2, "0");
-    const key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
-    const cached = this.codexDateCache.get(key);
-    if (cached) return cached;
-    const out = scanJsonlDir(join11(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
-      const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
-      const ts = tsM ? Date.parse(tsM[1]) : Number.NaN;
-      return cwdM && Number.isFinite(ts) ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size } : null;
-    });
-    this.codexDateCache.set(key, out);
-    return out;
-  }
-  getFileTokens(agent, filePath, size = 0) {
-    if (this.tokenCache.has(filePath)) return this.tokenCache.get(filePath) ?? null;
-    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : parseCodexUsageTokens(filePath, size);
-    this.tokenCache.set(filePath, val);
-    return val;
-  }
-  resolveCaseRoundTokens(worktreePath, rounds) {
-    if (!worktreePath || rounds.length === 0) return { caseTokens: null, roundTokens: rounds.map(() => null) };
-    const targetNorm = normalizeWorktreePath(worktreePath), seen = /* @__PURE__ */ new Set(), roundTokens = [];
-    let total = 0, found = false;
-    for (const r of rounds) {
-      const ag = r.agent?.trim().toLowerCase(), startMs = Date.parse(r.startedAt);
-      if (ag !== "claude" && ag !== "codex" || !Number.isFinite(startMs)) {
-        roundTokens.push(null);
-        continue;
-      }
-      const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
-      const matched = ag === "claude" ? pickClosest(this.listClaudeFiles(worktreePath), startMs, (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4)) : pickClosest([0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt))), startMs, (f) => f.cwdNorm === targetNorm);
-      if (!matched || seen.has(matched.path)) {
-        roundTokens.push(null);
-        continue;
-      }
-      seen.add(matched.path);
-      const tok = this.getFileTokens(ag, matched.path, matched.size);
-      roundTokens.push(tok);
-      if (tok !== null) {
-        total += tok;
-        found = true;
-      }
-    }
-    return { caseTokens: found ? total : null, roundTokens };
-  }
-};
 
 // src/apps/plugin/policy-format.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -19480,8 +19633,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const pipelineInputs = casesWithLast.map(({ c, rounds, lastRound }) => {
       const matched = matchOrcaSession(sessions, { sessionId: lastRound?.sessionId ?? null, worktreePath: c.worktreePath, agent: lastRound?.agent ?? null, startedAt: lastRound?.startedAt ?? c.createdAt }, wsScan.pathsById);
       const running = matched?.running ?? c.status === "running";
-      const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTokens(c.worktreePath, rounds);
-      const roundMatches = rounds.map((r) => matchOrcaSession(sessions, { sessionId: r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
+      const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
+      const roundMatches = rounds.map((r, idx) => matchOrcaSession(sessions, { sessionId: tokInfo.roundSessionIds[idx] ?? r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
       return {
         caseRecord: c,
         rounds,
@@ -19489,7 +19642,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
         caseTokens: c.status === "skipped" ? null : matched?.totalTokens ?? tokInfo.caseTokens,
         roundTokens: tokInfo.roundTokens,
         sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || idx === rounds.length - 1 && running && !r.endedAt)),
-        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? rounds[idx]?.sessionId ?? null),
+        matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? tokInfo.roundSessionIds[idx] ?? rounds[idx]?.sessionId ?? null),
         repoRoot: resolvePrimaryRepoRoot(c.worktreePath)
       };
     });
@@ -20659,6 +20812,7 @@ function createPluginWorker(deps = {}) {
   return (orca) => {
     activateSyncTerminals();
     const envIdByName = /* @__PURE__ */ new Map(), runtimeIdByName = /* @__PURE__ */ new Map(), discoveredEnvNames = /* @__PURE__ */ new Set();
+    const knownHostEntryByKey = /* @__PURE__ */ new Map();
     const repoOverrideByHost = /* @__PURE__ */ new Map();
     const selectedRepoByHost = /* @__PURE__ */ new Map(), activeWorkspaceByHost = /* @__PURE__ */ new Map();
     const configWriteLanes = /* @__PURE__ */ new Map();
@@ -20990,7 +21144,9 @@ function createPluginWorker(deps = {}) {
     const discoverHostEntries = async (force = false, logErr = false) => {
       try {
         const { hosts } = await discoverHostsFn({ force });
+        if (hosts.length > 0) knownHostEntryByKey.clear();
         for (const h of hosts) {
+          knownHostEntryByKey.set(h.hostId.toLowerCase(), h);
           if (h.kind !== "environment" || !h.envName) continue;
           const key = h.envName.toLowerCase();
           discoveredEnvNames.add(key);
@@ -21970,28 +22126,56 @@ function createPluginWorker(deps = {}) {
       });
       return { ok: true };
     });
-    const resolveWorkspaceIdForHost = async (targetHost, worktreePath) => {
+    const resolveWorkspaceIdForHost = async (targetHost, worktreePath, workspaceIdHint) => {
       const targetNorm = normalizeWorktreePath2(worktreePath);
       if (!targetNorm) return null;
       await ensureCacheHydrated();
+      const matchesRow = (id, entries2) => {
+        const rawPath = wtIdx.workspacePathById.get(id);
+        return Boolean(rawPath && normalizeWorktreePath2(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries2) === targetHost);
+      };
       const scan = (entries2) => {
+        const hint = workspaceIdHint?.trim() || "";
+        if (hint && matchesRow(hint, entries2)) return hint;
         for (const [id, rawPath] of wtIdx.workspacePathById) {
           if (normalizeWorktreePath2(rawPath) === targetNorm && canonicalizeWorkspaceHost(wtIdx.workspaceHostById.get(id), entries2) === targetHost) return id;
         }
         return null;
       };
-      let entries = targetHost === "local" ? [] : await discoverHostEntries(false);
-      const hit = scan(entries);
-      if (hit) return hit;
-      await refreshWorkspaceIndex();
-      if (targetHost !== "local" && entries.length === 0) entries = await discoverHostEntries(false);
-      return scan(entries);
+      const hasKnownTarget = targetHost === "local" || knownHostEntryByKey.has(targetHost.toLowerCase());
+      let entries = targetHost === "local" ? [] : hasKnownTarget ? [...knownHostEntryByKey.values()] : [];
+      if (hasKnownTarget) {
+        const fastHit = scan(entries);
+        if (fastHit) return fastHit;
+        await refreshWorkspaceIndex();
+        const afterRefresh = scan(entries);
+        if (afterRefresh) return afterRefresh;
+      }
+      if (targetHost !== "local") {
+        entries = await discoverHostEntries(false);
+        const afterDiscover = scan(entries);
+        if (afterDiscover) return afterDiscover;
+        if (!hasKnownTarget) {
+          await refreshWorkspaceIndex();
+          return scan(entries);
+        }
+      }
+      return null;
     };
     on("v1.jump", async (req) => {
-      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "");
-      if (parsed.kind === "paired" && !workspaceIdHint) return (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req);
-      return jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+      const startedAt = nowFn(), targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, req?.worktreePath ?? "", req?.workspaceId);
+      const resolveWsMs = Math.max(0, Math.round(nowFn() - startedAt));
+      const via = parsed.kind === "paired" && !workspaceIdHint ? "cli_fallback" : "host_api";
+      const res = via === "cli_fallback" && parsed.kind === "paired" ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, req) : await jumpToV1Session(orca, req, { hostId: targetHost, workspaceIdHint });
+      logDiag({
+        level: res.ok ? "info" : "warn",
+        event: "v1.jump",
+        hostId: targetHost,
+        durationMs: Math.max(0, Math.round(nowFn() - startedAt)),
+        detail: `via=${via} mode=${res.mode} resolveWsMs=${resolveWsMs} running=${Boolean(req?.running)} allowResume=${req?.allowResume !== false}${res.message ? ` msg=${res.message}` : ""}`
+      });
+      return res;
     });
     on("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);

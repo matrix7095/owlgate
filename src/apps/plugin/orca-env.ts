@@ -27,7 +27,7 @@ const [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [100_0
 const CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 const LARGE_OUTPUT_COMMANDS = new Set(["status", "report"]);
 const [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
-const [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9._:-]{1,160}$/];
+const [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 const ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 const BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"] as const;
 const BUNDLED_CLI_OPTIONAL_FILES = ["prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md"] as const;
@@ -1806,7 +1806,11 @@ export async function installCliOnPairedEnv(
 const buildRemoteAgentResumeCommand = (agent: string, sessionId: string): string | null => {
   const [cleanId, a] = [sessionId.trim(), agent.trim().toLowerCase()];
   if (!SAFE_RESUME_SESSION_ID_RE.test(cleanId)) return null;
-  return a === "claude" ? `claude --resume ${cleanId}` : a === "codex" ? `codex resume ${cleanId}` : null;
+  if (a === "claude") return `claude --resume ${cleanId}`;
+  if (a === "codex") return `codex resume ${cleanId}`;
+  if (a === "antigravity" || a === "agy") return `agy --resume ${cleanId}`;
+  if (a === "opencode") return `opencode --session ${cleanId}`;
+  return null;
 };
 
 function normJumpPath(p: string | null | undefined): string {
@@ -1826,48 +1830,49 @@ export async function jumpPairedEnvViaCli(
 ): Promise<{ readonly ok: boolean; readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error"; readonly message?: string }> {
   const [orcaBin, runJson, wtPath] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, req.worktreePath.trim()];
   const [targetNorm, targetAgent, targetSession, isOpenOnly] = [normJumpPath(wtPath), (req.agent ?? "").trim().toLowerCase(), (req.sessionId ?? "").trim(), req.allowResume === false || req.running === true];
+  const isExplicitResume = req.running === false && req.allowResume === true;
+  const resumeCmd = !isOpenOnly && wtPath && targetAgent && targetSession ? buildRemoteAgentResumeCommand(targetAgent, targetSession) : null;
   const trySwitchTerminal = async (handle: string): Promise<boolean> => {
     try { const res = await runJson(orcaBin, subTermArgs("switch", envName, handle), 8_000); return res?.["ok"] === true && (res["result"] as { readonly focus?: { readonly navigated?: boolean } } | undefined)?.focus?.navigated !== false; }
     catch { return false; }
   };
   const directHandle = req.terminalHandle?.trim() || "";
-  if (directHandle && (await trySwitchTerminal(directHandle))) return { ok: true, mode: "focused" };
+  if (!(isExplicitResume && resumeCmd)) {
+    if (directHandle && (await trySwitchTerminal(directHandle))) return { ok: true, mode: "focused" };
 
-  const liveTerms: { readonly handle: string; readonly sessionId: string }[] = [];
-  if (wtPath) {
-    try {
-      const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], 8_000);
-      const rawList = (listRes?.["result"] as { readonly terminals?: ReadonlyArray<Record<string, unknown>> } | undefined)?.terminals;
-      for (const item of Array.isArray(rawList) ? rawList : []) {
-        if (!item || typeof item !== "object") continue;
-        const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
-        if (!handle || /^\[owlgate\b/i.test(title)) continue;
-        const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
-        if (targetNorm && itemPath && itemPath !== targetNorm) continue;
-        liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
-      }
-    } catch {}
-  }
-  if (targetSession && liveTerms.length > 0) {
-    const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
-    if (bySession.length === 1 && (await trySwitchTerminal(bySession[0]!.handle))) return { ok: true, mode: "focused" };
+    const liveTerms: { readonly handle: string; readonly sessionId: string }[] = [];
+    if (wtPath) {
+      try {
+        const listRes = await runJson(orcaBin, ["terminal", "list", "--environment", envName, "--worktree", `path:${wtPath}`], 8_000);
+        const rawList = (listRes?.["result"] as { readonly terminals?: ReadonlyArray<Record<string, unknown>> } | undefined)?.terminals;
+        for (const item of Array.isArray(rawList) ? rawList : []) {
+          if (!item || typeof item !== "object") continue;
+          const [handle, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
+          if (!handle || /^\[owlgate\b/i.test(title)) continue;
+          const itemPath = typeof item["worktreePath"] === "string" ? normJumpPath(item["worktreePath"]) : "";
+          if (targetNorm && itemPath && itemPath !== targetNorm) continue;
+          liveTerms.push({ handle, sessionId: trimOpt(item["sessionId"]) ?? trimOpt(item["agentSessionId"]) ?? trimOpt(item["externalSessionId"]) ?? "" });
+        }
+      } catch {}
+    }
+    if (targetSession && liveTerms.length > 0) {
+      const bySession = liveTerms.filter((t) => t.sessionId === targetSession);
+      if (bySession.length === 1 && (await trySwitchTerminal(bySession[0]!.handle))) return { ok: true, mode: "focused" };
+    }
   }
 
   let resumeError: string | null = null;
-  if (!isOpenOnly && wtPath && targetAgent && targetSession) {
-    const resumeCmd = buildRemoteAgentResumeCommand(targetAgent, targetSession);
-    if (resumeCmd) {
-      try {
-        const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate · ${targetAgent}`, "--command", resumeCmd, "--focus"], 12_000);
-        if (created?.["ok"] === true) {
-          const r = created["result"] as { readonly terminal?: { readonly handle?: string }; readonly handle?: string } | undefined;
-          const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
-          if (createdHandle) await trySwitchTerminal(createdHandle);
-          return { ok: true, mode: "resumed" };
-        }
-        resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
-      } catch (err) { resumeError = extractExecErrorDetail(err); }
-    }
+  if (resumeCmd) {
+    try {
+      const created = await runJson(orcaBin, ["terminal", "create", "--environment", envName, "--worktree", `path:${wtPath}`, "--title", `OwlGate · ${targetAgent}`, "--command", resumeCmd, "--focus"], 12_000);
+      if (created?.["ok"] === true) {
+        const r = created["result"] as { readonly terminal?: { readonly handle?: string }; readonly handle?: string; readonly focus?: { readonly navigated?: boolean } } | undefined;
+        const createdHandle = (r?.terminal?.handle ?? r?.handle ?? "").trim();
+        if (createdHandle && r?.focus?.navigated !== true) await trySwitchTerminal(createdHandle);
+        return { ok: true, mode: "resumed" };
+      }
+      resumeError = extractExecErrorDetail(created?.["error"] ?? "terminal create failed");
+    } catch (err) { resumeError = extractExecErrorDetail(err); }
   }
   if (wtPath) {
     try {
