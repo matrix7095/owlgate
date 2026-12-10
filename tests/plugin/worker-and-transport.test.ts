@@ -16,11 +16,14 @@ import {
   buildChunkSliceCommand,
   buildCliInstallCommand,
   buildPairedEnvCommand,
+  buildPairedEnvSendCommands,
+  classifyRemoteCommandPriority,
   clearOrcaEnvCaches,
   clearSyncTerminals,
   collapseWorktreesToProjects,
   decodeEncodedCliJson,
   DNS_RESULT_ORDER_FLAG,
+  enqueueEnvCommand,
   ensureLocalCliAutoInstalled,
   environmentsConfigFingerprint,
   extractChunkedManifest,
@@ -44,6 +47,7 @@ import {
   resolveOrcaExecSpec,
   resolvePairedEnvViaHostApi,
   runCliOnPairedEnv,
+  sweepOrphanSyncTerminals,
   withHappyEyeballsEnv,
   wrapWindowsHostApiCommand,
   type HostApiBridge,
@@ -7904,6 +7908,566 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("compresses POSIX send commands, verifies chunked --og-eval-b64 SHA-256 fail-closed, and auto-recreates once on @@OG-REINIT", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const shortSend = buildPairedEnvSendCommands(
+      ["status", "--all", "--include-policy", "--compact", "--repo-root", "/Users/dev/work/owlgate"],
+      false,
+      { nonce: "a1b2c3d4" },
+    );
+    expect(shortSend).toHaveLength(1);
+    expect(shortSend[0]).not.toMatch(/[\r\n]/);
+    expect(Buffer.byteLength(shortSend[0]!, "utf8")).toBeLessThan(512);
+    expect(shortSend[0]).toContain("'-BEGIN-B64:a1b2c3d4'");
+    expect(shortSend[0]).toContain("'-END:a1b2c3d4'");
+
+    const createScript = buildPairedEnvCommand(["status"], false, { nonce: "a1b2c3d4" });
+    expect(createScript).toContain('mktemp "${TMPDIR:-/tmp}/og-sync.XXXXXXXX"');
+
+    const sliceCmd = buildChunkSliceCommand("0123456789abcdef", 0, 128, false, { nonce: "deadbeef", cleanup: true });
+    expect(sliceCmd).not.toMatch(/[\r\n]/);
+
+    const multilineSend = buildPairedEnvSendCommands(["config", "set", "--patch", '{"note":"line1\nline2"}'], false, { nonce: "11223344" });
+    expect(multilineSend.length).toBeGreaterThanOrEqual(2);
+    expect(multilineSend[multilineSend.length - 1]).toContain("--og-eval-b64");
+    for (const line of multilineSend) {
+      expect(line).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(line, "utf8")).toBeLessThan(600);
+    }
+
+    const largePatch = JSON.stringify({
+      roles: {
+        reviewer: Array.from({ length: 12 }, (_, i) => ({ agent: "codex", model: `gpt-6.2-astra-${i}`, effort: "high" })),
+        oracle: Array.from({ length: 8 }, (_, i) => ({ agent: "claude", model: `claude-opus-5-5-${i}`, effort: "xhigh" })),
+      },
+    });
+    const largeSend = buildPairedEnvSendCommands(
+      ["config", "set", "--repo-root", "/remote/repo", "--patch", largePatch],
+      false,
+      { nonce: "55667788" },
+    );
+    expect(largeSend.length).toBeGreaterThan(3);
+    expect(largeSend[largeSend.length - 1]).toContain("--og-eval-b64");
+    for (const line of largeSend) {
+      expect(line).not.toMatch(/[\r\n]/);
+      expect(Buffer.byteLength(line, "utf8")).toBeLessThan(600);
+    }
+
+    if (process.platform !== "win32") {
+      const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-send-eval-"));
+      try {
+        const fakeHome = join(tmpDir, "home");
+        const bundleDir = join(fakeHome, ".local", "share", "owlgate", "bin");
+        const sentinelFile = join(tmpDir, "invoked.flag");
+        mkdirSync(bundleDir, { recursive: true });
+        writeFileSync(
+          join(bundleDir, "owlgate.bundle.mjs"),
+          [
+            `import { writeFileSync } from "node:fs";`,
+            `if (process.env.OG_SENTINEL) writeFileSync(process.env.OG_SENTINEL, "called", "utf8");`,
+            `process.stdout.write(JSON.stringify({ schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { argv: process.argv.slice(2) } }) + "\\n");`,
+          ].join("\n"),
+          "utf8",
+        );
+
+        const initCmd = buildPairedEnvCommand(["version"], false, { nonce: "00001111" });
+        const okRun = spawnSync("sh", ["-c", [initCmd, ...largeSend, ...multilineSend].join("\n")], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fakeHome, TMPDIR: tmpDir },
+        });
+        expect(okRun.status).toBe(0);
+        const okLines = okRun.stdout.split(/\r?\n/);
+        const largeExt = extractMarkedCliJson(okLines, { nonce: "55667788" });
+        expect(largeExt.ok).toBe(true);
+        if (largeExt.ok) {
+          const parsed = JSON.parse(largeExt.jsonText) as { data: { argv: string[] } };
+          expect(parsed.data.argv).toEqual(["config", "set", "--repo-root", "/remote/repo", "--patch", largePatch, "--json"]);
+        }
+        const multiExt = extractMarkedCliJson(okLines, { nonce: "11223344" });
+        expect(multiExt.ok).toBe(true);
+        if (multiExt.ok) {
+          const parsed = JSON.parse(multiExt.jsonText) as { data: { argv: string[] } };
+          expect(parsed.data.argv).toEqual(["config", "set", "--patch", '{"note":"line1\nline2"}', "--json"]);
+        }
+
+        // Corrupted / dropped chunk must fail closed with @@OG-REINIT without invoking owlgate and must clean temp file.
+        const droppedLines = [largeSend[0]!, ...largeSend.slice(2)];
+        const droppedRun = spawnSync("sh", ["-c", [initCmd, `export OG_SENTINEL='${sentinelFile}'`, ...droppedLines, 'echo "LEFT_OVER_A=${_OG_A:-}"'].join("\n")], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fakeHome, TMPDIR: tmpDir },
+        });
+        expect(droppedRun.status).toBe(0);
+        const droppedExt = extractMarkedCliJson(droppedRun.stdout.split(/\r?\n/), { nonce: "55667788" });
+        expect(droppedExt.ok).toBe(false);
+        if (!droppedExt.ok) expect(droppedExt.reinitRequired).toBe(true);
+        expect(existsSync(sentinelFile)).toBe(false);
+        const leftoverPath = /LEFT_OVER_A=(.+)/.exec(droppedRun.stdout)?.[1]?.trim() ?? "";
+        expect(leftoverPath).not.toBe("");
+        expect(existsSync(leftoverPath)).toBe(false);
+
+        // Missing $_OG_S emits @@OG-REINIT without running owlgate.
+        const missingRunnerRun = spawnSync("sh", ["-c", ["unset _OG_S", ...shortSend].join("\n")], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fakeHome, TMPDIR: tmpDir },
+        });
+        expect(missingRunnerRun.status).toBe(0);
+        const missingExt = extractMarkedCliJson(missingRunnerRun.stdout.split(/\r?\n/), { nonce: "a1b2c3d4" });
+        expect(missingExt.ok).toBe(false);
+        if (!missingExt.ok) expect(missingExt.reinitRequired).toBe(true);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+
+    // runCliOnPairedEnv auto-recreates once on @@OG-REINIT even for write commands (`config set`).
+    let termSeq = 0;
+    let curNonce = "";
+    let emitReinitNext = false;
+    let createCount = 0;
+    let sendCount = 0;
+    const makeRes = (nonce: string, okCmd: string) => {
+      const json = JSON.stringify({ schema_version: 1, ok: true, command: okCmd, protocol_version: 1, data: { updated: true } });
+      return [`@@OG-BEGIN-B64:${nonce}`, Buffer.from(json, "utf8").toString("base64"), `@@OG-END:${nonce} 0`];
+    };
+    const reinitRunJson = async (_bin: string, args: readonly string[]) => {
+      if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/repo" }] } };
+      if (args[0] === "terminal" && args[1] === "create") {
+        createCount += 1;
+        termSeq += 1;
+        const cmd = args[args.indexOf("--command") + 1] ?? "";
+        curNonce = /-END:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+        return { ok: true, result: { terminal: { handle: `t-reinit-${termSeq}` } } };
+      }
+      if (args[0] === "terminal" && args[1] === "send") {
+        sendCount += 1;
+        const txt = args[args.indexOf("--text") + 1] ?? "";
+        const m = /-END:([0-9a-f]+)/.exec(txt);
+        if (m?.[1]) curNonce = m[1];
+        return { ok: true };
+      }
+      if (args[0] === "terminal" && args[1] === "read") {
+        if (emitReinitNext) {
+          emitReinitNext = false;
+          return { ok: true, result: { terminal: { tail: [`@@OG-REINIT:${curNonce}`, `@@OG-END:${curNonce} 97`], nextCursor: "2", latestCursor: "2" } } };
+        }
+        return { ok: true, result: { terminal: { tail: makeRes(curNonce, "config"), nextCursor: "5", latestCursor: "5" } } };
+      }
+      return { ok: true };
+    };
+    try {
+      const prime = await runCliOnPairedEnv("ReinitBox", ["status"], { runJson: reinitRunJson, pollIntervalMs: 5 });
+      expect(prime.ok).toBe(true);
+      expect(createCount).toBe(1);
+
+      emitReinitNext = true;
+      const writeRes = await runCliOnPairedEnv("ReinitBox", ["config", "set", "--patch", "{}"], { runJson: reinitRunJson, pollIntervalMs: 5 });
+      expect(writeRes.ok).toBe(true);
+      expect(sendCount).toBe(1);
+      expect(createCount).toBe(2);
+    } finally {
+      clearOrcaEnvCaches();
+      await clearSyncTerminals({ close: false });
+    }
+  });
+
+  it("prioritizes high commands over low commands and isolates parallel [owlgate · models] probing from [owlgate · sync]", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    expect(classifyRemoteCommandPriority(["quotas"])).toBe("low");
+    expect(classifyRemoteCommandPriority(["policy", "test"])).toBe("low");
+    expect(classifyRemoteCommandPriority(["guidance"])).toBe("low");
+    expect(classifyRemoteCommandPriority(["guidance", "status"])).toBe("low");
+    expect(classifyRemoteCommandPriority(["config", "path"])).toBe("low");
+    expect(classifyRemoteCommandPriority(["status"])).toBe("high");
+    expect(classifyRemoteCommandPriority(["version"])).toBe("high");
+    expect(classifyRemoteCommandPriority(["config", "show"])).toBe("high");
+    expect(classifyRemoteCommandPriority(["config", "set"])).toBe("high");
+    expect(classifyRemoteCommandPriority(["guidance", "enable"])).toBe("high");
+
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+    const pFirst = enqueueEnvCommand("PrioEnv", async () => {
+      order.push("first");
+      await firstGate;
+    }, "high");
+    const pLow1 = enqueueEnvCommand("PrioEnv", async () => { order.push("quotas"); }, "low");
+    const pLow2 = enqueueEnvCommand("PrioEnv", async () => { order.push("policy-test"); }, "low");
+    const pHigh1 = enqueueEnvCommand("PrioEnv", async () => { order.push("status"); }, "high");
+    const pHigh2 = enqueueEnvCommand("PrioEnv", async () => { order.push("version"); }, "high");
+    releaseFirst();
+    await Promise.all([pFirst, pLow1, pLow2, pHigh1, pHigh2]);
+    expect(order).toEqual(["first", "status", "version", "quotas", "policy-test"]);
+
+    // Slow [owlgate · models] must not block concurrent [owlgate · sync] status and must close its one-shot terminal.
+    const events: string[] = [];
+    const createdTitles: string[] = [];
+    const closedHandles: string[] = [];
+    let modelsProbeCmd = "";
+    let modelsNonce = "";
+    let syncNonce = "";
+    let releaseModelsRead!: () => void;
+    const modelsReadGate = new Promise<void>((r) => { releaseModelsRead = r; });
+    const probePayload = Buffer.from(
+      JSON.stringify({ ok: true, agents: ["claude"], instErr: null, modelsByAgent: { claude: { ok: true, result: { models: [{ id: "claude-opus-5-5" }] } } } }),
+      "utf8",
+    ).toString("base64");
+    const statusPayload = Buffer.from(
+      JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { paused: false, pipelines: [] } }),
+      "utf8",
+    ).toString("base64");
+
+    const concurrentRunJson = async (_bin: string, args: readonly string[]) => {
+      if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/repo" }] } };
+      if (args[0] === "terminal" && args[1] === "create") {
+        const title = args[args.indexOf("--title") + 1] ?? "";
+        const cmd = args[args.indexOf("--command") + 1] ?? "";
+        createdTitles.push(title);
+        if (title === "[owlgate · models]") {
+          modelsProbeCmd = cmd;
+          modelsNonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+          return { ok: true, result: { terminal: { handle: "t-models-1" } } };
+        }
+        syncNonce = /-END:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+        return { ok: true, result: { terminal: { handle: "t-sync-1" } } };
+      }
+      if (args[0] === "terminal" && args[1] === "read") {
+        const handle = args[args.indexOf("--terminal") + 1] ?? "";
+        if (handle === "t-models-1") {
+          await modelsReadGate;
+          return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64:${modelsNonce}`, probePayload, `@@OG-END:${modelsNonce} 0`], nextCursor: "3", latestCursor: "3" } } };
+        }
+        return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64:${syncNonce}`, statusPayload, `@@OG-END:${syncNonce} 0`], nextCursor: "3", latestCursor: "3" } } };
+      }
+      if (args[0] === "terminal" && args[1] === "close") {
+        closedHandles.push(args[args.indexOf("--terminal") + 1] ?? "");
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+
+    try {
+      const modelsP = listModelsViaOrca("IsoBox", "orca", concurrentRunJson).then((r) => {
+        events.push("models-done");
+        return r;
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const statusRes = await runCliOnPairedEnv("IsoBox", ["status"], { runJson: concurrentRunJson, pollIntervalMs: 5 });
+      events.push("status-done");
+      expect(statusRes.ok).toBe(true);
+      expect(events).toEqual(["status-done"]);
+      releaseModelsRead();
+      const modelsRes = await modelsP;
+      expect(modelsRes.models.map((m) => m.id)).toEqual(["claude/claude-opus-5-5"]);
+      expect(events).toEqual(["status-done", "models-done"]);
+      expect(createdTitles).toContain("[owlgate · models]");
+      expect(createdTitles).toContain("[owlgate · sync]");
+      expect(closedHandles).toContain("t-models-1");
+      expect(closedHandles).not.toContain("t-sync-1");
+      expect(modelsProbeCmd).toContain("Promise.all");
+      expect(modelsProbeCmd).toContain("execFile");
+      expect(modelsProbeCmd).not.toContain("execFileSync");
+    } finally {
+      clearOrcaEnvCaches();
+      await clearSyncTerminals({ close: false });
+    }
+  });
+
+  it("shares scoped policy cache across alias worktrees, reuses cachedActiveWorkspacePolicy, and propagates repo mutation overrides", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-alias-cache-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const fake = createFakeOrca({
+        storage: new Map(),
+        workspaces: [{ id: "wt-feat", path: "/remote/wt/repo-feat", hostId: "env-alias-id" }],
+        activeWorkspaceId: "wt-feat",
+      });
+      const configShowCalls: string[] = [];
+      let repoHasSavedOverride = false;
+      const makeRawPolicyObj = (maxRounds: number) => ({
+        version: 1,
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        review: { arbitrate_after: 3, max_rounds: maxRounds, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        roles: { reviewer: [], oracle: [] },
+        rules: [{ default: null, then: { action: "review" } }],
+      });
+      const makePol = (opts: { hasRepo: boolean; maxRounds: number; repoPath?: string }) => ({
+        ok: true,
+        source: opts.hasRepo ? "repo" : "global",
+        path: opts.hasRepo ? (opts.repoPath ?? "/remote/repo/.owlgate/policy.yaml") : "/home/dev/.config/owlgate/policy.yaml",
+        layers: {
+          global: "/home/dev/.config/owlgate/policy.yaml",
+          repo: opts.hasRepo ? (opts.repoPath ?? "/remote/repo/.owlgate/policy.yaml") : null,
+        },
+        hashes: { global: "g-hash-1", repo: opts.hasRepo ? "r-hash-2" : null },
+        fieldSources: { "review.max_rounds": opts.hasRepo ? "repo" : "global" },
+        policy: makeRawPolicyObj(opts.maxRounds),
+      });
+      const makeGlobalPol = () => ({
+        ok: true,
+        scope: "global",
+        path: "/home/dev/.config/owlgate/policy.yaml",
+        exists: true,
+        hash: "g-hash-1",
+        hashes: { global: "g-hash-1", repo: null },
+        layer: { review: { max_rounds: 3 } },
+      });
+
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:AliasBox", label: "AliasBox", kind: "environment", envName: "AliasBox", envId: "env-alias-id" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [
+            { path: "/remote/repo", name: "repo", aliasPaths: ["/remote/wt/repo-feat"] },
+            { path: "/remote/other", name: "other" },
+          ],
+          runRemote: async (_env, args) => {
+            if (args[0] === "status") {
+              const rrIdx = args.indexOf("--repo-root");
+              const rr = rrIdx >= 0 ? args[rrIdx + 1]! : "/remote/wt/repo-feat";
+              const isOther = rr === "/remote/other";
+              const pol = isOther
+                ? makePol({ hasRepo: false, maxRounds: 3 })
+                : makePol({ hasRepo: repoHasSavedOverride, maxRounds: repoHasSavedOverride ? 5 : 3 });
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "status",
+                  protocol_version: 1,
+                  data: {
+                    cliVersion: PLUGIN_VERSION,
+                    repoRoot: rr,
+                    presence: "online",
+                    paused: false,
+                    pipelines: [],
+                    policy: pol,
+                    globalPolicy: makeGlobalPol(),
+                  },
+                },
+              };
+            }
+            if (args[0] === "config" && args[1] === "show") {
+              const rrIdx = args.indexOf("--repo-root");
+              const rr = rrIdx >= 0 ? args[rrIdx + 1]! : "global";
+              configShowCalls.push(rr);
+              const pol = makePol({ hasRepo: repoHasSavedOverride && rr !== "/remote/other", maxRounds: repoHasSavedOverride ? 5 : 3 });
+              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: pol } };
+            }
+            if (args[0] === "config" && args[1] === "set") {
+              repoHasSavedOverride = true;
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "config",
+                  protocol_version: 1,
+                  data: {
+                    scope: "repo",
+                    path: "/remote/repo/.owlgate/policy.yaml",
+                    repoPath: "/remote/repo/.owlgate/policy.yaml",
+                    globalPath: "/home/dev/.config/owlgate/policy.yaml",
+                    hash: "r-hash-2",
+                    repoHash: "r-hash-2",
+                    globalHash: "g-hash-1",
+                    policy: makeRawPolicyObj(5),
+                  },
+                },
+              };
+            }
+            return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+          },
+        },
+      })(fake.api);
+
+      const snap1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/wt/repo-feat", force: true })) as {
+        repos: readonly { path: string; hasOverride?: boolean }[];
+      };
+      expect(snap1.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
+      expect(configShowCalls).toEqual([]);
+
+      // Panel normalizes alias worktree to owner repo path -> direct cache hit with 0 remote config show RPCs.
+      const ownerShow = (await fake.handlers.get("v1.config.show")!({
+        hostId: "env:AliasBox",
+        scope: "repo",
+        repoRoot: "/remote/repo",
+        maxAgeMs: 15_000,
+      })) as { ok: boolean; cached?: boolean; policy: { source: string } };
+      expect(ownerShow.ok).toBe(true);
+      expect(ownerShow.cached).toBe(true);
+      expect(configShowCalls).toEqual([]);
+
+      // Switching to another repo refreshes snapshot while reusing cachedActiveWorkspacePolicy -> still 0 config show RPCs.
+      const otherSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/other", force: true })) as {
+        repoRoot: string | null;
+      };
+      expect(otherSnap.repoRoot).toBe("/remote/other");
+      expect(configShowCalls).toEqual([]);
+
+      // While snapshot is on shared child worktree, saving override on owner repo updates both owner and shared alias cache.
+      await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/wt/repo-feat", force: true });
+      const saved = (await fake.handlers.get("v1.config.save")!({
+        hostId: "env:AliasBox",
+        scope: "repo",
+        repoRoot: "/remote/repo",
+        patch: { review: { max_rounds: 5 } },
+      })) as { ok: boolean; snapshot?: { repos: readonly { path: string; hasOverride?: boolean }[] } };
+      expect(saved.ok).toBe(true);
+      expect(saved.snapshot?.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(true);
+
+      const afterSaveOtherSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/other", force: true })) as {
+        repos: readonly { path: string; hasOverride?: boolean }[];
+      };
+      expect(afterSaveOtherSnap.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(true);
+      expect(configShowCalls).toEqual([]);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("sweeps only non-active managed [owlgate · sync] and [owlgate · models] orphans once per epoch while preserving in-flight, install, and user terminals", async () => {
+    clearOrcaEnvCaches();
+    await clearSyncTerminals({ close: false });
+    activateSyncTerminals();
+
+    const closedHandles: string[] = [];
+    let listCalls = 0;
+    let syncCursor = 0;
+    let syncNonce = "";
+    let modelsNonce = "";
+    let releaseModelsCreate!: () => void;
+    const modelsCreateGate = new Promise<void>((r) => { releaseModelsCreate = r; });
+    const okStatusB64 = Buffer.from(
+      JSON.stringify({ schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { paused: false, pipelines: [] } }),
+      "utf8",
+    ).toString("base64");
+    const okModelsB64 = Buffer.from(
+      JSON.stringify({ ok: true, agents: ["claude"], instErr: null, modelsByAgent: { claude: { ok: true, result: { models: [{ id: "claude-opus-5-5" }] } } } }),
+      "utf8",
+    ).toString("base64");
+
+    const sweepRunJson = async (_bin: string, args: readonly string[]) => {
+      if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-1", path: "/remote/repo" }] } };
+      if (args[0] === "terminal" && args[1] === "create") {
+        const title = args[args.indexOf("--title") + 1] ?? "";
+        const cmd = args[args.indexOf("--command") + 1] ?? "";
+        if (title === "[owlgate · models]") {
+          modelsNonce = /-BEGIN-B64:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+          await modelsCreateGate;
+          return { ok: true, result: { terminal: { handle: "t-inflight-models" } } };
+        }
+        syncNonce = /-END:([0-9a-f]+)/.exec(cmd)?.[1] ?? "";
+        return { ok: true, result: { terminal: { handle: "t-active-sync" } } };
+      }
+      if (args[0] === "terminal" && args[1] === "send") {
+        const txt = args[args.indexOf("--text") + 1] ?? "";
+        const m = /-END:([0-9a-f]+)/.exec(txt);
+        if (m?.[1]) syncNonce = m[1];
+        return { ok: true };
+      }
+      if (args[0] === "terminal" && args[1] === "read") {
+        const handle = args[args.indexOf("--terminal") + 1] ?? "";
+        if (handle === "t-inflight-models") {
+          return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64:${modelsNonce}`, okModelsB64, `@@OG-END:${modelsNonce} 0`], nextCursor: "3", latestCursor: "3" } } };
+        }
+        syncCursor += 3;
+        return { ok: true, result: { terminal: { tail: [`@@OG-BEGIN-B64:${syncNonce}`, okStatusB64, `@@OG-END:${syncNonce} 0`], nextCursor: String(syncCursor), latestCursor: String(syncCursor) } } };
+      }
+      if (args[0] === "terminal" && args[1] === "list") {
+        listCalls += 1;
+        return {
+          ok: true,
+          result: {
+            terminals: [
+              { handle: "t-active-sync", title: "[owlgate · sync]" },
+              { handle: "t-stale-sync", title: "[owlgate · sync]" },
+              { handle: "t-stale-models", title: "[owlgate · models]" },
+              { handle: "t-inflight-models", title: "[owlgate · models]" },
+              { handle: "t-install", title: "[owlgate · install]" },
+              { handle: "t-user", title: "zsh" },
+            ],
+          },
+        };
+      }
+      if (args[0] === "terminal" && args[1] === "close") {
+        closedHandles.push(args[args.indexOf("--terminal") + 1] ?? "");
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+
+    try {
+      // Start an in-flight models terminal creation before running status with sweepOrphans: true.
+      const modelsP = listModelsViaOrca("SweepBox", "orca", sweepRunJson);
+      await new Promise((r) => setTimeout(r, 15));
+
+      const status1 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5, sweepOrphans: true });
+      expect(status1.ok).toBe(true);
+
+      // Give sweep time to hit terminal list and wait on inFlightCreatePromises.
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closedHandles).toEqual([]);
+
+      // Release models create so t-inflight-models registers in inFlightSyncTerminals before sweep filters rows.
+      releaseModelsCreate();
+      await modelsP;
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(listCalls).toBe(1);
+      expect(closedHandles.filter((h) => h === "t-stale-sync")).toHaveLength(1);
+      expect(closedHandles.filter((h) => h === "t-stale-models")).toHaveLength(1);
+      expect(closedHandles).not.toContain("t-active-sync");
+      expect(closedHandles).not.toContain("t-install");
+      expect(closedHandles).not.toContain("t-user");
+
+      // Second command in the same epoch does not sweep again.
+      const status2 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5, sweepOrphans: true });
+      expect(status2.ok).toBe(true);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(listCalls).toBe(1);
+
+      // Direct sweepOrphanSyncTerminals invocation returns the exact count of closed orphan handles.
+      const directClosed: string[] = [];
+      const count = await sweepOrphanSyncTerminals("SweepBox", {
+        activeHandle: "t-active-sync",
+        runJson: async (_bin, args) => {
+          if (args[1] === "list") {
+            return {
+              ok: true,
+              result: {
+                terminals: [
+                  { handle: "t-active-sync", title: "[owlgate · sync]" },
+                  { handle: "t-old-1", title: "[owlgate · sync]" },
+                  { handle: "t-old-2", title: "[owlgate · models]" },
+                  { handle: "t-install", title: "[owlgate · install]" },
+                ],
+              },
+            };
+          }
+          if (args[1] === "close") directClosed.push(args[args.indexOf("--terminal") + 1] ?? "");
+          return { ok: true };
+        },
+      });
+      expect(count).toBe(2);
+      expect(directClosed.sort()).toEqual(["t-old-1", "t-old-2"]);
+    } finally {
+      clearOrcaEnvCaches();
+      await clearSyncTerminals({ close: false });
     }
   });
 });

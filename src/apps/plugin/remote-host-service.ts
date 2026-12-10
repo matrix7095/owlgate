@@ -237,7 +237,16 @@ function mapRemoteWorktreeDiff(raw: unknown): WorktreeDiffSummaryView | null {
 
 export async function buildPairedEnvSnapshot(
   envName: string,
-  options: { readonly hostId: string; readonly hosts: readonly HostOptionView[]; readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly knownCliVersion?: string | null; readonly ops?: RemoteHostOps },
+  options: {
+    readonly hostId: string;
+    readonly hosts: readonly HostOptionView[];
+    readonly repoRoot?: string | null;
+    readonly activeWorkspaceRepo?: string | null;
+    readonly knownCliVersion?: string | null;
+    readonly cachedActiveWorkspacePolicy?: PolicySummaryView | null;
+    readonly onActiveWorkspacePolicy?: (repoRoot: string, policy: PolicySummaryView) => void;
+    readonly ops?: RemoteHostOps;
+  },
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = { repos: [] as readonly RepoOptionView[], hiddenPaths: [] as readonly string[], ambiguousNames: [] as readonly string[], fromWorkspaceFallback: false };
@@ -316,11 +325,29 @@ export async function buildPairedEnvSnapshot(
   let [reconcilePolicyRepoPath, reconcileRepoOverride] = [activePolicyRepoPath, activeRepoOverride];
   if (reconcileRepo && (!effectiveRepo || normRepoPathKey(reconcileRepo) !== normRepoPathKey(effectiveRepo))) {
     reconcilePolicyRepoPath = null; reconcileRepoOverride = undefined;
-    if (!repos.some((r) => normRepoPathKey(r.path) === normRepoPathKey(reconcileRepo))) {
-      const activePolRes = await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops).catch(() => null);
-      if (activePolRes?.ok && activePolRes.policy.source !== "error") {
-        reconcilePolicyRepoPath = policyRepoPathOf(activePolRes.policy);
-        reconcileRepoOverride = policyHasRepoOverride(activePolRes.policy);
+    const normReconcile = normRepoPathKey(reconcileRepo);
+    const skipLookup =
+      effectiveHiddenPaths.has(normReconcile) ||
+      repos.some((r) => normRepoPathKey(r.path) === normReconcile);
+    if (!skipLookup) {
+      const cachedPol =
+        options.cachedActiveWorkspacePolicy && options.cachedActiveWorkspacePolicy.source !== "error"
+          ? options.cachedActiveWorkspacePolicy
+          : null;
+      const activePol =
+        cachedPol ??
+        (await loadRemoteScopedPolicy(envName, "repo", reconcileRepo, options.ops)
+          .then((r) => {
+            if (r.ok && r.policy.source !== "error") {
+              options.onActiveWorkspacePolicy?.(reconcileRepo, r.policy);
+              return r.policy;
+            }
+            return null;
+          })
+          .catch(() => null));
+      if (activePol) {
+        reconcilePolicyRepoPath = policyRepoPathOf(activePol);
+        reconcileRepoOverride = policyHasRepoOverride(activePol);
         if (matchesHiddenPolicyPath(reconcilePolicyRepoPath, effectiveHiddenPaths)) markHiddenPath(reconcileRepo);
       }
     }
