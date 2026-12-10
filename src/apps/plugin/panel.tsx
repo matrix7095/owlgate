@@ -430,11 +430,26 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
     rotateTokens: pick("rotateTokens"), oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
+const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
+  const raw = pol as unknown as Record<string, unknown>;
+  const hasEnforceField = "enforce" in raw;
+  const hasEnforceSrc = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
+  if (!hasEnforceField && !hasEnforceSrc) return pol;
+  const next: Record<string, unknown> = { ...raw };
+  delete next["enforce"];
+  if (pol.fieldSources) {
+    const cleanEntries = Object.entries(pol.fieldSources).filter(([k]) => k !== "enforce");
+    if (cleanEntries.length > 0) next["fieldSources"] = Object.fromEntries(cleanEntries);
+    else delete next["fieldSources"];
+  }
+  return next as unknown as PolicySummaryView;
+};
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
 const applyScopedHit = (hostId: string, scopeKey: string, pol: PolicySummaryView, preserveDirty = false): void => {
-  set(scopedPolicyAtom, { hostId, scopeKey, policy: pol }); set(scopedLoadingAtom, false);
+  const cleanPol = sanitizePolicyForPanel(pol);
+  set(scopedPolicyAtom, { hostId, scopeKey, policy: cleanPol }); set(scopedLoadingAtom, false);
   const d = read(draftAtom);
-  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(pol, scopeKey, hostId);
+  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(cleanPol, scopeKey, hostId);
 };
 const scopedCacheKey = (hostId: string, scopeKey: string): string => `${hostId}\0${scopeKey === GLOBAL_SCOPE ? GLOBAL_SCOPE : normalizeScopePath(scopeKey)}`;
 function rememberScopedPolicy(hostId: string, scopeKey: string, policy: PolicySummaryView | undefined, fetchedAtMs = Date.now()): void {
@@ -450,16 +465,17 @@ function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string):
 
 function lookupCachedScopedPolicy(hostId: string, scopeKey: string, snap?: V1PanelSnapshot | null): CachedScopedPolicy | null {
   const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
-  if (cached && isValidPolicySummary(cached.policy)) return cached;
+  if (cached && isValidPolicySummary(cached.policy)) return { ...cached, policy: sanitizePolicyForPanel(cached.policy) };
   if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error" && isValidPolicySummary(snap.globalPolicy)) {
     const parsedAt = parseSnapMs(snap);
-    return { policy: snap.globalPolicy, fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
+    return { policy: sanitizePolicyForPanel(snap.globalPolicy), fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
   }
   return null;
 }
 
 function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatch, scope: "global" | "repo"): PolicySummaryView {
-  const fieldSources: Record<string, PolicyFieldSource> = { ...(base.fieldSources ?? {}) };
+  const fieldSources: Record<string, PolicyFieldSource> = {};
+  for (const [k, v] of Object.entries(base.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
   const targetSource: PolicyFieldSource = scope === "repo" ? "repo" : "global";
   if (scope === "repo" || base.fieldSources) {
     const keys = [
@@ -2152,7 +2168,7 @@ export default function Panel() {
     const activeRepoDisplayName = currentRepoOption ? stripRepoName(currentRepoOption.label) : null;
     const switchableWorkspaceRepo = !isGlobalScope && workspaceRepoOption && !sameScopePath(workspaceRepoOption.value, scopeKey)
       ? { value: workspaceRepoOption.value, name: stripRepoName(workspaceRepoOption.label) } : null;
-    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([, src]) => src === "repo").map(([k]) => k);
+    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([k, src]) => k !== "enforce" && src === "repo").map(([k]) => k);
     const switchScopeSegment = (nextScope: string) => {
       if (nextScope === scopeKey) return;
       if (isDirty) set(pendingScopeAtom, nextScope);

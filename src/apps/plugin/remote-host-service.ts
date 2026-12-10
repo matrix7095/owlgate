@@ -123,7 +123,7 @@ const parsePolicyLayers = (raw: unknown): { readonly global?: string | null; rea
 };
 const parseFieldSources = (raw: unknown): Readonly<Record<string, PolicyFieldSource>> | undefined => {
   if (!isPlainObj(raw)) return undefined;
-  const entries = Object.entries(raw).filter(([, v]) => v === "default" || v === "global" || v === "repo");
+  const entries = Object.entries(raw).filter(([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo"));
   return entries.length > 0 ? (Object.fromEntries(entries) as Record<string, PolicyFieldSource>) : undefined;
 };
 const parseLayerHashes = (raw: unknown): { readonly global: string | null; readonly repo: string | null } | undefined =>

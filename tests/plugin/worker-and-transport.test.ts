@@ -7746,4 +7746,210 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(cachedSnap.cliUpdateAvailable).toBe(false);
     }
   }, 30_000);
+
+  it("F1 (rev-0c373ec2): parses pre-v3 remote CLI policy payloads with legacy enforce and strips fieldSources.enforce across status, config show, config set, and hydrated caches", async () => {
+    const rawPreV3Policy = {
+      version: 1,
+      enforce: true,
+      cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      roles: {
+        oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
+        reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
+      },
+      rules: [{ default: null, then: { action: "review" } }],
+    };
+    const legacyFieldSources = { enforce: "repo", "cross_family.reviewer": "repo", "review.max_rounds": "global" };
+    const fake = createFakeOrca({ storage: new Map() });
+    const worker = createPluginWorker({
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local" },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [{ path: "/remote/repo", name: "repo" }],
+        runRemote: async (_env, args) => {
+          if (args[0] === "status") {
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: "status",
+                protocol_version: 1,
+                data: {
+                  cliVersion: "2.0.0",
+                  presence: "online",
+                  paused: false,
+                  pipelines: [],
+                  policy: {
+                    ok: true,
+                    source: "repo",
+                    path: "/remote/repo/.owlgate/policy.yaml",
+                    layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
+                    hashes: { global: "h-g1", repo: "h-r1" },
+                    fieldSources: legacyFieldSources,
+                    policy: rawPreV3Policy,
+                  },
+                  globalPolicy: {
+                    ok: true,
+                    scope: "global",
+                    path: "/home/dev/.config/owlgate/policy.yaml",
+                    exists: true,
+                    hash: "h-g1",
+                    hashes: { global: "h-g1", repo: null },
+                    layer: { enforce: true, review: { max_rounds: 6 } },
+                  },
+                },
+              },
+            };
+          }
+          if (args[0] === "config" && args[1] === "show") {
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: "config",
+                protocol_version: 1,
+                data: {
+                  ok: true,
+                  source: "repo",
+                  path: "/remote/repo/.owlgate/policy.yaml",
+                  layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
+                  hashes: { global: "h-g1", repo: "h-r1" },
+                  fieldSources: legacyFieldSources,
+                  policy: rawPreV3Policy,
+                },
+              },
+            };
+          }
+          if (args[0] === "config" && args[1] === "set") {
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: "config",
+                protocol_version: 1,
+                data: {
+                  path: "/remote/repo/.owlgate/policy.yaml",
+                  hash: "h-r2",
+                  policy: { ...rawPreV3Policy, review: { ...rawPreV3Policy.review, max_rounds: 8 } },
+                },
+              },
+            };
+          }
+          return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+        },
+      },
+    });
+    worker(fake.api);
+    await Promise.resolve();
+
+    const snap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/repo" })) as {
+      policy: { source: string; reviewerCandidates: unknown[]; oracleCandidates: unknown[]; rules: unknown[]; fieldSources?: Record<string, string> };
+      globalPolicy?: { source: string; fieldSources?: Record<string, string> };
+    };
+    expect(snap.policy.source).toBe("repo");
+    expect(snap.policy.reviewerCandidates).toHaveLength(1);
+    expect(snap.policy.oracleCandidates).toHaveLength(1);
+    expect(snap.policy.rules).toHaveLength(1);
+    expect(snap.policy.fieldSources?.["enforce"]).toBeUndefined();
+    expect(snap.policy.fieldSources?.["cross_family.reviewer"]).toBe("repo");
+    expect(snap.globalPolicy?.fieldSources?.["enforce"]).toBeUndefined();
+    expect(rawPreV3Policy.enforce).toBe(true);
+
+    const shown = (await fake.handlers.get("v1.config.show")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/remote/repo" })) as {
+      ok: boolean;
+      policy: { source: string; reviewerCandidates: unknown[]; rules: unknown[]; fieldSources?: Record<string, string> };
+    };
+    expect(shown.ok).toBe(true);
+    expect(shown.policy.source).toBe("repo");
+    expect(shown.policy.reviewerCandidates).toHaveLength(1);
+    expect(shown.policy.rules).toHaveLength(1);
+    expect(shown.policy.fieldSources?.["enforce"]).toBeUndefined();
+    expect(shown.policy.fieldSources?.["cross_family.reviewer"]).toBe("repo");
+
+    const saved = (await fake.handlers.get("v1.config.save")!({
+      hostId: "env:Gcp",
+      scope: "repo",
+      repoRoot: "/remote/repo",
+      expectHash: "h-r1",
+      patch: { review: { max_rounds: 8 } },
+    })) as { ok: boolean; policy?: { review: { max_rounds: number }; fieldSources?: Record<string, string> } };
+    expect(saved.ok).toBe(true);
+    expect(saved.policy?.review.max_rounds).toBe(8);
+    expect(saved.policy?.fieldSources?.["enforce"]).toBeUndefined();
+    expect(saved.policy?.fieldSources?.["review.max_rounds"]).toBe("repo");
+
+    // Verify hydrated persisted snapshotCache:v1 and scopedPolicyCache:v1 strip legacy enforce & fieldSources.enforce
+    const legacyPol = {
+      source: "repo",
+      path: "/remote/repo/.owlgate/policy.yaml",
+      enforce: true,
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      fieldSources: { enforce: "repo", "review.max_rounds": "global" },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const fakeHydrate = createFakeOrca({ storage: new Map() });
+    await fakeHydrate.api.storage.set("snapshotCache:v1", {
+      "env:Gcp": {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        repos: [{ path: "/remote/repo", name: "repo" }],
+        repoRoot: "/remote/repo",
+        pluginVersion: "2.0.0",
+        cliVersion: "2.0.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        paused: false,
+        pipelines: [],
+        policy: legacyPol,
+        globalPolicy: { ...legacyPol, source: "global", fieldSources: { enforce: "global", "review.max_rounds": "global" } },
+        refreshedAt: "2026-12-09T00:00:00.000Z",
+      },
+    });
+    await fakeHydrate.api.storage.set("scopedPolicyCache:v1", {
+      "env:Gcp": {
+        global: { fetchedAtMs: Date.now(), policy: { ...legacyPol, source: "global", fieldSources: { enforce: "global" } } },
+        repos: { "/remote/repo": { fetchedAtMs: Date.now(), policy: legacyPol } },
+      },
+    });
+    createPluginWorker({
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local" },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [],
+        runRemote: async () => ({ ok: false, output: null, error: "offline" }),
+      },
+    })(fakeHydrate.api);
+    await Promise.resolve();
+    const hydratedSnap = (await fakeHydrate.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as {
+      policy: Record<string, unknown> & { fieldSources?: Record<string, string> };
+      globalPolicy?: Record<string, unknown> & { fieldSources?: Record<string, string> };
+    };
+    expect("enforce" in hydratedSnap.policy).toBe(false);
+    expect(hydratedSnap.policy.fieldSources?.["enforce"]).toBeUndefined();
+    expect(hydratedSnap.globalPolicy?.fieldSources?.["enforce"]).toBeUndefined();
+    const hydratedScoped = (await fakeHydrate.handlers.get("v1.config.show")!({
+      hostId: "env:Gcp",
+      scope: "repo",
+      repoRoot: "/remote/repo",
+      cachedOnly: true,
+    })) as { ok: boolean; policy: Record<string, unknown> & { fieldSources?: Record<string, string> } };
+    expect(hydratedScoped.ok).toBe(true);
+    expect("enforce" in hydratedScoped.policy).toBe(false);
+    expect(hydratedScoped.policy.fieldSources?.["enforce"]).toBeUndefined();
+  }, 30_000);
 });

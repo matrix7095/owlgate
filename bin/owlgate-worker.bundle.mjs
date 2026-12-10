@@ -18775,15 +18775,43 @@ async function runV1PolicyTest(repoPath, deps = {}) {
 }
 
 // src/apps/plugin/policy-scope-store.ts
+function sanitizePolicyFieldSources(fieldSources) {
+  if (!fieldSources) return void 0;
+  const entries = Object.entries(fieldSources).filter(
+    ([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo")
+  );
+  return entries.length > 0 ? Object.fromEntries(entries) : void 0;
+}
+function sanitizePolicySummaryView(pol) {
+  const rawObj = pol;
+  const hasLegacyEnforce = "enforce" in rawObj;
+  const hasLegacyFieldSource = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
+  if (!hasLegacyEnforce && !hasLegacyFieldSource) return pol;
+  const cleanFieldSources = sanitizePolicyFieldSources(pol.fieldSources);
+  const next = { ...rawObj };
+  delete next["enforce"];
+  if (cleanFieldSources) next["fieldSources"] = cleanFieldSources;
+  else delete next["fieldSources"];
+  return next;
+}
+function stripLegacyRemoteEnforce(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const rec = raw;
+  if (typeof rec["enforce"] !== "boolean") return raw;
+  const clone = { ...rec };
+  delete clone["enforce"];
+  return clone;
+}
 function parsePolicyObject(raw, source, path, meta = {}) {
-  const checked = validateOwlGatePolicy2(raw);
+  const checked = validateOwlGatePolicy2(stripLegacyRemoteEnforce(raw));
   if (!checked.ok) return null;
   const pol = checked.value;
+  const cleanFieldSources = sanitizePolicyFieldSources(meta.fieldSources);
   return {
     ...policyObjectToSummaryView(pol, source, path),
     crossFamily: resolveCrossFamilyConfig(pol),
     ...meta.layers ? { layers: meta.layers } : {},
-    ...meta.fieldSources ? { fieldSources: meta.fieldSources } : {},
+    ...cleanFieldSources ? { fieldSources: cleanFieldSources } : {},
     ...meta.hashes ? { hashes: meta.hashes } : {}
   };
 }
@@ -18986,7 +19014,7 @@ var parsePolicyLayers = (raw) => {
 };
 var parseFieldSources = (raw) => {
   if (!isPlainObj2(raw)) return void 0;
-  const entries = Object.entries(raw).filter(([, v]) => v === "default" || v === "global" || v === "repo");
+  const entries = Object.entries(raw).filter(([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo"));
   return entries.length > 0 ? Object.fromEntries(entries) : void 0;
 };
 var parseLayerHashes = (raw) => isPlainObj2(raw) ? { global: typeof raw["global"] === "string" ? raw["global"] : null, repo: typeof raw["repo"] === "string" ? raw["repo"] : null } : void 0;
@@ -19443,8 +19471,10 @@ function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
   if (!prev || !isValidPolicySummary(repoPol) || !isValidPolicySummary(globalPol)) return null;
   const pick = (k, rv, gv) => prev[k] === "repo" ? rv : gv;
   const hasGlobal = Boolean(globalPol.hashes?.global);
-  const fieldSources = { ...globalPol.fieldSources ?? {} };
+  const fieldSources = {};
+  for (const [k, v] of Object.entries(globalPol.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
   for (const [k, src] of Object.entries(prev)) {
+    if (k === "enforce") continue;
     fieldSources[k] = src === "repo" ? "repo" : globalPol.fieldSources?.[k] ?? (hasGlobal ? "global" : "default");
   }
   return {
@@ -19673,6 +19703,8 @@ function createPluginWorker(deps = {}) {
           if (!isValidCachedSnap(s)) return;
           const typed = {
             ...s,
+            policy: sanitizePolicySummaryView(s.policy),
+            ...s.globalPolicy ? { globalPolicy: sanitizePolicySummaryView(s.globalPolicy) } : {},
             pluginVersion: PLUGIN_VERSION,
             cliUpdateAvailable: Boolean(!s.cliMissing && s.cliVersion && compareSemver(PLUGIN_VERSION, s.cliVersion) > 0)
           };
@@ -19695,10 +19727,14 @@ function createPluginWorker(deps = {}) {
         const isValidScoped = (v) => isObj(v) && typeof v["fetchedAtMs"] === "number" && isValidPolicySummary(v["policy"]);
         eachObj(storedScoped, (hostId, rawHost) => {
           const h = rawHost, gKey = `${hostId}\0${GLOBAL_SCOPE_KEY}`;
-          if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) lastScopedPolicyByHostRepo.set(gKey, h.global);
+          if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) {
+            lastScopedPolicyByHostRepo.set(gKey, { ...h.global, policy: sanitizePolicySummaryView(h.global.policy) });
+          }
           if (isObj(h.repos)) for (const [rr, e] of Object.entries(h.repos)) {
             const rKey = `${hostId}\0${rr}`;
-            if (rr && isValidScoped(e) && !lastScopedPolicyByHostRepo.has(rKey)) lastScopedPolicyByHostRepo.set(rKey, e);
+            if (rr && isValidScoped(e) && !lastScopedPolicyByHostRepo.has(rKey)) {
+              lastScopedPolicyByHostRepo.set(rKey, { ...e, policy: sanitizePolicySummaryView(e.policy) });
+            }
           }
         });
         eachObj(storedGuidance, (hostId, raw) => {
