@@ -35,7 +35,7 @@ export interface PolicyReviewConfigView { readonly arbitrate_after: number; read
 export interface PolicyCandidateView { readonly agent: string; readonly model: string; readonly effort: string; readonly enabled?: boolean }
 export interface PolicyCrossFamilyView { readonly reviewer: FamilyMode; readonly oracle: FamilyMode }
 export interface PolicySavePatch {
-  readonly enforce?: boolean; readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
+  readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
   readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
   readonly review?: { readonly arbitrate_after?: number; readonly max_rounds?: number; readonly rotate_after_rounds?: number; readonly rotate_after_tokens?: number };
 }
@@ -58,7 +58,7 @@ export interface PolicySummaryView {
   readonly layers?: { readonly global?: string | null; readonly repo?: string | null };
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
-  readonly crossFamily: PolicyCrossFamilyView; readonly error?: string; readonly enforce: boolean;
+  readonly crossFamily: PolicyCrossFamilyView; readonly error?: string;
   readonly review: PolicyReviewConfigView; readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[]; readonly rules: readonly PolicyRuleSummaryView[];
 }
@@ -209,7 +209,7 @@ export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" 
   const mapCands = (list: readonly PatchCandidate[], def: string) =>
     list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...(c.enabled !== undefined ? { enabled: c.enabled } : {}) }));
   return {
-    source, path, enforce: policy.enforce ?? true, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) },
+    source, path, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
@@ -220,7 +220,7 @@ export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" 
 }
 
 export const emptyPolicySummary = (source: "default" | "error", path: string, error?: string): PolicySummaryView => ({
-  source, path, ...(error ? { error } : {}), enforce: true, crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
+  source, path, ...(error ? { error } : {}), crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
   review: { ...DEFAULT_REVIEW_CONFIG }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 

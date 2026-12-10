@@ -113,15 +113,18 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
       expect(cfUpdate.ok).toBe(true);
       if (cfUpdate.ok) expect(cfUpdate.policy.cross_family?.reviewer).toBe("any");
 
-      const badType = applyPolicyPatch({ scope: "global", patch: { enforce: "bad" }, env });
+      const badType = applyPolicyPatch({ scope: "global", patch: { review: { max_rounds: "bad" } }, env });
       expect(badType.ok).toBe(false);
       if (!badType.ok) expect(badType.code).toBe("INVALID_POLICY_VALUE");
+      const retiredKey = applyPolicyPatch({ scope: "global", patch: { enforce: false }, env });
+      expect(retiredKey.ok).toBe(false);
+      if (!retiredKey.ok) expect(retiredKey.code).toBe("INVALID_POLICY_VALUE");
       const badKey = applyPolicyPatch({ scope: "global", patch: { typo: 1 }, env });
       expect(badKey.ok).toBe(false);
       if (!badKey.ok) expect(badKey.code).toBe("INVALID_POLICY_VALUE");
 
       const absentGlobal = join(dir, "absent-global", "policy.yaml");
-      const noopAbsent = unsetPolicyKeys({ scope: "global", keys: ["enforce"], expectHash: "absent", env: { OWLGATE_GLOBAL_POLICY_PATH: absentGlobal } });
+      const noopAbsent = unsetPolicyKeys({ scope: "global", keys: ["review.max_rounds"], expectHash: "absent", env: { OWLGATE_GLOBAL_POLICY_PATH: absentGlobal } });
       expect(noopAbsent.ok).toBe(true);
       expect(existsSync(absentGlobal)).toBe(false);
       const bakBefore = readFileSync(`${repoPath}.bak`, "utf8");
@@ -131,7 +134,7 @@ describe("B3a: Layer-aware policy writer (expectHash, backup, git exclude, promo
 
       const brokenRepo = join(dir, "broken-repo");
       mkdirSync(join(brokenRepo, ".owlgate"), { recursive: true });
-      const globalOutsideRepo = applyPolicyPatch({ scope: "global", patch: { enforce: true }, env });
+      const globalOutsideRepo = applyPolicyPatch({ scope: "global", patch: { review: { max_rounds: 6 } }, env });
       expect(globalOutsideRepo.ok).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

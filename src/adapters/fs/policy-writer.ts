@@ -24,7 +24,6 @@ const tryChmod = (p: string, mode: number | null): void => { if (mode !== null) 
 
 export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lowerPolicy: OwlGatePolicy): string[] {
   const out: string[] = [], lCf = resolveCrossFamilyConfig(lowerPolicy), lRev = resolveReviewConfig(lowerPolicy), lOra = resolveOracleConfig(lowerPolicy);
-  if (repoOverlay.enforce !== undefined && repoOverlay.enforce === (lowerPolicy.enforce ?? true)) out.push("enforce");
   for (const k of ["reviewer", "oracle"] as const) if (repoOverlay.cross_family?.[k] !== undefined && repoOverlay.cross_family[k] === lCf[k]) out.push(`cross_family.${k}`);
   for (const k of REVIEW_SCALAR_KEYS) if (repoOverlay.review?.[k] !== undefined && repoOverlay.review[k] === lRev[k]) out.push(`review.${k}`);
   for (const k of ORACLE_SCALAR_KEYS) if (repoOverlay.oracle?.[k] !== undefined && repoOverlay.oracle[k] === lOra[k]) out.push(`oracle.${k}`);
@@ -235,7 +234,6 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
   if (!patchChecked.ok) return fail("INVALID_POLICY_VALUE", `Invalid policy patch: ${patchChecked.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`);
   return withSingleLayerEdit(input, (next) => {
     const { patch } = input;
-    if (typeof patch["enforce"] === "boolean") next["enforce"] = patch["enforce"];
     if (Array.isArray(patch["rules"])) next["rules"] = structuredClone(patch["rules"]);
     for (const key of ["cross_family", "roles", "review", "oracle"]) {
       if (!isPlainObject(patch[key])) continue;

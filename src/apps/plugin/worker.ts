@@ -112,7 +112,7 @@ function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean
 
 function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
   return {
-    ...base, ...(next.enforce !== undefined ? { enforce: next.enforce } : {}),
+    ...base,
     ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
     ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
     ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
@@ -121,7 +121,6 @@ function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): Pol
 
 function patchedPolicyKeys(patch: PolicySavePatch): string[] {
   const keys: string[] = [];
-  if (patch.enforce !== undefined) keys.push("enforce");
   if (patch.cross_family?.reviewer !== undefined) keys.push("cross_family.reviewer");
   if (patch.cross_family?.oracle !== undefined) keys.push("cross_family.oracle");
   if (patch.roles?.reviewer !== undefined) keys.push("roles.reviewer");
@@ -177,7 +176,6 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
       reviewer: pick("cross_family.reviewer", repoPol.crossFamily.reviewer, globalPol.crossFamily.reviewer),
       oracle: pick("cross_family.oracle", repoPol.crossFamily.oracle, globalPol.crossFamily.oracle),
     },
-    enforce: pick("enforce", repoPol.enforce, globalPol.enforce),
     review: Object.fromEntries(REVIEW_FIELDS.map((k) => [k, pick(`review.${k}`, repoPol.review[k], globalPol.review[k])])) as unknown as PolicySummaryView["review"],
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),

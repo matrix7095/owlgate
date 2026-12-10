@@ -333,7 +333,6 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
                       path: "/remote/owlgate/.owlgate/policy.yaml",
                       policy: {
                         version: 1,
-                        enforce: true,
                         cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
                         roles: {
                           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
@@ -390,14 +389,13 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
         hostId: "local",
         repoRoot: dir,
         patch: {
-          enforce: false,
           cross_family: { reviewer: "any" },
           review: { arbitrate_after: 2, max_rounds: 4 },
         },
       })) as { ok: boolean };
       expect(saveLocal.ok).toBe(true);
       const written = readFileSync(join(dir, ".owlgate", "policy.yaml"), "utf8");
-      expect(written).toContain("enforce: false");
+      expect(written).toContain("max_rounds: 4");
       expect(written).toContain("cross_family:");
       expect(written).toContain("reviewer: any");
       expect(written).not.toContain("reviewer_family:");
@@ -431,7 +429,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       const saveGcp = (await fake.handlers.get("v1.config.save")!({
         hostId: "env:Gcp",
         repoRoot: "/remote/owlgate",
-        patch: { enforce: false },
+        patch: { review: { max_rounds: 8 } },
       })) as { ok: boolean };
       expect(saveGcp.ok).toBe(true);
       expect(
@@ -1539,27 +1537,26 @@ if (args[0] === "worktree" && args[1] === "list") {
                 return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "POLICY_CONFLICT" };
               }
               if (args[0] === "config" && args[1] === "show") {
-                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } } } };
+                return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/u/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { cross_family: { reviewer: "require_cross" } } } } };
               }
               return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "status", protocol_version: 1, data: { cliVersion: "1.11.0", pipelines: [] } } };
             },
           },
         })(c1Fake.api);
 
-        const gSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "absent", patch: { enforce: false, cross_family: { reviewer: "require_cross", oracle: "any" } } })) as { ok: boolean; policy?: { enforce: boolean; hashes?: { global: string | null }; crossFamily?: { reviewer: string; oracle: string } } };
+        const gSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "absent", patch: { cross_family: { reviewer: "require_cross", oracle: "any" } } })) as { ok: boolean; policy?: { hashes?: { global: string | null }; crossFamily?: { reviewer: string; oracle: string } } };
         expect(gSave.ok).toBe(true);
-        expect(gSave.policy?.enforce).toBe(false);
         expect(gSave.policy?.crossFamily).toEqual({ reviewer: "require_cross", oracle: "any" });
         const gHash = gSave.policy?.hashes?.global ?? "";
         expect(gHash.length).toBeGreaterThan(10);
 
-        const staleSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "wrong-hash", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
+        const staleSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "wrong-hash", patch: { cross_family: { reviewer: "any" } } })) as { ok: boolean; conflict?: boolean };
         expect([staleSave.ok, staleSave.conflict]).toEqual([false, true]);
 
         const rSave = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: dir, expectHash: "absent", patch: { review: { max_rounds: 5 } } })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
         expect(rSave.ok).toBe(true);
         expect(rSave.policy?.review.max_rounds).toBe(5);
-        expect([rSave.policy?.fieldSources?.["review.max_rounds"], rSave.policy?.fieldSources?.["enforce"]]).toEqual(["repo", "global"]);
+        expect([rSave.policy?.fieldSources?.["review.max_rounds"], rSave.policy?.fieldSources?.["cross_family.reviewer"]]).toEqual(["repo", "global"]);
 
         const promoted = (await c1Fake.handlers.get("v1.config.promote")!({ hostId: "local", repoRoot: dir, keys: ["review.max_rounds"] })) as { ok: boolean; policy?: { fieldSources?: Record<string, string>; review: { max_rounds: number } } };
         expect(promoted.ok).toBe(true);
@@ -1571,8 +1568,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect([unsetRes.policy?.fieldSources?.["review.max_rounds"], unsetRes.policy?.review.max_rounds]).toEqual(["global", 5]);
 
         remoteConflict = true;
-        const remConf = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "old", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean; policy?: { enforce: boolean } };
-        expect([remConf.ok, remConf.conflict, remConf.policy?.enforce]).toEqual([false, true, false]);
+        const remConf = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "old", patch: { cross_family: { reviewer: "any" } } })) as { ok: boolean; conflict?: boolean; policy?: { crossFamily?: { reviewer: string } } };
+        expect([remConf.ok, remConf.conflict, remConf.policy?.crossFamily?.reviewer]).toEqual([false, true, "require_cross"]);
         expect(remoteCmds.some((c) => c[0] === "config" && c[1] === "set" && c.includes("--scope") && c.includes("--expect-hash"))).toBe(true);
 
         const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
@@ -1581,15 +1578,15 @@ if (args[0] === "worktree" && args[1] === "list") {
         try {
           process.env["OWLGATE_GLOBAL_POLICY_PATH"] = customGlobalPath;
           execFileSync("git", ["init"], { cwd: cleanRepo, stdio: "ignore" });
-          const noopUnsetAbsent = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, keys: ["enforce"] })) as { ok: boolean };
+          const noopUnsetAbsent = (await c1Fake.handlers.get("v1.config.unset")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, keys: ["cross_family.reviewer"] })) as { ok: boolean };
           expect(noopUnsetAbsent.ok).toBe(true);
           expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
           const badPatch = (await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { max_rounds: 0 } } })) as { ok: boolean; error?: string };
           expect(badPatch.ok).toBe(false);
           expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml"))).toBe(false);
-          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", patch: { enforce: false } });
+          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "global", patch: { cross_family: { reviewer: "require_cross" } } });
           expect(existsSync(customGlobalPath)).toBe(true);
-          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { enforce: true } });
+          await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { cross_family: { reviewer: "any" } } });
           await c1Fake.handlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: cleanRepo, patch: { review: { max_rounds: 7 } } });
           expect(existsSync(join(cleanRepo, ".owlgate", "policy.yaml.bak"))).toBe(true);
           const gitPorcelain = execFileSync("git", ["status", "--porcelain"], { cwd: cleanRepo, encoding: "utf8" });
@@ -1706,7 +1703,6 @@ if (args[0] === "worktree" && args[1] === "list") {
                   path: "policy/default.yaml",
                   policy: {
                     version: 1,
-                    enforce: true,
                     review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
                     roles: { oracle: [], reviewer: [] },
                     rules: [{ default: null, then: { action: "review" } }],
@@ -1858,7 +1854,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           return null;
         },
       };
-      const mutReadErr = await runCliOnPairedEnv("MutHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+      const mutReadErr = await runCliOnPairedEnv("MutHost", ["config", "set", "--scope", "global", "--patch", '{"review":{"max_rounds":8}}'], {
         hostApi: readDeniedHostApi,
         pollIntervalMs: 1,
         runJson: async () => { mutatingCliSpawns += 1; return { ok: true }; },
@@ -1874,7 +1870,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           return null;
         },
       };
-      const mutCreateTimeout = await runCliOnPairedEnv("HungHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+      const mutCreateTimeout = await runCliOnPairedEnv("HungHost", ["config", "set", "--scope", "global", "--patch", '{"review":{"max_rounds":8}}'], {
         hostApi: hungCreateHostApi,
         createTimeoutMs: 60,
         pollIntervalMs: 1,
@@ -2191,7 +2187,7 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       let mutCliSpawns = 0;
       hangNextSend = true;
-      const mutTimeout = await runCliOnPairedEnv("ReuseHost", ["config", "set", "--scope", "global", "--patch", '{"enforce":false}'], {
+      const mutTimeout = await runCliOnPairedEnv("ReuseHost", ["config", "set", "--scope", "global", "--patch", '{"review":{"max_rounds":8}}'], {
         hostApi: reuseHostApi,
         runtimeId: "rt-reuse",
         createTimeoutMs: 60,
@@ -2278,18 +2274,18 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(wrapWindowsHostApiCommand(winCached)).not.toBeNull();
 
       const globalPolFile = join(tmpDir, "global-policy.yaml");
-      writeFileSync(globalPolFile, "enforce: false\n", "utf8");
+      writeFileSync(globalPolFile, "cross_family:\n  reviewer: require_cross\n", "utf8");
       const statusOut = handleV1Status(
         parseCliArgs(["status", "--all", "--include-policy", "--json"]),
         { cwd: process.cwd(), v1DbPath: join(tmpDir, "status.sqlite"), env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolFile } },
         "1.7.0",
       );
       expect(statusOut.exitCode).toBe(0);
-      const gpData = statusOut.output.data?.["globalPolicy"] as { ok?: boolean; scope?: string; exists?: boolean; layer?: { enforce?: boolean } } | undefined;
+      const gpData = statusOut.output.data?.["globalPolicy"] as { ok?: boolean; scope?: string; exists?: boolean; layer?: { cross_family?: { reviewer?: string } } } | undefined;
       expect(gpData?.ok).toBe(true);
       expect(gpData?.scope).toBe("global");
       expect(gpData?.exists).toBe(true);
-      expect(gpData?.layer?.enforce).toBe(false);
+      expect(gpData?.layer?.cross_family?.reviewer).toBe("require_cross");
 
       const sharedStorage = new Map<string, unknown>();
       const remoteCmdsSeen: string[][] = [];
@@ -2320,8 +2316,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     presence: "online",
                     paused: false,
                     pipelines: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", policy: { version: 1, enforce: false, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
-                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { enforce: false } },
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", policy: { version: 1, cross_family: { reviewer: "require_cross", oracle: "prefer_cross" }, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-g2", hashes: { global: "h-g2", repo: null }, layer: { cross_family: { reviewer: "require_cross" } } },
                   },
                 },
               };
@@ -2341,20 +2337,20 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
 
       const w1 = makeWorkerWithStorage();
-      const gcpSnap1 = (await w1.get("v1.snapshot")!({ hostId: "env:Gcp" })) as { globalPolicy?: { enforce: boolean; hashes?: { global: string | null } } };
-      expect(gcpSnap1.globalPolicy?.enforce).toBe(false);
+      const gcpSnap1 = (await w1.get("v1.snapshot")!({ hostId: "env:Gcp" })) as { globalPolicy?: { crossFamily?: { reviewer: string }; hashes?: { global: string | null } } };
+      expect(gcpSnap1.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
       expect(gcpSnap1.globalPolicy?.hashes?.global).toBe("h-g2");
       await w1.get("v1.models.list")!({ hostId: "env:Gcp" });
       remoteCmdsSeen.length = 0;
-      const saveRes = (await w1.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { enforce: false } })) as { ok: boolean; policy?: { enforce: boolean } };
+      const saveRes = (await w1.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { cross_family: { reviewer: "require_cross" } } })) as { ok: boolean; policy?: { crossFamily?: { reviewer: string } } };
       expect(saveRes.ok).toBe(true);
-      expect(saveRes.policy?.enforce).toBe(false);
+      expect(saveRes.policy?.crossFamily?.reviewer).toBe("require_cross");
       expect(remoteCmdsSeen.map((a) => `${a[0]} ${a[1]}`)).toEqual(["config set", "status --all"]);
 
       const w2 = makeWorkerWithStorage();
-      const hydratedSnap = (await w2.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { hostId: string; globalPolicy?: { enforce: boolean } } | null;
+      const hydratedSnap = (await w2.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { hostId: string; globalPolicy?: { crossFamily?: { reviewer: string } } } | null;
       expect(hydratedSnap?.hostId).toBe("env:Gcp");
-      expect(hydratedSnap?.globalPolicy?.enforce).toBe(false);
+      expect(hydratedSnap?.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
       const hydratedModels = (await w2.get("v1.models.list")!({ hostId: "env:Gcp", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
       expect(hydratedModels.cached).toBe(true);
       expect(hydratedModels.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
@@ -2499,7 +2495,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
                 : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
@@ -2669,18 +2665,18 @@ if (args[0] === "worktree" && args[1] === "list") {
         dataStale?: boolean;
         hostError?: string;
         cliVersion?: string | null;
-        policy: { source: string; enforce: boolean };
+        policy: { source: string; crossFamily: { reviewer: string } };
       };
       expect(firstBootFail.dataStale).toBe(true);
       expect(firstBootFail.hostError).toContain("network offline");
       expect(firstBootFail.cliVersion).toBe("1.7.0");
       expect(firstBootFail.policy.source).toBe("global");
-      expect(firstBootFail.policy.enforce).toBe(false);
+      expect(firstBootFail.policy.crossFamily.reviewer).toBe("require_cross");
 
       const badRepoDir = join(tmpDir, "bad-repo");
       mkdirSync(join(badRepoDir, ".owlgate", "policy.yaml"), { recursive: true });
       const badGlobalPath = join(tmpDir, "bad-global.yaml");
-      writeFileSync(badGlobalPath, "enforce: [unterminated\n", "utf8");
+      writeFileSync(badGlobalPath, "review: [unterminated\n", "utf8");
       const badStatusOut = handleV1Status(
         parseCliArgs(["status", "--all", "--include-policy", "--repo", badRepoDir, "--json"]),
         { cwd: badRepoDir, v1DbPath: join(tmpDir, "bad-status.sqlite"), env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: badGlobalPath } },
@@ -2797,8 +2793,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     presence: "online",
                     paused: false,
                     pipelines: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: "h-old", repo: null }, policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, oracle: { candidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }] }, reviewer: { candidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] } } },
-                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-old", hashes: { global: "h-old", repo: null }, layer: { enforce: true } },
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: "h-old", repo: null }, policy: { version: 1, cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" }, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, oracle: { candidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }] }, reviewer: { candidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }] } } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-old", hashes: { global: "h-old", repo: null }, layer: { cross_family: { reviewer: "prefer_cross" } } },
                   },
                 },
               };
@@ -2815,7 +2811,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                   ok: true,
                   command: "config",
                   protocol_version: 1,
-                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-new", hashes: { global: "h-new", repo: null }, layer: { enforce: false } },
+                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: "h-new", hashes: { global: "h-new", repo: null }, layer: { cross_family: { reviewer: "require_cross" } } },
                 },
               };
             }
@@ -2836,12 +2832,12 @@ if (args[0] === "worktree" && args[1] === "list") {
         hostId: "env:Gcp",
         scope: "global",
         expectHash: "h-old",
-        patch: { enforce: false },
-      })) as { ok: boolean; policy?: { enforce: boolean; hashes?: { global: string | null } }; snapshot?: { globalPolicy?: { enforce: boolean } } };
+        patch: { cross_family: { reviewer: "require_cross" } },
+      })) as { ok: boolean; policy?: { crossFamily?: { reviewer: string }; hashes?: { global: string | null } }; snapshot?: { globalPolicy?: { crossFamily?: { reviewer: string } } } };
       expect(staleSaveOk.ok).toBe(true);
-      expect(staleSaveOk.policy?.enforce).toBe(false);
+      expect(staleSaveOk.policy?.crossFamily?.reviewer).toBe("require_cross");
       expect(staleSaveOk.policy?.hashes?.global).toBe("h-new");
-      expect(staleSaveOk.snapshot?.globalPolicy?.enforce).toBe(false);
+      expect(staleSaveOk.snapshot?.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
       expect(stalePosts).toHaveLength(1);
       staleSaveMode = "reload_fail";
       stalePosts.length = 0;
@@ -2849,7 +2845,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hostId: "env:Gcp",
         scope: "global",
         expectHash: "h-new",
-        patch: { enforce: false },
+        patch: { cross_family: { reviewer: "require_cross" } },
       })) as { ok: boolean; policy?: unknown; snapshot?: { dataStale?: boolean; globalPolicy?: unknown } };
       expect(staleSaveDegraded.ok).toBe(true);
       expect(staleSaveDegraded.policy).toBeUndefined();
@@ -3160,7 +3156,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let serverHash = "H1";
       let serverPolicy = {
         version: 1,
-        enforce: true,
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
@@ -3200,7 +3196,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     paused: false,
                     pipelines: [],
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
-                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { enforce: serverPolicy.enforce, review: serverPolicy.review } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
                   },
                 },
               };
@@ -3220,10 +3216,10 @@ if (args[0] === "worktree" && args[1] === "list") {
                 };
               }
               const patchIdx = args.indexOf("--patch");
-              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { cross_family?: { reviewer?: string; oracle?: string }; review?: Record<string, number> }) : {};
               serverPolicy = {
                 ...serverPolicy,
-                ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                ...(patch.cross_family ? { cross_family: { ...serverPolicy.cross_family, ...patch.cross_family } } : {}),
                 ...(patch.review ? { review: { ...serverPolicy.review, ...patch.review } } : {}),
               };
               serverHash = `H${saveCallSeq + 1}`;
@@ -3246,7 +3242,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                   ok: true,
                   command: "config",
                   protocol_version: 1,
-                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { enforce: serverPolicy.enforce, review: serverPolicy.review } },
+                  data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
                 },
               };
             }
@@ -3280,7 +3276,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       await writeHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 45_000 });
       expect(statusCount).toBe(2);
 
-      const pSave1 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { enforce: false } });
+      const pSave1 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const pSave2 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { review: { max_rounds: 7 } } });
       const pSave3 = writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H1", patch: { review: { arbitrate_after: 2 } } });
@@ -3297,7 +3293,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(setCmds[1]).toContain("H2");
 
       serverHash = "H-EXTERNAL";
-      const extConflict = (await writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H3", patch: { enforce: true } })) as { ok: boolean; conflict?: boolean };
+      const extConflict = (await writeHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "H3", patch: { cross_family: { reviewer: "any" } } })) as { ok: boolean; conflict?: boolean };
       expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
       expect(statusCount).toBe(2);
 
@@ -3333,7 +3329,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let injectConflictBeforeSave2 = false;
       const regPolicy = {
         version: 1,
-        enforce: true,
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
@@ -3439,10 +3435,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       await regHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/home/dev/owlgate" });
       expect(regStatusCount).toBe(1);
 
-      const b1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { enforce: false } });
+      const b1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const b2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { max_rounds: 7 } } });
-      const bUnset = regHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", keys: ["enforce"], expectHash: "RH4" });
+      const bUnset = regHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", keys: ["cross_family.reviewer"], expectHash: "RH4" });
       saveGates.shift()!();
       await new Promise((r) => setTimeout(r, 10));
       const b3 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", patch: { review: { arbitrate_after: 2 } } });
@@ -3467,7 +3463,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       regSaveIdx = 0;
       regHash = "RH-BASE";
       injectConflictBeforeSave2 = true;
-      const c1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { enforce: false } });
+      const c1 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const c2 = regHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH-BASE", patch: { review: { max_rounds: 9 } } });
       saveGates.shift()!();
@@ -3647,7 +3643,6 @@ if (args[0] === "worktree" && args[1] === "list") {
             hashes: { global: "h1", repo: repoLayer ? "h2" : null },
             policy: {
               version: 1,
-              enforce: true,
               roles: {
                 oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
                 reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -3870,7 +3865,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       hashes: { global: "hg", repo: "hr" },
       policy: {
         version: 1,
-        enforce: true,
         roles: {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -4249,7 +4243,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       hashes: { global: "hg", repo: null as string | null },
       policy: {
         version: 1,
-        enforce: true,
         roles: {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -4722,7 +4715,6 @@ if (args[0] === "worktree" && args[1] === "list") {
             hashes: { global: "hg", repo: "hr" },
             policy: {
               version: 1,
-              enforce: true,
               roles: {
                 oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
                 reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -5208,7 +5200,6 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       const basePolicyObj = {
         version: 1,
-        enforce: true,
         roles: {
           oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
           reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -5249,7 +5240,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       path: "/home/dev/owlgate/.owlgate/policy.yaml",
                       layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/home/dev/owlgate/.owlgate/policy.yaml" },
                       hashes: { global: "h-g1", repo: "h-r1" },
-                      fieldSources: { enforce: "global", "review.max_rounds": "repo" },
+                      fieldSources: { "cross_family.reviewer": "global", "review.max_rounds": "repo" },
                       policy: basePolicyObj,
                     },
                     globalPolicy: {
@@ -5259,7 +5250,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       exists: true,
                       hash: "h-g1",
                       hashes: { global: "h-g1", repo: null },
-                      layer: { enforce: true },
+                      layer: { cross_family: { reviewer: "prefer_cross" } },
                     },
                   },
                 },
@@ -5296,7 +5287,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     scope: "global",
                     path: "/home/dev/.config/owlgate/policy.yaml",
                     hash: "h-g2",
-                    policy: { ...basePolicyObj, enforce: false },
+                    policy: { ...basePolicyObj, cross_family: { reviewer: "require_cross", oracle: "prefer_cross" } },
                   },
                 },
               };
@@ -5322,7 +5313,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hostId: "env:Gcp",
         scope: "global",
         expectHash: "h-g1",
-        patch: { enforce: false },
+        patch: { cross_family: { reviewer: "require_cross" } },
       })) as V1ActionResult;
       expect(globalSaveRes.ok).toBe(true);
       const cachedSnapAfterGlobal = (await fakeWorker.handlers.get("v1.snapshot")!({
@@ -5330,7 +5321,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         repoRoot: "/home/dev/owlgate",
         cachedOnly: true,
       })) as V1PanelSnapshot | null;
-      expect(cachedSnapAfterGlobal?.globalPolicy?.enforce).toBe(false);
+      expect(cachedSnapAfterGlobal?.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
     } finally {
       if (prevUserData === undefined) delete process.env["ORCA_USER_DATA_PATH"];
       else process.env["ORCA_USER_DATA_PATH"] = prevUserData;
@@ -5360,7 +5351,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let gHash = "GH1";
       let gPolicy = {
         version: 1,
-        enforce: true,
+        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
@@ -5410,7 +5401,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       exists: true,
                       hash: gHash,
                       hashes: { global: gHash, repo: null },
-                      layer: { enforce: gPolicy.enforce, review: gPolicy.review },
+                      layer: { cross_family: gPolicy.cross_family, review: gPolicy.review },
                     },
                   },
                 },
@@ -5430,7 +5421,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const epIdx = args.indexOf("--expect-path");
               const expectPath = epIdx >= 0 ? args[epIdx + 1] : undefined;
               const patchIdx = args.indexOf("--patch");
-              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { cross_family?: { reviewer?: string; oracle?: string }; review?: Record<string, number> }) : {};
               remoteSetLog.push({ scope, ...(expectHash ? { expectHash } : {}), ...(expectPath ? { expectPath } : {}), patch });
 
               if (scope === "global") {
@@ -5443,7 +5434,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                 }
                 gPolicy = {
                   ...gPolicy,
-                  ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                  ...(patch.cross_family ? { cross_family: { ...gPolicy.cross_family, ...patch.cross_family } } : {}),
                   ...(patch.review ? { review: { ...gPolicy.review, ...patch.review } } : {}),
                 };
                 gSeq += 1;
@@ -5480,7 +5471,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               }
               rPolicy = {
                 ...rPolicy,
-                ...(patch.enforce !== undefined ? { enforce: patch.enforce } : {}),
+                ...(patch.cross_family ? { cross_family: { ...rPolicy.cross_family, ...patch.cross_family } } : {}),
                 ...(patch.review ? { review: { ...rPolicy.review, ...patch.review } } : {}),
               };
               rSeq += 1;
@@ -5507,7 +5498,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     ok: true,
                     command: "config",
                     protocol_version: 1,
-                    data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: gHash, hashes: { global: gHash, repo: null }, layer: { enforce: gPolicy.enforce, review: gPolicy.review } },
+                    data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: gHash, hashes: { global: gHash, repo: null }, layer: { cross_family: gPolicy.cross_family, review: gPolicy.review } },
                   },
                 };
               }
@@ -5537,27 +5528,27 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
-      const pg1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { enforce: false } });
+      const pg1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const pg2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH1", patch: { review: { max_rounds: 7 } } });
-      const pg3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: true, review: { max_rounds: 99 } } });
+      const pg3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { cross_family: { reviewer: "any" }, review: { max_rounds: 99 } } });
       releaseFirstRemoteSave!();
       const [pgRes1, pgRes2, pgRes3] = (await Promise.all([pg1, pg2, pg3])) as V1ActionResult[];
       expect([pgRes1?.ok, pgRes2?.ok, pgRes3?.ok, pgRes3?.conflict]).toEqual([true, true, false, true]);
-      expect(gPolicy.enforce).toBe(false);
+      expect(gPolicy.cross_family.reviewer).toBe("require_cross");
       expect(gPolicy.review.max_rounds).toBe(7);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH1", "GH2", "GH0"]);
 
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
-      const pr1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { enforce: false } });
+      const pr1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const pr2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH1", expectPath: rActualPath, patch: { review: { max_rounds: 8 } } });
-      const pr3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH0", expectPath: rActualPath, patch: { enforce: true, review: { max_rounds: 99 } } });
+      const pr3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: "RH0", expectPath: rActualPath, patch: { cross_family: { reviewer: "any" }, review: { max_rounds: 99 } } });
       releaseFirstRemoteSave!();
       const [prRes1, prRes2, prRes3] = (await Promise.all([pr1, pr2, pr3])) as V1ActionResult[];
       expect([prRes1?.ok, prRes2?.ok, prRes3?.ok, prRes3?.conflict]).toEqual([true, true, false, true]);
-      expect(rPolicy.enforce).toBe(false);
+      expect(rPolicy.cross_family.reviewer).toBe("require_cross");
       expect(rPolicy.review.max_rounds).toBe(8);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["RH1", "RH2", "RH0"]);
 
@@ -5565,14 +5556,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       const curRepoHash = rHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
-      const pp1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { enforce: true } });
+      const pp1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { cross_family: { reviewer: "any" } } });
       await new Promise((r) => setImmediate(r));
       const pp2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: rActualPath, patch: { review: { arbitrate_after: 2 } } });
-      const pp3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: stalePath, patch: { enforce: false, review: { arbitrate_after: 5 } } });
+      const pp3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/home/dev/owlgate", expectHash: curRepoHash, expectPath: stalePath, patch: { cross_family: { reviewer: "prefer_cross" }, review: { arbitrate_after: 5 } } });
       releaseFirstRemoteSave!();
       const [ppRes1, ppRes2, ppRes3] = (await Promise.all([pp1, pp2, pp3])) as V1ActionResult[];
       expect([ppRes1?.ok, ppRes2?.ok, ppRes3?.ok, ppRes3?.conflict]).toEqual([true, true, false, true]);
-      expect(rPolicy.enforce).toBe(true);
+      expect(rPolicy.cross_family.reviewer).toBe("any");
       expect(rPolicy.review.arbitrate_after).toBe(2);
       expect(remoteSetLog.map((e) => ({ expectHash: e.expectHash, expectPath: e.expectPath }))).toEqual([
         { expectHash: curRepoHash, expectPath: rActualPath },
@@ -5583,28 +5574,28 @@ if (args[0] === "worktree" && args[1] === "list") {
       const h1Base = gHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
-      const ig1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { enforce: true } });
+      const ig1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { cross_family: { reviewer: "any" } } });
       await new Promise((r) => setImmediate(r));
-      const ig2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: false, review: { max_rounds: 88 } } });
+      const ig2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 88 } } });
       const ig3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: h1Base, patch: { review: { max_rounds: 5 } } });
       releaseFirstRemoteSave!();
       const [igRes1, igRes2, igRes3] = (await Promise.all([ig1, ig2, ig3])) as V1ActionResult[];
       expect([igRes1?.ok, igRes2?.ok, igRes2?.conflict, igRes3?.ok]).toEqual([true, false, true, true]);
-      expect(gPolicy.enforce).toBe(true);
+      expect(gPolicy.cross_family.reviewer).toBe("any");
       expect(gPolicy.review.max_rounds).toBe(5);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual([h1Base, "GH0", "GH4"]);
 
       const curGHash = gHash;
       remoteSetLog.length = 0;
       holdNextRemoteSave = true;
-      const fh1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { enforce: false, review: { max_rounds: 77 } } });
+      const fh1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "GH0", patch: { cross_family: { reviewer: "require_cross" }, review: { max_rounds: 77 } } });
       await new Promise((r) => setImmediate(r));
-      const fh2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: curGHash, patch: { enforce: false } });
+      const fh2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: curGHash, patch: { cross_family: { reviewer: "require_cross" } } });
       const fh3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: curGHash, patch: { review: { max_rounds: 4 } } });
       releaseFirstRemoteSave!();
       const [fhRes1, fhRes2, fhRes3] = (await Promise.all([fh1, fh2, fh3])) as V1ActionResult[];
       expect([fhRes1?.ok, fhRes1?.conflict, fhRes2?.ok, fhRes3?.ok]).toEqual([false, true, true, true]);
-      expect(gPolicy.enforce).toBe(false);
+      expect(gPolicy.cross_family.reviewer).toBe("require_cross");
       expect(gPolicy.review.max_rounds).toBe(4);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual(["GH0", curGHash]);
 
@@ -5612,15 +5603,15 @@ if (args[0] === "worktree" && args[1] === "list") {
       remoteSetLog.length = 0;
       omitHashOnUnguardedSave = true;
       holdNextRemoteSave = true;
-      const ug1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { enforce: true } });
+      const ug1 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { cross_family: { reviewer: "any" } } });
       await new Promise((r) => setImmediate(r));
       const ug2 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", patch: { review: { max_rounds: 11 } } });
-      const ug3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { enforce: false, review: { max_rounds: 2 } } });
+      const ug3 = pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: preUgHash, patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 4 } } });
       releaseFirstRemoteSave!();
       const [ugRes1, ugRes2, ugRes3] = (await Promise.all([ug1, ug2, ug3])) as V1ActionResult[];
       omitHashOnUnguardedSave = false;
       expect([ugRes1?.ok, ugRes2?.ok, ugRes3?.ok, ugRes3?.conflict]).toEqual([true, true, false, true]);
-      expect(gPolicy.enforce).toBe(true);
+      expect(gPolicy.cross_family.reviewer).toBe("any");
       expect(gPolicy.review.max_rounds).toBe(11);
       expect(remoteSetLog.map((e) => e.expectHash)).toEqual([preUgHash, undefined, preUgHash]);
 
@@ -5687,7 +5678,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
       holdWin = true;
-      const w1 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { enforce: false } });
+      const w1 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const w2 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedB, patch: { review: { max_rounds: 7 } } });
       const w3 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { review: { arbitrate_after: 2 } } });
@@ -5701,12 +5692,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       mkdirSync(localRepoDir, { recursive: true });
       execFileSync("git", ["init", "-q"], { cwd: localRepoDir });
 
-      const initGlobalSave = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { enforce: true, review: { max_rounds: 6 } } });
+      const initGlobalSave = saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 6 } } });
       expect(initGlobalSave.ok).toBe(true);
       const localGlobalH1 = loadLocalScopedPolicy("global", null).hashes?.global;
       expect(localGlobalH1).toBeTruthy();
 
-      const initRepoSave = saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: localRepoDir, patch: { enforce: true, review: { max_rounds: 6 } } });
+      const initRepoSave = saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: localRepoDir, patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 6 } } });
       expect(initRepoSave.ok).toBe(true);
       const initRepoPol = loadLocalScopedPolicy("repo", localRepoDir);
       const localRepoH1 = initRepoPol.hashes?.repo;
@@ -5740,25 +5731,25 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       releaseLocalFinish = null;
       holdNextLocalFinish = true;
-      const lg1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { enforce: false } });
+      const lg1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setTimeout(r, 15));
       expect(releaseLocalFinish).not.toBeNull();
       const lg2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: localGlobalH1!, patch: { review: { max_rounds: 7 } } });
-      const lg3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "stale-h0", patch: { enforce: true, review: { max_rounds: 99 } } });
+      const lg3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "global", expectHash: "stale-h0", patch: { cross_family: { reviewer: "any" }, review: { max_rounds: 99 } } });
       releaseLocalFinish!();
       const [lgRes1, lgRes2, lgRes3] = (await Promise.all([lg1, lg2, lg3])) as V1ActionResult[];
       expect([lgRes1?.ok, lgRes2?.ok, lgRes3?.ok, lgRes3?.conflict]).toEqual([true, true, false, true]);
       const localGlobalAfter = loadLocalScopedPolicy("global", null);
-      expect(localGlobalAfter.enforce).toBe(false);
+      expect(localGlobalAfter.crossFamily.reviewer).toBe("require_cross");
       expect(localGlobalAfter.review.max_rounds).toBe(7);
 
       releaseLocalFinish = null;
       holdNextLocalFinish = true;
-      const lr1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { enforce: false } });
+      const lr1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setTimeout(r, 15));
       expect(releaseLocalFinish).not.toBeNull();
       const lr2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH1!, expectPath: localRepoP1!, patch: { review: { max_rounds: 8 } } });
-      const lr3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: "stale-h0", expectPath: localRepoP1!, patch: { enforce: true, review: { max_rounds: 99 } } });
+      const lr3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: "stale-h0", expectPath: localRepoP1!, patch: { cross_family: { reviewer: "any" }, review: { max_rounds: 99 } } });
       releaseLocalFinish!();
       const [lrRes1, lrRes2, lrRes3] = (await Promise.all([lr1, lr2, lr3])) as V1ActionResult[];
       expect([lrRes1?.ok, lrRes2?.ok, lrRes3?.ok, lrRes3?.conflict, lrRes3?.conflictKind]).toEqual([
@@ -5769,7 +5760,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         "content_hash",
       ]);
       const localRepoAfterHash = loadLocalScopedPolicy("repo", localRepoDir);
-      expect(localRepoAfterHash.enforce).toBe(false);
+      expect(localRepoAfterHash.crossFamily.reviewer).toBe("require_cross");
       expect(localRepoAfterHash.review.max_rounds).toBe(8);
 
       const localRepoH3 = localRepoAfterHash.hashes?.repo;
@@ -5777,11 +5768,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       const wrongLocalPath = join(tmpDir, "other-repo", ".owlgate", "policy.yaml");
       releaseLocalFinish = null;
       holdNextLocalFinish = true;
-      const lp1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: localRepoP1!, patch: { enforce: true } });
+      const lp1 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: localRepoP1!, patch: { cross_family: { reviewer: "any" } } });
       await new Promise((r) => setTimeout(r, 15));
       expect(releaseLocalFinish).not.toBeNull();
       const lp2 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: localRepoP1!, patch: { review: { arbitrate_after: 2 } } });
-      const lp3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: wrongLocalPath, patch: { enforce: false, review: { arbitrate_after: 5 } } });
+      const lp3 = localHandlers.get("v1.config.save")!({ hostId: "local", scope: "repo", repoRoot: localRepoDir, expectHash: localRepoH3!, expectPath: wrongLocalPath, patch: { cross_family: { reviewer: "prefer_cross" }, review: { arbitrate_after: 5 } } });
       releaseLocalFinish!();
       const [lpRes1, lpRes2, lpRes3] = (await Promise.all([lp1, lp2, lp3])) as V1ActionResult[];
       expect([lpRes1?.ok, lpRes2?.ok, lpRes3?.ok, lpRes3?.conflict, lpRes3?.conflictKind]).toEqual([
@@ -5793,7 +5784,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       ]);
       expect(lpRes3?.error).toContain("策略目标文件已变更");
       const localRepoAfterPath = loadLocalScopedPolicy("repo", localRepoDir);
-      expect(localRepoAfterPath.enforce).toBe(true);
+      expect(localRepoAfterPath.crossFamily.reviewer).toBe("any");
       expect(localRepoAfterPath.review.arbitrate_after).toBe(2);
     } finally {
       if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
@@ -5822,11 +5813,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       execFileSync("git", ["init", "-q"], { cwd: repoA });
       execFileSync("git", ["init", "-q"], { cwd: repoB });
 
-      expect(saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { enforce: true, review: { max_rounds: 6 } } }).ok).toBe(true);
+      expect(saveLocalScopedPolicyPatch({ scope: "global", repoRoot: null, patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 6 } } }).ok).toBe(true);
       const localGlobalH1 = loadLocalScopedPolicy("global", null).hashes?.global!;
       expect(localGlobalH1).toBeTruthy();
 
-      expect(saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: repoA, patch: { enforce: true, review: { max_rounds: 6 } } }).ok).toBe(true);
+      expect(saveLocalScopedPolicyPatch({ scope: "repo", repoRoot: repoA, patch: { cross_family: { reviewer: "prefer_cross" }, review: { max_rounds: 6 } } }).ok).toBe(true);
       const localRepoInit = loadLocalScopedPolicy("repo", repoA);
       const localRepoH1 = localRepoInit.hashes?.repo!;
       const localRepoP1 = localRepoInit.layers?.repo!;
@@ -5917,8 +5908,8 @@ if (args[0] === "worktree" && args[1] === "list") {
                     presence: "online",
                     paused: false,
                     pipelines: [],
-                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: nhServerHash, repo: null }, policy: { version: 1, enforce: true, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
-                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { enforce: true } },
+                    policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: nhServerHash, repo: null }, policy: { version: 1, cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" }, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                    globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { cross_family: { reviewer: "prefer_cross" } } },
                   },
                 },
               };
@@ -5939,7 +5930,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { updated: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", hash: "NH_OVERWRITE" } } };
             }
             if (args[0] === "config" && args[1] === "show") {
-              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { enforce: true } } } };
+              return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: nhServerHash, hashes: { global: nhServerHash, repo: null }, layer: { cross_family: { reviewer: "prefer_cross" } } } } };
             }
             return { ok: false, output: null, error: "unexpected" };
           },
@@ -5951,7 +5942,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hooks: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       });
-      const nh1 = noHashHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "NH1", patch: { enforce: false } });
+      const nh1 = noHashHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "NH1", patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
       const nh2 = noHashHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "NH1", patch: { review: { max_rounds: 9 } } });
       nhRelease!();
@@ -5986,7 +5977,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let pairedNowMs = Date.parse("2026-12-08T15:00:00.000Z");
       const pairedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const pairedPushes: Array<{ event: string; payload: unknown }> = [];
-      let pairedGlobalEnforce: boolean | undefined = true;
+      let pairedGlobalRevFam: string | undefined = "prefer_cross";
       let pairedGlobalHash: string | null = "PG1";
       let pairedPaused = false;
       let pairedPresence: "online" | "resting" = "online";
@@ -5997,7 +5988,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const repoCReviewerRole = [{ agent: "claude", model: "opus", effort: "high" }];
 
       const buildEffectivePairedPolicy = (repo: string) => {
-        const effEnforce = pairedGlobalEnforce ?? true;
+        const effRevFam = pairedGlobalRevFam ?? "prefer_cross";
         if (repo === pairedRepoA) {
           return {
             ok: true,
@@ -6006,13 +5997,13 @@ if (args[0] === "worktree" && args[1] === "list") {
             layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoA}/.owlgate/policy.yaml` },
             hashes: { global: pairedGlobalHash, repo: "PRA1" },
             fieldSources: {
-              enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+              "cross_family.reviewer": pairedGlobalRevFam !== undefined ? "global" : "default",
               "review.max_rounds": "repo",
               "roles.reviewer": "default",
             },
             policy: {
               version: 1,
-              enforce: effEnforce,
+              cross_family: { reviewer: effRevFam, oracle: "prefer_cross" },
               review: { arbitrate_after: 3, max_rounds: 9, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
               roles: { oracle: [], reviewer: [] },
               rules: [{ default: null, then: { action: "review" } }],
@@ -6027,13 +6018,13 @@ if (args[0] === "worktree" && args[1] === "list") {
             layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoB}/.owlgate/policy.yaml` },
             hashes: { global: pairedGlobalHash, repo: "PRB1" },
             fieldSources: {
-              enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+              "cross_family.reviewer": pairedGlobalRevFam !== undefined ? "global" : "default",
               "review.max_rounds": "default",
               "roles.reviewer": "repo",
             },
             policy: {
               version: 1,
-              enforce: effEnforce,
+              cross_family: { reviewer: effRevFam, oracle: "prefer_cross" },
               review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
               roles: { oracle: [], reviewer: repoBReviewerRole },
               rules: [{ default: null, then: { action: "review" } }],
@@ -6047,13 +6038,13 @@ if (args[0] === "worktree" && args[1] === "list") {
           layers: { global: pairedGlobalHash ? "/home/dev/.config/owlgate/policy.yaml" : null, repo: `${pairedRepoC}/.owlgate/policy.yaml` },
           hashes: { global: pairedGlobalHash, repo: "PRC1" },
           fieldSources: {
-            enforce: pairedGlobalEnforce !== undefined ? "global" : "default",
+            "cross_family.reviewer": pairedGlobalRevFam !== undefined ? "global" : "default",
             "roles.reviewer": "repo",
             "review.arbitrate_after": "repo",
           },
           policy: {
             version: 1,
-            enforce: effEnforce,
+            cross_family: { reviewer: effRevFam, oracle: "prefer_cross" },
             review: { arbitrate_after: 2, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
             roles: { oracle: [], reviewer: repoCReviewerRole },
             rules: [{ default: null, then: { action: "review" } }],
@@ -6101,7 +6092,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       exists: Boolean(pairedGlobalHash),
                       hash: pairedGlobalHash,
                       hashes: { global: pairedGlobalHash, repo: null },
-                      layer: pairedGlobalEnforce !== undefined ? { enforce: pairedGlobalEnforce } : {},
+                      layer: pairedGlobalRevFam !== undefined ? { cross_family: { reviewer: pairedGlobalRevFam } } : {},
                     },
                   },
                 },
@@ -6122,7 +6113,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       exists: Boolean(pairedGlobalHash),
                       hash: pairedGlobalHash,
                       hashes: { global: pairedGlobalHash, repo: null },
-                      layer: pairedGlobalEnforce !== undefined ? { enforce: pairedGlobalEnforce } : {},
+                      layer: pairedGlobalRevFam !== undefined ? { cross_family: { reviewer: pairedGlobalRevFam } } : {},
                     },
                   },
                 };
@@ -6140,9 +6131,9 @@ if (args[0] === "worktree" && args[1] === "list") {
             }
             if (args[0] === "config" && args[1] === "set") {
               const patchIdx = args.indexOf("--patch");
-              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { enforce?: boolean; review?: Record<string, number> }) : {};
+              const patch = patchIdx >= 0 ? (JSON.parse(args[patchIdx + 1]!) as { cross_family?: { reviewer?: string; oracle?: string }; review?: Record<string, number> }) : {};
               if (args.includes("global")) {
-                if (patch.enforce !== undefined) pairedGlobalEnforce = patch.enforce;
+                if (patch.cross_family?.reviewer !== undefined) pairedGlobalRevFam = patch.cross_family.reviewer;
                 pairedGlobalHash = "PG2";
                 return {
                   ok: true,
@@ -6158,7 +6149,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                       hash: pairedGlobalHash,
                       policy: {
                         version: 1,
-                        enforce: pairedGlobalEnforce ?? true,
+                        cross_family: { reviewer: pairedGlobalRevFam ?? "prefer_cross", oracle: "prefer_cross" },
                         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                         roles: { oracle: [], reviewer: [] },
                         rules: [{ default: null, then: { action: "review" } }],
@@ -6189,7 +6180,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               };
             }
             if (args[0] === "config" && args[1] === "unset") {
-              pairedGlobalEnforce = undefined;
+              pairedGlobalRevFam = undefined;
               pairedGlobalHash = null;
               return {
                 ok: true,
@@ -6205,7 +6196,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     hash: "",
                     policy: {
                       version: 1,
-                      enforce: true,
+                      cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
                       review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
                       roles: { oracle: [], reviewer: [] },
                       rules: [{ default: null, then: { action: "review" } }],
@@ -6239,29 +6230,29 @@ if (args[0] === "worktree" && args[1] === "list") {
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA });
 
       pairedPushes.length = 0;
-      const gSaveRes = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG1", patch: { enforce: false } })) as V1ActionResult;
+      const gSaveRes = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG1", patch: { cross_family: { reviewer: "require_cross" } } })) as V1ActionResult;
       expect(gSaveRes.ok).toBe(true);
-      expect(gSaveRes.snapshot?.globalPolicy?.enforce).toBe(false);
-      expect(gSaveRes.snapshot?.policy.enforce).toBe(false);
+      expect(gSaveRes.snapshot?.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
+      expect(gSaveRes.snapshot?.policy.crossFamily?.reviewer).toBe("require_cross");
       expect(gSaveRes.snapshot?.policy.review.max_rounds).toBe(9);
       const gSavePush = pairedPushes.find((p) => p.event === "v1.snapshot.updated")?.payload as V1PanelSnapshot;
-      expect(gSavePush?.policy.enforce).toBe(false);
+      expect(gSavePush?.policy.crossFamily?.reviewer).toBe("require_cross");
       expect(gSavePush?.policy.review.max_rounds).toBe(9);
       const aCachedAfterGSave = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
       const aMaxAgeAfterGSave = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
-      expect(aCachedAfterGSave.policy.enforce).toBe(false);
+      expect(aCachedAfterGSave.policy.crossFamily?.reviewer).toBe("require_cross");
       expect(aCachedAfterGSave.policy.review.max_rounds).toBe(9);
-      expect(aMaxAgeAfterGSave.policy.enforce).toBe(false);
+      expect(aMaxAgeAfterGSave.policy.crossFamily?.reviewer).toBe("require_cross");
       expect(aMaxAgeAfterGSave.policy.review.max_rounds).toBe(9);
 
       pairedPushes.length = 0;
-      const gUnsetRes = (await pairedHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG2", keys: ["enforce"] })) as V1ActionResult;
+      const gUnsetRes = (await pairedHandlers.get("v1.config.unset")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG2", keys: ["cross_family.reviewer"] })) as V1ActionResult;
       expect(gUnsetRes.ok).toBe(true);
-      expect(gUnsetRes.snapshot?.globalPolicy?.enforce).toBe(true);
-      expect(gUnsetRes.snapshot?.policy.enforce).toBe(true);
+      expect(gUnsetRes.snapshot?.globalPolicy?.crossFamily?.reviewer).toBe("prefer_cross");
+      expect(gUnsetRes.snapshot?.policy.crossFamily?.reviewer).toBe("prefer_cross");
       expect(gUnsetRes.snapshot?.policy.review.max_rounds).toBe(9);
       const aMaxAgeAfterGUnset = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
-      expect(aMaxAgeAfterGUnset.policy.enforce).toBe(true);
+      expect(aMaxAgeAfterGUnset.policy.crossFamily?.reviewer).toBe("prefer_cross");
       expect(aMaxAgeAfterGUnset.policy.review.max_rounds).toBe(9);
 
       const showB = (await pairedHandlers.get("v1.config.show")!({ hostId: "env:Gcp", scope: "repo", repoRoot: pairedRepoB })) as V1ConfigShowResponse;
@@ -6312,8 +6303,8 @@ if (args[0] === "worktree" && args[1] === "list") {
     try {
       const storage = new Map<string, unknown>();
       let nowMs = 1_700_000_000_000;
-      let globalEnforce = true;
-      let repoAEnforce: boolean | undefined = undefined;
+      let globalOracleFam = "prefer_cross";
+      let repoAOracleFam: string | undefined = undefined;
       let repoAMaxRounds = 6;
       let repoARevFam = "prefer_cross";
       let globalHash = "GH0";
@@ -6332,7 +6323,6 @@ if (args[0] === "worktree" && args[1] === "list") {
 
       const buildRemoteRepoPolicy = () => ({
         version: 1,
-        enforce: repoAEnforce ?? globalEnforce,
         review: {
           arbitrate_after: 3,
           max_rounds: repoAMaxRounds,
@@ -6340,14 +6330,13 @@ if (args[0] === "worktree" && args[1] === "list") {
           rotate_after_tokens: 400_000,
           timeout_minutes: 30,
         },
-        cross_family: { reviewer: repoARevFam, oracle: "prefer_cross" },
+        cross_family: { reviewer: repoARevFam, oracle: repoAOracleFam ?? globalOracleFam },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
       });
 
       const buildRemoteGlobalPolicy = () => ({
         version: 1,
-        enforce: globalEnforce,
         review: {
           arbitrate_after: 3,
           max_rounds: 6,
@@ -6355,7 +6344,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           rotate_after_tokens: 400_000,
           timeout_minutes: 30,
         },
-        cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+        cross_family: { reviewer: "prefer_cross", oracle: globalOracleFam },
         roles: { oracle: [], reviewer: [] },
         rules: [{ default: null, then: { action: "review" } }],
       });
@@ -6394,7 +6383,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                         path: "/gcp/repoA/.owlgate/policy.yaml",
                         hashes: { global: globalHash, repo: repoAHash },
                         fieldSources: {
-                          enforce: repoAEnforce !== undefined ? "repo" : "global",
+                          "cross_family.oracle": repoAOracleFam !== undefined ? "repo" : "global",
                           "review.max_rounds": "repo",
                           "cross_family.reviewer": "repo",
                         },
@@ -6407,7 +6396,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                         exists: true,
                         hash: globalHash,
                         hashes: { global: globalHash, repo: null },
-                        layer: { enforce: globalEnforce },
+                        layer: { cross_family: { oracle: globalOracleFam } },
                       },
                     },
                   },
@@ -6430,7 +6419,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                           exists: true,
                           hash: globalHash,
                           hashes: { global: globalHash, repo: null },
-                          layer: { enforce: globalEnforce },
+                          layer: { cross_family: { oracle: globalOracleFam } },
                           policy: buildRemoteGlobalPolicy(),
                         }
                       : {
@@ -6439,7 +6428,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                           path: "/gcp/repoA/.owlgate/policy.yaml",
                           hashes: { global: globalHash, repo: repoAHash },
                           fieldSources: {
-                            enforce: repoAEnforce !== undefined ? "repo" : "global",
+                            "cross_family.oracle": repoAOracleFam !== undefined ? "repo" : "global",
                             "review.max_rounds": "repo",
                             "cross_family.reviewer": "repo",
                           },
@@ -6463,7 +6452,9 @@ if (args[0] === "worktree" && args[1] === "list") {
                   if (expectHash && expectHash !== globalHash) {
                     return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: "hash mismatch" } }, error: "hash mismatch" };
                   }
-                  if (typeof patch["enforce"] === "boolean") globalEnforce = patch["enforce"];
+                  if (patch["cross_family"] && typeof (patch["cross_family"] as Record<string, unknown>)["oracle"] === "string") {
+                    globalOracleFam = (patch["cross_family"] as Record<string, string>)["oracle"]!;
+                  }
                   globalHash = `GH${configSaveCliCalls}`;
                   return {
                     ok: true,
@@ -6487,7 +6478,9 @@ if (args[0] === "worktree" && args[1] === "list") {
                 if (expectHash && expectHash !== repoAHash) {
                   return { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "POLICY_CONFLICT", message: `expected ${repoAHash} got ${expectHash}` } }, error: "conflict" };
                 }
-                if (typeof patch["enforce"] === "boolean") repoAEnforce = patch["enforce"];
+                if (patch["cross_family"] && typeof (patch["cross_family"] as Record<string, unknown>)["oracle"] === "string") {
+                  repoAOracleFam = (patch["cross_family"] as Record<string, string>)["oracle"]!;
+                }
                 if (patch["review"] && typeof (patch["review"] as Record<string, unknown>)["max_rounds"] === "number") {
                   repoAMaxRounds = (patch["review"] as Record<string, number>)["max_rounds"]!;
                 }
@@ -6561,7 +6554,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         scope: "repo",
         repoRoot: "/gcp/repoA",
         expectHash: "RH0",
-        patch: { enforce: false },
+        patch: { cross_family: { oracle: "any" } },
       }) as Promise<V1ActionResult>;
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
       const pSave2 = w1.handlers.get("v1.config.save")!({
@@ -6586,12 +6579,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(r1.conflict).toBeFalsy();
       expect(r2.conflict).toBeFalsy();
       expect(r3.conflict).toBeFalsy();
-      expect(r3.policy?.enforce).toBe(false);
+      expect(r3.policy?.crossFamily?.oracle).toBe("any");
       expect(r3.policy?.review.max_rounds).toBe(9);
       expect(r3.policy?.crossFamily?.reviewer).toBe("require_cross");
       expect(configSaveCliCalls).toBe(2);
 
-      repoAEnforce = undefined;
+      repoAOracleFam = undefined;
       configShowCliCalls = 0;
       const show1 = (await w1.handlers.get("v1.config.show")!({
         hostId: "env:Gcp",
@@ -6599,7 +6592,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         repoRoot: "/gcp/repoA",
       })) as V1ConfigShowResponse;
       expect(show1.ok).toBe(true);
-      expect(show1.policy.enforce).toBe(true);
+      expect(show1.policy.crossFamily.oracle).toBe("prefer_cross");
       expect(configShowCliCalls).toBe(1);
 
       const showCached = (await w1.handlers.get("v1.config.show")!({
@@ -6622,7 +6615,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       })) as V1ConfigShowResponse;
       expect(showAfterRestart.ok).toBe(true);
       expect(showAfterRestart.cached).toBe(true);
-      expect(showAfterRestart.policy.enforce).toBe(true);
+      expect(showAfterRestart.policy.crossFamily.oracle).toBe("prefer_cross");
       expect(configShowCliCalls).toBe(1);
 
       holdGlobalSave = true;
@@ -6630,7 +6623,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hostId: "env:Gcp",
         scope: "global",
         expectHash: globalHash,
-        patch: { enforce: false },
+        patch: { cross_family: { oracle: "any" } },
       }) as Promise<V1ActionResult>;
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
       const pShowDuringGlobal = w2.handlers.get("v1.config.show")!({
@@ -6644,7 +6637,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(gSaveRes.ok).toBe(true);
       expect(repoAfterGlobal.ok).toBe(true);
       expect(repoAfterGlobal.cached).not.toBe(true);
-      expect(repoAfterGlobal.policy.enforce).toBe(false);
+      expect(repoAfterGlobal.policy.crossFamily.oracle).toBe("any");
 
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
       const w3 = startWorker();
@@ -6655,7 +6648,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         cachedOnly: true,
       })) as V1ConfigShowResponse;
       expect(cachedAfterGlobalRestart.ok).toBe(true);
-      expect(cachedAfterGlobalRestart.policy.enforce).toBe(false);
+      expect(cachedAfterGlobalRestart.policy.crossFamily.oracle).toBe("any");
 
       guidanceStatusCliCalls = 0;
       holdGuidanceStatus = true;
@@ -6710,15 +6703,14 @@ if (args[0] === "worktree" && args[1] === "list") {
       try {
         const storage = new Map<string, unknown>();
         let nowMs = 1_700_000_000_000;
-        let globalEnforce = true;
-        let repoBEnforceOverride: boolean | undefined = false;
+        let globalOracleFam = "prefer_cross";
+        let repoBOracleFamOverride: string | undefined = "any";
         let globalHash = "GH1";
         let repoAHash = "RHA1";
         let repoBHash = "RHB1";
 
         const makeRepoPolObj = (isB: boolean) => ({
           version: 1,
-          enforce: isB ? (repoBEnforceOverride ?? globalEnforce) : globalEnforce,
           review: {
             arbitrate_after: 3,
             max_rounds: 6,
@@ -6726,7 +6718,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             rotate_after_tokens: 400_000,
             timeout_minutes: 30,
           },
-          cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          cross_family: { reviewer: "prefer_cross", oracle: isB ? (repoBOracleFamOverride ?? globalOracleFam) : globalOracleFam },
           roles: { oracle: [], reviewer: [] },
           rules: [{ default: null, then: { action: "review" } }],
         });
@@ -6770,7 +6762,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                           source: "repo",
                           path: `${repoRoot}/.owlgate/policy.yaml`,
                           hashes: { global: globalHash, repo: isB ? repoBHash : repoAHash },
-                          fieldSources: { enforce: isB && repoBEnforceOverride !== undefined ? "repo" : "global" },
+                          fieldSources: { "cross_family.oracle": isB && repoBOracleFamOverride !== undefined ? "repo" : "global" },
                           policy: makeRepoPolObj(isB),
                         },
                         globalPolicy: {
@@ -6780,7 +6772,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                           exists: true,
                           hash: globalHash,
                           hashes: { global: globalHash, repo: null },
-                          layer: { enforce: globalEnforce },
+                          layer: { cross_family: { oracle: globalOracleFam } },
                         },
                       },
                     },
@@ -6799,15 +6791,15 @@ if (args[0] === "worktree" && args[1] === "list") {
                         source: "repo",
                         path: `${repoRoot}/.owlgate/policy.yaml`,
                         hashes: { global: globalHash, repo: isB ? repoBHash : repoAHash },
-                        fieldSources: { enforce: isB && repoBEnforceOverride !== undefined ? "repo" : "global" },
+                        fieldSources: { "cross_family.oracle": isB && repoBOracleFamOverride !== undefined ? "repo" : "global" },
                         policy: makeRepoPolObj(isB),
                       },
                     },
                   };
                 }
                 if (args[0] === "config" && args[1] === "promote") {
-                  globalEnforce = false;
-                  repoBEnforceOverride = undefined;
+                  globalOracleFam = "any";
+                  repoBOracleFamOverride = undefined;
                   globalHash = "GH2";
                   repoBHash = "RHB2";
                   return {
@@ -6841,12 +6833,12 @@ if (args[0] === "worktree" && args[1] === "list") {
           scope: "repo",
           repoRoot: "/gcp/repoB",
         })) as V1ConfigShowResponse;
-        expect(showB.policy.enforce).toBe(false);
+        expect(showB.policy.crossFamily.oracle).toBe("any");
 
         const promRes = (await w1.handlers.get("v1.config.promote")!({
           hostId: "env:Gcp",
           repoRoot: "/gcp/repoB",
-          keys: ["enforce"],
+          keys: ["cross_family.oracle"],
           expectRepoHash: "RHB1",
           expectGlobalHash: "GH1",
         })) as V1ActionResult;
@@ -6897,14 +6889,14 @@ if (args[0] === "worktree" && args[1] === "list") {
           maxAgeMs: 45_000,
         })) as V1ConfigShowResponse;
         expect(freshShowA.ok).toBe(true);
-        expect(freshShowA.policy.enforce).toBe(false);
+        expect(freshShowA.policy.crossFamily.oracle).toBe("any");
 
         const freshSnapA = (await wRestart.handlers.get("v1.snapshot")!({
           hostId: "env:Gcp",
           repoRoot: "/gcp/repoA",
           maxAgeMs: 45_000,
         })) as V1PanelSnapshot;
-        expect(freshSnapA.policy.enforce).toBe(false);
+        expect(freshSnapA.policy.crossFamily.oracle).toBe("any");
       } finally {
         rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -6936,7 +6928,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const events = new Map<string, () => Promise<void> | void>();
       const posted: Array<{ event: string; payload: unknown }> = [];
 
-      const mkPolicyPayload = (repo: string, hash: string, enforce: boolean) => ({
+      const mkPolicyPayload = (repo: string, hash: string, maxRounds: number) => ({
         ok: true,
         source: "repo",
         path: `${repo}/.owlgate/policy.yaml`,
@@ -6944,7 +6936,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         hashes: { global: "GH1", repo: hash },
         policy: {
           version: 1,
-          enforce,
+          cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          review: { arbitrate_after: 3, max_rounds: maxRounds },
           roles: {
             oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
             reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
@@ -7014,14 +7007,14 @@ if (args[0] === "worktree" && args[1] === "list") {
                       findings: [],
                     },
                   ],
-                  policy: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", !isB),
+                  policy: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", isB ? 4 : 6),
                   globalPolicy: {
                     ok: true,
                     scope: "global",
                     path: "/home/dev/.config/owlgate/policy.yaml",
                     exists: true,
                     hash: "GH1",
-                    layer: { enforce: true },
+                    layer: { review: { max_rounds: 6 } },
                   },
                 },
               },
@@ -7038,7 +7031,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                 ok: true,
                 command: "config",
                 protocol_version: 1,
-                data: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", !isB),
+                data: mkPolicyPayload(reqRepo, isB ? "HASH-B" : "HASH-A", isB ? 4 : 6),
               },
             };
           }
@@ -7377,7 +7370,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       const legacyPol = {
         source: "default",
         path: "",
-        enforce: true,
         review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
         oracleCandidates: [],
         reviewerCandidates: [],
@@ -7722,7 +7714,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           policy: {
             source: "default",
             path: "policy/default.yaml",
-            enforce: true,
             crossFamily: { reviewer: "prefer_cross", oracle: "any" },
             review: { arbitrateAfter: 3, maxRounds: 6, rotateAfterRounds: null, rotateAfterTokens: null },
             oracleCandidates: [],

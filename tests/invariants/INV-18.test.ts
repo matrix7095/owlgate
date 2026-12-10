@@ -12,22 +12,7 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
   const loaded = loadPolicy(process.cwd());
   if (!loaded.ok) throw new Error(loaded.error);
 
-  it("classifies enforce weakening, reviewer_family relaxation, policy/l2-rules.yaml edits, and gate_relaxation as L2", () => {
-    const res1 = assessRisk(
-      {
-        changedPaths: [".owlgate/policy.yaml"],
-        policyDiff: {
-          previous: { ...loaded.policy, enforce: true },
-          next: { ...loaded.policy, enforce: false },
-        },
-        modelProposedTier: "L0",
-      },
-      rules,
-      glob,
-    );
-    expect(res1.tier).toBe("L2");
-    expect(res1.autoDecisionAllowed).toBe(false);
-
+  it("classifies cross_family relaxation, skip broadening, policy/l2-rules.yaml edits, and gate_relaxation as L2", () => {
     const res2 = assessRisk(
       {
         changedPaths: [".owlgate/policy.yaml"],
@@ -116,7 +101,7 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
     expect(res4.autoDecisionAllowed).toBe(false);
   });
 
-  it("rejects global overlay removing L2 guard and flags global enforce/cross_family/skip relaxations", () => {
+  it("rejects global overlay removing L2 guard and flags global cross_family/skip relaxations", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-inv18-global-"));
     const globalPath = join(dir, "global-policy.yaml");
     try {
@@ -132,7 +117,6 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       writeFileSync(
         globalPath,
         [
-          "enforce: false",
           "cross_family: { oracle: any }",
           "rules:",
           "  - when: { paths: ['**'] }",
@@ -145,7 +129,7 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       const relaxed = loadPolicy(dir, { globalPolicyPath: globalPath });
       expect(relaxed.ok).toBe(true);
       if (relaxed.ok) {
-        expect(relaxed.globalRelaxations.length).toBeGreaterThanOrEqual(3);
+        expect(relaxed.globalRelaxations.length).toBeGreaterThanOrEqual(2);
         expect(relaxed.warnings[0]).toContain(globalPath);
       }
     } finally {

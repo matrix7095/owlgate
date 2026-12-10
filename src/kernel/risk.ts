@@ -107,7 +107,6 @@ function hasAddedOrBroadenedSkipRule(previous: OwlGatePolicy, next: OwlGatePolic
 export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobMatcher): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) reasons.push("gate-relaxation: L2 rules removed or weakened");
-  if ((diff.previous.enforce ?? true) && !(diff.next.enforce ?? true)) reasons.push("gate-relaxation: enforce disabled (true -> false)");
   for (const [role, prevFam, nextFam] of [
     ["reviewer", diff.previous.cross_family?.reviewer ?? "prefer_cross", diff.next.cross_family?.reviewer ?? "prefer_cross"],
     ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"],

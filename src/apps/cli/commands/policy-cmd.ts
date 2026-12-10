@@ -69,7 +69,7 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
       };
   return okOutput(cmd, {
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
-    enforce: loaded.policy.enforce ?? true, event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
+    event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
     changedFiles: changedFiles.map((f) => f.path), authorAgent, authorFamily, ...decisionFields(decision), oracle,
   }, loaded.warnings);

@@ -59,7 +59,11 @@ export function handleCheckPush(
           isPolicyErr ? "POLICY_CONFIG_ERROR" : "UNREVIEWED_HEAD",
           msg,
           1,
-          isPolicyErr ? "Migrate `review.reviewer_family` to `cross_family.reviewer` in .owlgate/policy.yaml" : 'owlgate review --skip --reason "<原因>"',
+          isPolicyErr
+            ? (msg.includes("`enforce`")
+              ? "Manually delete the `enforce` line from .owlgate/policy.yaml"
+              : "Migrate `review.reviewer_family` to `cross_family.reviewer` in .owlgate/policy.yaml")
+            : 'owlgate review --skip --reason "<原因>"',
           { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
         ),
         plainText: `${lines.join("\n")}\n`,
@@ -118,7 +122,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
 
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loaded.ok
-    ? { ok: true, source: loaded.source, path: loaded.path, layers: loaded.layers, enforce: loaded.policy.enforce ?? true }
+    ? { ok: true, source: loaded.source, path: loaded.path, layers: loaded.layers }
     : { ok: false, path: loaded.path, error: loaded.error };
   if (!loaded.ok) warnings.push(loaded.error);
   else {
