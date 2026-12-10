@@ -872,11 +872,14 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       mkdirSync(isolatedDir, { recursive: true });
       const isolatedBundle = join(isolatedDir, "owlgate.bundle.mjs");
       copyFileSync(bundleSrc, isolatedBundle);
+      const storeBeforeBundle = new SqliteV1Store(dbPath);
+      const casesBeforeBundle = storeBeforeBundle.listCases({ limit: 100 }).length;
+      storeBeforeBundle.close();
       let bundleExit = 0;
       try {
         execFileSync(process.execPath, [isolatedBundle, "oracle", "decide", l2Opt, "--json"], {
           cwd: repoDir,
-          env: { ...env, OWLGATE_V1_DB: dbPath },
+          env: { ...env, OWLGATE_STATE_DIR: stateDir, OWLGATE_V1_DB_PATH: dbPath },
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
         });
@@ -884,6 +887,9 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         bundleExit = (err as { status?: number }).status ?? 1;
       }
       expect(bundleExit).toBe(3);
+      const storeAfterBundle = new SqliteV1Store(dbPath);
+      expect(storeAfterBundle.listCases({ limit: 100 }).length).toBe(casesBeforeBundle + 1);
+      storeAfterBundle.close();
 
       // F15: Malformed repo policy/l2-rules.yaml must NOT silently fall back: stops oracle decide (0 dispatches), policy test, decide-review, and blocks review policy_skip
       writeFileSync(
