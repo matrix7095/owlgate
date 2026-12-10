@@ -30,6 +30,115 @@ export const LEASE_TTL_PRESETS: readonly LeaseTtlPreset[] = [
 
 export const DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai";
 
+export const CUSTOM_TIMEZONE_OPTION = "__custom__";
+
+export interface DelegationTimezonePreset {
+  readonly value: string;
+  readonly city: string;
+}
+
+export interface DelegationTimezoneOption {
+  readonly value: string;
+  readonly label: string;
+}
+
+export const DELEGATION_TIMEZONE_PRESETS: readonly DelegationTimezonePreset[] = [
+  { value: "Asia/Shanghai", city: "上海 / 北京" },
+  { value: "Asia/Hong_Kong", city: "香港" },
+  { value: "Asia/Taipei", city: "台北" },
+  { value: "Asia/Singapore", city: "新加坡" },
+  { value: "Asia/Tokyo", city: "东京" },
+  { value: "Asia/Seoul", city: "首尔" },
+  { value: "Australia/Sydney", city: "悉尼" },
+  { value: "Pacific/Auckland", city: "奥克兰" },
+  { value: "Asia/Kolkata", city: "印度" },
+  { value: "Asia/Dubai", city: "迪拜" },
+  { value: "Europe/London", city: "伦敦" },
+  { value: "Europe/Berlin", city: "柏林" },
+  { value: "Europe/Paris", city: "巴黎" },
+  { value: "America/New_York", city: "纽约" },
+  { value: "America/Chicago", city: "芝加哥" },
+  { value: "America/Denver", city: "丹佛" },
+  { value: "America/Los_Angeles", city: "洛杉矶" },
+  { value: "America/Vancouver", city: "温哥华" },
+  { value: "America/Toronto", city: "多伦多" },
+  { value: "UTC", city: "UTC" },
+];
+
+export function formatTimezoneOffsetLabel(tz: string, now: Date = new Date()): string | null {
+  const trimmed = tz.trim();
+  if (!trimmed) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: trimmed,
+      timeZoneName: "shortOffset",
+    }).formatToParts(now);
+    const raw = parts.find((p) => p.type === "timeZoneName")?.value?.trim();
+    if (!raw) return null;
+    if (raw === "GMT" || raw === "UTC") return "UTC+0";
+    if (raw.startsWith("GMT")) return `UTC${raw.slice(3)}`;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function detectSystemTimezone(): string | null {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    return tz && isValidTimezoneClient(tz) ? tz : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildDelegationTimezoneOptions(opts?: {
+  readonly currentTz?: string;
+  readonly systemTz?: string | null;
+  readonly includeCurrent?: boolean;
+  readonly now?: Date;
+}): readonly DelegationTimezoneOption[] {
+  const now = opts?.now ?? new Date();
+  const seen = new Set<string>();
+  const out: DelegationTimezoneOption[] = [];
+
+  const cur = opts?.includeCurrent === false ? "" : (opts?.currentTz?.trim() ?? "");
+  const sys = opts?.systemTz?.trim() ?? "";
+
+  const presetValues = new Set(DELEGATION_TIMEZONE_PRESETS.map((p) => p.value));
+
+  if (cur && cur !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(cur)) {
+    const off = formatTimezoneOffsetLabel(cur, now);
+    out.push({ value: cur, label: off ? `${off} · ${cur}（当前）` : `${cur}（当前）` });
+    seen.add(cur);
+  }
+
+  if (sys && sys !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(sys) && !seen.has(sys) && isValidTimezoneClient(sys)) {
+    const off = formatTimezoneOffsetLabel(sys, now);
+    out.push({ value: sys, label: off ? `${off} · ${sys}（本机）` : `${sys}（本机）` });
+    seen.add(sys);
+  }
+
+  for (const preset of DELEGATION_TIMEZONE_PRESETS) {
+    if (seen.has(preset.value)) continue;
+    const off = formatTimezoneOffsetLabel(preset.value, now);
+    out.push({
+      value: preset.value,
+      label: off ? `${off} · ${preset.city}` : `${preset.city}（${preset.value}）`,
+    });
+    seen.add(preset.value);
+  }
+
+  out.push({ value: CUSTOM_TIMEZONE_OPTION, label: "其他 IANA 时区…" });
+  return out;
+}
+
+export {
+  DELEGATION_SCRIPT_DEMOS,
+  type DelegationScriptDemo,
+  type DelegationScriptDemoId,
+} from "./delegation-demos.js";
+
 export const DEFAULT_DELEGATION_DRAFT: DelegationDraftState = {
   enabled: true,
   quietWindowText: "",
