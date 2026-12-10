@@ -10,6 +10,7 @@ import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { loadWorktreeBadgeConfig } from "../worktree-badge-service.js";
 import { countFileLines, parseNumstatZ, withV1Store } from "./review-helpers.js";
 
 const isSameFamily = (reason: string | null | undefined) => Boolean(reason?.includes("同家族"));
@@ -107,6 +108,7 @@ export function handleV1Status(
     }
 
     const presence = store.getSetting("presence") === "resting" ? "resting" : "online", paused = store.getSetting("paused") === "1";
+    const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
     if (includePolicy) {
       const targetRoot = resolvedRepoRoot ?? (!requestedRepoRoot ? (allCases[0]?.worktreePath ?? null) : null);
@@ -129,7 +131,7 @@ export function handleV1Status(
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
-        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, repoRoot: resolvedRepoRoot, presence, paused,
+        ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, repoRoot: resolvedRepoRoot, presence, paused, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),

@@ -10,6 +10,7 @@ import type {
   V1ActionResult, V1ConfigShowResponse, V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1JumpResult, V1ModelsListResponse,
   V1OpenFileResponse, V1PanelSnapshot, V1PingResult, V1QuotasListResponse, V1WorkspaceHostResponse,
+  WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "./v1-panel-service.js";
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatTokensCompact } from "./panel/format.js";
@@ -207,6 +208,13 @@ const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
 });
 const presenceTrack = mkSwitchTrack<"online" | "resting">();
 const pauseTrack = mkSwitchTrack<boolean>();
+const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
+const DEFAULT_BADGE_CFG: WorktreeBadgeConfig = { enabled: true, style: "emoji" };
+const WORKTREE_BADGE_STYLE_OPTIONS: readonly { readonly value: WorktreeBadgeStyle; readonly label: string }[] = [
+  { value: "emoji", label: "图标（💡 / 🔦 / 🧭 / ❗）" },
+  { value: "minimal", label: "极简符号（◇ / ◎ / ◈ / ❗）" },
+  { value: "text", label: "短文字（[方案] / [审R2]）" },
+];
 const guidanceToggleSeqByHost = new Map<string, number>();
 const guidanceRollbackByHost = new Map<string, GuidanceStatusPayload>();
 const configSaveSeqByLane = new Map<string, number>();
@@ -669,12 +677,14 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
   const optRepoPol = next.repoRoot ? configOptimisticPolicyByLane.get(scopedCacheKey(nextHost, next.repoRoot)) : undefined;
   let effectiveNext = next;
   if (fromPush && !isStale && isSnapValid(next)) {
-    const pp = presenceTrack.optimistic.get(nextHost), pu = pauseTrack.optimistic.get(nextHost);
+    const pp = presenceTrack.optimistic.get(nextHost), pu = pauseTrack.optimistic.get(nextHost), pb = worktreeBadgeTrack.optimistic.get(nextHost);
     if (pp !== undefined) presenceTrack.rollback.set(nextHost, next.presence);
     if (pu !== undefined) pauseTrack.rollback.set(nextHost, next.paused);
-    if (pp !== undefined || pu !== undefined || optGlobalPol || optRepoPol) {
+    if (pb !== undefined) worktreeBadgeTrack.rollback.set(nextHost, next.worktreeBadge ?? DEFAULT_BADGE_CFG);
+    if (pp !== undefined || pu !== undefined || pb !== undefined || optGlobalPol || optRepoPol) {
       effectiveNext = {
         ...next, ...(pp !== undefined ? { presence: pp } : {}), ...(pu !== undefined ? { paused: pu } : {}),
+        ...(pb !== undefined ? { worktreeBadge: pb } : {}),
         ...(optGlobalPol ? { globalPolicy: optGlobalPol } : {}), ...(optRepoPol ? { policy: optRepoPol } : {}),
       };
     }
@@ -1810,8 +1820,8 @@ export default function Panel() {
     void exportViaWorker();
   };
 
-  const runOptimisticHostSwitch = <T extends "online" | "resting" | boolean>(opts: {
-    readonly method: "v1.presence.set" | "v1.pause.set"; readonly payload: Record<string, unknown>;
+  const runOptimisticHostSwitch = <T extends "online" | "resting" | boolean | WorktreeBadgeConfig>(opts: {
+    readonly method: "v1.presence.set" | "v1.pause.set" | "v1.worktreeBadge.set"; readonly payload: Record<string, unknown>;
     readonly value: T; readonly track: SwitchTrack<T>; readonly readField: (s: V1PanelSnapshot) => T;
     readonly patchField: (s: V1PanelSnapshot, v: T) => V1PanelSnapshot; readonly okText: string; readonly failText: string;
   }) => {
@@ -1858,6 +1868,26 @@ export default function Panel() {
     readField: (s) => s.paused, patchField: (s, v) => ({ ...s, paused: v }),
     okText: paused ? "已暂停派发" : "已恢复派发", failText: "切换暂停状态失败",
   });
+  const handleSetWorktreeBadge = (patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle }) => {
+    const cur = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
+    const nextCfg: WorktreeBadgeConfig = {
+      enabled: patch.enabled !== undefined ? patch.enabled : cur.enabled,
+      style: patch.style !== undefined ? patch.style : cur.style,
+    };
+    const okText = patch.style !== undefined && patch.enabled === undefined
+      ? "已更新工作区状态图标样式"
+      : nextCfg.enabled ? "已开启工作区状态图标" : "已关闭工作区状态图标";
+    runOptimisticHostSwitch({
+      method: "v1.worktreeBadge.set",
+      payload: patch,
+      value: nextCfg,
+      track: worktreeBadgeTrack,
+      readField: (s) => s.worktreeBadge ?? DEFAULT_BADGE_CFG,
+      patchField: (s, v) => ({ ...s, worktreeBadge: v }),
+      okText,
+      failText: "更新工作区状态图标失败",
+    });
+  };
   const buildUpgradeAction = () => ({
     label: pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion ?? snap?.pluginVersion ?? ""}`,
     icon: "upload", tone: "accent" as const, onPress: () => handleInstallCli(),
@@ -2201,6 +2231,36 @@ export default function Panel() {
     );
   };
 
+  const renderWorktreeBadgeCard = () => {
+    const badgeCfg = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
+    const disabled = !hostReady || Boolean(snap?.cliMissing);
+    return (
+      <SysCard
+        title="工作区状态图标"
+        right={<StatusPill tone={badgeCfg.enabled ? "success" : "neutral"} label={badgeCfg.enabled ? "已开启" : "已关闭"} />}
+      >
+        <Muted>方案中（💡）、审核中（🔦）、仲裁中（🧭）、需人工（❗）自动显示在工作区标题前，结束自动还原</Muted>
+        <Stack gap="xs">
+          <Switch
+            label="启用工作区状态图标"
+            checked={badgeCfg.enabled}
+            disabled={disabled}
+            onChange={(checked: boolean) => handleSetWorktreeBadge({ enabled: checked })}
+          />
+          <Select
+            label="图标样式"
+            value={badgeCfg.style}
+            options={WORKTREE_BADGE_STYLE_OPTIONS}
+            disabled={disabled || !badgeCfg.enabled}
+            onChange={(val: string) => {
+              if (val === "emoji" || val === "minimal" || val === "text") handleSetWorktreeBadge({ style: val });
+            }}
+          />
+        </Stack>
+      </SysCard>
+    );
+  };
+
   const renderSystemTab = (diagnostics: readonly string[]) => {
     const isLocal = hostId === "local", stats = snap?.connectionStats;
     const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
@@ -2251,6 +2311,7 @@ export default function Panel() {
           <Switch label="跟随 Orca 自动切主机" checked={followWorkspace} onChange={(c: boolean) => { set(followWorkspaceAtom, c); if (c) void syncFollowWorkspaceNow(); else seqs.workspaceLookup += 1; }} />
         </SysCard>
         {renderGuidanceCard()}
+        {renderWorktreeBadgeCard()}
         <SysCard title="版本" right={cliIsOutdated ? <StatusPill tone="warning" label="版本过旧" /> : cliIsNewer ? <StatusPill tone="neutral" label="CLI 较新" /> : snap && !snap.cliMissing ? <StatusPill tone="success" label="最新" /> : null}>
           <SysRow label="插件" right={`v${snap?.pluginVersion ?? "—"}`} />
           <SysRow label="CLI" right={cliVersionText} />

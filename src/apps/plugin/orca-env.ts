@@ -8,6 +8,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
+import { stripManagedWorktreeBadgePrefix } from "../../kernel/worktree-badge.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { hasHostMethod } from "./host-capabilities.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
@@ -550,7 +551,7 @@ export function normalizeProjectListToRepos(projects: ReadonlyArray<{ readonly i
 }
 
 export const inferWorktreeProjectName = (w: { readonly path: string; readonly displayName?: string; readonly name?: string; readonly project?: string | null; readonly repoName?: string | null }): string =>
-  (w.project ?? w.repoName ?? "").trim() || nestedWorktreeParent(w.path) || (w.displayName ?? w.name ?? "").trim() || pathSegments(w.path).pop() || w.path;
+  (w.project ?? w.repoName ?? "").trim() || nestedWorktreeParent(w.path) || stripManagedWorktreeBadgePrefix((w.displayName ?? w.name ?? "").trim()) || pathSegments(w.path).pop() || w.path;
 export const isNestedWorktreePath = (p: string): boolean => nestedWorktreeParent(p).length > 0;
 const worktreeRankForProject = (w: { readonly path: string; readonly isMainWorktree?: boolean }, projectName: string): number =>
   (w.isMainWorktree === true ? -1000 : 0) + (!isNestedWorktreePath(w.path) ? -200 : 0) + ((pathSegments(w.path).pop() ?? "").toLowerCase() === projectName.toLowerCase() ? -50 : 0) + Math.min(w.path.length, 400) / 1000;
@@ -581,7 +582,7 @@ export function collapseWorktreesToProjects(
     const explicitName = (w.project ?? w.repoName ?? "").trim();
     const parts = pathSegments(w.path);
     const [leaf, parent, nestedProjectName] = [parts[parts.length - 1] || w.path, parts.length >= 2 ? parts[parts.length - 2]! : "", nestedWorktreeParent(w.path)];
-    const fallbackName = explicitName || nestedProjectName || leaf || (w.displayName ?? w.name ?? "").trim();
+    const fallbackName = explicitName || nestedProjectName || leaf || stripManagedWorktreeBadgePrefix((w.displayName ?? w.name ?? "").trim());
     const localPrimary = opts.resolvePrimaryRoot ? opts.resolvePrimaryRoot(w.path) : null;
     const parentDir = parentDirOfPath(w.path);
     const parentMatchesExplicit = Boolean(parentDir && explicitName && parent.toLowerCase() === explicitName.toLowerCase() && leaf.toLowerCase() !== explicitName.toLowerCase());
@@ -663,7 +664,8 @@ function toWorktreeEntries(
   for (const w of rows) {
     if (!w.id || !w.path || seen.has(w.id)) continue;
     seen.add(w.id);
-    const displayName = w.displayName ?? w.name;
+    const rawDisplayName = w.displayName ?? w.name;
+    const displayName = typeof rawDisplayName === "string" ? stripManagedWorktreeBadgePrefix(rawDisplayName) : undefined;
     const repoId = preferRowRepoId ? ((w.repoId ?? "").trim() || extractRepoIdFromWorktreeId(w.id)) : (extractRepoIdFromWorktreeId(w.id) ?? ((w.repoId ?? "").trim() || null));
     out.push({ id: w.id, repoId, path: w.path, ...(displayName ? { displayName } : {}), ...(w.branch !== undefined ? { branch: w.branch } : {}) });
   }

@@ -9,8 +9,10 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import { guidanceActionMessage, parseCodexTrustReceipt } from "../../kernel/guidance.js";
+import { isWorktreeBadgeStyle, stripManagedWorktreeBadgePrefix, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { parseCliArgs } from "../cli/args.js";
 import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
+import { loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
 import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
@@ -26,7 +28,7 @@ import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanit
 import {
   buildPairedEnvSnapshot, defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
   promoteRemotePolicyKeys, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
-  setRemotePresence, unsetRemotePolicyKeys, type RemoteConfigMutationResult, type RemoteHostOps,
+  setRemotePresence, setRemoteWorktreeBadge, unsetRemotePolicyKeys, type RemoteConfigMutationResult, type RemoteHostOps,
 } from "./remote-host-service.js";
 import {
   buildV1PanelSnapshot, emptyPolicySummary, jumpToV1Session, policyHasRepoOverride, runV1PolicyTest,
@@ -44,7 +46,7 @@ const STORAGE = {
 } as const;
 const GLOBAL_SCOPE_KEY = "__global__";
 const MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10, MAX_PERSISTED_PIPELINES = 50, DIAG_COPY_MAX_CHARS = 256_000;
-const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1_000;
+const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1_000, REMOTE_BG_STATUS_COOLDOWN_MS = 5_000;
 const MAX_LIVE_TERMINAL_ENTRIES = 200;
 const FAIL_COOLDOWN_MS = 60_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
@@ -296,6 +298,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const selectedRepoByHost = new Map<string, string>(), activeWorkspaceByHost = new Map<string, string>();
     const configWriteLanes = new Map<string, ConfigWriteLane>();
     const presenceWriteLanes = new Map<string, SwitchWriteLane<"online" | "resting">>(), pauseWriteLanes = new Map<string, SwitchWriteLane<boolean>>();
+    const badgeWriteLanes = new Map<string, SwitchWriteLane<WorktreeBadgeConfig>>();
+    const lastRemoteBgRefreshAtByHost = new Map<string, number>();
     const modelCacheByHost = new Map<string, CachedModelEntry>(), guidanceCacheByHost = new Map<string, CachedGuidanceEntry>();
     const lastSnapshotByHost = new Map<string, V1PanelSnapshot>();
     const goodHostSnap = new Map<string, GoodSnapEntry>(), goodRepoSnap = new Map<string, GoodSnapEntry>();
@@ -336,7 +340,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const syncStatusBar = (snap: V1PanelSnapshot | null): void => {
       if (!orca.host.has?.("statusBar.update")) return;
-      const payload = deriveStatusBarUpdate(snap);
+      const activeWtPath = snap ? (activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot) : null;
+      const payload = deriveStatusBarUpdate(snap, activeWtPath);
       const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
       if (key === lastStatusBarKey) return;
       lastStatusBarKey = key;
@@ -715,7 +720,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const ctx = (await orca.host.call("workspace.readContext", {})) as OrcaWorkspaceContext | null;
         const wsId = ctx?.workspaceId?.trim() || null;
         lastFocusedWorkspaceId = wsId;
-        const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? ctx.displayName.trim() : null;
+        const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? stripManagedWorktreeBadgePrefix(ctx.displayName.trim()) : null;
         const branch = typeof ctx?.branch === "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
         if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...(branch ? { branch } : {}) };
         const parsedRepoId = extractRepoIdFromWorktreeId(wsId), parsedRawPath = extractPathFromWorktreeId(wsId), normRawPath = normalizeWorktreePath(parsedRawPath);
@@ -1347,7 +1352,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       ),
     );
 
-    const syncHostSwitchInRepoCaches = (targetHost: string, patch: { readonly presence?: "online" | "resting"; readonly paused?: boolean }, atIso: string) => {
+    const syncHostSwitchInRepoCaches = (targetHost: string, patch: { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig }, atIso: string) => {
       const prefix = `${targetHost}\0`;
       for (const [k, e] of goodRepoSnap) if (k.startsWith(prefix)) goodRepoSnap.set(k, { ...e, snap: { ...e.snap, ...patch, refreshedAt: atIso, lastSuccessAt: atIso } });
     };
@@ -1412,6 +1417,76 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     on<{ readonly hostId?: string; readonly paused: boolean; readonly repoRoot?: string | null }, V1ActionResult>("v1.pause.set", (req) =>
       handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => (p ? "1" : "0"), (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), "切换暂停状态失败", (p) => (p ? "已暂停新的审查与 Oracle 派发" : "已恢复审查与 Oracle 派发")),
     );
+    on<{ readonly hostId?: string; readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle; readonly repoRoot?: string | null }, V1ActionResult>("v1.worktreeBadge.set", async (req) => {
+      const targetHost = resolveTargetHost(req?.hostId);
+      const parsed = parseHostKey(targetHost);
+      const curCfg = (lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap)?.worktreeBadge ?? { enabled: true, style: "emoji" as const };
+      const nextCfg: WorktreeBadgeConfig = {
+        enabled: typeof req?.enabled === "boolean" ? req.enabled : curCfg.enabled,
+        style: isWorktreeBadgeStyle(req?.style) ? req.style : curCfg.style,
+      };
+      const okMsg = (cfg: WorktreeBadgeConfig) => (req?.style !== undefined && req?.enabled === undefined ? "已更新工作区状态图标样式" : cfg.enabled ? "已开启工作区状态图标" : "已关闭工作区状态图标");
+      if (parsed.kind === "local") {
+        const store = new SqliteV1Store(deps.v1DbPath ?? defaultV1DbPath());
+        let saved: WorktreeBadgeConfig;
+        try {
+          const prev = loadWorktreeBadgeConfig(store);
+          saved = saveWorktreeBadgeConfig(store, nextCfg);
+          const localOrca = new OrcaCliPort();
+          if (!saved.enabled) {
+            await reconcileWorktreeBadges(store, localOrca, { forceClearAll: true }).catch(() => {});
+          } else if (saved.style !== prev.style) {
+            await refreshActiveWorktreeBadgesForStyle(store, localOrca, saved.style).catch(() => {});
+          }
+        } finally {
+          store.close();
+        }
+        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
+        syncHostSwitchInRepoCaches(targetHost, { worktreeBadge: saved }, snapshot.refreshedAt);
+        orca.panels.post("v1.snapshot.updated", snapshot);
+        return { ok: true, message: okMsg(saved), snapshot };
+      }
+      const lane = badgeWriteLanes.get(targetHost) ?? badgeWriteLanes.set(targetHost, { inFlight: false }).get(targetHost)!;
+      if (lane.inFlight) {
+        return new Promise<V1ActionResult>((resolve) => {
+          if (lane.pending) { lane.pending.value = nextCfg; if (req?.repoRoot !== undefined) lane.pending.repoRoot = req.repoRoot; lane.pending.resolves.push(resolve); }
+          else lane.pending = { value: nextCfg, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), resolves: [resolve] };
+        });
+      }
+      const executeRemote = async (cfg: WorktreeBadgeConfig): Promise<V1ActionResult> => {
+        if (!cacheHydrated) await ensureCacheHydrated();
+        await ensurePairedHostIdentity(parsed);
+        const res = await setRemoteWorktreeBadge(parsed.envName, cfg, effectiveRemoteOps);
+        if (!res.ok) return { ok: false, error: res.error ?? "更新工作区状态图标失败" };
+        const baseSnap = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap;
+        let updatedSnap: V1PanelSnapshot | null = null;
+        if (baseSnap && !baseSnap.cliMissing) {
+          const nowIso = new Date(nowFn()).toISOString();
+          updatedSnap = decorateSnapshot({ ...baseSnap, worktreeBadge: cfg, ...freshMeta(nowIso) }, true);
+          syncHostSwitchInRepoCaches(targetHost, { worktreeBadge: cfg }, nowIso);
+          orca.panels.post("v1.snapshot.updated", updatedSnap);
+        }
+        return { ok: true, message: okMsg(cfg), ...(updatedSnap ? { snapshot: updatedSnap } : {}) };
+      };
+      lane.inFlight = true;
+      let firstResult: V1ActionResult;
+      try {
+        firstResult = await executeRemote(nextCfg);
+        let lastApplied: WorktreeBadgeConfig | null = firstResult.ok ? nextCfg : null, lastResult = firstResult;
+        while (lane.pending) {
+          const pending = lane.pending; lane.pending = undefined;
+          if (lastApplied && lastApplied.enabled === pending.value.enabled && lastApplied.style === pending.value.style) {
+            for (const r of pending.resolves) r(lastResult);
+            continue;
+          }
+          const nextRes = await executeRemote(pending.value);
+          if (nextRes.ok) lastApplied = pending.value;
+          lastResult = nextRes;
+          for (const r of pending.resolves) r(nextRes);
+        }
+      } finally { lane.inFlight = false; }
+      return firstResult;
+    });
 
     const setGuidanceCache = (hostId: string, status: GuidanceStatusPayload | null): void => {
       if (status) guidanceCacheByHost.set(hostId, { atMs: nowFn(), status });
@@ -1783,7 +1858,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (activeHostId === "local") {
           void pushSnapshotUpdate();
         } else {
-          // Signal a visible panel on the active paired host without issuing background remote RPCs here.
+          // Signal a visible panel on the active paired host.
           // hostId is the worker's activeHostId (not the event's source host) so the panel can ignore host-switch races.
           orca.panels.post("v1.agentStatus.changed", {
             hostId: activeHostId,
@@ -1793,6 +1868,23 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             ...(evTerminalId ? { terminalId: evTerminalId } : {}),
             ...(evSessionId ? { sessionId: evSessionId } : {}),
           });
+          // When desktop statusBar.update is supported, trigger a cooldown-throttled background refresh
+          // so the status bar stays live for paired remote hosts even while the OwlGate sidebar is collapsed.
+          if (
+            orca.host.has?.("statusBar.update")
+            && (evState === "working" || evState === "blocked" || evState === "done")
+            && !inFlightSnapshot.has(activeHostId)
+          ) {
+            const nowMs = nowFn();
+            const lastBgAt = lastRemoteBgRefreshAtByHost.get(activeHostId) ?? 0;
+            if (nowMs - lastBgAt >= REMOTE_BG_STATUS_COOLDOWN_MS) {
+              lastRemoteBgRefreshAtByHost.set(activeHostId, nowMs);
+              const refreshHost = activeHostId;
+              void buildSnapshotForHost({ hostId: refreshHost, force: true })
+                .then((snap) => { if (activeHostId === refreshHost) orca.panels.post("v1.snapshot.updated", snap); })
+                .catch(() => {});
+            }
+          }
         }
       }, AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);

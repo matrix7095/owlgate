@@ -238,6 +238,7 @@ test("timeline scopes and settings sub-views pass Orca runtime layout validation
         },
       },
       "v1.guidance.action": { ok: true, hostId: "local", message: "已更新", status: { enabled: true, agents: [] } },
+      "v1.worktreeBadge.set": { ok: true, message: "已更新工作区状态图标", snapshot: snap },
       "v1.policyTest": { ok: true, action: "review", ruleIndex: 0, reason: "default", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     },
   });

@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent } from "../../ports/orca.js";
+import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
 import { buildCheckMessagesArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerStartArgs, buildWorkerStopArgs, classifyReceipt, isRecoverableStartUnknown } from "./receipt.js";
 
@@ -182,5 +182,49 @@ export class OrcaCliPort implements OrcaPort {
   async closeTerminal(terminal: string, options?: { readonly tab?: boolean }): Promise<OrcaCloseTerminalResult> {
     const outcome = this.parseMessageOutcome(await this.run(["terminal", "close", "--terminal", terminal, ...(options?.tab !== false ? ["--tab"] : []), "--json"]));
     return { ok: outcome.ok, handle: terminal, ...(outcome.errorMessage ? { errorMessage: outcome.errorMessage } : {}) };
+  }
+
+  async renameTerminal(terminal: string, title: string): Promise<boolean> {
+    if (!terminal.trim()) return false;
+    const res = await this.run(["terminal", "rename", "--terminal", terminal, "--title", title, "--json"], { timeoutMs: 5_000 });
+    if (res.exitCode !== 0) return false;
+    try { return Boolean((JSON.parse(res.stdout.trim()) as OrcaJsonEnvelope<unknown>).ok); } catch { return res.exitCode === 0; }
+  }
+
+  async getWorktreeInfo(worktree: string, cwd?: string): Promise<OrcaWorktreeDisplayInfo | null> {
+    const args = worktree === "current"
+      ? ["worktree", "current", "--json"]
+      : ["worktree", "show", "--worktree", worktree, "--json"];
+    const res = await this.run(args, { ...(cwd ? { cwd } : {}), timeoutMs: 5_000 });
+    if (res.exitCode !== 0 || !res.stdout.trim()) return null;
+    try {
+      const parsed = JSON.parse(res.stdout.trim()) as OrcaJsonEnvelope<{ worktree?: Record<string, unknown> } & Record<string, unknown>>;
+      const raw = parsed.ok && parsed.result ? (parsed.result.worktree ?? parsed.result) : null;
+      if (!raw || typeof raw !== "object") return null;
+      const id = typeof raw["id"] === "string" ? raw["id"].trim() : "";
+      const path = typeof raw["path"] === "string" ? raw["path"].trim() : "";
+      const displayName = typeof raw["displayName"] === "string" ? raw["displayName"] : "";
+      const rawMode = raw["displayNameMode"];
+      const displayNameMode: "auto" | "fixed" = rawMode === "auto" ? "auto" : "fixed";
+      if (!id && !path) return null;
+      return {
+        id: id || `path:${path}`,
+        path,
+        displayName,
+        displayNameMode,
+        ...(typeof raw["isUnread"] === "boolean" ? { isUnread: raw["isUnread"] } : {}),
+      };
+    } catch { return null; }
+  }
+
+  async setWorktreeDisplay(req: OrcaWorktreeDisplayUpdateRequest): Promise<boolean> {
+    const args = ["worktree", "set", "--worktree", req.worktree];
+    if (req.displayName !== undefined) args.push("--display-name", req.displayName);
+    if (req.unread === true) args.push("--unread");
+    else if (req.unread === false) args.push("--read");
+    args.push("--json");
+    const res = await this.run(args, { ...(req.cwd ? { cwd: req.cwd } : {}), timeoutMs: 5_000 });
+    if (res.exitCode !== 0) return false;
+    try { return Boolean((JSON.parse(res.stdout.trim()) as OrcaJsonEnvelope<unknown>).ok); } catch { return res.exitCode === 0; }
   }
 }

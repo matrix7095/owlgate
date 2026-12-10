@@ -233,7 +233,7 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ text: "OwlGate · 2 需人工", tone: "danger" });
 
-    // running uses neutral tone (never accent), single and plural
+    // running uses neutral tone (never accent), co-displays resting mode, single and plural
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -242,7 +242,7 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 进行中", tone: "neutral" });
+    ).toMatchObject({ text: "OwlGate · 进行中 · 托管", tone: "neutral" });
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -250,6 +250,44 @@ describe("host-capabilities pure helpers", () => {
         }),
       ),
     ).toMatchObject({ text: "OwlGate · 2 进行中", tone: "neutral" });
+
+    // Concrete running stages: plan, review R2, active worktree priority (+N), resting co-display, and progressive tooltip
+    const mkStep = (kind: string, role: "oracle" | "reviewer", round: number, durationMs: number | null) => ({
+      key: `${kind}#${round}`, caseId: `${kind}-1`, role, kind, label: kind, round,
+      agent: "claude", model: "claude-opus", effort: "high", family: "anthropic",
+      startedAt: "2026-12-09T00:00:00.000Z", endedAt: null, durationMs, tokens: null,
+      verdict: "running" as const, conclusion: "RUNNING", summary: null,
+      trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
+      findings: [], raised: [], resolved: [], resolvedCount: 0, rulings: [], sessionId: null, terminalHandle: null,
+      sessionAlive: true, sessionResumable: false,
+    });
+    expect(
+      deriveStatusBarUpdate(
+        makeSnap({
+          pipelines: [{ ...makePipe("/repo/handfish", "running"), steps: [mkStep("plan", "oracle", 1, 18_000)] }],
+        }),
+      ),
+    ).toMatchObject({
+      text: "OwlGate · 方案中",
+      tone: "neutral",
+      tooltip: expect.stringContaining("handfish · 方案中 · 18s"),
+    });
+    expect(
+      deriveStatusBarUpdate(
+        makeSnap({
+          presence: "resting",
+          pipelines: [
+            { ...makePipe("/repo/api-auth", "running"), steps: [mkStep("plan", "oracle", 1, 24_000)] },
+            { ...makePipe("/repo/handfish", "running"), steps: [mkStep("review", "reviewer", 2, 72_000)] },
+          ],
+        }),
+        "/repo/handfish",
+      ),
+    ).toMatchObject({
+      text: "OwlGate · 审核中 R2 (+1) · 托管",
+      tone: "neutral",
+      tooltip: expect.stringContaining("休息托管中"),
+    });
 
     // paused beats resting
     expect(
@@ -760,6 +798,102 @@ describe("worker Host API 1.10 integrations", () => {
       expect(localJumpMissing.ok).toBe(false);
       expect(mock.hostCalls.some((c) => c.method === "workspace.open")).toBe(false);
     } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("handles v1.worktreeBadge.set, strips managed prefixes on workspaceHost displayName, and throttles paired background statusBar refresh", async () => {
+    vi.useFakeTimers();
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-worker-"));
+    try {
+      const dbPath = join(tmpDir, "v1.sqlite");
+      const runRemote = vi.fn(async (_env: string, args: readonly string[]) => {
+        if (args[0] === "badge") {
+          return { ok: true, output: { schema_version: 1 as const, ok: true, command: "badge", protocol_version: 1, data: { enabled: false, style: "minimal" } }, cliMissing: false };
+        }
+        return {
+          ok: true,
+          output: {
+            schema_version: 1 as const, ok: true, command: "status", protocol_version: 1,
+            data: {
+              cliVersion: "3.1.0", presence: "resting", paused: false,
+              worktreeBadge: { enabled: true, style: "emoji" },
+              pipelines: [{
+                worktreePath: "/srv/handfish", repo: "owner/repo", branch: "feat/live", state: "running",
+                totals: { durationMs: 30_000, tokens: null, openFindings: 0, resolvedFindings: 0 },
+                updatedAt: "2026-12-09T00:00:00.000Z",
+                steps: [{
+                  key: "rev-1#2", caseId: "rev-1", role: "reviewer", kind: "review", label: "审查 R2", round: 2,
+                  agent: "claude", model: "claude-opus", effort: "high", family: "anthropic",
+                  startedAt: "2026-12-09T00:00:00.000Z", endedAt: null, durationMs: 30_000, tokens: null,
+                  verdict: "running", conclusion: "RUNNING", summary: null,
+                  trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
+                  findings: [], raised: [], resolved: [], resolvedCount: 0, rulings: [], sessionId: null, terminalHandle: null,
+                  sessionAlive: true, sessionResumable: false,
+                }],
+              }],
+            },
+          },
+          cliMissing: false,
+        };
+      });
+
+      const mock = createMockWorkerOrca({
+        supportedMethods: new Set(["statusBar.update", "workspace.list", "workspace.readContext"]),
+        workspaces: [
+          { id: "ws::local", path: tmpDir, hostId: "local" },
+          { id: "ws::gcp", path: "/srv/handfish", hostId: "env:Gcp" },
+        ],
+        activeWorkspaceId: "ws::local",
+        onHostCall: (method) => {
+          if (method === "workspace.readContext") {
+            return { workspaceId: "ws::local", branch: "feat/live", displayName: "🔦 Feat live review", terminals: [] };
+          }
+          return undefined;
+        },
+      });
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: { runRemote, listRepos: async () => [{ path: "/srv/handfish", name: "owlgate", hasOverride: false }] },
+      })(mock.api);
+      await vi.advanceTimersByTimeAsync(20);
+
+      // 1. workspace.readContext strips managed prefix from displayName
+      const wsHost = (await mock.handlers.get("v1.workspaceHost")!({})) as { displayName?: string };
+      expect(wsHost.displayName).toBe("Feat live review");
+
+      // 2. Local v1.worktreeBadge.set persists style & enabled in snapshot
+      const localSet = (await mock.handlers.get("v1.worktreeBadge.set")!({ hostId: "local", enabled: true, style: "minimal" })) as { ok: boolean; snapshot?: V1PanelSnapshot };
+      expect(localSet.ok).toBe(true);
+      expect(localSet.snapshot?.worktreeBadge).toEqual({ enabled: true, style: "minimal" });
+
+      // 3. Paired remote agent.status.changed with statusBar.update supported triggers throttled background refresh
+      await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
+      runRemote.mockClear();
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(1);
+      const lastSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
+      expect(lastSb).toMatchObject({ text: "OwlGate · 审核中 R2 · 托管", tone: "neutral" });
+
+      // Rapid second event within 5s cooldown does NOT fire another remote RPC
+      mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(runRemote).toHaveBeenCalledTimes(1);
+
+      // 4. Remote v1.worktreeBadge.set forwards to `owlgate badge set`
+      const remoteSet = (await mock.handlers.get("v1.worktreeBadge.set")!({ hostId: "env:Gcp", enabled: false, style: "minimal" })) as { ok: boolean; snapshot?: V1PanelSnapshot };
+      expect(remoteSet.ok).toBe(true);
+      expect(remoteSet.snapshot?.worktreeBadge).toEqual({ enabled: false, style: "minimal" });
+      expect(runRemote).toHaveBeenCalledWith("Gcp", ["badge", "set", "--enabled", "off", "--style", "minimal"]);
+    } finally {
+      vi.useRealTimers();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });

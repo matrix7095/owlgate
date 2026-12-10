@@ -1,4 +1,5 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
+import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import {
   closeSyncTerminalForEnv, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
@@ -278,11 +279,18 @@ export async function buildPairedEnvSnapshot(
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const hostError = !hasRemotePipelines ? `远端主机 ${envName} CLI 版本过旧${cliVersion ? `（v${cliVersion}）` : ""}，缺少流水线数据，请升级至 v${PLUGIN_VERSION}。` : null;
 
+  const rawBadge = data["worktreeBadge"];
+  const worktreeBadge: WorktreeBadgeConfig = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge)
+    ? {
+        enabled: typeof (rawBadge as Record<string, unknown>)["enabled"] === "boolean" ? ((rawBadge as Record<string, unknown>)["enabled"] as boolean) : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
+        style: isWorktreeBadgeStyle((rawBadge as Record<string, unknown>)["style"]) ? ((rawBadge as Record<string, unknown>)["style"] as WorktreeBadgeStyle) : DEFAULT_WORKTREE_BADGE_CONFIG.style,
+      }
+    : DEFAULT_WORKTREE_BADGE_CONFIG;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
-    presence: data["presence"] === "resting" ? "resting" : "online", paused: data["paused"] === true, hostError, pipelines,
+    presence: data["presence"] === "resting" ? "resting" : "online", paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
     ...(worktreeDiff ? { worktreeDiff } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}), dataStale: false, lastSuccessAt: nowIso,
   };
@@ -366,6 +374,22 @@ const runRemoteSimpleCmd = async (envName: string, args: readonly string[], fail
 };
 export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "切换托管状态失败", ops);
 export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "切换暂停状态失败", ops);
+export async function setRemoteWorktreeBadge(
+  envName: string,
+  patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle },
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  const args = ["badge", "set"];
+  if (patch.enabled !== undefined) args.push("--enabled", patch.enabled ? "on" : "off");
+  if (patch.style !== undefined) args.push("--style", patch.style);
+  const res = await defaultRunRemote(ops)(envName, args);
+  if (res.ok) return { ok: true };
+  const msg = res.output?.error?.message ?? res.error ?? "";
+  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "badge"')) {
+    return { ok: false, error: `远端 ${envName} CLI 版本过旧，请先在下方升级 CLI 后使用工作区状态图标。` };
+  }
+  return { ok: false, error: msg || "更新工作区状态图标失败" };
+}
 
 export async function loadRemoteQuotas(
   envName: string,

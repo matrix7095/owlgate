@@ -55,6 +55,7 @@ export interface OrcaWorkerStartRequest {
   readonly effort?: OrcaEffort;
   readonly worktree?: string;
   readonly terminal?: string;
+  readonly taskTitle?: string;
   readonly runId?: string;
   readonly taskId?: string;
   readonly retryOf?: string;
@@ -150,6 +151,21 @@ export interface OrcaCloseTerminalResult {
   readonly errorMessage?: string;
 }
 
+export interface OrcaWorktreeDisplayInfo {
+  readonly id: string;
+  readonly path: string;
+  readonly displayName: string;
+  readonly displayNameMode: "auto" | "fixed";
+  readonly isUnread?: boolean;
+}
+
+export interface OrcaWorktreeDisplayUpdateRequest {
+  readonly worktree: string;
+  readonly displayName?: string;
+  readonly unread?: boolean;
+  readonly cwd?: string;
+}
+
 export interface OrcaCheckMessagesRequest {
   readonly runId: string;
   readonly terminal?: string;
@@ -209,4 +225,7 @@ export interface OrcaPort {
   checkMessages?(req: OrcaCheckMessagesRequest): Promise<OrcaCheckMessagesResult>;
   workerRelease?(req: OrcaWorkerReleaseRequest): Promise<OrcaWorkerReleaseResult>;
   workerStop?(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult>;
+  renameTerminal?(terminal: string, title: string): Promise<boolean>;
+  getWorktreeInfo?(worktree: string, cwd?: string): Promise<OrcaWorktreeDisplayInfo | null>;
+  setWorktreeDisplay?(req: OrcaWorktreeDisplayUpdateRequest): Promise<boolean>;
 }

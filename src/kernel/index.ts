@@ -11,3 +11,4 @@ export * from "./quota.js";
 export * from "./review-loop.js";
 export * from "./risk.js";
 export * from "./roles.js";
+export * from "./worktree-badge.js";
