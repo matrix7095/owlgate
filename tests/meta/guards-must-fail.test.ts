@@ -16,7 +16,7 @@ import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 import { checkDocsConsistency } from "../../tools/showcase-sync.js";
-import { validateOrcaDeclarativeTree } from "../plugin/helpers/orca-layout-validator.js";
+import { auditDesignSystemInvariants, validateOrcaDeclarativeTree } from "../plugin/helpers/orca-layout-validator.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
@@ -559,5 +559,77 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     );
     expect(dupKeys.ok).toBe(false);
     expect(dupKeys.issues.some((i) => i.severity === "refusal" && i.code === "duplicate-key")).toBe(true);
+  });
+
+  it("auditDesignSystemInvariants (R-22) rejects contrast, semantic-tone, EN-CJK, interpolation, and duplicate-header violations", () => {
+    const el = (type: string, props: Record<string, unknown> = {}, children?: unknown) => ({
+      type,
+      props: children !== undefined ? { ...props, children } : props,
+    });
+
+    // 1. Solid neutral Button inside muted Box (0 RGB contrast segmented tab regression)
+    const flatTab = auditDesignSystemInvariants(
+      el("Box", { background: "muted" }, el("Button", { variant: "solid", tone: "neutral" }, "Worktree")),
+    );
+    expect(flatTab.ok).toBe(false);
+    expect(flatTab.issues.some((i) => i.code === "contrast-muted-solid-neutral")).toBe(true);
+
+    // 2. Borderless neutral Badge inside current ListItem (0 RGB contrast in light mode)
+    const flatBadge = auditDesignSystemInvariants(
+      el("List", {}, el("ListItem", { current: true }, el("Badge", { tone: "neutral" }, "R3 Running"))),
+    );
+    expect(flatBadge.ok).toBe(false);
+    expect(flatBadge.issues.some((i) => i.code === "contrast-muted-neutral-badge")).toBe(true);
+
+    // 3. Status color semantics (§3.3: accent for Running, danger for Block)
+    const badStatus = auditDesignSystemInvariants(
+      el("Stack", {}, [
+        el("Text", { tone: "accent" }, "Running"),
+        el("Text", { tone: "danger" }, "拦截"),
+      ]),
+    );
+    expect(badStatus.ok).toBe(false);
+    expect(badStatus.issues.filter((i) => i.code === "semantic-status-tone").length).toBe(2);
+
+    // 4. Danger element budget (> 3 top-level danger elements)
+    const tooManyDanger = auditDesignSystemInvariants(
+      el("Stack", {}, [
+        el("Badge", { tone: "danger" }, "A"),
+        el("Badge", { tone: "danger" }, "B"),
+        el("Badge", { tone: "danger" }, "C"),
+        el("Badge", { tone: "danger" }, "D"),
+      ]),
+    );
+    expect(tooManyDanger.ok).toBe(false);
+    expect(tooManyDanger.issues.some((i) => i.code === "semantic-danger-budget")).toBe(true);
+
+    // 5. English CJK leak (exact timeline_worktree_empty_en "src/** 有改动" regression)
+    const cjkLeak = auditDesignSystemInvariants(
+      el("Text", {}, "Rule #2 · src/** 有改动 · Codex"),
+      { locale: "en" },
+    );
+    expect(cjkLeak.ok).toBe(false);
+    expect(cjkLeak.issues.some((i) => i.code === "locale-en-cjk-leak")).toBe(true);
+
+    // 6. Unresolved placeholder, NaN/undefined, and raw i18n key leaks
+    const interpLeak = auditDesignSystemInvariants(
+      el("Stack", {}, [
+        el("Text", {}, "Hello {name}"),
+        el("Text", {}, "Tokens: NaN"),
+        el("Text", {}, "timeline_empty_title"),
+      ]),
+    );
+    expect(interpLeak.ok).toBe(false);
+    expect(interpLeak.issues.filter((i) => i.code === "text-interpolation-leak").length).toBe(3);
+
+    // 7. Duplicate adjacent header title + muted branch (exact "rorqual rorqual" regression)
+    const dupHeader = auditDesignSystemInvariants(
+      el("Row", {}, [
+        el("Box", {}, el("Text", { weight: "semibold" }, "rorqual")),
+        el("Box", {}, el("Text", { muted: true }, "rorqual")),
+      ]),
+    );
+    expect(dupHeader.ok).toBe(false);
+    expect(dupHeader.issues.some((i) => i.code === "header-duplicate-label")).toBe(true);
   });
 });
