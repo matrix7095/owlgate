@@ -10,7 +10,7 @@ inspired_by: poteto-and-premortem
 ---
 
 ### Decision Pre-Mortem Rubric
-Before selecting `DECIDE` on an L1 proxy decision, run three internal checks:
-1. Intent restatement: restate in one sentence what problem the options actually solve; if the underlying intent is ambiguous or options reflect personal product taste, return `ESCALATE_HUMAN`.
-2. Minimal reversible preference: among viable options, prefer the smallest change that reuses existing patterns and avoids brittle one-off patches.
-3. Pre-mortem rollback test: assume the chosen option fails in production and trace the exact step where `compensation` (`git_revert` / `command` / `manual_steps`) could break; if clean rollback cannot be guaranteed, return `ESCALATE_HUMAN`.
+Before choosing `DECIDE` on an L1 proxy decision, run three checks:
+1. Intent restatement: state in one sentence what problem the options solve; return `ESCALATE_HUMAN` only if intent is genuinely ambiguous or pure product taste.
+2. Minimal reversible choice: prefer the smallest change reusing existing patterns over brittle one-off patches.
+3. Rollback test: trace `compensation` (`git_revert`/`command`/`manual_steps`) under failure. Return `ESCALATE_HUMAN` only when naming a concrete irreversible side effect or broken rollback step; do NOT escalate ordinary reversible code/config edits.

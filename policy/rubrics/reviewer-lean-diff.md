@@ -6,13 +6,16 @@ roles: [reviewer]
 stages: [review]
 paths: ["**/*"]
 default_enforcement: advisory
+precheck:
+  kind: min_added_lines
+  threshold: 15
 inspired_by: ponytail-review
 ---
 
 ### Lean Diff Rubric
-Scope strictly to code leanness in `base_sha..head_sha` (leave correctness, security, and data-loss defects to the core Reviewer rules with `rubric_id: null`):
-1. Flag dead code, unused config flags, or speculative abstractions with a single caller.
-2. Flag helpers that duplicate an existing repository utility or standard-library feature (cite the existing path or API).
-3. Flag functions mixing unrelated jobs that should be split by responsibility (never by arbitrary line count).
-4. Require a concrete code path and smaller alternative for every finding; propose deletion or reuse over new layers.
-5. Tag findings raised strictly by this rubric with `rubric_id: "owlgate/reviewer-lean-diff"`. Never ask authors to add workaround comments.
+Scope strictly to leanness in `base_sha..head_sha` (core defects use `rubric_id: null`). Report ONLY when YES with a concrete path and smaller alternative:
+1. Unused flag, dead branch, or single-caller abstraction adding indirection without clarifying a boundary?
+2. Helper duplicating a repo utility or stdlib API (cite existing path/API)?
+3. Function mixing unrelated responsibilities?
+Do NOT flag: compiler/linter-caught unused locals/imports, test helpers, or thin layering wrappers.
+Tag with `rubric_id: "owlgate/reviewer-lean-diff"`. Never request workaround comments.

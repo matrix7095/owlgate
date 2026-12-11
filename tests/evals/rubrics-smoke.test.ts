@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { loadBuiltinRubrics, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
+import { evaluateRubricPrechecks } from "../../src/kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics } from "../../src/kernel/rubrics.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -40,6 +41,31 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       "owlgate/reviewer-new-comments",
     ]);
 
+    // Per-document token ceilings: the three revised built-ins stay <= 160 tokens and fit alone at max_tokens_per_stage=160.
+    // Exception: owlgate/reviewer-new-comments (219 tokens) is intentionally preserved unchanged.
+    const revisedStageSpecs = [
+      { id: "owlgate/reviewer-lean-diff", role: "reviewer" as const, stage: "review" as const, changedPaths: ["src/app.ts"] },
+      { id: "owlgate/oracle-plan-sharpen", role: "oracle" as const, stage: "plan" as const },
+      { id: "owlgate/oracle-decide-premortem", role: "oracle" as const, stage: "decide" as const },
+    ];
+    for (const spec of revisedStageSpecs) {
+      const doc = builtin.docs.find((d) => d.id === spec.id);
+      expect(doc, `missing ${spec.id}`).toBeDefined();
+      expect(doc!.estimatedTokens, `${spec.id} exceeded 160 tokens (${doc!.estimatedTokens})`).toBeLessThanOrEqual(160);
+      const solo = resolveEffectiveRubrics({
+        policy: { rubrics: { max_tokens_per_stage: 160 } },
+        catalog: [doc!],
+        role: spec.role,
+        stage: spec.stage,
+        ...(spec.changedPaths ? { changedPaths: spec.changedPaths } : {}),
+        round: 1,
+      }, glob);
+      expect(solo.overBudget, `${spec.id} did not fit in 160-token budget`).toBe(false);
+      expect(solo.active.map((a) => a.doc.id)).toEqual([spec.id]);
+    }
+    const unchangedComments = builtin.docs.find((d) => d.id === "owlgate/reviewer-new-comments");
+    expect(unchangedComments?.estimatedTokens).toBeLessThanOrEqual(225);
+
     const full = loadRubricCatalog({ repoRoot: process.cwd(), repoMode: "worktree", ignoreGlobal: true });
     expect(full.warnings).toEqual([]);
     expect(full.docs.some((d) => d.id === "repo/adr-discipline")).toBe(true);
@@ -56,5 +82,39 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       expect(res.overBudget, `${role}/${stage} exceeded token budget`).toBe(false);
       expect(res.renderedSection).not.toMatch(/\b(?:ponytail|delete-comment|poteto|pstack)\b/i);
     }
+
+    // Smoke check declarative precheck on shipped owlgate/reviewer-lean-diff:
+    // Small source diff + large rebuilt bundle skips owlgate/reviewer-lean-diff (min_added_lines: 15)
+    const tinyDiffWithBundle = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1,1 +1,4 @@",
+      "+export const a = 1;",
+      "+export const b = 2;",
+      "+export const c = 3;",
+      "diff --git a/bin/owlgate.bundle.mjs b/bin/owlgate.bundle.mjs",
+      "+++ b/bin/owlgate.bundle.mjs",
+      "@@ -1,1 +1,60 @@",
+      ...Array.from({ length: 59 }, (_, i) => `+const bundleLine${i} = ${i};`),
+    ].join("\n");
+    const precheckRes = evaluateRubricPrechecks({
+      docs: full.docs,
+      stage: "review",
+      unifiedDiff: tinyDiffWithBundle,
+      companionPaths: ["src/app.ts"],
+    }, glob);
+    const skippedReview = resolveEffectiveRubrics({
+      policy: undefined,
+      catalog: full.docs,
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/app.ts"],
+      round: 1,
+      precheckSkippedIds: precheckRes.skippedIds,
+      precheckSections: precheckRes.sections,
+    }, glob);
+    expect(skippedReview.active).toHaveLength(0);
+    expect(skippedReview.totalTokens).toBe(0);
+    expect(skippedReview.skipped.some((s) => s.doc.id === "owlgate/reviewer-lean-diff" && s.skipReason === "precheck_no_hits")).toBe(true);
   });
 });

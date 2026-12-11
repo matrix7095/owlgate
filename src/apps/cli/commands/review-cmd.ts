@@ -7,10 +7,10 @@ import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, runGit, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { formatNewCommentPrecheckSection, scanUnifiedDiffNewComments } from "../../../kernel/comment-scan.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
+import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
@@ -25,7 +25,7 @@ import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffe
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
-  closeCaseLastTerminal, collectRangeChangedFiles, collectTerminalDispatchIds, countDecidedArbitrations,
+  closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop, SKIP_ESCAPE_COMMAND,
@@ -281,17 +281,17 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const basePolicyForRubrics = loadPolicyForRef(repoRoot, baseSha, envOpt);
     const trustedRubricPolicy = basePolicyForRubrics.ok ? basePolicyForRubrics.policy : policy;
     const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
-    const precheckSkippedIds = new Set<string>();
-    const precheckSections = new Map<string, string>();
-    const diffForPrecheck = incrementalDiff ?? initialDiff ?? "";
-    for (const doc of rubricCatalog.docs) {
-      if (doc.precheck?.kind === "diff_new_comments") {
-        const scanned = scanUnifiedDiffNewComments(diffForPrecheck);
-        const formatted = formatNewCommentPrecheckSection(scanned);
-        if (!formatted) precheckSkippedIds.add(doc.id);
-        else precheckSections.set(doc.id, formatted);
-      }
-    }
+    const rawDiffForPrecheck = incrementalDiff ?? initialDiff;
+    const unifiedDiffForPrecheck = rawDiffForPrecheck !== null ? rawDiffForPrecheck : undefined;
+    const survivingCompanionPaths = collectRangeSurvivingPaths(repoRoot, baseSha, headSha);
+    const prechecks = evaluateRubricPrechecks({
+      docs: rubricCatalog.docs,
+      stage: "review",
+      ...(unifiedDiffForPrecheck !== undefined
+        ? { unifiedDiff: unifiedDiffForPrecheck }
+        : { addedLines: countNonGeneratedAddedLines(changedFiles) }),
+      companionPaths: survivingCompanionPaths,
+    }, glob);
     const resolvedRubrics = resolveEffectiveRubrics({
       policy: trustedRubricPolicy,
       catalog: rubricCatalog.docs,
@@ -299,8 +299,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       stage: "review",
       changedPaths: incrementalScope || reusableCase ? (incrementalChangedFiles.length > 0 ? incrementalChangedFiles : changedPaths) : changedPaths,
       round,
-      precheckSkippedIds,
-      precheckSections,
+      precheckSkippedIds: prechecks.skippedIds,
+      precheckSections: prechecks.sections,
     }, glob);
     const effectivePromptHash = hashPromptTemplate(resolvedRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${resolvedRubrics.fingerprintSource}` : template);
 

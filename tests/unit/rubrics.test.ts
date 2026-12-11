@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,10 +8,12 @@ import { createStarterRubricFile, loadBuiltinRubrics, loadDirectoryRubrics, load
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleConfig } from "../../src/apps/cli/commands/config-cmd.js";
-import { handlePolicy } from "../../src/apps/cli/commands/policy-cmd.js";
+import { handlePolicy, handleWhy } from "../../src/apps/cli/commands/policy-cmd.js";
+import { handleReview } from "../../src/apps/cli/commands/review-cmd.js";
 import { handleV1Report } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { formatNewCommentPrecheckSection, scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
 import { enforcePlanRubricSeverityCap, enforceReviewerRubricSeverityCap, resolveEffectiveRubrics, validateRubricDocument } from "../../src/kernel/rubrics.js";
+import type { OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 
 const glob = new PicomatchGlobMatcher();
 
@@ -124,6 +126,61 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       round: 1,
     }, glob);
     expect(budgetRes.overBudget).toBe(true);
+    expect(budgetRes.requestedTokens).toBeGreaterThan(100);
+    expect(budgetRes.totalTokens).toBeLessThanOrEqual(100);
+    expect(budgetRes.skipped.some((s) => s.skipReason === "budget_exceeded")).toBe(true);
+  });
+
+  it("enforces stage token budget with blocking > repo > user > owlgate priority while preserving canonical render order", () => {
+    const mk = (id: string, ns: "owlgate" | "user" | "repo", chars: number, enf: "advisory" | "blocking" = "advisory") => {
+      const res = validateRubricDocument({
+        id,
+        version: 1,
+        description: id,
+        roles: ["reviewer"],
+        stages: ["review"],
+        default_enforcement: enf,
+      }, "x".repeat(chars), ns, `${id}.md`);
+      if (!res.ok) throw new Error(res.error);
+      return res.doc;
+    };
+
+    const blockingBuiltin = mk("owlgate/must-run", "owlgate", 240, "blocking"); // 60 tok
+    const repoAdv = mk("repo/custom-a", "repo", 200, "advisory"); // 50 tok
+    const userAdv = mk("user/global-a", "user", 200, "advisory"); // 50 tok
+    const builtinAdv = mk("owlgate/builtin-a", "owlgate", 200, "advisory"); // 50 tok
+
+    const trimmed = resolveEffectiveRubrics({
+      policy: { rubrics: { max_tokens_per_stage: 120 } },
+      catalog: [builtinAdv, userAdv, repoAdv, blockingBuiltin],
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/a.ts"],
+      round: 1,
+    }, glob);
+    expect(trimmed.overBudget).toBe(true);
+    expect(trimmed.requestedTokens).toBe(210);
+    expect(trimmed.totalTokens).toBe(110);
+    // Blocking (60) + repo advisory (50) fit in 120; rendered in canonical namespace order (owlgate -> repo)
+    expect(trimmed.active.map((a) => a.doc.id)).toEqual(["owlgate/must-run", "repo/custom-a"]);
+    expect(trimmed.skipped.filter((s) => s.skipReason === "budget_exceeded").map((s) => s.doc.id).sort()).toEqual([
+      "owlgate/builtin-a",
+      "user/global-a",
+    ]);
+
+    // Blocking rubrics are NEVER dropped even when they alone exceed max_tokens_per_stage
+    const blockingOverflow = resolveEffectiveRubrics({
+      policy: { rubrics: { max_tokens_per_stage: 100 } },
+      catalog: [mk("owlgate/big-block", "owlgate", 480, "blocking"), repoAdv],
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/a.ts"],
+      round: 1,
+    }, glob);
+    expect(blockingOverflow.overBudget).toBe(true);
+    expect(blockingOverflow.active.map((a) => a.doc.id)).toEqual(["owlgate/big-block"]);
+    expect(blockingOverflow.totalTokens).toBe(120);
+    expect(blockingOverflow.skipped.some((s) => s.doc.id === "repo/custom-a" && s.skipReason === "budget_exceeded")).toBe(true);
   });
 
   it("downgrades advisory-tagged blockers to major while preserving core blockers and blocking-rubric blockers", () => {
@@ -314,8 +371,178 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       const rubricsOut = (polTest.output.data as Record<string, unknown>)["rubrics"] as Record<string, unknown>;
       expect(rubricsOut["stage"]).toBe("plan");
       expect(rubricsOut["pathFilterApplied"]).toBe(false);
+
+      // Verify policy test --stage review evaluates missing_companion_path and fails open on synthetic --paths for min_added_lines
+      mkdirSync(join(repo, ".owlgate", "rubrics"), { recursive: true });
+      writeFileSync(
+        join(repo, ".owlgate", "rubrics", "adr-discipline.md"),
+        "---\nid: repo/adr-discipline\nversion: 1\ndescription: ADR\nroles: [reviewer]\nstages: [review]\npaths: [\"src/ports/**\"]\nprecheck:\n  kind: missing_companion_path\n  globs: [\"docs/adr/*.md\"]\n---\n\nRequire ADR.\n",
+        "utf8",
+      );
+      const withAdr = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--paths", "src/ports/store.ts,docs/adr/0011-x.md", "--repo-root", repo]), {
+        cwd: repo, orca: fakeOrca, env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(repo, "absent.yaml") },
+      });
+      expect(withAdr.exitCode).toBe(0);
+      const withAdrRubrics = (withAdr.output.data as Record<string, unknown>)["rubrics"] as {
+        active: { id: string }[];
+        skipped: { id: string; skipReason: string }[];
+      };
+      expect(withAdrRubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
+      expect(withAdrRubrics.active.some((a) => a.id === "owlgate/reviewer-lean-diff")).toBe(true);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes deleted companion files in handleReview and git-backed policy test/why while recognizing added ADRs across full PR range", async () => {
+    const repo = initTempGitRepo();
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-companion-state-"));
+    try {
+      mkdirSync(join(repo, ".owlgate", "rubrics"), { recursive: true });
+      mkdirSync(join(repo, "src", "ports"), { recursive: true });
+      mkdirSync(join(repo, "docs", "adr"), { recursive: true });
+      writeFileSync(
+        join(repo, ".owlgate", "rubrics", "adr-discipline.md"),
+        [
+          "---",
+          "id: repo/adr-discipline",
+          "version: 1",
+          "description: Blocking ADR check",
+          "roles: [reviewer]",
+          "stages: [review]",
+          'paths: ["src/ports/**"]',
+          "default_enforcement: blocking",
+          "precheck:",
+          "  kind: missing_companion_path",
+          '  globs: ["docs/adr/*.md"]',
+          "---",
+          "",
+          "Require ADR for port changes.",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 1;\n", "utf8");
+      writeFileSync(join(repo, "docs", "adr", "0001-old.md"), "# Old ADR\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: repo });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-q", "-b", "feat/deleted-adr"], { cwd: repo });
+      writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 2;\n", "utf8");
+      unlinkSync(join(repo, "docs", "adr", "0001-old.md"));
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "edit port and delete old adr"], { cwd: repo });
+      const deletedHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const capturedSpecs: string[] = [];
+      let workerCall = 0;
+      const makeFakeOrca = (expectedHeadSha: () => string) => ({
+        listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+        listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listRateLimits: async () => [],
+        listAgents: async () => [{ agent: "codex", paneKey: "t:p", state: "idle" }],
+        showTerminal: async (h: string) => ({ handle: h, paneKey: "t:p", worktreeId: "wt_1", status: "running" }),
+        workerStart: async (req: OrcaWorkerStartRequest) => {
+          workerCall += 1;
+          const dispatchId = `ctx_${workerCall}`;
+          const spec = readFileSync(req.specPath, "utf8");
+          capturedSpecs.push(spec);
+          const m = /conclusion_path:\s*`([^`]+)`/.exec(spec);
+          if (m?.[1]) {
+            writeFileSync(m[1], JSON.stringify({
+              verdict: "PASS",
+              head_sha: expectedHeadSha(),
+              summary: "ok",
+              findings: [],
+              resolved_prior_ids: [],
+            }), "utf8");
+          }
+          return {
+            status: "ready" as const,
+            recoverableStartUnknown: false,
+            runId: req.runId ?? `run_${workerCall}`,
+            taskId: `task_${workerCall}`,
+            dispatchId,
+            terminal: req.terminal ?? `term_${workerCall}`,
+            state: "ready",
+            keptOpen: true,
+            notes: ["ready"],
+          };
+        },
+        workerRead: async (req: { dispatchId: string }) => ({
+          ok: true,
+          dispatchId: req.dispatchId,
+          workerState: "succeeded",
+          dispatchState: "completed",
+          activity: "done",
+          outcome: "succeeded",
+        }),
+        checkMessages: async () => ({ messages: [] }),
+        workerRelease: async () => ({ ok: true }),
+        workerStop: async () => ({ ok: true }),
+      }) as never;
+
+      const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(repo, "absent.yaml"), ORCA_TERMINAL_HANDLE: "term_parent" };
+      const dbPath = join(stateDir, "owlgate.v1.sqlite");
+      let currentHead = deletedHeadSha;
+      const fakeOrca = makeFakeOrca(() => currentHead);
+
+      // 1) Deleted-only ADR must NOT suppress blocking repo/adr-discipline in policy test, policy why, or handleReview
+      const polDeleted = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--repo-root", repo]), { cwd: repo, orca: fakeOrca, env });
+      expect(polDeleted.exitCode).toBe(0);
+      const delRubrics = (polDeleted.output.data as Record<string, unknown>)["rubrics"] as { active: { id: string }[] };
+      expect(delRubrics.active.some((a) => a.id === "repo/adr-discipline")).toBe(true);
+
+      const whyDeleted = await handleWhy(parseCliArgs(["why", "--repo-root", repo]), { cwd: repo, orca: fakeOrca, env });
+      expect(whyDeleted.exitCode).toBe(0);
+      const whyDelRubrics = (whyDeleted.output.data as Record<string, unknown>)["rubrics"] as { active: { id: string }[] };
+      expect(whyDelRubrics.active.some((a) => a.id === "repo/adr-discipline")).toBe(true);
+
+      const revDeleted = await handleReview(parseCliArgs(["review", "--base", baseSha]), {
+        cwd: repo, v1DbPath: dbPath, stateDir, orca: fakeOrca, env, pollIntervalMs: 10,
+      });
+      expect(revDeleted.exitCode).toBe(0);
+      expect(capturedSpecs.at(-1)).toContain("repo/adr-discipline");
+
+      // 2) Adding a new ADR skips repo/adr-discipline in policy test, policy why, and handleReview
+      execFileSync("git", ["checkout", "-q", "-b", "feat/added-adr", baseSha], { cwd: repo });
+      writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 3;\n", "utf8");
+      writeFileSync(join(repo, "docs", "adr", "0002-new.md"), "# New ADR\n", "utf8");
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "edit port and add adr"], { cwd: repo });
+      currentHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const polAdded = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--repo-root", repo]), { cwd: repo, orca: fakeOrca, env });
+      expect(polAdded.exitCode).toBe(0);
+      const addRubrics = (polAdded.output.data as Record<string, unknown>)["rubrics"] as { skipped: { id: string; skipReason: string }[] };
+      expect(addRubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
+
+      const whyAdded = await handleWhy(parseCliArgs(["why", "--repo-root", repo]), { cwd: repo, orca: fakeOrca, env });
+      expect(whyAdded.exitCode).toBe(0);
+      const whyAddRubrics = (whyAdded.output.data as Record<string, unknown>)["rubrics"] as { skipped: { id: string; skipReason: string }[] };
+      expect(whyAddRubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
+
+      const revAdded = await handleReview(parseCliArgs(["review", "--base", baseSha]), {
+        cwd: repo, v1DbPath: dbPath, stateDir, orca: fakeOrca, env, pollIntervalMs: 10,
+      });
+      expect(revAdded.exitCode).toBe(0);
+      expect(capturedSpecs.at(-1)).not.toContain("repo/adr-discipline");
+
+      // 3) Follow-up incremental commit editing only the port keeps recognizing the ADR added earlier in the same PR
+      writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 4;\n", "utf8");
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "follow-up port tweak"], { cwd: repo });
+      currentHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      const revIncremental = await handleReview(parseCliArgs(["review"]), {
+        cwd: repo, v1DbPath: dbPath, stateDir, orca: fakeOrca, env, pollIntervalMs: 10,
+      });
+      expect(revIncremental.exitCode).toBe(0);
+      expect(capturedSpecs.at(-1)).not.toContain("repo/adr-discipline");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 });

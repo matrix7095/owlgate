@@ -70,6 +70,20 @@ export function collectDirtyFileStats(repoRoot: string): readonly ChangedFileSta
   return [...byPath.entries()].map(([path, s]) => ({ path, added: s.added, deleted: s.deleted }));
 }
 
+export function collectDirtySurvivingPaths(repoRoot: string): readonly string[] {
+  const out = new Set<string>();
+  let tracked = "";
+  try { tracked = runGitRaw(repoRoot, ["diff", "-z", "--name-only", "--diff-filter=ACMRT", "HEAD"]); }
+  catch { try { tracked = runGitRaw(repoRoot, ["diff", "-z", "--name-only", "--diff-filter=ACMRT", "--cached"]); } catch {} }
+  for (const rel of tracked.split("\0").filter(Boolean)) out.add(rel);
+  try {
+    for (const rel of runGitRaw(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"]).split("\0").filter(Boolean)) {
+      out.add(rel);
+    }
+  } catch {}
+  return [...out];
+}
+
 export interface ForgeStatusWriteSummary { readonly written: boolean; readonly kind: ForgeKind; readonly state: CommitStatusState; readonly message?: string; }
 
 export async function resolveForgeSafe(ctx: CliRuntimeContext, repoRoot: string): Promise<ForgePort> {
@@ -140,6 +154,9 @@ export function resolveReviewBaseDetails(repoRoot: string, headSha: string, expl
 
 export const collectRangeChangedFiles = (repoRoot: string, baseSha: string, headSha: string): readonly ChangedFileStat[] =>
   parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", baseSha, headSha]));
+
+export const collectRangeSurvivingPaths = (repoRoot: string, baseSha: string, headSha: string): readonly string[] =>
+  runGitRaw(repoRoot, ["diff", "-z", "--name-only", "--diff-filter=ACMRT", baseSha, headSha]).split("\0").filter(Boolean);
 
 export const loadPromptTemplate = (_repoRoot: string, fileName: string, fallback: string): string => {
   const packaged = resolvePackagedAsset("prompts", fileName);
