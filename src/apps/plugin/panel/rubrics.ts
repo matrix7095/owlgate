@@ -138,6 +138,55 @@ export function formatRubricsSectionSummary(
   }, o);
 }
 
+export interface RubricDisplayCopy {
+  readonly title: string;
+  readonly description: string;
+}
+
+export function findDuplicateCustomRubricSlugs(
+  catalog: readonly Pick<RubricCatalogItemView, "id" | "namespace">[],
+): ReadonlySet<string> {
+  const counts = new Map<string, number>();
+  for (const item of catalog) {
+    if (item.namespace === "owlgate") continue;
+    const slug = item.id.replace(/^(?:repo|user)\//, "") || item.id;
+    counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  }
+  const dupes = new Set<string>();
+  for (const [slug, count] of counts) {
+    if (count > 1) dupes.add(slug);
+  }
+  return dupes;
+}
+
+export function formatRubricDisplay(
+  item: Pick<RubricCatalogItemView, "id" | "namespace" | "description">,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+  duplicateCustomSlugs?: ReadonlySet<string>,
+): RubricDisplayCopy {
+  const o = { locale };
+  switch (item.id) {
+    case "owlgate/reviewer-lean-diff":
+      return { title: m.rubrics_builtin_lean_diff_title({}, o), description: m.rubrics_builtin_lean_diff_desc({}, o) };
+    case "owlgate/reviewer-new-comments":
+      return { title: m.rubrics_builtin_new_comments_title({}, o), description: m.rubrics_builtin_new_comments_desc({}, o) };
+    case "owlgate/oracle-plan-sharpen":
+      return { title: m.rubrics_builtin_plan_sharpen_title({}, o), description: m.rubrics_builtin_plan_sharpen_desc({}, o) };
+    case "owlgate/oracle-decide-premortem":
+      return { title: m.rubrics_builtin_decide_premortem_title({}, o), description: m.rubrics_builtin_decide_premortem_desc({}, o) };
+    default: {
+      const stripped = item.id.replace(/^(?:owlgate|repo|user)\//, "") || item.id;
+      const needsSourceSuffix = item.namespace !== "owlgate" && Boolean(duplicateCustomSlugs?.has(stripped));
+      const sourceSuffix = item.namespace === "user"
+        ? m.rubrics_source_global({}, o)
+        : m.rubrics_source_repo({}, o);
+      const title = needsSourceSuffix ? `${stripped} · ${sourceSuffix}` : stripped;
+      const description = item.description.trim() || item.id;
+      return { title, description };
+    }
+  }
+}
+
 export interface GroupedRubricsCatalog {
   readonly reviewerBuiltin: readonly RubricCatalogItemView[];
   readonly oracleBuiltin: readonly RubricCatalogItemView[];

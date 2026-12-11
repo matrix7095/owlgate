@@ -325,6 +325,14 @@
 /** @typedef {{}} Quota_UnavailableInputs */
 /** @typedef {{}} Rubrics_Baseline_AlwaysInputs */
 /** @typedef {{}} Rubrics_Baseline_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_TitleInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Rubrics_Created_NoticeInputs */
 /** @typedef {{}} Rubrics_Empty_CustomInputs */
 /** @typedef {{}} Rubrics_Enforcement_AdvisoryInputs */
@@ -343,6 +351,7 @@
 /** @typedef {{}} Rubrics_New_TemplateInputs */
 /** @typedef {{}} Rubrics_Open_FileInputs */
 /** @typedef {{ tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_Over_BudgetInputs */
+/** @typedef {{}} Rubrics_Override_IndicatorInputs */
 /** @typedef {{}} Rubrics_Precheck_TagInputs */
 /** @typedef {{}} Rubrics_Remote_Create_UnsupportedInputs */
 /** @typedef {{}} Rubrics_Remote_Local_OnlyInputs */
@@ -2015,6 +2024,38 @@ export const rubrics_baseline_title = /** @type {(inputs: Rubrics_Baseline_Title
 	return /** @type {LocalizedString} */ (`Core baseline · Read-only gate & noise filter`)
 };
 
+export const rubrics_builtin_decide_premortem_desc = /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Verify intent, prefer reversible options, and test rollback first`)
+};
+
+export const rubrics_builtin_decide_premortem_title = /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Ensure decisions roll back`)
+};
+
+export const rubrics_builtin_lean_diff_desc = /** @type {(inputs: Rubrics_Builtin_Lean_Diff_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Flag dead code, extra abstractions, and duplicate helpers`)
+};
+
+export const rubrics_builtin_lean_diff_title = /** @type {(inputs: Rubrics_Builtin_Lean_Diff_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Avoid over-engineering`)
+};
+
+export const rubrics_builtin_new_comments_desc = /** @type {(inputs: Rubrics_Builtin_New_Comments_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Flag redundant, obsolete, or workaround comments in new code`)
+};
+
+export const rubrics_builtin_new_comments_title = /** @type {(inputs: Rubrics_Builtin_New_Comments_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Trim noisy comments`)
+};
+
+export const rubrics_builtin_plan_sharpen_desc = /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Require minimal scope, real file citations, and concrete checks`)
+};
+
+export const rubrics_builtin_plan_sharpen_title = /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Keep plans lean & testable`)
+};
+
 export const rubrics_created_notice = /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`Created rubric template ${i?.id}`)
 };
@@ -2085,6 +2126,10 @@ export const rubrics_open_file = /** @type {(inputs: Rubrics_Open_FileInputs) =>
 
 export const rubrics_over_budget = /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`Active rubrics exceed stage token budget (${i?.tokens}/${i?.max} tok)`)
+};
+
+export const rubrics_override_indicator = /** @type {(inputs: Rubrics_Override_IndicatorInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Override`)
 };
 
 export const rubrics_precheck_tag = /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */ () => {

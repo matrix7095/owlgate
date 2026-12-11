@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  computeRubricsBudgetSummary, diffRubricsPatch, formatRubricsSectionSummary, groupRubricsCatalog,
-  normalizeRubricsDraft, rebaseRubricsDraft,
+  computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay,
+  formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft,
 } from "../../src/apps/plugin/panel/rubrics.js";
 import type { PolicySummaryView, RubricCatalogItemView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
-import { collectText, findNodes, flushMicrotasks as flush, mountPanel } from "./helpers/panel-harness.js";
+import { collectText, findNodes, flushMicrotasks as flush, mountPanel, type VNode } from "./helpers/panel-harness.js";
 
 const SAMPLE_CATALOG: readonly RubricCatalogItemView[] = [
   { id: "owlgate/reviewer-lean-diff", namespace: "owlgate", version: 1, description: "Lean diff check", roles: ["reviewer"], stages: ["review"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 150, sourcePath: "policy/rubrics/reviewer-lean-diff.md", hasPrecheck: false, preview: "### Lean\nFlag over-engineering." },
@@ -58,6 +58,38 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
     expect(g.reviewerBuiltin.map((r) => r.id)).toEqual(["owlgate/reviewer-lean-diff", "owlgate/reviewer-new-comments"]);
     expect(g.oracleBuiltin.map((r) => r.id)).toEqual(["owlgate/oracle-plan-sharpen"]);
     expect(g.custom.map((r) => r.id)).toEqual(["repo/adr-discipline"]);
+  });
+
+  it("formats purpose-first bilingual rubric titles, disambiguates duplicate custom slugs, and falls back for blank descriptions", () => {
+    expect(formatRubricDisplay(SAMPLE_CATALOG[0]!, "zh-CN")).toEqual({
+      title: "减少过度设计",
+      description: "挑出死代码、多余封装与重复造轮子",
+    });
+    expect(formatRubricDisplay(SAMPLE_CATALOG[1]!, "en")).toEqual({
+      title: "Trim noisy comments",
+      description: "Flag redundant, obsolete, or workaround comments in new code",
+    });
+    expect(formatRubricDisplay(
+      { id: "owlgate/oracle-decide-premortem", namespace: "owlgate", description: "raw" },
+      "zh-CN",
+    ).title).toBe("确保决策可回滚");
+
+    const customCollision = [
+      { id: "repo/sql-safety", namespace: "repo" as const, description: "Check repo SQL" },
+      { id: "user/sql-safety", namespace: "user" as const, description: "   " },
+    ];
+    const dupes = findDuplicateCustomRubricSlugs(customCollision);
+    expect(dupes.has("sql-safety")).toBe(true);
+    expect(formatRubricDisplay(customCollision[0]!, "zh-CN", dupes)).toEqual({
+      title: "sql-safety · 本仓库",
+      description: "Check repo SQL",
+    });
+    expect(formatRubricDisplay(customCollision[1]!, "zh-CN", dupes)).toEqual({
+      title: "sql-safety · 全局",
+      description: "user/sql-safety",
+    });
+    expect(formatRubricDisplay(customCollision[0]!, "en", dupes).title).toBe("sql-safety · Repo");
+    expect(formatRubricDisplay(customCollision[1]!, "en", dupes).title).toBe("sql-safety · Global");
   });
 
   it("computes max-stage token budget, formats bilingual summaries, diffs patches, and rebases concurrent edits", () => {
@@ -126,25 +158,49 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
         const rubricsSection = collapsibles[0]!;
         const sectionText = collectText(rubricsSection);
         expect(sectionText).toContain(locale === "zh-CN" ? "系统底座" : "Core baseline");
-        expect(sectionText).toContain("lean-diff");
-        expect(sectionText).toContain("plan-sharpen");
-        expect(sectionText).toContain("repo/adr-discipline");
+        expect(sectionText).toContain(locale === "zh-CN" ? "减少过度设计" : "Avoid over-engineering");
+        expect(sectionText).toContain(locale === "zh-CN" ? "挑出死代码、多余封装与重复造轮子" : "Flag dead code, extra abstractions, and duplicate helpers");
+        expect(sectionText).toContain(locale === "zh-CN" ? "确保方案精简可测" : "Keep plans lean & testable");
+        expect(sectionText).toContain("adr-discipline");
+        expect(sectionText).toContain("ADR check");
         expect(sectionText).toContain(locale === "zh-CN" ? "+ 新建准则模板" : "+ New rubric template");
+
+        // Design-system rule 8.1: Switch labels must never expose raw namespaced IDs and Switch must never live inside NoShrink
+        const rubricSwitches = findNodes(rubricsSection, (n) => n.type === "Switch");
+        expect(rubricSwitches.length).toBe(SAMPLE_CATALOG.length);
+        for (const sw of rubricSwitches) {
+          expect(String(sw.props["label"] ?? "")).not.toMatch(/^(owlgate|repo|user)\//);
+        }
+        const hasSwitchInsideNoShrink = (node: unknown, insideNoShrink: boolean): boolean => {
+          if (node === null || node === undefined || typeof node !== "object") return false;
+          if (Array.isArray(node)) return node.some((c) => hasSwitchInsideNoShrink(c, insideNoShrink));
+          const v = node as VNode;
+          if (v.type === "Switch" && insideNoShrink) return true;
+          const nextNoShrink = insideNoShrink || (v.type === "Box" && v.props["shrink"] === false);
+          return hasSwitchInsideNoShrink(v.props?.["children"], nextNoShrink);
+        };
+        expect(hasSwitchInsideNoShrink(rubricsSection, false)).toBe(false);
 
         const dangerNodes = findNodes(rubricsSection, (n) => n.props["tone"] === "danger");
         expect(dangerNodes).toHaveLength(0);
 
         // Expand a rubric row in-place via its pressable ListItem and switch to blocking, then save
+        const newCommentsDesc = locale === "zh-CN"
+          ? "挑出废话、过时说明与掩盖隐患的新增注释"
+          : "Flag redundant, obsolete, or workaround comments in new code";
         const expandRow = findNodes(
           rubricsSection,
-          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("new-comments"),
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes(newCommentsDesc),
         )[0];
         expect(expandRow).toBeDefined();
+        const descTextNode = findNodes(expandRow!, (n) => n.type === "Text" && collectText(n) === newCommentsDesc)[0];
+        expect(descTextNode?.props["truncate"]).toBeUndefined();
         h.press(expandRow!);
         await flush();
 
         tree = h.render(`rubrics:${locale}:expanded`);
         const updatedRubrics = findNodes(tree, (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle)[0]!;
+        expect(collectText(updatedRubrics)).toContain("owlgate/reviewer-new-comments");
         const blockingBtn = findNodes(
           updatedRubrics,
           (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === (locale === "zh-CN" ? "阻断" : "Blocking"),
