@@ -30,16 +30,14 @@ The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.
      <!-- owlgate:showcase-synced X.Y.Z -->
      ```
 
-3. **Refresh `assets/cover.png` only when user-visible UI or headline capabilities changed (`panelChanged` or `major` bump) — approval required before overwrite**:
+3. **Refresh `assets/cover.png` when user-visible UI or headline capabilities changed (`panelChanged` or `major` bump)**:
    - Keep `assets/cover.png` at exact **`1600x1000` PNG** and **`<= 1,048,576` bytes (1 MiB, Orca artifact limit)**, English copy, matching `assets/icon.svg` (`#12161E` charcoal + `#E8A33A` amber gold), and **never hardcode version numbers**.
-   - **Stage preview outside the tracked cover first (applies to both manual and scheduled runs, desktop and headless)**:
-     - **Desktop Orca available**: capture a sanitized real panel shot (`orca plugin shot` with scenario fixtures) and composite the candidate `1600x1000` PNG into an untracked scratch path outside `assets/cover.png`.
-     - **Headless / cloud host**: synthesize the candidate `1600x1000` conceptual cover anchored to `assets/icon.png` into an untracked scratch path outside `assets/cover.png`, and visually inspect it.
-   - **Approval gate**:
-     - **While approval is pending**: leave `assets/cover.png` untouched (do not overwrite, commit, or merge the cover replacement). Present the preview to the user for confirmation; scheduled runs can either pause on the cover update or land text-only docs sync separately while sharing the preview.
-     - **Only after explicit user approval**: copy the approved preview to `assets/cover.png`, add a `patch` changeset in `.changeset/`, and proceed to verification and merge.
+   - **Generate and visually inspect before overwriting**:
+     - **Desktop Orca available**: capture a sanitized real panel shot (`orca plugin shot` with scenario fixtures), composite the `1600x1000` PNG, and visually inspect it before replacing `assets/cover.png`.
+     - **Headless / cloud host**: synthesize the `1600x1000` conceptual cover anchored to `assets/icon.png` (evolving the existing cover style), visually inspect for accurate English typography and clean framing, then write it directly to `assets/cover.png`.
+   - Update `orca-plugin.json` `cover.alt` to match the refreshed cover and add a `patch` changeset in `.changeset/`.
 
-4. **Verify, review, and open PR**:
+4. **Verify, review, open PR, and merge**:
    - Run `npm run verify` (includes `npm run docs:check`) and `orca plugin validate .` if `orca` is available.
-   - Run `owlgate review` and ensure `PASS`.
-   - Push branch `chore/sync-showcase-<version>` and open a PR summarizing updated sections (include before/after cover previews only after the user has approved replacing `assets/cover.png`).
+   - Run `owlgate review` and ensure `PASS` (re-run after pushing if needed to sync the `owlgate/review` commit status).
+   - Push branch `chore/sync-showcase-<version>`, open a PR summarizing updated sections (and refreshed cover changes when `assets/cover.png` changed), and merge into `main` once required checks pass.
