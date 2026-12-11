@@ -2492,18 +2492,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (activeHostId === "local") {
           void pushSnapshotUpdate();
         } else {
-          // Signal a visible panel on the active paired host.
-          // hostId is the worker's activeHostId (not the event's source host) so the panel can ignore host-switch races.
           orca.panels.post("v1.agentStatus.changed", {
-            hostId: activeHostId,
+            activeHostId,
             ...(evWsId ? { workspaceId: evWsId } : {}),
             ...(evWsListId ? { workspaceListId: evWsListId } : {}),
             ...(evState ? { state: evState } : {}),
             ...(evTerminalId ? { terminalId: evTerminalId } : {}),
             ...(evSessionId ? { sessionId: evSessionId } : {}),
           });
-          // When desktop statusBar.update is supported, coalesce qualifying events and run a
-          // cooldown-throttled + trailing background refresh so the status bar stays live while collapsed.
           if (
             orca.host.has?.("statusBar.update")
             && (evState === "working" || evState === "blocked" || evState === "done")

@@ -117,7 +117,6 @@ describe("Declarative rubric prechecks", () => {
     expect(active.skippedIds.size).toBe(0);
     expect(active.sections.get("owlgate/comment-check")).toContain("1 hit)");
 
-    // Non-diff stages never skip diff prechecks
     const planStage = evaluateRubricPrechecks({
       docs: [adrDoc, leanDoc, commentDoc],
       stage: "plan",
@@ -126,14 +125,12 @@ describe("Declarative rubric prechecks", () => {
     }, glob);
     expect(planStage.skippedIds.size).toBe(0);
 
-    // Omitted diff/paths fail open rather than falsely skipping
     const failOpen = evaluateRubricPrechecks({
       docs: [adrDoc, leanDoc, commentDoc],
       stage: "review",
     }, glob);
     expect(failOpen.skippedIds.size).toBe(0);
 
-    // Fallback to addedLines when unifiedDiff is undefined
     const fallbackLines = evaluateRubricPrechecks({
       docs: [leanDoc],
       stage: "review",

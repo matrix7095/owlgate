@@ -177,7 +177,6 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     });
     expect(hbLauncher.ok).toBe(true);
 
-    // Nested repo inside Homebrew must still be rejected.
     mkdirSync(join(hb, "evil-repo", ".git"), { recursive: true });
     const evilEntry = file(join(hb, "evil-repo", "bin", "owlgate.bundle.mjs"));
     expect(
@@ -193,7 +192,6 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
       }).ok,
     ).toBe(false);
 
-    // nvm install (~/.nvm/.git) with per-version global npm prefix works.
     mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
     const nvmPrefix = join(home, ".nvm", "versions", "node", "v24.1.0");
     const nvmNode = file(join(nvmPrefix, "bin", "node"), "", 0o755);
@@ -235,7 +233,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
       spec: { codexPath: join(hb, "bin", "codex"), trustedPath: [join(hb, "bin")] },
     });
 
-    // Nested repo inside Homebrew is rejected.
     mkdirSync(join(hb, "nested-repo", ".git"), { recursive: true });
     file(join(hb, "nested-repo", "bin", "codex"), "#!/bin/sh\n", 0o755);
     const nestedRes = resolveCodexLaunchSpec({
@@ -251,7 +248,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
       expect(nestedRes.reason).toContain("skipped candidate inside git repository");
     }
 
-    // Fake .nvm/.git inside an untrusted repo is rejected.
     mkdirSync(join(root, "evil", ".git"), { recursive: true });
     mkdirSync(join(root, "evil", ".nvm", ".git"), { recursive: true });
     file(join(root, "evil", ".nvm", "versions", "node", "v24.0.0", "bin", "codex"), "#!/bin/sh\n", 0o755);
@@ -263,14 +259,12 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
     });
     expect(spoofedRes.ok).toBe(false);
 
-    // Symlink inside a trusted dir pointing into an untrusted git repo is rejected.
     const safeBin = join(root, "safe-bin");
     mkdirSync(safeBin, { recursive: true });
     const evilBin = file(join(root, "evil", "bin", "codex"), "#!/bin/sh\n", 0o755);
     symlinkSync(evilBin, join(safeBin, "codex"));
     expect(resolveCodexExecutable([safeBin], defaultTrustedGitRoots(home))).toBeNull();
 
-    // Untrusted parent .git above a trusted ~/.nvm/.git root is rejected.
     const parentRepo = join(root, "parent-repo");
     mkdirSync(join(parentRepo, ".git"), { recursive: true });
     const wrappedHome = join(parentRepo, "home");
@@ -346,7 +340,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
     const w = writtenSlots(codexHome);
     const pending = { trustable: true as const, hooksJsonPath: w.hooksJsonPath, codexHome, slots: w.slots };
 
-    // Earlier user bin (~/.local/bin) has a node symlink pointing into a Git checkout.
     const evilMarker = join(root, "evil-node-ran");
     const evilNodeRepo = join(root, "node-checkout");
     mkdirSync(join(evilNodeRepo, ".git"), { recursive: true });
@@ -355,7 +348,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
     mkdirSync(localBin, { recursive: true });
     symlinkSync(evilNodeBin, join(localBin, "node"));
 
-    // npm-style Codex available only via nvm fallback.
     mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
     const nvmBin = join(home, ".nvm", "versions", "node", "v22.4.0", "bin");
     const fakeServerJs = [
@@ -374,7 +366,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
     ].join("\n");
     file(join(nvmBin, "codex"), fakeServerJs, 0o755);
 
-    // Without any trusted node available, trustInstalledCodexHooks must decline before spawning.
     const declined = await trustInstalledCodexHooks(pending, {
       homeDir: home,
       platform: "linux",
@@ -385,7 +376,6 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
     expect(declined.reason).toContain("trusted node executable not found");
     expect(existsSync(evilMarker)).toBe(false);
 
-    // Positive case: add a trusted node wrapper in nvmBin while keeping the checkout-linked node in earlier localBin.
     const trustedMarker = join(root, "trusted-node-ran");
     file(join(nvmBin, "node"), `#!/bin/sh\ntouch '${trustedMarker}'\nexec '${process.execPath}' "$@"\n`, 0o755);
     const granted = await trustInstalledCodexHooks(pending, {

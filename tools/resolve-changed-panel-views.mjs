@@ -108,7 +108,6 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       reasons.push(`${file} -> full rebuild (shared plugin/UI surface)`);
       continue;
     }
-    // Non-UI file (docs, tests, CLI, adapters, pure kernel, workflows, tools)
   }
 
   if (baseViews.size === 0) {

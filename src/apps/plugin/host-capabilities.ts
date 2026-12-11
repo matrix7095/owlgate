@@ -121,13 +121,17 @@ export function deriveStatusBarUpdate(
   return mk("OwlGate", "neutral", m.statusbar_tip_active({ host: hostLabel }, o));
 }
 
-interface ParsedPosixPath {
+interface ParsedNormalizedPath {
   readonly root: string;
   readonly isWinDrive: boolean;
   readonly segments: readonly string[];
 }
 
-function parsePosixPath(normalized: string): ParsedPosixPath | null {
+function isWindowsDriveRelativePath(path: string): boolean {
+  return /^[A-Za-z]:(?!\/)/.test(path);
+}
+
+function parseNormalizedPath(normalized: string): ParsedNormalizedPath | null {
   let root = "";
   let isWinDrive = false;
   let rest = normalized;
@@ -136,8 +140,7 @@ function parsePosixPath(normalized: string): ParsedPosixPath | null {
     root = `${rest[0]!.toLowerCase()}:/`;
     isWinDrive = true;
     rest = rest.slice(3);
-  } else if (/^[A-Za-z]:/.test(rest)) {
-    // Reject drive-relative paths like "C:foo.ts"
+  } else if (isWindowsDriveRelativePath(rest)) {
     return null;
   } else if (rest.startsWith("//")) {
     root = "//";
@@ -166,14 +169,14 @@ export function normalizeFindingPathForEditor(worktreePath: string, rawFile: str
   const trimmed = rawFile.trim();
   if (!trimmed) return null;
 
-  const fileParsed = parsePosixPath(trimmed.replace(/\\/g, "/"));
+  const fileParsed = parseNormalizedPath(trimmed.replace(/\\/g, "/"));
   if (!fileParsed) return null;
 
   if (fileParsed.root !== "") {
     if (typeof worktreePath !== "string" || /[\x00-\x1f\x7f]/.test(worktreePath)) return null;
     const wtTrimmed = worktreePath.trim();
     if (!wtTrimmed) return null;
-    const wtParsed = parsePosixPath(wtTrimmed.replace(/\\/g, "/"));
+    const wtParsed = parseNormalizedPath(wtTrimmed.replace(/\\/g, "/"));
     if (!wtParsed || wtParsed.root !== fileParsed.root) return null;
     if (fileParsed.segments.length <= wtParsed.segments.length) return null;
 

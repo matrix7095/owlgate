@@ -110,7 +110,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           await h.flush();
           let tree = h.render(`timeline:${locale}:${colorScheme}:worktree:initial`);
 
-          // Expand steps rev-001#3, rev-001#1, and plan-001#1 (R-22 runs on every post-interaction render)
           for (const labelPart of stepLabels) {
             const stepRow = mustFind(
               tree,
@@ -123,7 +122,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           }
           expect(collectText(tree)).toContain("plan-panel-cache.md");
 
-          // Switch to Project scope and select a different worktree (amphipod)
           const projectBtn = mustFind(
             tree,
             (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_project({}, lo),
@@ -144,7 +142,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           tree = h.render(`timeline:${locale}:${colorScheme}:worktree:selected-amphipod`);
           expect(collectText(tree)).toContain("feat/opencode-guidance");
 
-          // Switch to Host scope
           const hostBtn = mustFind(
             tree,
             (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_host({}, lo),
@@ -158,7 +155,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           h.dispose();
         }
 
-        // Empty worktree state
         const hEmpty = mountScenario(scenarios[emptyScenarioName]!, { colorScheme });
         try {
           hEmpty.setup();
@@ -169,7 +165,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           hEmpty.dispose();
         }
 
-        // Active delegation with pending decisions accept & rollback controls
         const reviewCalls: unknown[] = [];
         const hDel = mountScenario(scenarios[delScenarioName]!, {
           colorScheme,
@@ -264,7 +259,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         let tree = h.render(`policy:${locale}:repo:initial`);
 
-        // 1. Model picker: open Reviewer primary candidate -> search -> switch agent tab -> pick model -> switch effort -> close
         const candListItem = mustFind(
           tree,
           (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("GPT-6.2-Astra"),
@@ -314,7 +308,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.press(closePickerBtn);
         tree = h.render(`policy:${locale}:picker:closed`);
 
-        // Open Oracle candidate picker briefly to validate Oracle role picker too
         const oracleList = mustFind(
           tree,
           (n) => n.type === "List" && String(n.props["label"] ?? "").includes("Oracle"),
@@ -335,7 +328,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.press(closeOracleBtn);
         tree = h.render(`policy:${locale}:oracle-picker:closed`);
 
-        // 2. Rubrics collapsible: expand ListItem -> toggle Switch -> toggle Advisory/Blocking -> open "+ New rubric template" -> cancel
         const rubricsTitle = m.rubrics_title({}, lo);
         let rubricsCol = mustFind(
           tree,
@@ -389,7 +381,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.press(cancelBtn);
         tree = h.render(`policy:${locale}:rubrics:new-cancelled`);
 
-        // 3. Quota floor refresh + dual selects (triggers warning tone when weekly threshold > 13%) & Loop inputs
         const quotaTitle = m.quota_section_title({}, lo);
         let quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
         const quotaRefresh = mustFind(
@@ -416,7 +407,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.change(loopInputs[0]!, "4");
         tree = h.render(`policy:${locale}:loop:changed`);
 
-        // Discard draft before switching to Global scope
         const undoBtn = mustFind(
           tree,
           (n) => n.type === "Button" && collectText(n) === m.common_undo({}, lo),
@@ -425,7 +415,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.press(undoBtn);
         tree = h.render(`policy:${locale}:undo`);
 
-        // 4. Switch to Global scope -> Delegation collapsible (custom tz, script demo, test script) + lease drawer (TTL/scope/grant/revoke)
         const globalScopeBtn = mustFind(
           tree,
           (n) => n.type === "Button" && collectText(n) === m.settings_global_default({}, lo),
@@ -478,7 +467,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         tree = h.render(`policy:${locale}:delegation:script-tested`);
 
-        // Footer lease drawer open -> pick TTL -> pick scope -> grant -> revoke
         const openLeaseBtn = mustFind(
           tree,
           (n) => n.type === "Button" && collectText(n) === m.delegation_footer_btn({}, lo),
@@ -524,7 +512,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.dispose();
       }
 
-      // Remote host degradation in Rubrics (read-only local-only notice)
       const remoteSnap: V1PanelSnapshot = {
         ...baseSnap,
         hostId: "env:Gcp",
@@ -577,7 +564,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         let tree = h.render(`system:${locale}:initial`);
 
-        // 1. Ping button (available on remote paired host)
         const pingBtn = mustFind(
           tree,
           (n) => n.type === "Button" && collectText(n) === m.system_conn_ping({}, lo),
@@ -587,7 +573,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         tree = h.render(`system:${locale}:after-ping`);
 
-        // 2. Follow workspace switch
         const followSwitch = mustFind(
           tree,
           (n) => n.type === "Switch" && n.props["label"] === m.system_follow_workspace({}, lo),
@@ -596,7 +581,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.change(followSwitch, false);
         tree = h.render(`system:${locale}:follow-off`);
 
-        // 3. Worktree badge info icon toggle + badge switch
         const infoBtn = mustFind(
           tree,
           (n) => n.type === "IconButton" && n.props["icon"] === "info" && typeof n.props["onPress"] === "function",
@@ -614,7 +598,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         tree = h.render(`system:${locale}:badge-toggled`);
 
-        // 4. Agent guidance refresh + install
         const guidanceRefresh = findNodes(
           tree,
           (n) => n.type === "IconButton" && n.props["icon"] === "refresh" && typeof n.props["onPress"] === "function",
@@ -635,7 +618,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           tree = h.render(`system:${locale}:guidance-installed`);
         }
 
-        // 5. Diagnostics CodeView + copy + export + clear
         const diagCol = mustFind(
           tree,
           (n) => n.type === "Collapsible" && n.props["title"] === m.system_diag_title({}, lo),
@@ -670,7 +652,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         tree = h.render(`system:${locale}:diag-cleared`);
 
-        // 6. Language Select toggle
         const langSelect = mustFind(
           tree,
           (n) => n.type === "Select" && n.props["label"] === m.lang_label({}, lo),
@@ -709,7 +690,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     try {
       h.setup();
       await h.flush();
-      // Collapsed state hides the finding claim, so initial render passes R-22
       const initialTree = h.render("f4:negative:initial-collapsed");
       const reviewR1Row = mustFind(
         initialTree,
@@ -718,7 +698,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       );
       h.press(reviewR1Row);
       await h.flush();
-      // Expanding step detail exposes the CJK leak inside the English view; post-interaction render must fail R-22
       expect(() => h.render("f4:negative:expanded-step")).toThrow(/locale-en-cjk-leak/);
     } finally {
       h.dispose();
@@ -726,7 +705,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
   });
 
   it("validates initial loading (Skeleton before snapshot resolves), cli_missing, and offline degraded states", async () => {
-    // 1. Initial loading Skeleton before snapshot resolves (after LOADING_INDICATOR_DELAY_MS = 150ms)
     vi.useFakeTimers();
     let resolveSnap!: (v: unknown) => void;
     const pendingSnap = new Promise((r) => {
@@ -753,7 +731,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       vi.useRealTimers();
     }
 
-    // 2. cli_missing
     const hMissing = mountScenario(scenarios["cli_missing"]!);
     try {
       hMissing.setup();
@@ -764,7 +741,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hMissing.dispose();
     }
 
-    // 3. offline (stale snapshot banner)
     const hOffline = mountScenario(scenarios["offline"]!);
     try {
       hOffline.setup();
@@ -779,7 +755,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
   it("renders high-contrast accent active segmented tabs, accent current badge, and bordered neutral step chips", async () => {
     const lo = { locale: "zh-CN" as const };
 
-    // 1. Timeline scope switcher (worktree active) + delegation lease drawer scope Segmented
     const hWt = mountScenario(scenarios["timeline_worktree"]!, { colorScheme: "light" });
     try {
       hWt.setup();
@@ -792,7 +767,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       expect(projTab.props["variant"]).toBe("ghost");
       expect(projTab.props["tone"]).toBe("neutral");
 
-      // Open delegation lease drawer and check its scope Segmented buttons
       const delegateBtn = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.delegation_footer_btn({}, lo), "delegate drawer button");
       hWt.press(delegateBtn);
       await hWt.flush();
@@ -807,7 +781,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hWt.dispose();
     }
 
-    // 2. Project scope active card: accent Current badge + bordered neutral card chips (never accent for status)
     const hProj = mountScenario(scenarios["timeline_project"]!, { colorScheme: "light" });
     try {
       hProj.setup();
@@ -831,7 +804,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hProj.dispose();
     }
 
-    // 3. Settings tabs, repo/global scope, and expanded rubric enforcement Segmented controls
     const hSet = mountScenario(scenarios["settings_policy"]!, { colorScheme: "dark" });
     try {
       hSet.setup();
@@ -890,7 +862,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         const { tree, serialized } = await renderPinnedSnapshotScenario(name);
         expect(serialized).toMatchSnapshot(name);
         if (name === "timeline_project" || name === "timeline_host_en") {
-          // Non-drifting today timestamps must populate real KPI totals instead of "—"
           expect(collectText(tree)).toMatch(/\d+m\d+s/);
           expect(collectText(tree)).toMatch(/\d+\.\d+M tok/);
         }
@@ -911,7 +882,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     try {
       for (const clock of clocks) {
         vi.setSystemTime(clock.ms);
-        // First exercise unpinned loader at the external clock and verify project & host daily totals stay populated
         const liveScenarios = loadPanelCheckScenarios();
         for (const kpiScenario of ["timeline_project", "timeline_host_en"] as const) {
           const hLive = mountScenario(liveScenarios[kpiScenario]!, { colorScheme: "light" });
@@ -926,7 +896,6 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           }
         }
 
-        // Next verify pinned structural snapshots for worktree, project, and host are identical regardless of external clock
         snapshotsByClock[clock.label] = {};
         for (const name of ["timeline_worktree", "timeline_project", "timeline_host_en"] as const) {
           const { tree, serialized } = await renderPinnedSnapshotScenario(name);

@@ -386,7 +386,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     }
     const dispatchId = startRes.dispatchId;
     if (!ownedDispatchIds.includes(dispatchId)) ownedDispatchIds.push(dispatchId);
-    sessionId = (await resolveSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;
+    sessionId = (await resolveProviderSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;
     const roundRecord = makeRoundRecord({
       caseId: input.caseId, round: input.round, headSha: input.headSha, trigger: input.trigger, ruleIndex: input.ruleIndex,
       reason: input.reason, agent: input.pick.agent, model: input.pick.model, effort: input.pick.effort, family: input.pick.family,
@@ -457,12 +457,11 @@ export async function pollWorkerUntilDone(input: {
   return { kind: "timeout" };
 }
 
-export async function resolveSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
+export async function resolveProviderSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
   try {
     const info = await orca.showTerminal(terminalHandle);
     if (!info?.paneKey) return null;
     const matched = (await orca.listAgents("current")).find((a) => a.paneKey === info.paneKey);
-    // Only return a provider-native sessionId; never fall back to Orca's internal orcaSessionId.
     return matched?.sessionId ?? null;
   } catch { return null; }
 }

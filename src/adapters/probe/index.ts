@@ -33,7 +33,6 @@ export function resolveProbeScriptPath(rawScript: string, env?: NodeJS.ProcessEn
     return join(home, trimmed.slice(2));
   }
   if (isAbsolute(trimmed)) return trimmed;
-  // Anchor relative global script paths strictly to the trusted personal config directory, NEVER process.cwd().
   const baseDir = resolveTrustedProbeBaseDir(env);
   const candidate = resolve(baseDir, trimmed);
   const rel = relative(baseDir, candidate);

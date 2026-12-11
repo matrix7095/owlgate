@@ -62,8 +62,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(isValidIanaTimezone("America/New_York")).toBe(true);
     expect(isValidIanaTimezone("Not/A_Zone")).toBe(false);
 
-    // 2026-03-08 is US spring-forward DST day in America/New_York (02:00 -> 03:00).
-    const beforeDstMs = Date.parse("2026-03-08T05:30:00.000Z"); // 00:30 EST
+    const beforeDstMs = Date.parse("2026-03-08T05:30:00.000Z");
     const until0900 = parseUntilMs("09:00", "America/New_York", beforeDstMs);
     expect(until0900).not.toBeNull();
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -75,13 +74,11 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(parts.find((p) => p.type === "hour")?.value).toBe("09");
     expect(parts.find((p) => p.type === "minute")?.value).toBe("00");
 
-    // Cross-midnight quiet window 23:00-08:30 Asia/Shanghai
     const qw = { start: "23:00", end: "08:30", timezone: "Asia/Shanghai" };
-    expect(isWithinQuietWindow(Date.parse("2026-12-08T15:30:00.000Z"), qw)).toBe(true); // 23:30 CST
-    expect(isWithinQuietWindow(Date.parse("2026-12-09T00:15:00.000Z"), qw)).toBe(true); // 08:15 CST
-    expect(isWithinQuietWindow(Date.parse("2026-12-09T02:00:00.000Z"), qw)).toBe(false); // 10:00 CST
+    expect(isWithinQuietWindow(Date.parse("2026-12-08T15:30:00.000Z"), qw)).toBe(true);
+    expect(isWithinQuietWindow(Date.parse("2026-12-09T00:15:00.000Z"), qw)).toBe(true);
+    expect(isWithinQuietWindow(Date.parse("2026-12-09T02:00:00.000Z"), qw)).toBe(false);
 
-    // Same-day window 12:00-14:00 UTC
     const lunch = { start: "12:00", end: "14:00", timezone: "UTC" };
     expect(isWithinQuietWindow(Date.parse("2026-12-08T13:00:00.000Z"), lunch)).toBe(true);
     expect(isWithinQuietWindow(Date.parse("2026-12-08T14:00:00.000Z"), lunch)).toBe(false);
@@ -117,7 +114,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       "delegation.script",
     ]);
 
-    const nowMs = Date.parse("2026-12-08T16:00:00.000Z"); // 00:00 CST (in quiet window)
+    const nowMs = Date.parse("2026-12-08T16:00:00.000Z");
     const liveLease = {
       leaseId: "lease-1",
       scopeType: "repo" as const,
@@ -128,7 +125,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expiresAt: new Date(nowMs + 3_600_000).toISOString(),
     };
 
-    // Route priority: active lease beats script=online
     const byLease = resolveDelegationRoute({
       policy: basePolicy,
       activeLease: liveLease,
@@ -139,7 +135,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(byLease.route).toBe("lease");
     expect(byLease.allowOracleDecide).toBe(true);
 
-    // Without lease, script=online overrides quiet window
     const byScriptOnline = resolveDelegationRoute({
       policy: basePolicy,
       activeLease: null,
@@ -150,7 +145,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(byScriptOnline.route).toBe("script_online");
     expect(byScriptOnline.allowOracleDecide).toBe(false);
 
-    // Without lease, script=default falls back to quiet window (resting)
     const byScriptDefault = resolveDelegationRoute({
       policy: basePolicy,
       activeLease: null,
@@ -161,7 +155,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     expect(byScriptDefault.route).toBe("quiet_window");
     expect(byScriptDefault.allowOracleDecide).toBe(true);
 
-    // PEP checks: allowed_paths rejection, L2 rejection, exhausted lease budget
     const outsideAllowed = evaluateDelegationPep(
       { policy: basePolicy, activeLease: liveLease, affectedPaths: ["docs/readme.md"], nowMs },
       l2Rules,
@@ -193,7 +186,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     );
     expect(okPep.allowed).toBe(true);
 
-    // Protocol route-state validator matches resolveDelegationRoute invariants and rejects legacy/contradictory states
     expect(isDelegationRouteKind("default_online")).toBe(true);
     expect(isDelegationRouteKind("auto_decide")).toBe(false);
     expect(isDelegationRouteKind("ask_human")).toBe(false);
@@ -233,7 +225,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(mirrored).toBeNull();
       expect(store.getSetting("presence")).toBe("online");
 
-      // Grant a 1h lease, verify resting before expiry, online after expiry
       const t0 = Date.parse("2026-12-08T10:00:00.000Z");
       const granted = grantBoundedDelegationLease({
         store,
@@ -263,7 +254,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(snapExpired.presence).toBe("online");
       expect(snapExpired.delegation?.activeLease).toBeNull();
 
-      // Re-check DB mirror and handleV1Status
       const statusRes = handleV1Status({ positionals: ["status"], flags: new Map(), json: true }, { cwd: dir, v1DbPath: dbPath });
       expect(statusRes.exitCode).toBe(0);
       expect(statusRes.output.data?.["presence"]).toBe("online");
@@ -290,7 +280,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(res1.state).toBe("resting");
       expect(res1.reason).toBe("holiday");
 
-      // Failing script returns ok=false (caller falls back fail-safe to default window)
       const badScript = join(dir, "bad.mjs");
       writeFileSync(badScript, "#!/usr/bin/env node\nprocess.exit(2);\n", "utf8");
       chmodSync(badScript, 0o755);
@@ -298,7 +287,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(resBad.ok).toBe(false);
       expect(resBad.error).toBeTruthy();
 
-      // Invalid output returns ok=false
       const garbageScript = join(dir, "garbage.mjs");
       writeFileSync(garbageScript, '#!/usr/bin/env node\nconsole.log("nonsense");\n', "utf8");
       chmodSync(garbageScript, 0o755);
@@ -336,7 +324,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPolicyPath;
 
     try {
-      // 1. Grant a bounded lease via CLI
       const grantRes = await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "3"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -349,7 +336,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(statusRes.output.data?.["presence"]).toBe("resting");
       expect(statusRes.output.data?.["activeLease"]).toBeTruthy();
 
-      // 2. PEP L2 block on oracle decide: exit 3, zero Oracle dispatch, records human case
       let orcaDispatches = 0;
       const makeMockOrca = (conclusionFactory: (baseSha: string) => Record<string, unknown>): Partial<OrcaPort> => ({
         listInstalledAgents: async () => [
@@ -415,7 +401,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(l2Res.exitCode).toBe(3);
       expect(orcaDispatches).toBe(0);
 
-      // 3. Low confidence is downgraded to ESCALATE_HUMAN (exit 3)
       const okOptionsPath = join(stateDir, "ok-options.yaml");
       writeFileSync(
         okOptionsPath,
@@ -448,7 +433,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(lowConfRes.output.data?.["result"]).toBe("ESCALATE_HUMAN");
       expect(orcaDispatches).toBe(1);
 
-      // 4. L2-matching compensation.command is rejected to ESCALATE_HUMAN
       const badCompRes = await runCli(["oracle", "decide", okOptionsPath], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -465,7 +449,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(badCompRes.exitCode).toBe(3);
       expect(badCompRes.output.data?.["result"]).toBe("ESCALATE_HUMAN");
 
-      // 5. High confidence valid DECIDE succeeds, increments lease usage, and supports decide-review --rollback
       const decideRes = await runCli(["oracle", "decide", okOptionsPath], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -484,7 +467,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(decideRes.output.data?.["option_id"]).toBe("opt_a");
       const decidedCaseId = String(decideRes.output.data?.["caseId"]);
 
-      // Make a commit attributed via real git trailer followed by an unrelated commit quoting the full trailer line in body (followed by another paragraph, so git interpret-trailers finds NO trailer) (F1)
       writeFileSync(join(repoDir, "src.ts"), "export const v = 2;\n", "utf8");
       execFileSync("git", ["add", "src.ts"], { cwd: repoDir });
       execFileSync("git", ["commit", "-m", `apply opt_a\n\nOwlGate-Decision: ${decidedCaseId}`], { cwd: repoDir, stdio: "ignore" });
@@ -496,7 +478,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         { cwd: repoDir, stdio: "ignore" },
       );
 
-      // Report lists the pending delegation decision and describes bounded rollback (not base..HEAD) (F1)
       const reportRes = await runCli(["report", "--since", "2020-01-01T00:00:00Z"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -507,7 +488,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const reportDecisions = (reportRes.output.data?.["delegationDecisions"] ?? []) as Array<{ caseId: string }>;
       expect(reportDecisions.some((d) => d.caseId === decidedCaseId)).toBe(true);
 
-      // Different branch sharing the ancestor must refuse automatic rollback -> manualRequired (F1)
       execFileSync("git", ["checkout", "-b", "other-branch"], { cwd: repoDir, stdio: "ignore" });
       const wrongBranchRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(wrongBranchRb.exitCode).toBe(3);
@@ -515,20 +495,17 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(wrongBranchRb.output.data?.["executed"]).toBe(false);
       execFileSync("git", ["checkout", "main"], { cwd: repoDir, stdio: "ignore" });
 
-      // Dirty worktree refuses rollback safely
       writeFileSync(join(repoDir, "dirty.txt"), "uncommitted\n", "utf8");
       const dirtyRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(dirtyRb.exitCode).toBe(2);
       rmSync(join(repoDir, "dirty.txt"));
 
-      // Clean worktree reverts ONLY the verified delegated commit and preserves unrelated.ts (F1)
       const cleanRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(cleanRb.exitCode).toBe(0);
       expect(cleanRb.output.data?.["executed"]).toBe(true);
       expect(readFileSync(join(repoDir, "src.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const v = 1;\n");
       expect(readFileSync(join(repoDir, "unrelated.ts"), "utf8").replace(/\r\n/g, "\n")).toBe("export const keep = true;\n");
 
-      // Repeated rollback is side-effect free (zero new commits) (F1)
       const headAfterRb = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
       const repeatRb = await runCli(["decide-review", decidedCaseId, "--rollback"], { cwd: repoDir, v1DbPath: dbPath });
       expect(repeatRb.exitCode).toBe(0);
@@ -536,7 +513,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(repeatRb.output.data?.["executed"]).toBe(false);
       expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim()).toBe(headAfterRb);
 
-      // Second decision with unattributed commit refuses blind range revert -> manualRequired (F1)
       const decideRes2 = await runCli(["oracle", "decide", okOptionsPath], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -564,7 +540,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const acceptRes = await runCli(["decide-review", caseId2, "--accept"], { cwd: repoDir, v1DbPath: dbPath });
       expect(acceptRes.exitCode).toBe(0);
 
-      // Revoke lease via presence online -> back to online
       const revokeRes = await runCli(["presence", "online"], { cwd: repoDir, v1DbPath: dbPath });
       expect(revokeRes.exitCode).toBe(0);
       expect(revokeRes.output.data?.["presence"]).toBe("online");
@@ -604,7 +579,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     );
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath };
     try {
-      // Case A: Two overlapping oracle decide runs sharing 1 remaining slot -> exactly one DECIDE, one ESCALATE_HUMAN
       await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "1"], { cwd: repoDir, v1DbPath: dbPath, env });
       let started = 0;
       const gates: Array<() => void> = [];
@@ -648,7 +622,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(activeLease?.usedDecisions).toBe(1);
       s1.close();
 
-      // Case B: Lease revoked while Oracle worker is in-flight -> refuses settlement (exit 3)
       await runCli(["presence", "resting", "--for", "2h", "--global", "--max-decisions", "5"], { cwd: repoDir, v1DbPath: dbPath, env });
       const revokeGate: Array<() => void> = [];
       const revokeOrca: Partial<OrcaPort> = {
@@ -666,7 +639,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(rRev.exitCode).toBe(3);
       expect(rRev.output.data?.["result"]).toBe("ESCALATE_HUMAN");
 
-      // Case C: Lease expires while Oracle worker is in-flight -> refuses settlement (exit 3)
       const sExp = new SqliteV1Store(dbPath);
       const nowMs = Date.now();
       sExp.grantDelegationLease({
@@ -706,7 +678,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     const globalPath = join(stateDir, "global-policy.yaml");
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPath };
     try {
-      // 1. Globally disabled -> repo enabled: true rejected on loadPolicy, applyPolicyPatch, and oracle decide
       writeFileSync(globalPath, "delegation:\n  enabled: false\n", "utf8");
       const writeRelax = applyPolicyPatch({ repoRoot: repoDir, scope: "repo", patch: { delegation: { enabled: true } }, env });
       expect(writeRelax.ok).toBe(false);
@@ -717,19 +688,16 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const directLoad = loadPolicy(repoDir, { globalPolicyPath: globalPath });
       expect(directLoad.ok).toBe(false);
 
-      // Linked worktree inheriting primary repo overlay is also blocked
       const wtDir = join(stateDir, "wt-child");
       execFileSync("git", ["worktree", "add", "-b", "feat/f3", wtDir], { cwd: repoDir, stdio: "ignore" });
       const inheritedLoad = loadPolicy(wtDir, { globalPolicyPath: globalPath });
       expect(inheritedLoad.ok).toBe(false);
 
-      // Manually edited overlay cannot authorize oracle decide
       const optPath = join(stateDir, "opts.yaml");
       writeFileSync(optPath, "question: q\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n", "utf8");
       const decBlocked = await runCli(["oracle", "decide", optPath], { cwd: repoDir, v1DbPath: join(stateDir, "v1.sqlite"), env });
       expect(decBlocked.exitCode).toBe(2);
 
-      // F14: Rejecting the conflicting repo delegation overlay must NOT allow an unreviewed push (working-tree, target-ref, AND linked worktree inheriting docs-review while global skips docs)
       writeFileSync(
         globalPath,
         [
@@ -772,7 +740,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(targetRefGate.decision).toBe("deny");
       expect(targetRefGate.reason).toBe("unreviewed_head");
 
-      // Linked worktree inheriting primary checkout's docs-review + conflicting delegation override must NOT policy_skip docs-only commit
       mkdirSync(join(wtDir, "docs"), { recursive: true });
       writeFileSync(join(wtDir, "docs", "guide.md"), "# guide\n", "utf8");
       execFileSync("git", ["add", "docs/guide.md"], { cwd: wtDir });
@@ -781,7 +748,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(wtDocsGate.decision).toBe("deny");
       expect(wtDocsGate.reason).not.toBe("policy_skip");
 
-      // 2. Global allowlist ["src/ui/**"] -> repo widening ["src/**"] or emptying [] rejected; valid narrowing ["src/ui/btn.ts"] accepted
       writeFileSync(globalPath, "delegation:\n  enabled: true\n  allowed_paths:\n    - src/ui/**\n", "utf8");
       writeFileSync(join(repoDir, ".owlgate", "policy.yaml"), "delegation:\n  allowed_paths:\n    - src/**\n", "utf8");
       expect(loadPolicy(repoDir, { globalPolicyPath: globalPath }).ok).toBe(false);
@@ -805,7 +771,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     const dbPath = join(stateDir, "v1.sqlite");
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPath };
     try {
-      // F8: Relative script resolves to personal config dir regardless of cwd, never checkout-local probes/
       const trustedProbe = join(probesDir, "avail.mjs");
       writeFileSync(trustedProbe, 'console.log("resting");\n', "utf8");
       const maliciousDir = join(repoDir, "probes");
@@ -824,7 +789,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         process.chdir(prevCwd);
       }
 
-      // F8: Checkout-local policy/default.yaml cannot inject delegation.script
       const loadedDefaultWithScript = loadPolicy(repoDir, {
         ignoreGlobal: true,
         repoPolicyOverride: null,
@@ -836,7 +800,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(loadedDefaultWithScript.ok).toBe(true);
       if (loadedDefaultWithScript.ok) expect(loadedDefaultWithScript.policy.delegation?.script).toBeUndefined();
 
-      // F6: Cold reads across status, presence status, and buildV1PanelSnapshot agree for resting probe outside quiet hours and online probe inside quiet hours
       const fakeOrca = { log: () => {}, host: { call: async () => null }, panels: { handle: () => {}, post: () => {} }, hooks: { on: () => {} }, storage: { get: async () => null, set: async () => {} } };
       writeFileSync(globalPath, `delegation:\n  quiet_window: { start: "03:00", end: "03:05", timezone: "UTC" }\n  script: probes/avail.mjs\n`, "utf8");
       clearDelegationProbeCache();
@@ -849,7 +812,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const coldSnapRest = await buildV1PanelSnapshot(fakeOrca as never, { repoRoot: repoDir, v1DbPath: dbPath });
       expect(coldSnapRest.delegation?.presence).toBe("online");
 
-      // Flip script to online inside an always-matching quiet window
       writeFileSync(trustedProbe, 'console.log("online");\n', "utf8");
       writeFileSync(globalPath, `delegation:\n  quiet_window: { start: "00:00", end: "23:59", timezone: "UTC" }\n  script: probes/avail.mjs\n`, "utf8");
       clearDelegationProbeCache();
@@ -859,7 +821,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const coldPresenceOn = await runCli(["presence", "status"], { cwd: repoDir, v1DbPath: dbPath, env });
       expect(coldPresenceOn.output.data?.["presence"]).toBe("online");
 
-      // F9: Malformed options metadata (scalar, mistyped change_type, invalid array element, escaping path) rejected before dispatch; equivalent L2 spellings blocked
       writeFileSync(trustedProbe, 'console.log("resting");\n', "utf8");
       clearDelegationProbeCache();
       const badCases = [
@@ -875,7 +836,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         expect(r.exitCode, name).toBe(2);
       }
 
-      // Equivalent spellings ./auth//login.ts and src/../auth/login.ts both hit L2 PEP (exit 3)
       for (const spelling of ["./auth//login.ts", "src/../auth/login.ts", "auth\\login.ts"]) {
         const p = join(stateDir, "equiv.yaml");
         writeFileSync(p, `question: q\naffected_paths:\n  - ${JSON.stringify(spelling)}\noptions:\n  - id: a\n    label: A\n  - id: b\n    label: B\n`, "utf8");
@@ -884,7 +844,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         expect(r.output.data?.["blockedBy"]).toBe("l2_risk");
       }
 
-      // F7: Repo with narrower policy/l2-rules.yaml AND standalone bundle with zero sidecar files still enforce baseline L2 rules
       mkdirSync(join(repoDir, "policy"), { recursive: true });
       writeFileSync(join(repoDir, "policy", "l2-rules.yaml"), "version: 1\npath_globs: []\ncommand_patterns: []\nchange_types: []\n", "utf8");
       const l2Opt = join(stateDir, "l2-narrow-repo.yaml");
@@ -893,7 +852,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(narrowRes.exitCode).toBe(3);
       expect(narrowRes.output.data?.["blockedBy"]).toBe("l2_risk");
 
-      // Standalone bundle copied into isolated directory without sidecar policy/ files
       const bundleSrc = join(process.cwd(), "bin", "owlgate.bundle.mjs");
       const isolatedDir = join(stateDir, "isolated-bin");
       mkdirSync(isolatedDir, { recursive: true });
@@ -918,7 +876,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(storeAfterBundle.listCases({ limit: 100 }).length).toBe(casesBeforeBundle + 1);
       storeAfterBundle.close();
 
-      // F15: Malformed repo policy/l2-rules.yaml must NOT silently fall back: stops oracle decide (0 dispatches), policy test, decide-review, and blocks review policy_skip
       writeFileSync(
         join(repoDir, "policy", "l2-rules.yaml"),
         "version: 1\npath_globs:\n  - id: REPO-ONLY\n    pattern: custom-secret/**\n    reason: repo secret\n  - id: BROKEN\n    pattern: [invalid\ncommand_patterns: []\nchange_types: []\n",
@@ -941,7 +898,6 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(f15PolicyTest.exitCode).toBe(2);
       expect(f15PolicyTest.output.error?.code).toBe("L2_RULES_INVALID");
 
-      // Docs-only commit must NOT policy_skip when policy/l2-rules.yaml is malformed
       mkdirSync(join(repoDir, "docs"), { recursive: true });
       writeFileSync(join(repoDir, "docs", "note.md"), "# note\n", "utf8");
       execFileSync("git", ["add", "docs/note.md"], { cwd: repoDir });

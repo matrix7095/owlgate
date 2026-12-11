@@ -301,7 +301,6 @@ describe("release workflow wiring", () => {
     ];
     expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);
 
-    // Confirm a full-depth PR checkout (fetch-depth: 0) can read base schemas and reject an uncovered breaking schema change
     const schemaRepo = mkdtempSync(join(tmpdir(), "owlgate-schema-depth-"));
     try {
       execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: schemaRepo, stdio: "ignore" });

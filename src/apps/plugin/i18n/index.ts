@@ -38,7 +38,6 @@ export function detectRuntimeLocale(): SupportedLocale {
     const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
     if (intlLocale) return normalizeLocale(intlLocale);
   } catch {
-    // ignore Intl fallback failure
   }
   return DEFAULT_LOCALE;
 }

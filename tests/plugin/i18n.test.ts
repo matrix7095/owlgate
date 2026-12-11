@@ -112,7 +112,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(formatRelativeTimeCompact(now - 2 * 86_400_000, "zh-CN", now)).toBe("2天前");
     expect(formatRelativeTimeCompact(now - 30_000, "en", now)).toBe("just now");
 
-    // Generated i18n runtime edge cases: omitted opts fallback, unknown locale fallback, undefined param preservation
     expect(m.common_local()).toBe("Local");
     expect(m.common_local({}, { locale: "fr-FR" as "en" })).toBe("Local");
     expect(m.common_local({}, { locale: "zh-CN" })).toBe("本地");
@@ -141,7 +140,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     h.setup({ subscriptions: [] });
     await flush();
 
-    // Initial auto -> en-US renders English Settings -> Host & System with Language selector
     const enTree = h.Panel();
     const enText = collectText(enTree);
     expect(enText).toContain("Host & System");
@@ -152,7 +150,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(enText).toContain("Worktree status badge");
     expect(setLocaleCalls[0]).toEqual({ preference: "auto", locale: "en" });
 
-    // Switch Language Select to zh-CN -> persists panel.locale in plugin storage and re-renders Chinese immediately
     const langSelect = findNodes(enTree, (n) => n.type === "Select" && n.props["label"] === "Language")[0]!;
     expect(langSelect.props["value"]).toBe("auto");
     (langSelect.props["onChange"] as (v: string) => void)("zh-CN");
@@ -168,7 +165,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(zhText).toContain("Agent 自动提醒");
     expect(zhText).toContain("工作区状态图标");
 
-    // Switch to Settings -> Policy in English and verify Policy tab rendered tree
     const hPolicyEn = mountPanelWithEnv(
       "en-US",
       {
@@ -262,13 +258,11 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       await handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       expect(statusBarCalls.at(-1)).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
-      // Switching worker locale to zh-CN updates statusBar immediately and persists to storage
       const localeRes = (await handlers.get("v1.setLocale")!({ preference: "zh-CN", locale: "zh-CN" })) as { ok: boolean; locale: string };
       expect(localeRes).toEqual({ ok: true, locale: "zh-CN" });
       expect(storage.get("locale:v1")).toEqual({ preference: "zh-CN", locale: "zh-CN" });
       expect(statusBarCalls.at(-1)).toMatchObject({ text: "OwlGate · 已暂停", tone: "warning" });
 
-      // Paired remote CLI call NEVER includes any locale or --lang flag
       await handlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true });
       expect(remoteArgs.length).toBeGreaterThan(0);
       for (const argv of remoteArgs) {
@@ -282,7 +276,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
   it("localizes worker action receipts, request locale overrides, codex trust receipts, and paired install/jump/decision outcomes (F1)", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f1-i18n-"));
     try {
-      // Real temp git repo for executed local git_revert rollback with OwlGate-Decision trailer
       const gitRepoDir = join(tmpDir, "git-repo");
       mkdirSync(gitRepoDir, { recursive: true });
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: gitRepoDir });
@@ -297,7 +290,6 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       execFileSync("git", ["commit", "-q", "-m", "toggle flag\n\nOwlGate-Decision: dec-local-git"], { cwd: gitRepoDir });
       const attributedSha7 = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: gitRepoDir, encoding: "utf8" }).trim();
 
-      // Fake orca CLI binary for paired installCliOnPairedEnv exercised through worker v1.installCli (POSIX)
       const fakeOrcaBin = join(tmpDir, "fake-orca.mjs");
       const fakeStateFile = join(tmpDir, "fake-orca-state.json");
       if (process.platform !== "win32") {
@@ -425,7 +417,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       store.close();
 
-      // Verify CLI decide-review stays English-only for manual_steps
       const cliManual = handleDecideReview(parseCliArgs(["decide-review", "dec-local-2", "--rollback"]), { cwd: tmpDir, v1DbPath: dbPath });
       expect(cliManual.exitCode).toBe(3);
       expect(cliManual.plainText).toContain("Model-generated commands or manual steps are never executed directly in a shell");
@@ -553,7 +544,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       })(api);
 
-      // Worker stored locale defaults to en, but explicit request locale overrides it
       const pauseZh = (await handlers.get("v1.pause.set")!({ hostId: "local", paused: true, locale: "zh-CN" })) as { ok: boolean; message?: string };
       expect(pauseZh.ok).toBe(true);
       expect(pauseZh.message).toBe("已暂停新的审查与 Oracle 派发");
@@ -561,7 +551,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(pauseEn.ok).toBe(true);
       expect(pauseEn.message).toBe("Resumed Reviewer & Oracle dispatch");
 
-      // Local first accept preserves optionId; repeated accept returns localized alreadyAccepted
       const localAcceptZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-1",
@@ -589,7 +578,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localAcceptRepeatZh.ok).toBe(true);
       expect(localAcceptRepeatZh.message).toBe("决策 dec-local-1 已采纳，无需重复操作");
 
-      // Local manual_steps rollback translates first-party reason in zh-CN (no English leak) and keeps summary + nextCommand
       const localManualZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-2",
@@ -604,7 +592,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localManualZh.error).toContain("Revert config manually");
       expect(localManualZh.error).toContain("owlgate decide-review dec-local-2 --rollback --confirm-manual");
 
-      // Local command compensation with distinct summary preserves BOTH summary AND command in both locales
       const localCmdEn = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-cmd",
@@ -628,7 +615,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localCmdZh.error).toContain("git checkout -- config/flags.json");
       expect(localCmdZh.error).toContain("不会在 Shell 中直接执行模型生成的命令或人工步骤");
 
-      // Local real git_revert rollback preserves revertedCommits SHA and repeated rollback returns alreadyRolledBack
       const localGitRollbackZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-git",
@@ -651,7 +637,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localGitRepeatEn.message).toContain("dec-local-git");
       expect(localGitRepeatEn.message).toContain("already rolled back");
 
-      // Paired v1.delegation.reviewDecision covers accept with optionId, repeated accept, executed rollback with commits, repeated rollback, and manual follow-up (without reasonCode, older CLI compat)
       const pairedAcceptEn = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "env:Gcp",
         caseId: "dec-remote-1",
@@ -690,7 +675,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(pairedManualZh.error).toContain("git revert abc1234");
       expect(pairedManualZh.error).toContain("owlgate decide-review dec-remote-manual --rollback --confirm-manual");
 
-      // Manual conflict reason preserves raw git error detail in zh-CN
       const conflictZh = formatDecisionReviewOutcome(
         "dec-conflict",
         "rollback",
@@ -706,7 +690,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(conflictZh?.error).toContain("CONFLICT (content): Merge conflict in app.ts");
       expect(conflictZh?.error).toContain("Revert app.ts change");
 
-      // Paired v1.installCli exercised through worker in both en and zh-CN
       if (process.platform !== "win32") {
         const installEn = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "en" })) as { ok: boolean; message?: string };
         expect(installEn.ok).toBe(true);
@@ -729,7 +712,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(installZh.error).toContain("主机 Gcp 上未找到可用工作区");
       }
 
-      // Paired v1.guidance.action localizes CodexTrustReceipt while CLI formatCodexTrustReceipt stays English
       const guidanceEn = (await handlers.get("v1.guidance.action")!({
         hostId: "env:Gcp",
         action: "install",
@@ -764,7 +746,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(cliCodexLines[0]).toContain("Codex hooks auto-trusted");
       expect(cliCodexLines[0]).not.toMatch(/[\u4e00-\u9fff]/);
 
-      // Paired jumpPairedEnvViaCli localizes messages in both en and zh-CN preserving envName & raw error detail
       const fakeRunJson = vi.fn(async (_bin: string, args: readonly string[]) => {
         if (args[0] === "terminal" && args[1] === "create") return { ok: false, error: "PTY limit reached" };
         if (args[0] === "worktree" && args[1] === "activate") return { ok: true, result: { hostWindow: "win-1" } };
@@ -809,7 +790,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       execFileSync("git", ["add", "app.ts"], { cwd: repoDir });
       execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
 
-      // Global policy keeps L2 human guard (INV-18) and relaxes default gate (action: skip) -> triggers relaxed_layer warning notification
       const globalPolicyPath = join(tmpDir, "global-policy.yaml");
       writeFileSync(
         globalPolicyPath,
@@ -831,14 +811,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       );
       process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPolicyPath;
 
-      // CLI path MUST remain English-only
       const cliGate = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: join(tmpDir, "cli.sqlite") });
       expect(cliGate.notifyTitle).toBeDefined();
       expect(cliGate.notifyTitle).not.toMatch(/[\u4e00-\u9fff]/);
       expect(cliGate.notifyBody).not.toMatch(/[\u4e00-\u9fff]/);
       expect(cliGate.notifyItems?.some((i) => i.kind === "relaxed_layer" && i.layer === "global")).toBe(true);
 
-      // Worker agent.tool.before hook path emits notifications.show in saved worker locale (en -> zh-CN)
       const storage = new Map<string, unknown>();
       const handlers = new Map<string, (req?: unknown) => Promise<unknown> | unknown>();
       const hookCallbacks: Array<(event: OrcaToolBeforeEvent) => unknown> = [];
@@ -885,7 +863,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         input: { cwd: repoDir, command: "git push origin main" },
       };
 
-      // Default locale = en
       await handlers.get("v1.setLocale")!({ preference: "en", locale: "en" });
       hookCallbacks[0]!(hookEvent);
       await flush();
@@ -894,7 +871,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(notifications[0]!.body).toContain(globalPolicyPath);
       expect(notifications[0]!.body).not.toMatch(/[\u4e00-\u9fff]/);
 
-      // Switch worker locale to zh-CN -> same hook triggers Chinese desktop notification including translated skip-rule relaxation
       await handlers.get("v1.setLocale")!({ preference: "zh-CN", locale: "zh-CN" });
       hookCallbacks[0]!(hookEvent);
       await flush();
@@ -904,7 +880,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(notifications[1]!.body).toContain("门禁放宽：新增或扩大了 skip 跳过规则");
       expect(notifications[1]!.body).not.toContain("gate-relaxation: skip rule added or broadened");
 
-      // Real delegation conflict (global disables delegation, repo policy tries to re-enable delegation.enabled)
       const conflictGlobalPath = join(tmpDir, "global-conflict.yaml");
       writeFileSync(
         conflictGlobalPath,
@@ -929,14 +904,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       );
       process.env["OWLGATE_GLOBAL_POLICY_PATH"] = conflictGlobalPath;
 
-      // CLI delegation conflict remains English-only
       const cliConflict = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: join(tmpDir, "cli-conflict.sqlite") });
       expect(cliConflict.notifyTitle).toContain("Repo delegation override conflicts with global policy");
       expect(cliConflict.notifyTitle).not.toMatch(/[\u4e00-\u9fff]/);
       expect(cliConflict.notifyBody).toContain("cannot relax global delegation boundary");
       expect(cliConflict.notifyBody).not.toMatch(/[\u4e00-\u9fff]/);
 
-      // Worker agent.tool.before hook emits localized zh-CN delegation conflict explanation (preserving path and key)
       hookCallbacks[0]!(hookEvent);
       await flush();
       expect(notifications.length).toBe(3);
@@ -947,7 +920,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(notifications[2]!.body).not.toContain("cannot relax global delegation boundary");
       expect(notifications[2]!.body).not.toContain("gate-relaxation:");
 
-      // Unit coverage of combined multi-layer, invalid-policy, and carry-forward notices in en & zh-CN
       const multi = formatGateNotification(
         {
           notifyItems: [
@@ -1044,7 +1016,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(formatDelegationReason(view, "zh-CN")).toContain("租约");
       }
 
-      // Guidance structured codes emitted by summarizeAgentGuidanceStatus
       const partialAgent = summarizeAgentGuidanceStatus({
         id: "antigravity",
         name: "Antigravity",
@@ -1063,7 +1034,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(formatGuidanceAgentActionHint(partialAgent, "en")).toContain("owlgate guidance install --agent antigravity");
       expect(formatGuidanceAgentActionHint(partialAgent, "zh-CN")).toContain("owlgate guidance install --agent antigravity");
 
-      // Paired remote snapshot & guidance decoding preserves structured codes
       const modernRunRemote = vi.fn(async (_env: string, args: readonly string[]) => {
         if (args[0] === "guidance") {
           return {
@@ -1146,7 +1116,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(formatGuidanceAgentReason(codexAg, "zh-CN")).toContain("等待用户首次确认信任");
       expect(formatGuidanceAgentActionHint(codexAg, "zh-CN")).toContain("/hooks");
 
-      // Legacy remote CLI omitting reasonCode / actionHintCode retains raw text verbatim
       const legacyDelegation = {
         reason: "Custom legacy remote delegation message #77",
       };

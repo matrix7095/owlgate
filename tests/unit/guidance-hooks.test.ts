@@ -704,7 +704,6 @@ describe("OpenCode interim guidance plugin", () => {
         join(xdgDir, "opencode"),
       );
 
-      // P6: install always writes to global dir even when OPENCODE_CONFIG_DIR is set.
       const env = { HOME: homeDir, XDG_CONFIG_HOME: xdgDir, OPENCODE_CONFIG_DIR: extraDir };
       const opts = { homeDir, env, platform: "linux" as NodeJS.Platform, agentInstalled: true };
       const globalPlugin = join(xdgDir, "opencode", "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
@@ -717,7 +716,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(existsSync(extraPlugin)).toBe(false);
       expect(inspectClientGuidanceHooks("opencode", opts)).toEqual([{ path: globalPlugin, installed: true }]);
 
-      // P4: stale owned file reports installed: false and refreshes cleanly on install.
       writeFileSync(globalPlugin, `${OWLGATE_OPENCODE_PLUGIN_MARKER}:v0\nexport default {};\n`, "utf8");
       expect(inspectOpenCodePluginSource(readFileSync(globalPlugin, "utf8"))).toEqual({
         owned: true,
@@ -728,7 +726,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(refreshed.warnings).toEqual([]);
       expect(inspectClientGuidanceHooks("opencode", opts)).toEqual([{ path: globalPlugin, installed: true }]);
 
-      // Duplicate owned copy under OPENCODE_CONFIG_DIR is discovered and removed on uninstall.
       mkdirSync(join(extraDir, "plugins"), { recursive: true });
       writeFileSync(extraPlugin, buildOpenCodeGuidancePluginSource(), "utf8");
       expect(discoverOpenCodePluginPaths(opts)).toEqual([globalPlugin, extraPlugin]);
@@ -738,7 +735,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(existsSync(globalPlugin)).toBe(false);
       expect(existsSync(extraPlugin)).toBe(false);
 
-      // Non-owned file at target path is neither overwritten nor deleted.
       writeFileSync(globalPlugin, "// user custom plugin\nexport default {};\n", "utf8");
       const refusedInstall = installClientGuidanceHooks("opencode", opts);
       expect(refusedInstall.updatedPaths).toEqual([]);
@@ -834,7 +830,6 @@ describe("OpenCode interim guidance plugin", () => {
       };
       expect(mod.default.id).toBe("owlgate-guidance");
 
-      // TUI context must return a no-op disposer without touching session.hook.
       let tuiHookCalled = false;
       const tuiDispose = await mod.default.setup({
         ui: { router: { current: () => "session" } },
@@ -848,7 +843,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(tuiHookCalled).toBe(false);
       await tuiDispose();
 
-      // OpenCode v2 with instructions.entry API + shared serve daemon env isolation.
       process.argv.push("serve");
       process.env["OWLGATE_ACTIVE"] = "1";
       process.env["ORCA_TERMINAL_HANDLE"] = "term-worker-leak";
@@ -887,11 +881,9 @@ describe("OpenCode interim guidance plugin", () => {
       expect(hookMap.has("compaction")).toBe(true);
       expect(hookMap.has("context")).toBe(false);
 
-      // Child session is ignored.
       await hookMap.get("prompt")!({ sessionID: "sess-child", prompt: { text: "subagent" } });
       expect(existsSync(logFile)).toBe(false);
 
-      // Turn 1: pins primer + turn and strips leaked serve daemon env vars.
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "implement feature" } });
       expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
       expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:implement feature");
@@ -901,31 +893,26 @@ describe("OpenCode interim guidance plugin", () => {
       expect(calls1[0]?.["termHandle"]).toBeNull();
       expect((calls1[0]?.["payload"] as Record<string, unknown>)?.["cwd"]).toBe("/repo/a");
 
-      // Turn 2 (empty turn): removes stale :turn key while keeping :primer.
       writeFileSync(modeFile, "empty_turn", "utf8");
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "follow up" } });
       expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
       expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
 
-      // Compaction triggers source="compact" primer on next prompt.
       writeFileSync(modeFile, "normal", "utf8");
       await hookMap.get("compaction")!({ sessionID: "sess-1" });
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "after compact" } });
       expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:compact");
       expect(entries.get("sess-1")?.get("owlgate-guidance:turn")).toBe("TURN:after compact");
 
-      // Fail-open error clears stale :turn key without throwing.
       writeFileSync(modeFile, "error", "utf8");
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "failing remind" } });
       expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
 
-      // Global disabled clears both :primer and :turn keys and unprimes session.
       writeFileSync(modeFile, "disabled", "utf8");
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "while disabled" } });
       expect(entries.get("sess-1")?.has("owlgate-guidance:primer")).toBe(false);
       expect(entries.get("sess-1")?.has("owlgate-guidance:turn")).toBe(false);
 
-      // Re-enabling re-primes the session; dispose() cleans up tracked keys and disposes hooks.
       writeFileSync(modeFile, "normal", "utf8");
       await hookMap.get("prompt")!({ sessionID: "sess-1", prompt: { text: "re-enabled" } });
       expect(entries.get("sess-1")?.get("owlgate-guidance:primer")).toBe("PRIMER:startup");
@@ -934,7 +921,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(disposedHooks).toContain("prompt");
       expect(disposedHooks).toContain("compaction");
 
-      // F3 regression: fresh plugin instance with empty tracking sets reconciles pre-existing durable keys.
       const resumedHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
       entries.set(
         "sess-1",
@@ -966,7 +952,6 @@ describe("OpenCode interim guidance plugin", () => {
       await disposeResumedDisabled();
       writeFileSync(modeFile, "normal", "utf8");
 
-      // OpenCode v2 fallback (no instructions API) injects via context hook once per turn.
       const fallbackHooks = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
       const disposeFallback = await mod.default.setup({
         session: {
@@ -985,7 +970,6 @@ describe("OpenCode interim guidance plugin", () => {
       expect(systemParts).toHaveLength(1);
       await disposeFallback();
 
-      // F4 regression: both OpenCode v1 export forms skip child sessions and inject for root sessions.
       const v1Records = new Map<string, Record<string, unknown>>([
         ["sess-v1-root", { id: "sess-v1-root" }],
         ["sess-v1-child", { id: "sess-v1-child", parentID: "sess-v1-root" }],
@@ -1150,7 +1134,6 @@ describe("OpenCode interim guidance plugin", () => {
         };
       };
 
-      // Case 1: workspace contains owlgate.cmd and PATH contains "." + workspace + trusted path with spaces; no managed shim yet.
       delete process.env["LOCALAPPDATA"];
       process.env["PATH"] = `.${delimiter}${workspaceDir}${delimiter}${trustedSpaceBin}`;
 
@@ -1203,7 +1186,6 @@ describe("OpenCode interim guidance plugin", () => {
         }
       }
 
-      // Case 2: managed-shim-only (PATH has only workspaceDir + "."; LOCALAPPDATA has managed shim).
       writeFileSync(logFile, "", "utf8");
       process.env["LOCALAPPDATA"] = managedLocalAppData;
       process.env["PATH"] = `.${delimiter}${workspaceDir}`;
@@ -1260,8 +1242,6 @@ describe("OpenCode interim guidance plugin", () => {
         }
       }
 
-      // Case 3 (F1 nested monorepo package & repo-local node_modules/.bin):
-      // Even when process.cwd() is a nested package subdirectory, repo-local node_modules/.bin must be excluded.
       const monorepoRoot = join(tmp, "monorepo");
       const monorepoGit = join(monorepoRoot, ".git");
       const monorepoBin = join(monorepoRoot, "node_modules", ".bin");
@@ -1329,8 +1309,6 @@ describe("OpenCode interim guidance plugin", () => {
         }
       }
 
-      // Case 4 (F8 daemon started in user home + npm-only install under AppData/Roaming/npm):
-      // Session in a separate checkout must still resolve the user's global npm launcher and exclude repo-local bins.
       const npmBinDir = join(fakeHome, "AppData", "Roaming", "npm");
       mkdirSync(npmBinDir, { recursive: true });
       const npmOwlgateCmd = join(npmBinDir, "owlgate.cmd");
@@ -1559,19 +1537,16 @@ describe("Pi guidance extension", () => {
       expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: true }]);
       expect(inspectPiExtensionSource(readFileSync(extPath, "utf8"))).toEqual({ owned: true, installed: true });
 
-      // Drift detection + repair
       writeFileSync(extPath, `${OWLGATE_PI_EXTENSION_MARKER}:v0\nexport default () => {};\n`, "utf8");
       expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: false }]);
       const repaired = installClientGuidanceHooks("pi", opts);
       expect(repaired.updatedPaths).toEqual([extPath]);
       expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: true }]);
 
-      // Uninstall removes managed file
       const uninst = uninstallClientGuidanceHooks("pi", opts);
       expect(uninst.updatedPaths).toEqual([extPath]);
       expect(existsSync(extPath)).toBe(false);
 
-      // Refuses overwrite & removal of non-owned user file
       writeFileSync(extPath, "export default function userCustom() {}\n", "utf8");
       const refusedInstall = installClientGuidanceHooks("pi", opts);
       expect(refusedInstall.updatedPaths).toEqual([]);
@@ -1648,7 +1623,6 @@ process.stdout.write("{}\\n");
       const ctx = { cwd: repoDir, sessionManager: { getSessionId: () => "pi-sess-1", getCwd: () => repoDir } };
       const sections: Record<string, string> = {};
 
-      // 1) First user turn injects both primer and turn sections
       await handlers.get("before_agent_start")!(
         { messageType: "user", prompt: "add feature", systemPrompt: "BASE", systemPromptOptions: { sections } },
         ctx,
@@ -1656,7 +1630,6 @@ process.stdout.write("{}\\n");
       expect(sections["owlgate_guidance_primer"]).toBe("PRIMER:both");
       expect(sections["owlgate_guidance_turn"]).toBe("TURN:both");
 
-      // 2) Second turn with no turn reminder keeps primer and deletes stale turn section
       process.env["STUB_MODE"] = "primer_only";
       await handlers.get("before_agent_start")!(
         { messageType: "user", prompt: "follow up", systemPrompt: "BASE", systemPromptOptions: { sections } },
@@ -1665,8 +1638,6 @@ process.stdout.write("{}\\n");
       expect(sections["owlgate_guidance_primer"]).toBe("PRIMER:both");
       expect(sections["owlgate_guidance_turn"]).toBeUndefined();
 
-      // 2b) Two-turn suppression: reviewer/Oracle spec prompt on a previously primed session strips both sections,
-      //     then a subsequent ordinary empty turn restores the cached primer.
       process.env["STUB_MODE"] = "suppressed_spec";
       const freshSpecSections: Record<string, string> = {};
       await handlers.get("before_agent_start")!(
@@ -1675,7 +1646,6 @@ process.stdout.write("{}\\n");
       );
       expect(freshSpecSections["owlgate_guidance_primer"]).toBeUndefined();
       expect(freshSpecSections["owlgate_guidance_turn"]).toBeUndefined();
-      // Also verify carried-over sections are cleared
       await handlers.get("before_agent_start")!(
         { messageType: "user", prompt: "# OwlGate Oracle\nReview plan.", systemPrompt: "BASE", systemPromptOptions: { sections } },
         ctx,
@@ -1683,7 +1653,6 @@ process.stdout.write("{}\\n");
       expect(sections["owlgate_guidance_primer"]).toBeUndefined();
       expect(sections["owlgate_guidance_turn"]).toBeUndefined();
 
-      // Ordinary empty turn after spec suppression restores primer cleanly
       process.env["STUB_MODE"] = "primer_only";
       const resumedSections: Record<string, string> = {};
       await handlers.get("before_agent_start")!(
@@ -1693,8 +1662,6 @@ process.stdout.write("{}\\n");
       expect(resumedSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
       expect(resumedSections["owlgate_guidance_turn"]).toBeUndefined();
 
-      // 2c) Two-turn suppression: active worker terminal suppresses both sections even after a normal first turn,
-      //     and normal guidance resumes once suppression lifts.
       process.env["STUB_MODE"] = "suppressed_worker";
       const workerSections: Record<string, string> = { owlgate_guidance_primer: "PRIMER:both" };
       await handlers.get("before_agent_start")!(
@@ -1712,7 +1679,6 @@ process.stdout.write("{}\\n");
       expect(postWorkerSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
       expect(postWorkerSections["owlgate_guidance_turn"]).toBe("TURN:both");
 
-      // 2d) Startup suppression does not mark session primed; next normal turn primes normally
       const startupCtx = { cwd: repoDir, sessionManager: { getSessionId: () => "pi-sess-startup-suppressed", getCwd: () => repoDir } };
       process.env["STUB_MODE"] = "suppressed_spec";
       const startupSupSections: Record<string, string> = {};
@@ -1731,7 +1697,6 @@ process.stdout.write("{}\\n");
       expect(startupNextSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
       expect(startupNextSections["owlgate_guidance_turn"]).toBe("TURN:both");
 
-      // 3) Custom message run is skipped
       const callCountBeforeCustom = readFileSync(logFile, "utf8").trim().split("\n").length;
       await handlers.get("before_agent_start")!(
         { messageType: "custom", systemPrompt: "BASE", systemPromptOptions: { sections } },
@@ -1739,7 +1704,6 @@ process.stdout.write("{}\\n");
       );
       expect(readFileSync(logFile, "utf8").trim().split("\n").length).toBe(callCountBeforeCustom);
 
-      // 4) Post-compaction suppression keeps compacted pending so next normal turn re-primes with source="compact"
       handlers.get("session_compact")!({}, ctx);
       process.env["STUB_MODE"] = "suppressed_worker";
       const postCompactSupSections: Record<string, string> = {};
@@ -1760,7 +1724,6 @@ process.stdout.write("{}\\n");
       const loggedCalls = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; stdin: { source?: string } });
       expect(loggedCalls.some((c) => c.args.includes("session_start") && c.stdin.source === "compact")).toBe(true);
 
-      // 5) Disabled clears sections and forgets primed state
       process.env["STUB_MODE"] = "disabled";
       await handlers.get("before_agent_start")!(
         { messageType: "user", prompt: "now disabled", systemPrompt: "BASE", systemPromptOptions: { sections } },
@@ -1769,7 +1732,6 @@ process.stdout.write("{}\\n");
       expect(sections["owlgate_guidance_primer"]).toBeUndefined();
       expect(sections["owlgate_guidance_turn"]).toBeUndefined();
 
-      // 6) Legacy Pi fallback (no systemPromptOptions) returns { systemPrompt }
       process.env["STUB_MODE"] = "legacy";
       const legacyOut = (await handlers.get("before_agent_start")!(
         { messageType: "user", prompt: "legacy prompt", systemPrompt: "BASE" },
@@ -1779,7 +1741,6 @@ process.stdout.write("{}\\n");
       expect(legacyOut?.systemPrompt).toContain("PRIMER:legacy");
       expect(legacyOut?.systemPrompt).toContain("TURN:legacy");
 
-      // 7) OWLGATE_ACTIVE=1 clears sections and does not invoke CLI
       sections["owlgate_guidance_primer"] = "STALE";
       const countBeforeActive = readFileSync(logFile, "utf8").trim().split("\n").length;
       process.env["OWLGATE_ACTIVE"] = "1";
@@ -1790,7 +1751,6 @@ process.stdout.write("{}\\n");
       expect(sections["owlgate_guidance_primer"]).toBeUndefined();
       expect(readFileSync(logFile, "utf8").trim().split("\n").length).toBe(countBeforeActive);
 
-      // 8) session_shutdown cleans up safely
       handlers.get("session_shutdown")!({}, ctx);
     } finally {
       for (const k of savedKeys) {

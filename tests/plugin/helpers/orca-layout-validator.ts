@@ -1,12 +1,3 @@
-/**
- * Strict Orca Declarative Layout Validator
- *
- * Reference snapshot: Orca 1.4.304 (`PLUGIN_DECLARATIVE_CATALOG_VERSION = 4`).
- * Mirrors Orca's `plugin-declarative-tree.js`, `plugin-declarative-catalog.js`,
- * `plugin-declarative-limits.js`, and `plugin-declarative-*-props.js` with
- * zero-warning strictness so regressions are caught without Orca Desktop.
- */
-
 export const ORCA_REFERENCE_VERSION = "1.4.304" as const;
 export const ORCA_CATALOG_VERSION = 4 as const;
 
@@ -519,7 +510,6 @@ const variant = isEnum(VARIANT_SET, "Variant");
 const maxHeight = isEnum(MAX_HEIGHT_SET, "MaxHeight");
 
 const CATALOG: Readonly<Record<string, ComponentSpec>> = {
-  // Catalog 1 (19 components)
   Stack: { children: "any", required: [], props: { gap, align } },
   Row: { children: "any", required: [], props: { gap, align, justify, wrap: isBool } },
   Text: {
@@ -599,7 +589,6 @@ const CATALOG: Readonly<Record<string, ComponentSpec>> = {
   Link: { children: "text", required: [], props: { href: isLinkHref, onPress: isCallback } },
   Code: { children: "text", required: [], props: { block: isBool } },
 
-  // Catalog 2 Form (5 components)
   Textarea: {
     children: "none",
     required: ["label"],
@@ -669,7 +658,6 @@ const CATALOG: Readonly<Record<string, ComponentSpec>> = {
     props: { label: isRequiredLabel, description: isLabel, error: isLabel, required: isBool },
   },
 
-  // Catalog 2 Layout (5 components)
   Tabs: {
     children: "tabs",
     required: ["label"],
@@ -700,7 +688,6 @@ const CATALOG: Readonly<Record<string, ComponentSpec>> = {
     props: { columns: isIntRange(1, 6), minItemWidth: isEnum(GRID_MIN_WIDTH_SET, "minItemWidth"), gap },
   },
 
-  // Catalog 2 Data (2 components)
   Table: {
     children: "none",
     required: ["label", "columns", "rows"],
@@ -741,7 +728,6 @@ const CATALOG: Readonly<Record<string, ComponentSpec>> = {
     },
   },
 
-  // Catalog 2 Content (6 components)
   Markdown: { children: "none", required: ["content"], props: { content: isDocumentText } },
   CodeView: {
     children: "none",
@@ -774,14 +760,12 @@ const CATALOG: Readonly<Record<string, ComponentSpec>> = {
     props: { shape: isEnum(SKELETON_SHAPE_SET, "SkeletonShape"), lines: isIntRange(1, 10), label: isLabel },
   },
 
-  // Catalog 3 (1 component)
   RelativeTime: {
     children: "none",
     required: ["at"],
     props: { at: isFiniteNumber, format: isEnum(RELATIVE_TIME_FORMAT_SET, "RelativeTimeFormat"), tone, muted: isBool },
   },
 
-  // Catalog 4 (1 component)
   Box: {
     children: "any",
     required: [],
@@ -899,7 +883,6 @@ export function validateOrcaDeclarativeTree(
     return { ok: true, issues: [], nodes: 0 };
   }
 
-  // Resolve top-level functional component(s) before root shape validation.
   let root: unknown = tree;
   let resolveSteps = 0;
   while (isPlainObject(root) && "type" in root && typeof root["type"] === "function") {
@@ -1024,7 +1007,6 @@ export function validateOrcaDeclarativeTree(
     const seg = formatNodeSegment(typeName, rawProps, keyStr);
     const nodePath = parentPath ? `${parentPath} > ${seg}` : seg;
 
-    // Parent child-policy checks
     if (policy === "text") {
       push("refusal", "child-policy-text", nodePath, `${parentType} accepts only text`);
     } else if (policy === "none") {
@@ -1127,7 +1109,6 @@ export function validateOrcaDeclarativeTree(
       break;
     }
 
-    // Extract children (wire node `raw.children` takes precedence, else JSX `rawProps.children`)
     const hasWireChildren = raw["children"] !== undefined;
     if (hasWireChildren && !Array.isArray(raw["children"])) {
       push("refusal", "invalid-children", nodePath, "children must be an array");
@@ -1286,7 +1267,6 @@ export function auditDesignSystemInvariants(
     const props = isPlainObject(rec["props"]) ? (rec["props"] as Record<string, unknown>) : {};
     const nodePath = `${path}.${type}`;
 
-    // Check string label/title/description props for locale purity & interpolation leaks
     for (const propName of ["label", "title", "description", "placeholder"] as const) {
       const val = props[propName];
       if (typeof val !== "string" || val.length === 0) continue;
@@ -1298,7 +1278,6 @@ export function auditDesignSystemInvariants(
       }
     }
 
-    // Rule 1: Button[variant="solid"][tone="neutral"] inside muted surface => 0 RGB contrast
     if (
       type === "Button" &&
       surface === "muted" &&
@@ -1312,7 +1291,6 @@ export function auditDesignSystemInvariants(
       });
     }
 
-    // Rule 2: Borderless Badge[tone="neutral"] inside muted surface (including ListItem current=true) => 0 RGB contrast in light mode
     if (
       type === "Badge" &&
       surface === "muted" &&
@@ -1325,7 +1303,6 @@ export function auditDesignSystemInvariants(
       });
     }
 
-    // Rule 3: Status color semantics (§3.1–§3.3)
     const tone = props["tone"];
     if (type === "Text" || type === "Badge") {
       const text = extractNodeOwnText(rec).trim();
@@ -1345,7 +1322,6 @@ export function auditDesignSystemInvariants(
       }
     }
 
-    // Rule 4: Single-screen danger element budget (§3.3: count top-level danger controls/badges/callouts/surfaces)
     const isDangerContainer =
       !inDanger &&
       ((type === "Badge" && tone === "danger") ||
@@ -1363,7 +1339,6 @@ export function auditDesignSystemInvariants(
       }
     }
 
-    // Rule 5: Duplicate adjacent primary title + muted subtitle inside a Row (e.g., "rorqual rorqual")
     const kids = getDirectChildren(rec);
     if (type === "Row" && kids.length >= 2) {
       const textRuns: { readonly text: string; readonly muted: boolean; readonly semibold: boolean }[] = [];
@@ -1400,7 +1375,6 @@ export function auditDesignSystemInvariants(
       }
     }
 
-    // Propagate surface context downward
     let childSurface: "canvas" | "muted" | "card" = surface;
     if (type === "Box") {
       if (props["background"] === "muted") childSurface = "muted";

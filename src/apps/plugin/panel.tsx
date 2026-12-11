@@ -1342,7 +1342,7 @@ export function buildManualUpgradeCmd(isLocal: boolean, platform: string | null,
       `elseif ((Test-Path -LiteralPath $s -PathType Leaf) -and (Test-Path -LiteralPath $b -PathType Leaf)) {`,
       `$bk = "$b.bak.$PID"; Move-Item -Force -LiteralPath $b -Destination $bk -ErrorAction SilentlyContinue;`,
       `if (Test-Path -LiteralPath $bk -PathType Leaf) { $ok = $false; $sp = $env:PATH; try {`,
-      `$env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:PATH"; $LASTEXITCODE = 1; & $s version *> $null; $ok = ($LASTEXITCODE -eq 0)`,
+      `$env:PATH = "$env:LOCALAPPDATA\\owlgate;$env:PATH"; $global:LASTEXITCODE = 1; & $s version *> $null; $ok = ($global:LASTEXITCODE -eq 0)`,
       `} catch { $ok = $false } finally { $env:PATH = $sp };`,
       `if ($ok) { Remove-Item -Force -ErrorAction SilentlyContinue $bk }`,
       `else { Move-Item -Force -LiteralPath $bk -Destination $b -ErrorAction SilentlyContinue } } } } } } }`,
@@ -1551,10 +1551,10 @@ export function setup(ctx: PanelContext): void {
     });
   });
   const agentSub = plugin.on("v1.agentStatus.changed", (payload) => {
-    const hostId = payload && typeof payload === "object" && typeof (payload as { hostId?: unknown }).hostId === "string"
-      ? (payload as { hostId: string }).hostId
+    const activeHostId = payload && typeof payload === "object" && typeof (payload as { activeHostId?: unknown }).activeHostId === "string"
+      ? (payload as { activeHostId: string }).activeHostId
       : undefined;
-    scheduleRemoteAgentRefresh(hostId);
+    scheduleRemoteAgentRefresh(activeHostId);
   });
   ctx.subscriptions.push(snapSub, hostSub, agentSub, { dispose: () => { clearAllTimers(); panelVisibleAtom = null; } });
   void initPanel();

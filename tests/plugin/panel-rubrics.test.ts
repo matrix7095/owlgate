@@ -165,7 +165,6 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
         expect(sectionText).toContain("ADR check");
         expect(sectionText).toContain(locale === "zh-CN" ? "+ 新建准则模板" : "+ New rubric template");
 
-        // Design-system rule 8.1: Switch labels must never expose raw namespaced IDs and Switch must never live inside NoShrink
         const rubricSwitches = findNodes(rubricsSection, (n) => n.type === "Switch");
         expect(rubricSwitches.length).toBe(SAMPLE_CATALOG.length);
         for (const sw of rubricSwitches) {
@@ -184,7 +183,6 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
         const dangerNodes = findNodes(rubricsSection, (n) => n.props["tone"] === "danger");
         expect(dangerNodes).toHaveLength(0);
 
-        // Expand a rubric row in-place via its pressable ListItem and switch to blocking, then save
         const newCommentsDesc = locale === "zh-CN"
           ? "挑出废话、过时说明与掩盖隐患的新增注释"
           : "Flag redundant, obsolete, or workaround comments in new code";
@@ -227,7 +225,6 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
       }
     }
 
-    // Remote paired host degrades custom rubric creation cleanly to read-only local-only notice
     const remoteSnap = makeSnapshot("env:Gcp");
     const remote = mountPanel({
       requests: {

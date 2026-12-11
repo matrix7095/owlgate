@@ -148,7 +148,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     const mkRaw = (claudeObj: Record<string, unknown>) =>
       JSON.stringify({ ok: true, result: { rateLimits: { claude: { provider: "claude", status: "ok", ...claudeObj } } } });
 
-    // Ordering 1: general weekly 100% (future reset) + fableWeekly 100% (past reset) -> Fable must be exhausted
     const s1 = parseOrcaRateLimits(mkRaw({
       session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
       weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: future },
@@ -157,7 +156,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     const q1 = resolveModelQuotaFromSnapshots("claude", "claude-fable-1", "claude", s1, nowMs);
     expect(classifyModelQuota(q1, { session: 20, weekly: 10 }).state).toBe("exhausted");
 
-    // Ordering 2: general weekly 100% (past reset) + fableWeekly 100% (future reset) -> Fable exhausted, non-Fable healthy
     const s2 = parseOrcaRateLimits(mkRaw({
       session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
       weekly: { usedPercent: 100, windowMinutes: 10080, resetsAt: past },
@@ -168,7 +166,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     expect(classifyModelQuota(q2Fable, { session: 20, weekly: 10 }).state).toBe("exhausted");
     expect(classifyModelQuota(q2Opus, { session: 20, weekly: 10 }).state).toBe("healthy");
 
-    // Shared monthly 100% while both weekly caps healthy -> Fable must be exhausted
     const s3 = parseOrcaRateLimits(mkRaw({
       session: { usedPercent: 5, windowMinutes: 300, resetsAt: future },
       weekly: { usedPercent: 10, windowMinutes: 10080, resetsAt: future },
@@ -178,7 +175,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     const q3Fable = resolveModelQuotaFromSnapshots("claude", "claude-fable-1", "claude", s3, nowMs);
     expect(classifyModelQuota(q3Fable, { session: 20, weekly: 10 }).state).toBe("exhausted");
 
-    // Selection check: exhausted Fable is skipped in decide() while healthy non-Fable or next candidate wins
     const fablePolicy: OwlGatePolicy = {
       ...BASE_POLICY,
       roles: {
@@ -209,7 +205,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     const nowMs = 1_900_000_000_000;
     const future = nowMs + 60_000;
 
-    // Gemini-only bucket (exhausted) with mirrored exhausted top-level weekly -> 3p (Claude/GPT) must fail-open healthy
     const geminiOnly = parseOrcaRateLimits(JSON.stringify({
       ok: true,
       result: {
@@ -230,7 +225,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     expect(q3p).toBeUndefined();
     expect(classifyModelQuota(q3p, { session: 20, weekly: 15 }).state).toBe("healthy");
 
-    // Oracle picks Antigravity Claude when Gemini-only bucket is exhausted
     const agyPolicy: OwlGatePolicy = {
       ...BASE_POLICY,
       roles: {
@@ -247,7 +241,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     ], { authorFamily: "openai" });
     expect(oPick?.model).toBe("claude-opus-5-5");
 
-    // 3p-only bucket (exhausted) -> Gemini must fail-open healthy
     const threePOnly = parseOrcaRateLimits(JSON.stringify({
       ok: true,
       result: {
@@ -264,7 +257,6 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     expect(resolveModelQuotaFromSnapshots("antigravity", "gemini-4-carbon", "gemini", threePOnly, nowMs)).toBeUndefined();
     expect(classifyModelQuota(resolveModelQuotaFromSnapshots("antigravity", "claude-opus-5-5", "claude", threePOnly, nowMs), { session: 20, weekly: 15 }).state).toBe("exhausted");
 
-    // Legacy snapshot with NO buckets -> uses top-level weekly for both families
     const legacy = parseOrcaRateLimits(JSON.stringify({
       ok: true,
       result: {
@@ -313,11 +305,10 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
   ];
 
   it("prioritizes quota headroom over prefer_cross (healthy same-family beats degraded cross-family)", () => {
-    // Author is openai; cross-family candidates (claude, antigravity/gemini) are both degraded; same-family codex is healthy
     const avail = mkAvail({
-      claude: { sessionRemainingPct: 15, weeklyRemainingPct: 50 }, // < 20% session -> degraded
-      "agy-gemini": { sessionRemainingPct: 80, weeklyRemainingPct: 10, poolLabel: "Gemini" }, // < 15% weekly -> degraded
-      codex: { weeklyRemainingPct: 90 }, // healthy
+      claude: { sessionRemainingPct: 15, weeklyRemainingPct: 50 },
+      "agy-gemini": { sessionRemainingPct: 80, weeklyRemainingPct: 10, poolLabel: "Gemini" },
+      codex: { weeklyRemainingPct: 90 },
     });
     const d = decide(BASE_POLICY, {
       event: "manual",
@@ -339,9 +330,9 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
   it("never breaks require_cross even when same-family is healthy and cross-family is degraded", () => {
     const reqPolicy: OwlGatePolicy = { ...BASE_POLICY, cross_family: { reviewer: "require_cross", oracle: "require_cross" } };
     const avail = mkAvail({
-      claude: { sessionRemainingPct: 12, weeklyRemainingPct: 50 }, // degraded cross-family
-      "agy-gemini": { sessionRemainingPct: 0, sessionExhausted: true, weeklyRemainingPct: 50, poolLabel: "Gemini" }, // exhausted
-      codex: { weeklyRemainingPct: 100 }, // healthy same-family
+      claude: { sessionRemainingPct: 12, weeklyRemainingPct: 50 },
+      "agy-gemini": { sessionRemainingPct: 0, sessionExhausted: true, weeklyRemainingPct: 50, poolLabel: "Gemini" },
+      codex: { weeklyRemainingPct: 100 },
     });
     const d = decide(reqPolicy, {
       event: "manual",
@@ -381,9 +372,9 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
 
   it("isolates Antigravity dual pools so degraded Gemini does not block healthy Antigravity Opus", () => {
     const avail = mkAvail({
-      claude: { weeklyRemainingPct: 5 }, // degraded (<10)
-      "agy-gemini": { weeklyRemainingPct: 10, poolLabel: "Gemini" }, // degraded (<15)
-      "agy-3p": { sessionRemainingPct: 100, weeklyRemainingPct: 100, poolLabel: "Claude/GPT" }, // healthy!
+      claude: { weeklyRemainingPct: 5 },
+      "agy-gemini": { weeklyRemainingPct: 10, poolLabel: "Gemini" },
+      "agy-3p": { sessionRemainingPct: 100, weeklyRemainingPct: 100, poolLabel: "Claude/GPT" },
     });
     const pick = pickOracleModel(BASE_POLICY, avail, { authorFamily: "openai" });
     expect(pick?.agent).toBe("antigravity");
@@ -394,10 +385,9 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
 
   it("keeps a degraded previous reviewer sticky only when quota degradation is the sole reason the pick changed", () => {
     const availDegraded = mkAvail({
-      claude: { sessionRemainingPct: 12, weeklyRemainingPct: 50 }, // degraded
-      "agy-gemini": { sessionRemainingPct: 90, weeklyRemainingPct: 90, poolLabel: "Gemini" }, // healthy
+      claude: { sessionRemainingPct: 12, weeklyRemainingPct: 50 },
+      "agy-gemini": { sessionRemainingPct: 90, weeklyRemainingPct: 90, poolLabel: "Gemini" },
     });
-    // (a) Degraded previous model stays sticky when alive and within rotation limits
     const sticky = decide(BASE_POLICY, {
       event: "manual",
       changedFiles: [{ path: "src/app.ts", added: 10, deleted: 2 }],
@@ -415,7 +405,6 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(sticky.reason).toContain("Reusing live session");
     }
 
-    // (b) Exhausted (0%) previous model breaks stickiness
     const availExhausted = mkAvail({
       claude: { sessionRemainingPct: 0, sessionExhausted: true, weeklyRemainingPct: 50 },
       "agy-gemini": { sessionRemainingPct: 90, weeklyRemainingPct: 90, poolLabel: "Gemini" },
@@ -435,7 +424,6 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(brokenExhausted.reuseSession).toBe(false);
     }
 
-    // (c) Rule `then.model` change across rounds breaks stickiness
     const brokenRule = decide(BASE_POLICY, {
       event: "manual",
       changedFiles: [{ path: "special/file.ts", added: 10, deleted: 2 }],
@@ -451,7 +439,6 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(brokenRule.reuseSession).toBe(false);
     }
 
-    // (d) Candidate reorder breaks stickiness
     const reordered: OwlGatePolicy = {
       ...BASE_POLICY,
       roles: {
@@ -478,7 +465,6 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(brokenReorder.reuseSession).toBe(false);
     }
 
-    // (e) Rotation limits still break stickiness
     const brokenRotate = decide(BASE_POLICY, {
       event: "manual",
       changedFiles: [{ path: "src/app.ts", added: 10, deleted: 2 }],
@@ -494,7 +480,6 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(brokenRotate.reuseSession).toBe(false);
     }
 
-    // (f) Legacy null agent/model never enters sticky branch
     const legacyNull = decide(BASE_POLICY, {
       event: "manual",
       changedFiles: [{ path: "src/app.ts", added: 10, deleted: 2 }],
@@ -534,7 +519,6 @@ describe("policy overlay persistence and CLI `owlgate quotas`", () => {
       });
       expect(wGlobal.ok).toBe(true);
 
-      // Repo explicitly overrides claude to { session: 0, weekly: 0 } while inheriting antigravity
       const wRepo = applyPolicyPatch({
         scope: "repo",
         repoRoot,
@@ -554,7 +538,6 @@ describe("policy overlay persistence and CLI `owlgate quotas`", () => {
         expect(loaded.fieldSources["quota.agents.antigravity"]).toBe("global");
       }
 
-      // Redundant detection
       const lower = loadPolicy(repoRoot, { env, repoPolicyOverride: null });
       expect(lower.ok).toBe(true);
       if (lower.ok) {
@@ -563,16 +546,13 @@ describe("policy overlay persistence and CLI `owlgate quotas`", () => {
         ]);
       }
 
-      // Uppercase agent key rejected by schema propertyNames
       const badKey = applyPolicyPatch({ scope: "repo", repoRoot, env, patch: { quota: { agents: { Claude: { session: 20 } } } } });
       expect(badKey.ok).toBe(false);
 
-      // Promote quota.agents.codex to global
       const promoted = promotePolicyKeys({ repoRoot, keys: ["quota.agents.codex"], env });
       expect(promoted.ok).toBe(true);
       if (promoted.ok) expect(promoted.promotedKeys).toEqual(["quota.agents.codex"]);
 
-      // Unset repo claude override -> inherits global 20/10 again
       const unset = unsetPolicyKeys({ scope: "repo", repoRoot, keys: ["quota.agents.claude"], env });
       expect(unset.ok).toBe(true);
       const afterUnset = loadPolicy(repoRoot, { env });

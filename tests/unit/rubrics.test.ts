@@ -146,10 +146,10 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       return res.doc;
     };
 
-    const blockingBuiltin = mk("owlgate/must-run", "owlgate", 240, "blocking"); // 60 tok
-    const repoAdv = mk("repo/custom-a", "repo", 200, "advisory"); // 50 tok
-    const userAdv = mk("user/global-a", "user", 200, "advisory"); // 50 tok
-    const builtinAdv = mk("owlgate/builtin-a", "owlgate", 200, "advisory"); // 50 tok
+    const blockingBuiltin = mk("owlgate/must-run", "owlgate", 240, "blocking");
+    const repoAdv = mk("repo/custom-a", "repo", 200, "advisory");
+    const userAdv = mk("user/global-a", "user", 200, "advisory");
+    const builtinAdv = mk("owlgate/builtin-a", "owlgate", 200, "advisory");
 
     const trimmed = resolveEffectiveRubrics({
       policy: { rubrics: { max_tokens_per_stage: 120 } },
@@ -162,14 +162,12 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
     expect(trimmed.overBudget).toBe(true);
     expect(trimmed.requestedTokens).toBe(210);
     expect(trimmed.totalTokens).toBe(110);
-    // Blocking (60) + repo advisory (50) fit in 120; rendered in canonical namespace order (owlgate -> repo)
     expect(trimmed.active.map((a) => a.doc.id)).toEqual(["owlgate/must-run", "repo/custom-a"]);
     expect(trimmed.skipped.filter((s) => s.skipReason === "budget_exceeded").map((s) => s.doc.id).sort()).toEqual([
       "owlgate/builtin-a",
       "user/global-a",
     ]);
 
-    // Blocking rubrics are NEVER dropped even when they alone exceed max_tokens_per_stage
     const blockingOverflow = resolveEffectiveRubrics({
       policy: { rubrics: { max_tokens_per_stage: 100 } },
       catalog: [mk("owlgate/big-block", "owlgate", 480, "blocking"), repoAdv],
@@ -374,7 +372,6 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       expect(rubricsOut["stage"]).toBe("plan");
       expect(rubricsOut["pathFilterApplied"]).toBe(false);
 
-      // Verify policy test --stage review evaluates missing_companion_path and fails open on synthetic --paths for min_added_lines
       mkdirSync(join(repo, ".owlgate", "rubrics"), { recursive: true });
       writeFileSync(
         join(repo, ".owlgate", "rubrics", "adr-discipline.md"),
@@ -490,7 +487,6 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       let currentHead = deletedHeadSha;
       const fakeOrca = makeFakeOrca(() => currentHead);
 
-      // 1) Deleted-only ADR must NOT suppress blocking repo/adr-discipline in policy test, policy why, or handleReview
       const polDeleted = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--repo-root", repo]), { cwd: repo, orca: fakeOrca, env });
       expect(polDeleted.exitCode).toBe(0);
       const delRubrics = (polDeleted.output.data as Record<string, unknown>)["rubrics"] as { active: { id: string }[] };
@@ -507,7 +503,6 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       expect(revDeleted.exitCode).toBe(0);
       expect(capturedSpecs.at(-1)).toContain("repo/adr-discipline");
 
-      // 2) Adding a new ADR skips repo/adr-discipline in policy test, policy why, and handleReview
       execFileSync("git", ["checkout", "-q", "-b", "feat/added-adr", baseSha], { cwd: repo });
       writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 3;\n", "utf8");
       writeFileSync(join(repo, "docs", "adr", "0002-new.md"), "# New ADR\n", "utf8");
@@ -531,7 +526,6 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       expect(revAdded.exitCode).toBe(0);
       expect(capturedSpecs.at(-1)).not.toContain("repo/adr-discipline");
 
-      // 3) Follow-up incremental commit editing only the port keeps recognizing the ADR added earlier in the same PR
       writeFileSync(join(repo, "src", "ports", "store.ts"), "export const v = 4;\n", "utf8");
       execFileSync("git", ["add", "-A"], { cwd: repo });
       execFileSync("git", ["commit", "-q", "-m", "follow-up port tweak"], { cwd: repo });

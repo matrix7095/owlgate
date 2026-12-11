@@ -30,6 +30,27 @@ export interface PipelineTotals {
 export interface BlockerFindingCounts {
   readonly blockers: number; readonly resolved: number; readonly open: number; readonly advisories: number;
 }
+function estimateLegacyBlockerCountsFromFindings(
+  findings: readonly FindingView[],
+  steps?: readonly PipelineStepView[],
+): BlockerFindingCounts {
+  const approvedPlanCases = new Set(
+    (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId),
+  );
+  let blockers = 0, resolved = 0, open = 0, advisories = 0;
+  for (const f of findings) {
+    const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
+    if (f.severity === "blocker" && !isSoftLandedPlanNote) {
+      blockers += 1;
+      if (f.status === "resolved" || f.status === "overruled") resolved += 1;
+      else if (f.status === "open" || f.status === "upheld") open += 1;
+    } else {
+      advisories += 1;
+    }
+  }
+  return { blockers, resolved, open, advisories };
+}
+
 export function resolveBlockerCounts(
   totals: PipelineTotals,
   findings?: readonly FindingView[],
@@ -44,23 +65,7 @@ export function resolveBlockerCounts(
     };
   }
   if (findings && findings.length > 0) {
-    // Fallback for older remote CLIs that omit blocker/advisory fields: open counts stay exact,
-    // while resolved counts on compacted payloads are best-effort if unreferenced resolved rows were trimmed.
-    const approvedPlanCases = new Set(
-      (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId),
-    );
-    let blockers = 0, resolved = 0, open = 0, advisories = 0;
-    for (const f of findings) {
-      const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
-      if (f.severity === "blocker" && !isSoftLandedPlanNote) {
-        blockers += 1;
-        if (f.status === "resolved" || f.status === "overruled") resolved += 1;
-        else if (f.status === "open" || f.status === "upheld") open += 1;
-      } else {
-        advisories += 1;
-      }
-    }
-    return { blockers, resolved, open, advisories };
+    return estimateLegacyBlockerCountsFromFindings(findings, steps);
   }
   return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }

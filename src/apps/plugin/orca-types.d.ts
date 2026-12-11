@@ -46,7 +46,6 @@ declare module "orca/worker" {
   }
 }
 
-// Orca 1.4.304 catalog v4 typings for components and APIs used by OwlGate panels.
 declare module "orca" {
   export type OrcaElement = { readonly $$typeof: symbol };
   export type OrcaTextNode = string | number | boolean | null | undefined | readonly OrcaTextNode[];

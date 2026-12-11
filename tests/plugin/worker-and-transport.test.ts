@@ -7624,7 +7624,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
     }
 
-    // Paired-host CLI installation always streams bundled files and never invokes remote `owlgate upgrade`.
     {
       const bundledCalls: string[] = [];
       const res = await installRemoteCli("GcpBundledOnly", {
@@ -7641,7 +7640,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(bundledCalls).toEqual(["GcpBundledOnly"]);
     }
 
-    // Worker cache hydration never latches stale cliUpdateAvailable when cliVersion >= PLUGIN_VERSION.
     {
       const fake = createFakeOrca({ storage: new Map() });
       await fake.api.storage.set("snapshotCache:v1", {
@@ -7734,7 +7732,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(remoteCalls).toBe(0);
       expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(0);
       expect(fake.posted.filter((p) => p.event === "v1.agentStatus.changed")).toEqual([
-        { event: "v1.agentStatus.changed", payload: { hostId: "env:Gcp" } },
+        { event: "v1.agentStatus.changed", payload: { activeHostId: "env:Gcp" } },
       ]);
 
       await fake.handlers.get("v1.activeHost.set")!({ hostId: "local" });
@@ -7833,7 +7831,6 @@ if (args[0] === "worktree" && args[1] === "list") {
           expect(parsed.data.argv).toEqual(["config", "set", "--patch", '{"note":"line1\nline2"}', "--json"]);
         }
 
-        // Corrupted / dropped chunk must fail closed with @@OG-REINIT without invoking owlgate and must clean temp file.
         const droppedLines = [largeSend[0]!, ...largeSend.slice(2)];
         const droppedRun = spawnSync("sh", ["-c", [initCmd, `export OG_SENTINEL='${sentinelFile}'`, ...droppedLines, 'echo "LEFT_OVER_A=${_OG_A:-}"'].join("\n")], {
           encoding: "utf8",
@@ -7848,7 +7845,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(leftoverPath).not.toBe("");
         expect(existsSync(leftoverPath)).toBe(false);
 
-        // Missing $_OG_S emits @@OG-REINIT without running owlgate.
         const missingRunnerRun = spawnSync("sh", ["-c", ["unset _OG_S", ...shortSend].join("\n")], {
           encoding: "utf8",
           env: { ...process.env, HOME: fakeHome, TMPDIR: tmpDir },
@@ -7862,7 +7858,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       }
     }
 
-    // runCliOnPairedEnv auto-recreates once on @@OG-REINIT even for write commands (`config set`).
     let termSeq = 0;
     let curNonce = "";
     let emitReinitNext = false;
@@ -7944,7 +7939,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     await Promise.all([pFirst, pLow1, pLow2, pHigh1, pHigh2]);
     expect(order).toEqual(["first", "status", "version", "quotas", "policy-test"]);
 
-    // Slow [owlgate · models] must not block concurrent [owlgate · sync] status and must close its one-shot terminal.
     const events: string[] = [];
     const createdTitles: string[] = [];
     const closedHandles: string[] = [];
@@ -8138,7 +8132,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(snap1.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
       expect(configShowCalls).toEqual([]);
 
-      // Panel normalizes alias worktree to owner repo path -> direct cache hit with 0 remote config show RPCs.
       const ownerShow = (await fake.handlers.get("v1.config.show")!({
         hostId: "env:AliasBox",
         scope: "repo",
@@ -8149,14 +8142,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(ownerShow.cached).toBe(true);
       expect(configShowCalls).toEqual([]);
 
-      // Switching to another repo refreshes snapshot while reusing cachedActiveWorkspacePolicy -> still 0 config show RPCs.
       const otherSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/other", force: true })) as {
         repoRoot: string | null;
       };
       expect(otherSnap.repoRoot).toBe("/remote/other");
       expect(configShowCalls).toEqual([]);
 
-      // While snapshot is on shared child worktree, saving override on owner repo updates both owner and shared alias cache.
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:AliasBox", repoRoot: "/remote/wt/repo-feat", force: true });
       const saved = (await fake.handlers.get("v1.config.save")!({
         hostId: "env:AliasBox",
@@ -8249,18 +8240,15 @@ if (args[0] === "worktree" && args[1] === "list") {
     };
 
     try {
-      // Start an in-flight models terminal creation before running status WITHOUT explicit sweepOrphans (default path).
       const modelsP = listModelsViaOrca("SweepBox", "orca", sweepRunJson);
       await new Promise((r) => setTimeout(r, 15));
 
       const status1 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5 });
       expect(status1.ok).toBe(true);
 
-      // Give sweep time to hit terminal list and wait on inFlightCreatePromises.
       await new Promise((r) => setTimeout(r, 20));
       expect(closedHandles).toEqual([]);
 
-      // Release models create so t-inflight-models registers in inFlightSyncTerminals before sweep filters rows.
       releaseModelsCreate();
       await modelsP;
       await new Promise((r) => setTimeout(r, 30));
@@ -8272,13 +8260,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(closedHandles).not.toContain("t-install");
       expect(closedHandles).not.toContain("t-user");
 
-      // Second command in the same epoch does not sweep again.
       const status2 = await runCliOnPairedEnv("SweepBox", ["status"], { runJson: sweepRunJson, pollIntervalMs: 5 });
       expect(status2.ok).toBe(true);
       await new Promise((r) => setTimeout(r, 20));
       expect(listCalls).toBe(1);
 
-      // New epoch resumes orphan cleanup automatically on first reusable sync.
       await clearSyncTerminals({ close: false });
       activateSyncTerminals();
       syncCursor = 0;
@@ -8287,7 +8273,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       await new Promise((r) => setTimeout(r, 30));
       expect(listCalls).toBe(2);
 
-      // Direct sweepOrphanSyncTerminals invocation returns the exact count of closed orphan handles.
       const directClosed: string[] = [];
       const count = await sweepOrphanSyncTerminals("SweepBox", {
         activeHandle: "t-active-sync",
@@ -8337,8 +8322,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         layer: { review: { max_rounds: maxRounds } },
       });
 
-      // Case A: Active primary has NO override (global defaults, max_rounds=3); linked child has its OWN .owlgate/policy.yaml.
-      // Mutating the child (both in-place and reload fallback) must leave primary snapshot, override flag, and cached v1.config.show on primary's actual policy.
       for (const pathMode of ["in-place", "reload"] as const) {
         const dbPath = join(tmpDir, `case-a-${pathMode}.sqlite`);
         const fake = createFakeOrca({
@@ -8436,7 +8419,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(initSnap.repos.find((r) => r.path === "/remote/repo")?.hasOverride).toBe(false);
 
         if (pathMode === "in-place") {
-          // Prime child's cached policy so buildInPlaceUpdatedPolicy takes the in-place path.
           const childShow = (await fake.handlers.get("v1.config.show")!({ hostId: "env:F2Box", scope: "repo", repoRoot: "/remote/wt/child" })) as { ok: boolean };
           expect(childShow.ok).toBe(true);
         }
@@ -8473,8 +8455,6 @@ if (args[0] === "worktree" && args[1] === "list") {
         expect(primaryCachedShow.policy.review.max_rounds).toBe(3);
       }
 
-      // Case B: Active primary HAS /remote/repo/.owlgate/policy.yaml; linked child inherits from primary.
-      // Saving and unsetting via the inheriting child edits primary's file -> primary snapshot, override flag, and v1.config.show reflect the new value.
       for (const pathMode of ["in-place", "reload"] as const) {
         const dbPath = join(tmpDir, `case-b-${pathMode}.sqlite`);
         const fake = createFakeOrca({
@@ -8709,14 +8689,12 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(readAttempt).toBe(2);
       expect(readTimeoutsPassed[0]).toBe(12_000);
 
-      // Next command reuses the surviving terminal via send mode
       const reused = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
       expect(reused.ok).toBe(true);
       expect(creates).toBe(1);
       expect(sends).toBe(1);
       expect(closes).toBe(0);
 
-      // Exceeding retry limit (3 consecutive timeouts) returns sanitized message and closes reused terminal
       failRemainingReads = 5;
       const exhausted = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
       expect(exhausted.ok).toBe(false);
@@ -8724,7 +8702,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exhausted.error).not.toContain("Command failed: /Applications/Orca.app/");
       expect(closes).toBe(1);
 
-      // Exited terminal with no unread tail fast-fails without waiting for full timeoutMs
       let exitedReads = 0;
       const runExited: RunOrcaJsonFn = async (_bin, args) => {
         if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-e", path: "/remote/repo" }] } };
@@ -8743,7 +8720,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedReads).toBe(1);
       expect(elapsedMs).toBeLessThan(2_000);
 
-      // Exited terminal with nonempty diagnostic tail (with cursors) fast-fails on first read
       let exitedDiagCursorReads = 0;
       const runExitedDiagCursor: RunOrcaJsonFn = async (_bin, args) => {
         if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-edc", path: "/remote/repo" }] } };
@@ -8759,7 +8735,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedDiagCursorRes.error).toContain("Remote sync terminal exited");
       expect(exitedDiagCursorReads).toBe(1);
 
-      // Exited terminal with nonempty diagnostic tail (without cursors) fast-fails on first read
       let exitedDiagNoCursorReads = 0;
       const runExitedDiagNoCursor: RunOrcaJsonFn = async (_bin, args) => {
         if (args[0] === "worktree" && args[1] === "list") return { ok: true, result: { worktrees: [{ id: "wt-ednc", path: "/remote/repo" }] } };
@@ -8775,7 +8750,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedDiagNoCursorRes.error).toContain("Remote sync terminal exited");
       expect(exitedDiagNoCursorReads).toBe(1);
 
-      // Exited terminal with completion marker on final page succeeds
       let exitedCompleteNonce = "";
       let exitedCompleteReads = 0;
       const runExitedComplete: RunOrcaJsonFn = async (_bin, args) => {
@@ -8795,7 +8769,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedCompleteRes.ok).toBe(true);
       expect(exitedCompleteReads).toBe(1);
 
-      // Exited terminal with unread limited page drains remaining pages before succeeding
       let exitedLimitedNonce = "";
       let exitedLimitedReads = 0;
       const runExitedLimited: RunOrcaJsonFn = async (_bin, args) => {
@@ -8818,7 +8791,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(exitedLimitedRes.ok).toBe(true);
       expect(exitedLimitedReads).toBe(2);
 
-      // Host API path also retries transient terminal.read timeout without recreating terminal
       let hostCreates = 0, hostReads = 0, hostNonce = "";
       const hostApiRetry: HostApiBridge = {
         has: () => true,
@@ -8950,10 +8922,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       })(fake.api);
 
-      // Hydrate repo alias mapping via initial snapshot
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
 
-      // 1. Concurrent dedupe for identical (hostId, repoRoot)
       const p1 = fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
       const p2 = fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
       await new Promise((r) => setTimeout(r, 10));
@@ -8964,21 +8934,18 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(r2.reason).toBe("call-1");
       expect(policyTestCalls).toBe(1);
 
-      // 2. Within 30s TTL -> cache hit (including trailing-slash normalized key)
       nowMs += 20_000;
       const rCached = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo/" })) as { ok: boolean; reason?: string };
       expect(rCached.ok).toBe(true);
       expect(rCached.reason).toBe("call-1");
       expect(policyTestCalls).toBe(1);
 
-      // 3. Past 30s TTL -> cache expired, re-executes
       nowMs += 11_000;
       const rExpired = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" })) as { ok: boolean; reason?: string };
       expect(rExpired.ok).toBe(true);
       expect(rExpired.reason).toBe("call-2");
       expect(policyTestCalls).toBe(2);
 
-      // 4. Policy save invalidates cache (including sibling alias worktree)
       await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/wt/child" });
       expect(policyTestCalls).toBe(3);
       await fake.handlers.get("v1.config.save")!({ hostId: "env:GcpCache", scope: "repo", repoRoot: "/remote/repo", patch: { review: { max_rounds: 6 } } });
@@ -8987,26 +8954,21 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(rAfterSavePrimary.ok && rAfterSaveAlias.ok).toBe(true);
       expect(policyTestCalls).toBe(5);
 
-      // 5. Policy unset invalidates cache
       await fake.handlers.get("v1.config.unset")!({ hostId: "env:GcpCache", scope: "repo", repoRoot: "/remote/repo", keys: ["review.max_rounds"] });
       await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
       expect(policyTestCalls).toBe(6);
 
-      // 6. Force snapshot invalidates cache
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo", force: true });
       await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
       expect(policyTestCalls).toBe(7);
 
-      // 7. Force quota refresh invalidates cache
       await fake.handlers.get("v1.quotas.list")!({ hostId: "env:GcpCache", force: true });
       await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo" });
       expect(policyTestCalls).toBe(8);
 
-      // 8. Explicit force: true on v1.policyTest bypasses cache
       await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/repo", force: true });
       expect(policyTestCalls).toBe(9);
 
-      // 9. Failed policy test ({ ok: false }) is NOT cached (both cold key and after force)
       nextPolicyTestOk = false;
       const rColdFail = (await fake.handlers.get("v1.policyTest")!({ hostId: "env:GcpCache", repoRoot: "/remote/cold-fail" })) as { ok: boolean };
       expect(rColdFail.ok).toBe(false);
@@ -9038,7 +9000,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     const claudeOpus = { id: "claude/opus", agent: "claude", model: "opus", family: "claude", label: "Opus", efforts: ["high" as const] };
     const codexAstra = { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["high" as const] };
 
-    // 1. Direct unit tests for mergeModelCatalogWithCache
     const partial = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
       models: [codexAstra],
       warnings: ["claude: The provider did not return a model listing for this host and workspace."],
@@ -9047,7 +9008,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(partial.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
     expect(partial.warnings).toEqual(["claude: The provider did not return a model listing for this host and workspace."]);
 
-    // Bare "not found" in error detail must NOT be misclassified as CLI missing
     const modelNotFound = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
       models: [codexAstra],
       warnings: ["claude: model not found"],
@@ -9068,11 +9028,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(cliMissing.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
     }
 
-    // Clean fetch without warnings drops uninstalled agent cleanly
     const uninstalled = mergeModelCatalogWithCache([claudeOpus, codexAstra], { models: [codexAstra] });
     expect(uninstalled.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
 
-    // Top-level orca: failure carries forward all previously cached agents
     const orcaFail = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
       models: [],
       warnings: ["orca: agent_installed_failed"],
@@ -9080,7 +9038,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(orcaFail.models.map((m) => m.id)).toEqual(["claude/opus", "codex/gpt-6.2-astra"]);
 
-    // 2. End-to-end worker test: partial failure carry-forward, persistence, all-agents-failed 60s TTL, and policyTest freshness
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-model-cache-merge-"));
     const repoDir = join(tmpDir, "repo");
     mkdirSync(repoDir, { recursive: true });
@@ -9141,7 +9098,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(mWarm.models.map((m) => m.id)).toEqual(["claude/opus", "codex/gpt-6.2-astra"]);
       expect(listCalls).toBe(1);
 
-      // Partial failure: claude warns, codex succeeds -> claude/opus is carried forward while warning is preserved
       nextModelsRes = {
         models: [codexAstra],
         warnings: ["claude: The provider did not return a model listing for this host and workspace."],
@@ -9153,13 +9109,11 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(mPartial.error).toContain("claude:");
       expect(listCalls).toBe(2);
 
-      // policyTest must NOT reuse a warned cached catalog as freshly verified models
       const ptRes = (await h1.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
       expect(ptRes.ok).toBe(true);
       expect(ptRes.agent).toBe("codex");
       expect(listCalls).toBe(3);
 
-      // All-agents-failed fetch (models empty, orca: warning) carries forward prior models and sets 60s TTL
       nextModelsRes = {
         models: [],
         warnings: ["orca: agent_installed_failed"],
@@ -9168,25 +9122,21 @@ if (args[0] === "worktree" && args[1] === "list") {
       const mAllFail = (await h1.get("v1.models.list")!({ hostId: "local", force: true })) as { models: readonly { id: string }[]; warnings?: readonly string[] };
       expect(mAllFail.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
       expect(listCalls).toBe(4);
-      // Within 60s TTL, non-forced read hits cache (no extra probe)
       nowMs += 30_000;
       const mAllFailCached = (await h1.get("v1.models.list")!({ hostId: "local" })) as { cached?: boolean; models: readonly { id: string }[] };
       expect(mAllFailCached.cached).toBe(true);
       expect(mAllFailCached.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
       expect(listCalls).toBe(4);
-      // After 60s TTL expires, next non-forced read retries
       nowMs += 31_000;
       await h1.get("v1.models.list")!({ hostId: "local" });
       expect(listCalls).toBe(5);
       await deactivate();
 
-      // Restart worker and verify persisted cache still contains carried-forward claude/opus
       const h2 = startWorker();
       const hydrated = (await h2.get("v1.models.list")!({ hostId: "local", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
       expect(hydrated.cached).toBe(true);
       expect(hydrated.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
 
-      // Regression: warm Claude/Codex cache refreshed with explicit missing-CLI warnings omits Claude in refresh & persisted cache
       let hCur = h2;
       for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
         nextModelsRes = { models: [claudeOpus, codexAstra] };

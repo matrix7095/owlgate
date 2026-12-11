@@ -2154,7 +2154,6 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           }
         }
 
-        // Remove the retired key -> restores normal review decision (deny unreviewed, then allow once reviewed).
         writeFileSync(join(repo, ".owlgate", "policy.yaml"), "version: 1\n", "utf8");
         execFileSync("git", ["add", "."], { cwd: repo });
         execFileSync("git", ["commit", "-m", "remove retired key"], { cwd: repo, stdio: "ignore" });

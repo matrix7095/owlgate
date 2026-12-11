@@ -10204,11 +10204,12 @@ function decide(policy, input, glob) {
       const authorFamily = normalizeFamily(input.authorFamily);
       const selectReviewer = (treatDegradedAsHealthy) => {
         const skippedAll = [];
-        const tryScan = (ex, acceptDegraded) => {
-          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded, treatDegradedAsHealthy });
-          if (!acceptDegraded) skippedAll.push(...res.skipped);
+        const pickHealthy = (ex) => {
+          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: false, treatDegradedAsHealthy });
+          skippedAll.push(...res.skipped);
           return res.pick;
         };
+        const pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
         const skippedExhaustedSuffix = () => {
           const note = formatSkippedQuotaNote(skippedAll);
           return note ? ` (${note})` : "";
@@ -10219,28 +10220,30 @@ function decide(policy, input, glob) {
           return { ok: true, pick: annotated, crossFamily, detail: fullDetail };
         };
         if (authorFamily === null) {
-          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
+          const p = pickHealthy(null) ?? pickDegraded(null);
           return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`) : { ok: false, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
         }
-        if (reviewerMode === "any") {
-          const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
-          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`) : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+        switch (reviewerMode) {
+          case "any": {
+            const p = pickHealthy(null) ?? pickDegraded(null);
+            return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`) : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+          }
+          case "require_cross": {
+            const p = pickHealthy(authorFamily) ?? pickDegraded(authorFamily);
+            return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
+          }
+          case "prefer_cross": {
+            const healthyCross = pickHealthy(authorFamily);
+            if (healthyCross) return wrapOk(healthyCross, true, `Picked cross-family ${healthyCross.agent}/${healthyCross.model}`);
+            const healthySame = pickHealthy(null);
+            if (healthySame) return wrapOk(healthySame, isProvenCrossFamily(authorFamily, healthySame.family), `No cross-family model available; fell back to same-family ${healthySame.model}`);
+            const degradedCross = pickDegraded(authorFamily);
+            if (degradedCross) return wrapOk(degradedCross, true, `Picked cross-family ${degradedCross.agent}/${degradedCross.model}`);
+            const degradedSame = pickDegraded(null);
+            if (degradedSame) return wrapOk(degradedSame, isProvenCrossFamily(authorFamily, degradedSame.family), `No cross-family model available; fell back to same-family ${degradedSame.model}`);
+            return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+          }
         }
-        if (reviewerMode === "require_cross") {
-          const p = tryScan(authorFamily, false) ?? (treatDegradedAsHealthy ? null : tryScan(authorFamily, true));
-          return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
-        }
-        const hCross = tryScan(authorFamily, false);
-        if (hCross) return wrapOk(hCross, true, `Picked cross-family ${hCross.agent}/${hCross.model}`);
-        const hSame = tryScan(null, false);
-        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `No cross-family model available; fell back to same-family ${hSame.model}`);
-        if (!treatDegradedAsHealthy) {
-          const dCross = tryScan(authorFamily, true);
-          if (dCross) return wrapOk(dCross, true, `Picked cross-family ${dCross.agent}/${dCross.model}`);
-          const dSame = tryScan(null, true);
-          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `No cross-family model available; fell back to same-family ${dSame.model}`);
-        }
-        return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
       };
       const buildReviewDecision = (selected, reuseSession, extraNote) => ({
         action: "review",
@@ -16156,6 +16159,23 @@ async function restoreWorktreeFromLease(orca, lease, cwd) {
     ...cwd ? { cwd } : {}
   }).catch(() => false);
 }
+function isLeaseUnchanged(store, key, expectedRaw) {
+  return store.getSetting(key) === expectedRaw;
+}
+function deleteLeaseIfUnchanged(store, key, expectedRaw) {
+  if (!isLeaseUnchanged(store, key, expectedRaw)) return false;
+  store.deleteSetting(key);
+  return true;
+}
+async function persistLeaseAndApply(store, key, nextRaw, rollbackRaw, apply) {
+  store.setSetting(key, nextRaw);
+  const ok = await apply().catch(() => false);
+  if (!ok && isLeaseUnchanged(store, key, nextRaw)) {
+    if (rollbackRaw !== null) store.setSetting(key, rollbackRaw);
+    else store.deleteSetting(key);
+  }
+  return ok;
+}
 async function reconcileWorktreeBadges(store, orca, opts = {}) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
   const allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
@@ -16168,17 +16188,16 @@ async function reconcileWorktreeBadges(store, orca, opts = {}) {
   for (const row of allRows) {
     const lease = parseWorktreeBadgeLease(row.value);
     if (!lease) {
-      if (store.getSetting(row.key) === row.value) store.deleteSetting(row.key);
+      deleteLeaseIfUnchanged(store, row.key, row.value);
       continue;
     }
     const normWt = normalizeWorktreePath(lease.worktreePath);
     if (onlyNorm && normWt !== onlyNorm) continue;
     if (excludeNorm && normWt === excludeNorm) continue;
     if (!shouldReconcileLease(store, lease, nowMs, forceClearAll)) continue;
-    if (store.getSetting(row.key) !== row.value) continue;
+    if (!isLeaseUnchanged(store, row.key, row.value)) continue;
     const restored = await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
-    if (restored && store.getSetting(row.key) === row.value) {
-      store.deleteSetting(row.key);
+    if (restored && deleteLeaseIfUnchanged(store, row.key, row.value)) {
       cleared += 1;
     }
   }
@@ -16192,7 +16211,7 @@ async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}
   let updated = 0;
   for (const { key, raw, lease } of entries) {
     if (shouldReconcileLease(store, lease, nowMs, false)) continue;
-    if (store.getSetting(key) !== raw) continue;
+    if (!isLeaseUnchanged(store, key, raw)) continue;
     const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
     const info = await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null);
     if (!info) continue;
@@ -16206,7 +16225,7 @@ async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}
     if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
       continue;
     }
-    if (store.getSetting(key) !== raw) continue;
+    if (!isLeaseUnchanged(store, key, raw)) continue;
     const nextLease = {
       ...lease,
       originalDisplayName: baseline.originalDisplayName,
@@ -16215,18 +16234,18 @@ async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}
       appliedPrefix,
       updatedAt: new Date(nowMs).toISOString()
     };
-    const nextRaw = JSON.stringify(nextLease);
-    store.setSetting(key, nextRaw);
-    const ok = await orca.setWorktreeDisplay({
-      worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
-      displayName: decoratedDisplayName,
-      cwd: lease.worktreePath
-    }).catch(() => false);
-    if (ok) {
-      updated += 1;
-    } else if (store.getSetting(key) === nextRaw) {
-      store.setSetting(key, raw);
-    }
+    const ok = await persistLeaseAndApply(
+      store,
+      key,
+      JSON.stringify(nextLease),
+      raw,
+      () => orca.setWorktreeDisplay({
+        worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
+        displayName: decoratedDisplayName,
+        cwd: lease.worktreePath
+      })
+    );
+    if (ok) updated += 1;
   }
   return updated;
 }
@@ -17262,7 +17281,10 @@ function deriveStatusBarUpdate(snap, activeWorktreePath, locale = DEFAULT_LOCALE
   }
   return mk("OwlGate", "neutral", m.statusbar_tip_active({ host: hostLabel }, o));
 }
-function parsePosixPath(normalized) {
+function isWindowsDriveRelativePath(path) {
+  return /^[A-Za-z]:(?!\/)/.test(path);
+}
+function parseNormalizedPath(normalized) {
   let root = "";
   let isWinDrive = false;
   let rest = normalized;
@@ -17270,7 +17292,7 @@ function parsePosixPath(normalized) {
     root = `${rest[0].toLowerCase()}:/`;
     isWinDrive = true;
     rest = rest.slice(3);
-  } else if (/^[A-Za-z]:/.test(rest)) {
+  } else if (isWindowsDriveRelativePath(rest)) {
     return null;
   } else if (rest.startsWith("//")) {
     root = "//";
@@ -17295,13 +17317,13 @@ function normalizeFindingPathForEditor(worktreePath, rawFile) {
   if (typeof rawFile !== "string" || /[\x00-\x1f\x7f]/.test(rawFile)) return null;
   const trimmed = rawFile.trim();
   if (!trimmed) return null;
-  const fileParsed = parsePosixPath(trimmed.replace(/\\/g, "/"));
+  const fileParsed = parseNormalizedPath(trimmed.replace(/\\/g, "/"));
   if (!fileParsed) return null;
   if (fileParsed.root !== "") {
     if (typeof worktreePath !== "string" || /[\x00-\x1f\x7f]/.test(worktreePath)) return null;
     const wtTrimmed = worktreePath.trim();
     if (!wtTrimmed) return null;
-    const wtParsed = parsePosixPath(wtTrimmed.replace(/\\/g, "/"));
+    const wtParsed = parseNormalizedPath(wtTrimmed.replace(/\\/g, "/"));
     if (!wtParsed || wtParsed.root !== fileParsed.root) return null;
     if (fileParsed.segments.length <= wtParsed.segments.length) return null;
     for (let i = 0; i < wtParsed.segments.length; i += 1) {
@@ -20410,6 +20432,23 @@ function extractOracleSummary(lastRound, findings) {
 }
 
 // src/apps/shared/pipeline-view.ts
+function estimateLegacyBlockerCountsFromFindings(findings, steps) {
+  const approvedPlanCases = new Set(
+    (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)
+  );
+  let blockers = 0, resolved = 0, open = 0, advisories = 0;
+  for (const f of findings) {
+    const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
+    if (f.severity === "blocker" && !isSoftLandedPlanNote) {
+      blockers += 1;
+      if (f.status === "resolved" || f.status === "overruled") resolved += 1;
+      else if (f.status === "open" || f.status === "upheld") open += 1;
+    } else {
+      advisories += 1;
+    }
+  }
+  return { blockers, resolved, open, advisories };
+}
 function resolveBlockerCounts(totals, findings, steps) {
   if (typeof totals.blockers === "number") {
     return {
@@ -20420,21 +20459,7 @@ function resolveBlockerCounts(totals, findings, steps) {
     };
   }
   if (findings && findings.length > 0) {
-    const approvedPlanCases = new Set(
-      (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)
-    );
-    let blockers = 0, resolved = 0, open = 0, advisories = 0;
-    for (const f of findings) {
-      const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
-      if (f.severity === "blocker" && !isSoftLandedPlanNote) {
-        blockers += 1;
-        if (f.status === "resolved" || f.status === "overruled") resolved += 1;
-        else if (f.status === "open" || f.status === "upheld") open += 1;
-      } else {
-        advisories += 1;
-      }
-    }
-    return { blockers, resolved, open, advisories };
+    return estimateLegacyBlockerCountsFromFindings(findings, steps);
   }
   return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
@@ -24450,7 +24475,7 @@ function createPluginWorker(deps = {}) {
           void pushSnapshotUpdate();
         } else {
           orca.panels.post("v1.agentStatus.changed", {
-            hostId: activeHostId,
+            activeHostId,
             ...evWsId ? { workspaceId: evWsId } : {},
             ...evWsListId ? { workspaceListId: evWsListId } : {},
             ...evState ? { state: evState } : {},

@@ -113,7 +113,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
     const base = mkdtempSync(join(tmpdir(), "owlgate-git-head-fast-"));
     const prevGitDir = process.env["GIT_DIR"];
     try {
-      // Unborn branch: resolveCurrentBranch must throw just like `git rev-parse --abbrev-ref HEAD`
       const unborn = join(base, "unborn");
       mkdirSync(unborn, { recursive: true });
       runGit(unborn, ["init", "-b", "main"]);
@@ -121,7 +120,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(() => resolveHeadSha(unborn)).toThrow();
       expect(localBranchExists(unborn, "main")).toBe(false);
 
-      // Normal repo with commits and nested subdir
       const repo = join(base, "repo");
       mkdirSync(repo, { recursive: true });
       runGit(repo, ["init", "-b", "main"]);
@@ -142,7 +140,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(localBranchExists(repo, "does-not-exist")).toBe(false);
       expect(resolveDefaultBranchAndTarget(repo)).toEqual({ defaultBranch: "main", targetRef: "main" });
 
-      // Linked worktree
       const wt = join(base, "wt");
       runGit(repo, ["worktree", "add", "-b", "feat/linked", wt]);
       writeFileSync(join(wt, "a.ts"), "export const a = 2;\n", "utf8");
@@ -154,7 +151,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(localBranchExists(wt, "feat/linked")).toBe(true);
       expect(localBranchExists(repo, "feat/linked")).toBe(true);
 
-      // Packed refs fallback
       runGit(repo, ["pack-refs", "--all"]);
       expect(resolveHeadSha(repo)).toBe(mainSha);
       expect(resolveCurrentBranch(repo)).toBe("main");
@@ -162,18 +158,15 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(localBranchExists(repo, "feat/linked")).toBe(true);
       expect(localBranchExists(repo, "missing-after-pack")).toBe(false);
 
-      // Tag sharing name with branch -> git rev-parse --abbrev-ref HEAD prints "heads/<branch>"
       runGit(repo, ["checkout", "-b", "ambig"]);
       runGit(repo, ["tag", "ambig"]);
       expect(resolveCurrentBranch(repo)).toBe(runGit(repo, ["rev-parse", "--abbrev-ref", "HEAD"]));
       expect(resolveCurrentBranch(repo)).toBe("heads/ambig");
 
-      // Detached HEAD
       runGit(repo, ["checkout", "--detach", mainSha]);
       expect(resolveHeadSha(repo)).toBe(mainSha);
       expect(resolveCurrentBranch(repo)).toBe("HEAD");
 
-      // GIT_DIR override bypasses fast path
       process.env["GIT_DIR"] = join(repo, ".git");
       expect(resolveHeadSha(base)).toBe(mainSha);
       expect(resolveCurrentBranch(base)).toBe("HEAD");
@@ -305,7 +298,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       process.env["XDG_CONFIG_HOME"] = fakeXdg;
       process.env["GITHUB_TOKEN"] = "stub-token";
 
-      // 1. Genuinely absent origin
       const noOriginRepo = join(base, "no-origin-repo");
       mkdirSync(noOriginRepo, { recursive: true });
       runGit(noOriginRepo, ["init", "-b", "main"]);
@@ -316,7 +308,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       runGit(noOriginRepo, ["commit", "-m", "init"]);
       await assertOriginMatchesGitEverywhere(noOriginRepo, null, "local/no-origin-repo");
 
-      // 2. Per-worktree origin via extensions.worktreeConfig + config.worktree
       const wtPrimary = join(base, "wt-primary");
       const wtChild = join(base, "wt-child");
       mkdirSync(wtPrimary, { recursive: true });
@@ -332,7 +323,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       runGit(wtChild, ["config", "--worktree", "remote.origin.url", wtOrigin]);
       await assertOriginMatchesGitEverywhere(wtChild, wtOrigin, "wt-org/wt-only-repo");
 
-      // 3. Global conditional includeIf (both origin-only and includeIf insteadOf rewrite; matches `git remote get-url origin` on every Git version)
       const incDir = join(base, "inc-zone");
       const incRepo = join(incDir, "inc-repo");
       mkdirSync(incRepo, { recursive: true });
@@ -358,12 +348,10 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         gitIncUrl ? "inc-org/inc-repo" : "local/inc-repo",
       );
 
-      // 3b. Global conditional includeIf supplying insteadOf rewrite on a repo origin (active on all Git versions)
       runGit(incRepo, ["remote", "add", "origin", "corp:inc-org/inc-repo.git"]);
       writeFileSync(incTarget, `[url "https://github.com/"]\n\tinsteadOf = corp:\n`, "utf8");
       await assertOriginMatchesGitEverywhere(incRepo, incOrigin, "inc-org/inc-repo");
 
-      // 4. Nested-directory global insteadOf rewrite
       const rewriteRepo = join(base, "rewrite-repo");
       const rewriteNested = join(rewriteRepo, "packages", "sub");
       mkdirSync(rewriteNested, { recursive: true });
@@ -381,7 +369,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       );
       await assertOriginMatchesGitEverywhere(rewriteNested, "https://github.com/rewrite-org/rewrite-repo.git", "rewrite-org/rewrite-repo");
 
-      // 5. Plain [remote "origin"] in global ~/.gitconfig alongside a different local URL (both repo root and nested dir)
       const globalOriginRepo = join(base, "global-origin-repo");
       const globalOriginNested = join(globalOriginRepo, "src", "nested");
       mkdirSync(globalOriginNested, { recursive: true });
@@ -412,7 +399,6 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         parseRepoSlugFromUrl(gitNestedUrl, resolvePrimaryRepoName(globalOriginRepo)),
       );
 
-      // 6. Git for Windows system-level insteadOf rewrite detection (install etc/gitconfig + ProgramData/Git/config + missing git.exe fail-closed)
       const winFake = join(base, "win-git-install");
       const winCmdDir = join(winFake, "cmd");
       const winEtcDir = join(winFake, "etc");
@@ -429,19 +415,14 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         PROGRAMDATA: winProgData,
         PATH: winCmdDir,
       };
-      // Clean Git for Windows install -> fast path allowed
       writeFileSync(join(winEtcDir, "gitconfig"), "[core]\n\tautocrlf = true\n", "utf8");
       expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(false);
-      // System-level insteadOf rule in <git-prefix>/etc/gitconfig -> falls back to git
       writeFileSync(join(winEtcDir, "gitconfig"), '[url "https://github.com/"]\n\tinsteadOf = corp:\n', "utf8");
       expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(true);
-      // System-level insteadOf rule in ProgramData/Git/config -> falls back to git
       writeFileSync(join(winEtcDir, "gitconfig"), "[core]\n\tautocrlf = true\n", "utf8");
       writeFileSync(join(winProgData, "Git", "config"), '[url "https://github.com/"]\n\tinsteadOf = pd:\n', "utf8");
       expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(true);
-      // Missing git.exe on PATH -> fail closed to git
       expect(hasExternalOriginOrUrlRewriteConfig("win32", { ...winBaseEnv, PATH: winEmptyHome })).toBe(true);
-      // Actual Git system config via GIT_CONFIG_SYSTEM also matches git remote get-url origin
       rmSync(join(fakeHome, ".gitconfig"), { force: true });
       const sysCfgPath = join(base, "system.gitconfig");
       writeFileSync(sysCfgPath, '[url "https://github.com/"]\n\tinsteadOf = sysgh:\n', "utf8");

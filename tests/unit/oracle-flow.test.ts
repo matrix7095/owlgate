@@ -1556,7 +1556,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(arbSpec).not.toContain("BUNDLE_NOISE");
       expect(arbSpec).toContain("Omitted generated artifact diff(s): app.bundle.mjs");
 
-      // Regression: stray legacy "points" in oracle plan conclusion fails closed and recovers via structured retry.
       const retryPlan = join(stateDir, "stray-points-plan.md");
       writeFileSync(retryPlan, "# Plan\n\n## Design\n- Test stray points retry.\n", "utf8");
       let strayAttempt = 0;
@@ -1593,7 +1592,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(strayAttempt).toBe(2);
       expect(retrySpecs[1]).toContain("additionalProperty");
 
-      // F4: clean approval with top-level summary and empty findings succeeds on first response and surfaces identically across oracle plan plain/JSON, round, status, and pipeline timeline.
       const cleanSummaryText = "Plan architecture is cohesive, reversible, and ready to implement.";
       const cleanPlan = join(stateDir, "clean-summary-plan.md");
       writeFileSync(cleanPlan, "# Clean Plan\n\n## Design\n- Keep contract simple and well-scoped.\n", "utf8");

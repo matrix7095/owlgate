@@ -36,9 +36,6 @@ jobs:
       - name: Install & Verify (publish path)
         run: |
           npm ci --no-audit --no-fund
-          # When pending changesets exist (excluding README.md), changesets/action runs
-          # version-packages:ci which already executes full `npm run verify`.
-          # Only run pre-action verify on the publish path (no pending changesets).
           has_changesets="$(node -e '
             const fs = require("node:fs");
             const files = fs.existsSync(".changeset")
