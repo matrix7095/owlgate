@@ -42,9 +42,9 @@ const loadOracleTemplate = (repoRoot: string, name: "oracle-plan.md" | "oracle-d
 function sameFamilySuffix(oracleMode: string, pick: { readonly family: string; readonly model: string; readonly crossFamily: boolean | null }, style: "arbitrate" | "reason" | "tag"): string {
   if (oracleMode !== "prefer_cross" || pick.crossFamily !== false) return "";
   const unk = pick.family === "unknown";
-  if (style === "tag") return unk ? ` [未知家族 ${pick.model}]` : ` [已用同家族 ${pick.model}]`;
-  if (style === "arbitrate") return unk ? `（未能确认跨家族，已选用未知家族 ${pick.model}）` : `（无可用跨家族模型，已用同家族 ${pick.model}）`;
-  return unk ? `（无可用跨家族模型，已用未知家族模型 ${pick.model}）` : `（无可用跨家族模型，已用同家族 ${pick.model}）`;
+  if (style === "tag") return unk ? ` [unknown family ${pick.model}]` : ` [same-family ${pick.model}]`;
+  if (style === "arbitrate") return unk ? ` (could not verify cross-family; using unknown family ${pick.model})` : ` (no cross-family model available; using same-family ${pick.model})`;
+  return unk ? ` (no cross-family model available; using unknown family ${pick.model})` : ` (no cross-family model available; using same-family ${pick.model})`;
 }
 
 const toPriorPlan = (f: FindingRecord): PriorPlanFindingContext => ({ id: f.findingId, severity: f.severity, section: f.file, claim: f.claim, acceptanceCriteria: f.acceptanceCriteria ?? null });
@@ -205,25 +205,25 @@ export async function runOracleArbitration(input: {
     if (reviewCase.status === "block") {
       input.store.upsertCase({ ...reviewCase, status: "pass", updatedAt: new Date().toISOString() });
       await closeCaseLastTerminal(input.store, input.orca, reviewCase.caseId);
-      await setStatus("success", "无剩余阻断项，审查通过");
+      await setStatus("success", "No open blockers remaining; review passed");
     }
     return { exitCode: 0, oracleCaseId: "", reviewCaseId: reviewCase.caseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining." };
   }
 
   const loadedPolicy = loadPolicy(input.repoRoot, input.env ? { env: input.env } : undefined);
   if (!loadedPolicy.ok) {
-    await setStatus("error", "Oracle 仲裁策略加载失败");
+    await setStatus("error", "Oracle arbitration failed to load policy");
     return arbErr(2, loadedPolicy.error, reviewCase.caseId);
   }
   const pick = pickOracleModel(loadedPolicy.policy, await listAvailableModels(input.orca), {
     authorFamily: input.authorFamily ?? null, avoidFamily: input.store.listRounds(reviewCase.caseId).at(-1)?.family ?? null,
   });
   if (!pick) {
-    await setStatus("error", "无可用 Oracle 模型，仲裁失败");
+    await setStatus("error", "No available Oracle model; arbitration failed");
     return arbErr(4, "No available model matches `roles.oracle` candidates.", reviewCase.caseId);
   }
   if (!input.isFakeOrca && !input.fromTerminal) {
-    await setStatus("error", "缺少 Orca 终端上下文，仲裁失败");
+    await setStatus("error", "Missing Orca terminal context; arbitration failed");
     return arbErr(2, "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <handle>`.", reviewCase.caseId);
   }
 
@@ -241,7 +241,7 @@ export async function runOracleArbitration(input: {
   }
   const template = loadOracleTemplate(input.repoRoot, "oracle-arbitrate.md"), reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFam = sameFamilySuffix(resolveCrossFamilyConfig(loadedPolicy.policy).oracle, pick, "arbitrate");
-  const quotaSuffix = pick.quotaNote ? `（${pick.quotaNote}）` : "";
+  const quotaSuffix = pick.quotaNote ? ` (${pick.quotaNote})` : "";
   const dispatched = await dispatchOracleSession({
     orca: input.orca, store: input.store, repoRoot: input.repoRoot, stateDir: input.stateDir, caseRecord: oracleCase,
     trigger: input.trigger, reason: `Oracle arbitration for ${reviewCase.caseId}${sameFam}${quotaSuffix}`, pick,
@@ -257,9 +257,9 @@ export async function runOracleArbitration(input: {
   });
   if (!dispatched.ok) {
     if (dispatched.code === "ORACLE_QUESTION" || dispatched.code === "INVALID_ORACLE_CONCLUSION") {
-      await setStatus("pending", "Oracle 仲裁需人工介入");
+      await setStatus("pending", "Oracle arbitration requires human input");
     } else {
-      await setStatus("error", `Oracle 仲裁失败（${dispatched.code}）`);
+      await setStatus("error", `Oracle arbitration failed (${dispatched.code})`);
     }
     return arbErr(dispatched.exitCode, dispatched.message, reviewCase.caseId, oracleCaseId, priorArbs);
   }
@@ -279,10 +279,10 @@ export async function runOracleArbitration(input: {
   input.store.upsertCase({ ...oracleCase, status: "decided", round: 1, updatedAt: endIso });
 
   const spec = step.action.kind === "pass_by_arbitration"
-    ? { status: "pass" as const, close: true, forge: "success" as const, desc: "经 Oracle 仲裁通过", exitCode: 0, outcome: "pass_by_arbitration" as const, message: `经 Oracle 仲裁通过 (${oracleCaseId})${sameFam}` }
+    ? { status: "pass" as const, close: true, forge: "success" as const, desc: "Passed via Oracle arbitration", exitCode: 0, outcome: "pass_by_arbitration" as const, message: `Passed via Oracle arbitration (${oracleCaseId})${sameFam}` }
     : step.action.kind === "escalate_human"
-      ? { status: "human" as const, close: true, forge: "failure" as const, desc: "二次仲裁仍有成立项，转人工处理", exitCode: 3, outcome: "escalate_human" as const, message: `${step.action.reason}${sameFam}` }
-      : { status: "block" as const, close: false, forge: "failure" as const, desc: "Oracle 仲裁维持部分问题", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
+      ? { status: "human" as const, close: true, forge: "failure" as const, desc: "Findings still upheld after second arbitration; escalating to human", exitCode: 3, outcome: "escalate_human" as const, message: `${step.action.reason}${sameFam}` }
+      : { status: "block" as const, close: false, forge: "failure" as const, desc: "Oracle arbitration upheld findings", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
 
   input.store.upsertCase({ ...reviewCase, status: spec.status, updatedAt: endIso });
   await settleWorktreeBadge(input.store, input.orca, {

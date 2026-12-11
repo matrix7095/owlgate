@@ -7,6 +7,7 @@ import {
   compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
 } from "./orca-env.js";
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
 import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import {
@@ -16,7 +17,7 @@ import {
 } from "./v1-panel-service.js";
 
 const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
-const REMOTE_TARGET_CONFLICT_MESSAGE = "策略目标文件已变更，已重新读取当前有效策略";
+const remoteTargetConflictMsg = (locale?: SupportedLocale) => m.worker_target_conflict({}, { locale: locale ?? DEFAULT_LOCALE });
 const VALID_GUIDANCE_STATES = new Set<GuidanceAgentState>(["active", "paused_by_switch", "not_installed", "partial", "needs_trust", "disabled_by_user", "unsupported"]);
 const VALID_STEP_VERDICTS = new Set<StepVerdict>(["running", "block", "pass", "approve", "revise", "decided", "ruled", "skipped", "human", "error", "tampered"]);
 const VALID_PIPELINE_STATES = new Set<PipelineGroupState>(["running", "pass", "blocked", "human", "idle"]);
@@ -26,10 +27,12 @@ export interface RemoteHostOps {
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
   readonly listWorktrees?: (envName: string, opts?: { readonly force?: boolean }) => Promise<readonly PairedEnvWorktreeEntry[]>;
   readonly installCli?: (envName: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
+  readonly orcaBin?: string;
   readonly hostApi?: HostApiBridge; readonly resolveEnvId?: (envName: string) => string | null; readonly resolveRuntimeId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
   readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
   readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
+  readonly locale?: SupportedLocale;
 }
 export interface RemoteConfigMutationResult {
   readonly ok: boolean; readonly conflict?: boolean; readonly conflictKind?: PolicyConflictKind; readonly error?: string;
@@ -94,7 +97,7 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
   const [ruledIds, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
   return {
     key, caseId, role, round, kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
-    label: asStr(raw["label"]) ?? (role === "reviewer" ? `审查 R${round}` : "方案"),
+    label: asStr(raw["label"]) ?? (role === "reviewer" ? `Review R${round}` : "Plan"),
     agent: asStr(raw["agent"]), model: asStr(raw["model"]), effort: asStr(raw["effort"]), family: asStr(raw["family"]),
     startedAt: asStr(raw["startedAt"]) ?? "", endedAt: asStr(raw["endedAt"]), durationMs: asNumOrNull(raw["durationMs"]), tokens: asNumOrNull(raw["tokens"]),
     verdict: vRaw && VALID_STEP_VERDICTS.has(vRaw) ? vRaw : "block", conclusion: asStr(raw["conclusion"]), summary: asStr(raw["summary"]),
@@ -153,7 +156,7 @@ function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   if (raw["ok"] === false) {
     const errRepoLayer = layers?.repo ?? (raw["source"] === "repo" ? (asStr(raw["path"]) ?? undefined) : undefined);
     const errLayers = errRepoLayer ? { ...(layers ?? {}), repo: errRepoLayer } : layers;
-    return { ...emptyPolicySummary("error", path, asStr(raw["error"]) ?? "策略配置错误"), ...(errLayers ? { layers: errLayers } : {}), ...(hashes ? { hashes } : {}) };
+    return { ...emptyPolicySummary("error", path, asStr(raw["error"]) ?? "Policy config error"), ...(errLayers ? { layers: errLayers } : {}), ...(hashes ? { hashes } : {}) };
   }
   const source: "repo" | "global" | "default" = raw["source"] === "repo" ? "repo" : raw["source"] === "global" ? "global" : "default";
   return parsePolicyObject(raw["policy"], source, path, { ...(layers ? { layers } : {}), ...(fieldSources ? { fieldSources } : {}), ...(hashes ? { hashes } : {}) });
@@ -163,7 +166,7 @@ function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
   if (!isPlainObj(raw) || raw["scope"] !== "global") return null;
   const globalPath = asStr(raw["path"]) ?? "~/.config/owlgate/policy.yaml";
   const hashes = parseLayerHashes(raw["hashes"]) ?? { global: asStr(raw["hash"]), repo: null };
-  if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, asStr(raw["error"]) ?? "全局策略配置错误"), hashes };
+  if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, asStr(raw["error"]) ?? "Global policy config error"), hashes };
   return mergeScopedPolicyOverlays(isPlainObj(raw["layer"]) ? raw["layer"] : {}, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
 }
 
@@ -213,11 +216,16 @@ function mapRemoteDelegation(raw: unknown, fallbackPresence: "online" | "resting
       createdAt: asStr(d["createdAt"]) ?? "",
     })).filter((d) => Boolean(d.caseId))
     : [];
+  const rawReasonParams = isPlainObj(raw["reasonParams"])
+    ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) as Record<string, string | number>
+    : null;
   return {
     supported: true,
     presence,
     route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
     ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
+    ...(typeof raw["reasonCode"] === "string" && raw["reasonCode"].trim() ? { reasonCode: raw["reasonCode"].trim() } : {}),
+    ...(rawReasonParams && Object.keys(rawReasonParams).length > 0 ? { reasonParams: rawReasonParams } : {}),
     ...(typeof raw["enabled"] === "boolean" ? { enabled: raw["enabled"] } : {}),
     activeLease,
     remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
@@ -266,7 +274,7 @@ export async function buildPairedEnvSnapshot(
   const nowIso = new Date().toISOString();
   const baseSnap = (hostPatch: Partial<HostOptionView>) => ({
     hostId: options.hostId, hosts: options.hosts.map((h) => (h.hostId === options.hostId ? { ...h, ...hostPatch } : h)),
-    pluginVersion: PLUGIN_VERSION, localCliPath: null, connection: `配对环境 ${envName}`, refreshedAt: nowIso,
+    pluginVersion: PLUGIN_VERSION, localCliPath: null, connection: m.common_paired_env({ envName }, { locale: options.ops?.locale ?? DEFAULT_LOCALE }), refreshedAt: nowIso,
   });
 
   if (!statusRes.ok || !statusRes.output?.data) {
@@ -274,7 +282,7 @@ export async function buildPairedEnvSnapshot(
     let cliVersion = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
     if (!cliMissing && !cliVersion && statusRes.output !== null) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
     const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
-    const errText = cliUpdateAvailable ? `远端主机 ${envName} CLI 版本过旧（v${cliVersion}），请升级至 v${PLUGIN_VERSION}。` : (statusRes.error ?? `无法连接主机 ${envName}`);
+    const errText = cliUpdateAvailable ? `Remote host ${envName} CLI is outdated (v${cliVersion}); upgrade to v${PLUGIN_VERSION}.` : (statusRes.error ?? m.worker_host_unreachable({ envName }, { locale: options.ops?.locale ?? DEFAULT_LOCALE }));
     return {
       ...baseSnap({ reachable: Boolean(cliVersion) || cliMissing, stale: !cliVersion && !cliMissing, errorMessage: errText }),
       repos, ...(hiddenPathsRaw.length > 0 ? { hiddenRepoPaths: hiddenPathsRaw } : {}), repoRoot: targetRepo, cliVersion, cliMissing, cliUpdateAvailable,
@@ -363,7 +371,7 @@ export async function buildPairedEnvSnapshot(
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const rawPresence: "online" | "resting" = data["presence"] === "resting" ? "resting" : "online";
   const delegation = mapRemoteDelegation(data["delegation"], rawPresence);
-  const hostError = !hasRemotePipelines ? `远端主机 ${envName} CLI 版本过旧${cliVersion ? `（v${cliVersion}）` : ""}，缺少流水线数据，请升级至 v${PLUGIN_VERSION}。` : null;
+  const hostError = !hasRemotePipelines ? `Remote host ${envName} CLI is outdated${cliVersion ? ` (v${cliVersion})` : ""} and lacks pipeline data; upgrade to v${PLUGIN_VERSION}.` : null;
 
   const rawBadge = data["worktreeBadge"];
   const worktreeBadge: WorktreeBadgeConfig = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge)
@@ -387,14 +395,14 @@ export async function loadRemoteScopedPolicy(
 ): Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView; readonly error?: string }> {
   const args = scope === "global" ? ["config", "show", "--scope", "global"] : ["config", "show", "--scope", "effective", ...(repoRoot ? ["--repo-root", repoRoot] : [])];
   const res = await defaultRunRemote(ops)(envName, args);
-  if (!res.ok || !res.output?.data) { const err = res.error ?? `远端 ${envName} 读取策略失败`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
+  if (!res.ok || !res.output?.data) { const err = res.error ?? `Failed to load policy from remote ${envName}`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
   if (scope === "global") {
     const parsedGlobal = parseGlobalPolicyPayload(res.output.data);
-    if (!parsedGlobal) { const err = `远端 ${envName} CLI 版本过旧，不支持全局默认策略，请在「系统」页升级 CLI 至 v${PLUGIN_VERSION}。`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
+    if (!parsedGlobal) { const err = `Remote ${envName} CLI is outdated and does not support global default policy; upgrade CLI to v${PLUGIN_VERSION}.`; return { ok: false, policy: emptyPolicySummary("error", "", err), error: err }; }
     return { ok: parsedGlobal.source !== "error", policy: parsedGlobal, ...(parsedGlobal.error ? { error: parsedGlobal.error } : {}) };
   }
   const parsed = parsePolicyPayload({ ok: true, ...res.output.data });
-  const parseErr = `远端 ${envName} 返回的策略格式无法解析`;
+  const parseErr = `Unable to parse policy payload returned by remote ${envName}`;
   return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", parseErr), error: parseErr };
 }
 
@@ -405,7 +413,7 @@ async function runRemoteConfigMutation(
   if (expectTarget?.repoRoot && expectTarget.expectPath?.trim()) {
     const probe = await defaultRunRemote(ops)(envName, ["config", "path", "--scope", "repo", "--repo-root", expectTarget.repoRoot]).catch(() => null);
     const actualPath = probe?.ok && probe.output?.data ? asStr(probe.output.data["path"]) : null;
-    if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) return { ok: false, conflict: true, conflictKind: "target_path", error: REMOTE_TARGET_CONFLICT_MESSAGE };
+    if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) return { ok: false, conflict: true, conflictKind: "target_path", error: remoteTargetConflictMsg(ops.locale) };
   }
   const res = await defaultRunRemote(ops)(envName, args);
   if (res.ok) {
@@ -420,7 +428,7 @@ async function runRemoteConfigMutation(
   }
   if (!isPolicyConflict(res)) return { ok: false, error: res.error ?? failMsg };
   const isTarget = Boolean(res.error?.includes("Policy target changed"));
-  return { ok: false, conflict: true, conflictKind: isTarget ? "target_path" : "content_hash", error: isTarget ? REMOTE_TARGET_CONFLICT_MESSAGE : "文件已被其他地方修改，已重新读取" };
+  return { ok: false, conflict: true, conflictKind: isTarget ? "target_path" : "content_hash", error: isTarget ? remoteTargetConflictMsg(ops.locale) : m.notice_conflict_reloaded({}, { locale: ops.locale ?? DEFAULT_LOCALE }) };
 }
 
 const scopedTargetArgs = (scope: PolicyScope, repoRoot: string | null, expectHash?: string, expectPath?: string): string[] => [
@@ -431,21 +439,21 @@ export const saveRemotePolicyPatch = (envName: string, repoRoot: string | null, 
   const scope = scopeOpts.scope ?? "repo";
   return runRemoteConfigMutation(
     envName, ["config", "set", ...(scopeOpts.scope ? ["--scope", scope] : []), ...scopedTargetArgs(scope, repoRoot, scopeOpts.expectHash, scopeOpts.expectPath), "--patch", JSON.stringify(patch)],
-    `远端 ${envName} 保存策略失败`, ops, scope === "repo" ? { repoRoot, expectPath: scopeOpts.expectPath } : undefined,
+    `Failed to save policy on remote ${envName}`, ops, scope === "repo" ? { repoRoot, expectPath: scopeOpts.expectPath } : undefined,
   );
 };
 export const unsetRemotePolicyKeys = (envName: string, scope: PolicyScope, repoRoot: string | null, keys: readonly string[], expectHash: string | undefined, ops: RemoteHostOps = {}, expectPath?: string) =>
-  runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...scopedTargetArgs(scope, repoRoot, expectHash, expectPath), ...keys], `远端 ${envName} 恢复继承失败`, ops, scope === "repo" ? { repoRoot, expectPath } : undefined);
+  runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...scopedTargetArgs(scope, repoRoot, expectHash, expectPath), ...keys], `Failed to reset inheritance on remote ${envName}`, ops, scope === "repo" ? { repoRoot, expectPath } : undefined);
 export const promoteRemotePolicyKeys = (envName: string, repoRoot: string, keys: readonly string[], expectHashes: { readonly repo?: string; readonly global?: string; readonly repoPath?: string }, ops: RemoteHostOps = {}) =>
   runRemoteConfigMutation(
     envName,
     ["config", "promote", "--repo-root", repoRoot, ...(expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : []), ...(expectHashes.global ? ["--expect-global-hash", expectHashes.global] : []), ...(expectHashes.repoPath ? ["--expect-repo-path", expectHashes.repoPath] : []), ...keys],
-    `远端 ${envName} 设为全局默认失败`, ops, { repoRoot, expectPath: expectHashes.repoPath },
+    `Failed to promote to global default on remote ${envName}`, ops, { repoRoot, expectPath: expectHashes.repoPath },
   );
 
 export async function runRemotePolicyTest(envName: string, repoRoot: string, ops: RemoteHostOps = {}): Promise<PolicyTestView> {
   const res = await defaultRunRemote(ops)(envName, ["policy", "test", "--repo-root", repoRoot]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: res.error ?? `远端 ${envName} 策略试跑失败` };
+  if (!res.ok || !res.output?.data) return { ok: false, error: res.error ?? `Policy test failed on remote ${envName}` };
   const d = res.output.data;
   const out: Record<string, unknown> = { ok: true };
   for (const k of ["action", "reason", "agent", "model", "effort", "family"] as const) if (typeof d[k] === "string") out[k] = d[k];
@@ -458,8 +466,8 @@ const runRemoteSimpleCmd = async (envName: string, args: readonly string[], fail
   const res = await defaultRunRemote(ops)(envName, args);
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? failMsg };
 };
-export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "切换托管状态失败", ops);
-export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "切换暂停状态失败", ops);
+export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "Failed to toggle delegation presence", ops);
+export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "Failed to toggle pause state", ops);
 export async function setRemoteWorktreeBadge(
   envName: string,
   patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle },
@@ -471,10 +479,10 @@ export async function setRemoteWorktreeBadge(
   const res = await defaultRunRemote(ops)(envName, args);
   if (res.ok) return { ok: true };
   const msg = res.output?.error?.message ?? res.error ?? "";
-  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "badge"')) {
-    return { ok: false, error: `远端 ${envName} CLI 版本过旧，请先在下方升级 CLI 后使用工作区状态图标。` };
+  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "badge"') || msg.includes('Unknown command "badge"')) {
+    return { ok: false, error: `Remote ${envName} CLI is outdated; upgrade CLI below to use worktree status badges.` };
   }
-  return { ok: false, error: msg || "更新工作区状态图标失败" };
+  return { ok: false, error: msg || m.notice_badge_failed({}, { locale: ops.locale ?? DEFAULT_LOCALE }) };
 }
 
 export async function grantRemoteDelegationLease(
@@ -483,7 +491,7 @@ export async function grantRemoteDelegationLease(
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly lease?: ActiveDelegationLeaseView | null; readonly error?: string }> {
   if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
-    return { ok: false, error: `远端 ${envName} 缺少目标仓库路径，拒绝签发仓库级租约` };
+    return { ok: false, error: `Remote ${envName} is missing target repo path; refusing repo-scoped lease` };
   }
   const args = [
     "presence", "resting",
@@ -493,7 +501,7 @@ export async function grantRemoteDelegationLease(
     ...(opts.maxDecisions !== undefined && opts.maxDecisions !== null ? ["--max-decisions", String(opts.maxDecisions)] : []),
   ];
   const res = await defaultRunRemote(ops)(envName, args);
-  if (!res.ok) return { ok: false, error: res.error ?? `远端 ${envName} 签发托管租约失败` };
+  if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${envName}` };
   const rawLease = isPlainObj(res.output?.data?.["lease"]) ? res.output!.data!["lease"] as Record<string, unknown> : null;
   const lease: ActiveDelegationLeaseView | null = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string"
     ? {
@@ -510,7 +518,7 @@ export async function grantRemoteDelegationLease(
 }
 
 export const revokeRemoteDelegationLease = (envName: string, repoRoot?: string | null, ops: RemoteHostOps = {}) =>
-  runRemoteSimpleCmd(envName, ["presence", "online", ...(repoRoot ? ["--repo", "--repo-root", repoRoot] : [])], `远端 ${envName} 撤销托管租约失败`, ops);
+  runRemoteSimpleCmd(envName, ["presence", "online", ...(repoRoot ? ["--repo", "--repo-root", repoRoot] : [])], `Failed to revoke delegation lease on remote ${envName}`, ops);
 
 export async function testRemoteDelegationScript(
   envName: string,
@@ -520,7 +528,7 @@ export async function testRemoteDelegationScript(
   const args = ["presence", "test-script", ...(script?.trim() ? ["--script", script.trim()] : [])];
   const res = await defaultRunRemote(ops)(envName, args);
   const d = res.output?.data;
-  if (!d) return { ok: false, error: res.error ?? `远端 ${envName} 测试脚本失败` };
+  if (!d) return { ok: false, error: res.error ?? `Script test failed on remote ${envName}` };
   return {
     ok: d["ok"] === true,
     ...(typeof d["script"] === "string" ? { script: d["script"] } : {}),
@@ -531,33 +539,136 @@ export async function testRemoteDelegationScript(
   };
 }
 
+function localizeDecisionManualReason(
+  data: Record<string, unknown>,
+  locale: SupportedLocale,
+): string {
+  const o = { locale };
+  const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
+  const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
+  const params = isPlainObj(data["reasonParams"]) ? data["reasonParams"] : null;
+  const pStr = (k: string): string => {
+    const v = params?.[k];
+    return typeof v === "string" || typeof v === "number" ? String(v) : "";
+  };
+  if (code) {
+    switch (code) {
+      case "no_direct_shell": return m.worker_decision_reason_no_direct_shell({}, o);
+      case "base_sha_mismatch": {
+        const recorded = pStr("recorded"), baseline = pStr("baseline");
+        if (recorded && baseline) return m.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o);
+        break;
+      }
+      case "repo_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return m.worker_decision_reason_repo_mismatch({ current, expected }, o);
+        break;
+      }
+      case "worktree_unverified": {
+        const worktree = pStr("worktree");
+        if (worktree) return m.worker_decision_reason_worktree_unverified({ worktree }, o);
+        break;
+      }
+      case "branch_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return m.worker_decision_reason_branch_mismatch({ current, expected }, o);
+        break;
+      }
+      case "missing_attribution_trailer": {
+        const count = pStr("count"), baseSha7 = pStr("baseSha7"), caseId = pStr("caseId");
+        if (count && baseSha7 && caseId) return m.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o);
+        break;
+      }
+      case "revert_conflict": {
+        const commits = pStr("commits"), detail = pStr("detail");
+        if (commits && detail) return m.worker_decision_reason_revert_conflict({ commits, detail }, o);
+        break;
+      }
+    }
+  }
+  if (!raw) return "";
+  if (raw === "Model-generated commands or manual steps are never executed directly in a shell") {
+    return m.worker_decision_reason_no_direct_shell({}, o);
+  }
+  const shaMatch = /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/.exec(raw);
+  if (shaMatch) return m.worker_decision_reason_base_sha_mismatch({ recorded: shaMatch[1]!, baseline: shaMatch[2]! }, o);
+  const repoMatch = /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/.exec(raw);
+  if (repoMatch) return m.worker_decision_reason_repo_mismatch({ current: repoMatch[1]!, expected: repoMatch[2]! }, o);
+  const wtMatch = /^Unable to verify repository ownership for worktree (.+)$/.exec(raw);
+  if (wtMatch) return m.worker_decision_reason_worktree_unverified({ worktree: wtMatch[1]! }, o);
+  const branchMatch = /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/.exec(raw);
+  if (branchMatch) return m.worker_decision_reason_branch_mismatch({ current: branchMatch[1]!, expected: branchMatch[2]! }, o);
+  const trailerMatch = /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/.exec(raw);
+  if (trailerMatch) return m.worker_decision_reason_missing_trailer({ count: trailerMatch[1]!, baseSha7: trailerMatch[2]!, caseId: trailerMatch[3]! }, o);
+  const conflictMatch = /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/.exec(raw);
+  if (conflictMatch) return m.worker_decision_reason_revert_conflict({ commits: conflictMatch[1]!, detail: conflictMatch[2]! }, o);
+  return raw;
+}
+
+export function formatDecisionReviewOutcome(
+  caseId: string,
+  action: "accept" | "rollback",
+  data: Record<string, unknown> | null,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): { readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean } | null {
+  const o = { locale };
+  if (action === "accept" && data?.["alreadyAccepted"] === true) {
+    return { ok: true, message: m.worker_decision_already_accepted({ caseId }, o) };
+  }
+  if (data?.["alreadyRolledBack"] === true) {
+    return { ok: true, alreadyRolledBack: true, message: m.worker_decision_already_rolled_back({ caseId }, o) };
+  }
+  if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
+    const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
+    const summaryText = typeof comp?.["summary"] === "string" ? comp["summary"].trim() : "";
+    const commandText = typeof comp?.["command"] === "string" ? comp["command"].trim() : "";
+    const summary = summaryText && commandText && summaryText !== commandText
+      ? m.worker_decision_manual_summary_cmd({ summary: summaryText, command: commandText }, o)
+      : (summaryText || commandText || m.worker_decision_manual_fallback({}, o));
+    const reasonText = localizeDecisionManualReason(data, locale);
+    const reason = reasonText ? (locale === "zh-CN" ? `（${reasonText}）` : ` (${reasonText})`) : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim()
+      ? m.worker_decision_manual_next({ cmd: data["nextCommand"].trim() }, o)
+      : "";
+    return { ok: false, manualRequired: true, error: m.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
+  }
+  if (action === "accept") {
+    const decObj = isPlainObj(data?.["decision"]) ? data!["decision"] : null;
+    const optionId = asStr(decObj?.["optionId"]) ?? asStr(data?.["optionId"]);
+    return {
+      ok: true,
+      message: optionId
+        ? m.worker_decision_accepted_opt({ caseId, optionId }, o)
+        : m.worker_decision_accepted({ caseId }, o),
+    };
+  }
+  if (data?.["executed"] === true) {
+    const commits = strArr(data["revertedCommits"]).map((s) => s.slice(0, 7)).join(", ");
+    return {
+      ok: true,
+      message: commits
+        ? m.worker_decision_rolled_back_commits({ caseId, commits }, o)
+        : m.worker_decision_rolled_back({ caseId }, o),
+    };
+  }
+  return null;
+}
+
 export async function reviewRemoteDelegationDecision(
   envName: string,
   caseId: string,
   action: "accept" | "rollback",
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
   const res = await defaultRunRemote(ops)(envName, args);
   const data = isPlainObj(res.output?.data) ? res.output!.data! : null;
-  if (data?.["alreadyRolledBack"] === true) {
-    return { ok: true, alreadyRolledBack: true, message: `决策 ${caseId} 已回滚，跳过重复操作` };
+  if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false) || (res.ok && (action === "accept" || data?.["executed"] === true))) {
+    const formatted = formatDecisionReviewOutcome(caseId, action, data, locale);
+    if (formatted) return formatted;
   }
-  if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
-    const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" && comp["command"].trim()
-      ? comp["command"].trim()
-      : typeof comp?.["summary"] === "string" && comp["summary"].trim()
-        ? comp["summary"].trim()
-        : "需人工执行补偿动作";
-    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? `（${data["reason"].trim()}）` : "";
-    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `；完成后运行 ${data["nextCommand"].trim()}` : "";
-    return { ok: false, manualRequired: true, error: `需人工执行回滚${reason}：${summary}${nextCmd}` };
-  }
-  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
-    return { ok: true, message: action === "accept" ? `已确认采纳 ${caseId}` : `已执行补偿回滚 ${caseId}` };
-  }
-  return { ok: false, error: res.error ?? `远端 ${envName} 提交决策反馈失败` };
+  return { ok: false, error: res.error ?? m.delegation_review_failed({}, { locale }) };
 }
 
 export async function loadRemoteQuotas(
@@ -569,7 +680,7 @@ export async function loadRemoteQuotas(
     return { ok: false, agents: [], unsupported: true };
   }
   if (!res.ok || !res.output?.data) {
-    return { ok: false, agents: [], error: res.error ?? `远端 ${envName} 读取配额失败` };
+    return { ok: false, agents: [], error: res.error ?? `Failed to load quotas from remote ${envName}` };
   }
   const rawAgents = res.output.data["agents"];
   const agents = Array.isArray(rawAgents) ? (rawAgents as OrcaAgentQuotaSnapshot[]) : [];
@@ -584,11 +695,20 @@ export async function installRemoteCli(
   envName: string,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
-  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, {
+    ...(ops.locale ? { locale: ops.locale } : {}),
+    ...(ops.orcaBin ? { orcaBin: ops.orcaBin } : {}),
+  })))(envName);
 }
 
+const VALID_GUIDANCE_HINT_CODES = new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);
 function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
+  const pickParams = (raw: unknown): Record<string, string | number> | null => {
+    if (!isPlainObj(raw)) return null;
+    const entries = Object.entries(raw).filter(([, v]) => typeof v === "string" || typeof v === "number");
+    return entries.length > 0 ? Object.fromEntries(entries) as Record<string, string | number> : null;
+  };
   const agents = mapObjList<GuidanceAgentStatus>(data["agents"], (item) => {
     const id = typeof item["id"] === "string" ? item["id"] : null;
     const name = typeof item["name"] === "string" ? item["name"] : id;
@@ -598,30 +718,54 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
       const path = typeof p["path"] === "string" ? p["path"] : "";
       return path ? { path, installed: p["installed"] === true, ...(typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}), ...(p["disabled"] === true ? { disabled: true } : {}) } : null;
     });
-    return { id, name, supported: item["supported"] === true, state: rawState as GuidanceAgentState, reason: typeof item["reason"] === "string" ? item["reason"] : "", actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null, configPaths };
+    const rawReasonCode = typeof item["reasonCode"] === "string" && VALID_GUIDANCE_STATES.has(item["reasonCode"] as GuidanceAgentState)
+      ? (item["reasonCode"] as GuidanceAgentState)
+      : undefined;
+    const reasonParams = pickParams(item["reasonParams"]);
+    const rawHintCode = item["actionHintCode"] === null
+      ? null
+      : typeof item["actionHintCode"] === "string" && VALID_GUIDANCE_HINT_CODES.has(item["actionHintCode"])
+        ? (item["actionHintCode"] as GuidanceAgentStatus["actionHintCode"])
+        : undefined;
+    const actionHintParams = pickParams(item["actionHintParams"]);
+    return {
+      id,
+      name,
+      supported: item["supported"] === true,
+      state: rawState as GuidanceAgentState,
+      reason: typeof item["reason"] === "string" ? item["reason"] : "",
+      ...(rawReasonCode ? { reasonCode: rawReasonCode } : {}),
+      ...(reasonParams ? { reasonParams } : {}),
+      actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null,
+      ...(rawHintCode !== undefined ? { actionHintCode: rawHintCode } : {}),
+      ...(actionHintParams ? { actionHintParams } : {}),
+      configPaths,
+    };
   });
   return { enabled: data["enabled"], agents };
 }
 
-const formatRemoteGuidanceError = (envName: string, res: RemoteCliResult, fallback: string): string => {
+const formatRemoteGuidanceError = (envName: string, res: RemoteCliResult, fallback: string, locale: SupportedLocale = DEFAULT_LOCALE): string => {
   const msg = res.output?.error?.message ?? res.error ?? "";
-  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "guidance"')
-    ? `远端 ${envName} CLI 版本过旧，请先在下方升级 CLI 后使用 Agent 自动提醒。`
+  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "guidance"') || msg.includes('Unknown command "guidance"')
+    ? m.worker_remote_guidance_outdated({ envName }, { locale })
     : msg || fallback;
 };
 
 export async function loadRemoteGuidanceStatus(envName: string, ops: RemoteHostOps = {}): Promise<{ readonly ok: boolean; readonly status?: GuidanceStatusPayload; readonly error?: string }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", "status"]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `读取远端 ${envName} 自动提醒状态失败`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, m.guidance_load_failed({}, { locale }), locale) };
   const parsed = parseGuidanceStatusData(res.output.data);
-  return parsed ? { ok: true, status: parsed } : { ok: false, error: `远端 ${envName} 返回的自动提醒状态格式无法解析` };
+  return parsed ? { ok: true, status: parsed } : { ok: false, error: m.guidance_load_failed({}, { locale }) };
 }
 
 export async function runRemoteGuidanceAction(
   envName: string, action: "install" | "uninstall" | "on" | "off", agent: string | undefined, ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly status?: GuidanceStatusPayload; readonly warnings?: readonly string[]; readonly codexTrust?: CodexTrustReceipt; readonly error?: string }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", action, ...(agent ? ["--agent", agent] : [])]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `远端 ${envName} 执行 guidance ${action} 失败`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, m.worker_guidance_remote_failed({}, { locale }), locale) };
   const [parsed, warnings, codexTrust] = [parseGuidanceStatusData(res.output.data), Array.isArray(res.output.warnings) ? res.output.warnings.filter((w): w is string => typeof w === "string") : [], parseCodexTrustReceipt(res.output.data["codexTrust"])];
   return { ok: true, ...(parsed ? { status: parsed } : {}), ...(warnings.length > 0 ? { warnings } : {}), ...(codexTrust ? { codexTrust } : {}) };
 }

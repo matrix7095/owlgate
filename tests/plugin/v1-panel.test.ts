@@ -593,7 +593,7 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     expect(openCall?.params).toEqual({ workspaceId: "ws-wt-2" });
     expect(
       calls.some(
-        (c) => c.method === "notifications.show" && c.params?.["body"] === "会话已不在 Orca 历史中",
+        (c) => c.method === "notifications.show" && c.params?.["body"] === SESSION_MISSING_MESSAGE,
       ),
     ).toBe(true);
   });
@@ -1523,7 +1523,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     });
     const tree = hRemote.Panel();
     const txt = collectText(tree);
-    for (const expected of ["Gcp（linux）", "最近 1.8 s · 中位 2.1 s", "orca 子进程（2 进程/次）", "版本过旧", "npm install -g owlgate@1.1.3", "~/.config/owlgate/policy.yaml", "~/work/owlgate/.owlgate/policy.yaml", "4 个", "1 条"]) {
+    for (const expected of ["Gcp (linux)", "最近 1.8 s · 中位 2.1 s", "orca 子进程（2 进程/次）", "版本过旧", "npm install -g owlgate@1.1.3", "~/.config/owlgate/policy.yaml", "~/work/owlgate/.owlgate/policy.yaml", "4 个", "1 条"]) {
       expect(txt).toContain(expected);
     }
     expect(findNodes(tree, (n) => n.type === "RelativeTime" && n.props["at"] === okAt).length).toBeGreaterThanOrEqual(1);
@@ -1553,7 +1553,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       modelCatalog: { count: 0, fetchedAt: null, warningCount: 0 }, lastSuccessAt: null,
     })).Panel();
     const localTxt = collectText(localTree);
-    for (const s of ["本地（darwin）", "本机", "无覆盖"]) expect(localTxt).toContain(s);
+    for (const s of ["本地 (darwin)", "本机", "无覆盖"]) expect(localTxt).toContain(s);
     expect(localTxt).not.toContain("最近 ");
     expect(localTxt).not.toContain("版本过旧");
     expect(findNodes(localTree, (n) => n.type === "Button" && collectText(n).includes("测速"))).toHaveLength(0);
@@ -2847,7 +2847,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!;
     await (installAllBtn.props["onPress"] as () => void)();
     await flush();
-    expect(actionCalls).toContainEqual({ hostId: "local", action: "install" });
+    expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", locale: "zh-CN" }));
 
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
@@ -6975,7 +6975,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       expect(outdatedRemote.pipelines).toEqual([]);
       expect(outdatedRemote.hostError).toContain("v1.9.0");
-      expect(outdatedRemote.hostError).toContain("升级");
+      expect(outdatedRemote.hostError).toContain("upgrade");
     } finally {
       store.close();
       rmSync(tmpDir, { recursive: true, force: true });
@@ -8466,9 +8466,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(p0.branch).toBe("feat/pipeline-ui");
       expect(p0.state).toBe("pass");
       expect(p0.steps.map((s) => `${s.label}:${s.verdict}`)).toEqual([
-        "审查 R2:pass",
-        "审查 R1:block",
-        "方案:approve",
+        "Review R2:pass",
+        "Review R1:block",
+        "Plan:approve",
       ]);
       expect(p0.steps[0]!.sessionAlive).toBe(true);
       expect(p0.steps[0]!.resolved).toEqual(["F1"]);
@@ -8547,7 +8547,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       });
       expect(remoteOutdated.pipelines).toEqual([]);
       expect(remoteOutdated.hostError).toContain("v1.9.0");
-      expect(remoteOutdated.hostError).toContain("升级");
+      expect(remoteOutdated.hostError).toContain("upgrade");
 
       // 4) Panel rendering: step expand shows trigger, findings, safe jump labels, and legacy CLI hint
       const h = loadV1PanelHarness(
@@ -11178,7 +11178,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     // Pressing button sends v1.openFile with hostId, worktreePath, file, line
     await (fileBtn!.props["onPress"] as () => Promise<void>)();
     expect(openFilePayloads).toEqual([
-      { hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42 },
+      expect.objectContaining({ hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42, locale: "zh-CN" }),
     ]);
 
     // Failed v1.openFile surfaces a warning notice without throwing

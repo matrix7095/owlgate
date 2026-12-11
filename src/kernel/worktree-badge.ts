@@ -55,7 +55,7 @@ const MINIMAL_PREFIXES: Readonly<Record<WorktreeBadgeStage, string>> = {
   human: "❗",
 };
 
-const MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
+const MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:Plan(?:\s*R\d+)?|Rev(?:\s*R\d+)?|Decide|Arb|Human|方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
 
 export function isWorktreeBadgeStyle(value: unknown): value is WorktreeBadgeStyle {
   return typeof value === "string" && VALID_STYLES.has(value as WorktreeBadgeStyle);
@@ -129,11 +129,11 @@ export function formatWorktreeBadgePrefix(
   if (style === "emoji") return EMOJI_PREFIXES[stage];
   if (style === "minimal") return MINIMAL_PREFIXES[stage];
   const r = typeof round === "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
-  if (stage === "plan") return r && r > 1 ? `[方案R${r}]` : "[方案]";
-  if (stage === "review") return r ? `[审R${r}]` : "[审]";
-  if (stage === "decide") return "[决策]";
-  if (stage === "arbitrate") return "[仲裁]";
-  return "[人工]";
+  if (stage === "plan") return r && r > 1 ? `[Plan R${r}]` : "[Plan]";
+  if (stage === "review") return r ? `[Rev R${r}]` : "[Rev]";
+  if (stage === "decide") return "[Decide]";
+  if (stage === "arbitrate") return "[Arb]";
+  return "[Human]";
 }
 
 export function stripManagedWorktreeBadgePrefix(displayName: string): string {
@@ -222,11 +222,11 @@ export function formatWorkerTerminalTitle(
   settled?: "block" | "revise" | "human",
 ): string {
   const r = Math.max(1, Math.floor(round || 1));
-  if (settled === "human") return "OwlGate · 需人工";
-  if (settled === "block") return `OwlGate · 审核拦截 R${r}`;
-  if (settled === "revise") return r > 1 ? `OwlGate · 方案打回 R${r}` : "OwlGate · 方案打回";
-  if (kind === "plan") return r > 1 ? `OwlGate · 方案中 R${r}` : "OwlGate · 方案中";
-  if (kind === "review") return `OwlGate · 审核中 R${r}`;
-  if (kind === "decide") return "OwlGate · 决策中";
-  return "OwlGate · 仲裁中";
+  if (settled === "human") return "OwlGate · Human";
+  if (settled === "block") return `OwlGate · Review blocked R${r}`;
+  if (settled === "revise") return r > 1 ? `OwlGate · Plan revise R${r}` : "OwlGate · Plan revise";
+  if (kind === "plan") return r > 1 ? `OwlGate · Plan R${r}` : "OwlGate · Plan";
+  if (kind === "review") return `OwlGate · Reviewing R${r}`;
+  if (kind === "decide") return "OwlGate · Deciding";
+  return "OwlGate · Arbitrating";
 }

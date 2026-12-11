@@ -68,13 +68,13 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
     };
     const res = Object.hasOwn(handlers, cmd)
       ? await handlers[cmd]!()
-      : { ...errorOutput(cmd || "unknown", "UNKNOWN_COMMAND", `未知命令 "${cmd}"。`, 1, "owlgate help --json"), plainText: `未知命令 "${cmd}"。 请运行 \`owlgate help\` 查看命令列表。\n` };
+      : { ...errorOutput(cmd || "unknown", "UNKNOWN_COMMAND", `Unknown command "${cmd}".`, 1, "owlgate help --json"), plainText: `Unknown command "${cmd}". Run \`owlgate help\` to see available commands.\n` };
     const keepPlain = cmd === "remind" ? res.plainText !== undefined : !parsed.json && Boolean(res.plainText);
     return { exitCode: res.exitCode, output: res.output, ...(keepPlain ? { plainText: res.plainText } : {}) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err), isReview = cmd === "review";
-    const res = errorOutput(cmd || "unknown", "COMMAND_ERROR", msg, isReview ? 10 : 1, isReview ? 'owlgate review --skip --reason "<原因>"' : undefined);
-    return { ...res, ...(isReview && !parsed.json ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<原因>"\n` } : {}) };
+    const res = errorOutput(cmd || "unknown", "COMMAND_ERROR", msg, isReview ? 10 : 1, isReview ? 'owlgate review --skip --reason "<reason>"' : undefined);
+    return { ...res, ...(isReview && !parsed.json ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<reason>"\n` } : {}) };
   }
 }
 

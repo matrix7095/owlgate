@@ -39,14 +39,14 @@ function decisionFields(d: PolicyDecision): Record<string, unknown> {
 function buildHumanSummary(data: Record<string, unknown>): string {
   const str = (k: string) => (typeof data[k] === "string" ? (data[k] as string) : null);
   const action = str("action") ?? "unknown", idx = data["ruleIndex"];
-  const ruleIndex = typeof idx === "number" ? (idx >= 0 ? `#${idx}` : action === "human" ? "内核L2强制" : "默认规则") : "无";
-  const parts = [`决策: ${action}（规则 ${ruleIndex}）`];
+  const ruleIndex = typeof idx === "number" ? (idx >= 0 ? `#${idx}` : action === "human" ? "kernel L2 guard" : "default rule") : "none";
+  const parts = [`Decision: ${action} (rule ${ruleIndex})`];
   const agent = str("agent"), model = str("model"), effort = str("effort"), family = str("family"), reason = str("reason");
   if (agent && model) {
     const cf = data["crossFamily"];
-    parts.push(`模型: ${agent}/${model}${effort ? ` (${effort})` : ""}${family ? ` [${family}, ${cf === true ? "跨家族" : cf === false ? "同家族" : "家族未定"}]` : ""}`);
+    parts.push(`Model: ${agent}/${model}${effort ? ` (${effort})` : ""}${family ? ` [${family}, ${cf === true ? "cross-family" : cf === false ? "same-family" : "family-unknown"}]` : ""}`);
   }
-  if (reason) parts.push(`原因: ${reason}`);
+  if (reason) parts.push(`Reason: ${reason}`);
   return parts.join(" | ");
 }
 
@@ -75,7 +75,7 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
     : {
         action: "no_model", role: "oracle",
         reason: resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily
-          ? `cross_family.oracle=require_cross，无可用跨家族 Oracle 模型（作者家族：${authorFamily}）` : "候选表中无可用 Oracle 模型",
+          ? `cross_family.oracle=require_cross; no available cross-family Oracle model (author family: ${authorFamily})` : "No available Oracle model in candidate list",
       };
   return okOutput(cmd, {
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
@@ -134,5 +134,5 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
   const evaluated = await evaluatePolicyForRepo(ev.event, ctx, "why", stringFlag(args.flags, "repo-root"));
   if (evaluated.exitCode !== 0 || !evaluated.output.data) return evaluated;
   return okOutput("why", { source: "policy_test", ...(target ? { requestedRef: target } : {}), ...evaluated.output.data, summary: buildHumanSummary(evaluated.output.data) },
-    target ? [`未在本地台账中找到 "${target}" 的记录，已回退展示当前工作区策略评估。`] : undefined);
+    target ? [`No record found for "${target}" in local ledger; showing current workspace policy evaluation instead.`] : undefined);
 }

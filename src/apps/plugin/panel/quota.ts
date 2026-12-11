@@ -1,4 +1,5 @@
 import type { OrcaAgentQuotaSnapshot, OrcaQuotaPool, OrcaQuotaWindow } from "../../../ports/orca.js";
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type { PolicyAgentQuotaRuleView } from "../v1-panel-service.js";
 
 export interface QuotaDraftRule {
@@ -79,21 +80,25 @@ export function diffQuotaPatch(
 export function buildQuotaWindowOptions(
   kind: "session" | "weekly",
   currentVal: number,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): readonly { readonly value: string; readonly label: string }[] {
-  const prefix = kind === "session" ? "5 小时" : "周";
+  const o = { locale };
+  const prefix = kind === "session" ? m.quota_prefix_5h({}, o) : m.quota_prefix_weekly({}, o);
   const values = new Set<number>(QUOTA_PRESET_VALUES);
   const clamped = clampPct(currentVal);
   values.add(clamped);
   return [...values]
     .sort((a, b) => a - b)
-    .map((v) => ({ value: String(v), label: v === 0 ? `${prefix} 不限` : `${prefix} < ${v}%` }));
+    .map((v) => ({ value: String(v), label: v === 0 ? m.quota_opt_unlimited({ prefix }, o) : m.quota_opt_below({ prefix, pct: v }, o) }));
 }
 
 export function formatQuotaSectionSummary(
   quota: QuotaDraftMap,
   agentLabel: (agent: string) => string,
   orderedAgents?: readonly string[],
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): string {
+  const o = { locale };
   const keys = orderedAgents && orderedAgents.length > 0
     ? [...orderedAgents, ...Object.keys(quota).filter((k) => !orderedAgents.includes(k))]
     : Object.keys(quota);
@@ -106,11 +111,14 @@ export function formatQuotaSectionSummary(
     const rule = getQuotaRule(quota, k);
     if (rule.session > 0 || rule.weekly > 0) active.push({ agent: k, rule });
   }
-  if (active.length === 0) return "未限制";
-  if (active.length > 2) return `已配置 ${active.length} 个 Agent`;
+  if (active.length === 0) return m.quota_summary_unlimited({}, o);
+  if (active.length > 2) return m.quota_summary_many({ count: active.length }, o);
   return active
     .map(({ agent, rule }) => {
-      const parts = [rule.session > 0 ? `5h<${rule.session}%` : "", rule.weekly > 0 ? `周<${rule.weekly}%` : ""].filter(Boolean);
+      const parts = [
+        rule.session > 0 ? `5h<${rule.session}%` : "",
+        rule.weekly > 0 ? m.quota_summary_weekly_short({ pct: rule.weekly }, o) : "",
+      ].filter(Boolean);
       return `${agentLabel(agent)} ${parts.join(" ")}`;
     })
     .join(" · ");
@@ -183,7 +191,9 @@ export function evaluateCandidateQuotaHint(
   snapshots: readonly OrcaAgentQuotaSnapshot[],
   draftQuota: QuotaDraftMap,
   nowMs: number,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): { readonly state: "healthy" | "degraded" | "exhausted"; readonly hint?: string } {
+  const o = { locale };
   const norm = agent.trim().toLowerCase();
   const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm && s.status === "ok");
   if (!snap) return { state: "healthy" };
@@ -193,15 +203,15 @@ export function evaluateCandidateQuotaHint(
   const activeWeekly = pickMostRestrictiveActive(src.weeklyWindows, nowMs);
   const week = activeWeekly ? windowRemaining(activeWeekly) : null;
   const mon = isWindowActive(src.monthly, nowMs) ? windowRemaining(src.monthly) : null;
-  if (sess?.exhausted || week?.exhausted || mon?.exhausted) return { state: "exhausted", hint: "额度已耗尽" };
+  if (sess?.exhausted || week?.exhausted || mon?.exhausted) return { state: "exhausted", hint: m.quota_exhausted_hint({}, o) };
   const rule = getQuotaRule(draftQuota, norm);
   const violations: Array<{ readonly shortLabel: string; readonly remaining: number }> = [];
-  if (rule.session > 0 && sess && sess.remainingPct < rule.session) violations.push({ shortLabel: "5 小时剩", remaining: sess.remainingPct });
-  if (rule.weekly > 0 && week && week.remainingPct < rule.weekly) violations.push({ shortLabel: "周剩", remaining: week.remainingPct });
+  if (rule.session > 0 && sess && sess.remainingPct < rule.session) violations.push({ shortLabel: m.quota_short_5h({}, o), remaining: sess.remainingPct });
+  if (rule.weekly > 0 && week && week.remainingPct < rule.weekly) violations.push({ shortLabel: m.quota_short_weekly({}, o), remaining: week.remainingPct });
   if (violations.length === 0) return { state: "healthy" };
   violations.sort((a, b) => a.remaining - b.remaining);
   const worst = violations[0]!;
-  return { state: "degraded", hint: `${worst.shortLabel} ${worst.remaining}%，优先跳过` };
+  return { state: "degraded", hint: m.quota_degraded_hint({ window: worst.shortLabel, pct: worst.remaining }, o) };
 }
 
 function formatWindowPairLine(
@@ -211,7 +221,9 @@ function formatWindowPairLine(
   monthlyWin: OrcaQuotaWindow | null | undefined,
   rule: QuotaDraftRule,
   nowMs: number,
+  locale: SupportedLocale,
 ): { readonly text: string; readonly warning: boolean } | null {
+  const o = { locale };
   const sess = isWindowActive(sessionWin, nowMs) ? windowRemaining(sessionWin) : null;
   const week = isWindowActive(weeklyWin, nowMs) ? windowRemaining(weeklyWin) : null;
   const mon = isWindowActive(monthlyWin, nowMs) ? windowRemaining(monthlyWin) : null;
@@ -221,14 +233,14 @@ function formatWindowPairLine(
   const sessLow = Boolean(sess && !sess.exhausted && rule.session > 0 && sess.remainingPct < rule.session);
   const weekLow = Boolean(week && !week.exhausted && rule.weekly > 0 && week.remainingPct < rule.weekly);
   const warning = exhausted || sessLow || weekLow;
-  const sessTag = sess?.exhausted ? "（已耗尽）" : sessLow ? "（低于阈值）" : "";
-  const weekTag = week?.exhausted ? "（已耗尽）" : weekLow ? "（低于阈值）" : "";
-  const monTag = mon?.exhausted ? "（已耗尽）" : "";
+  const sessTag = sess?.exhausted ? m.quota_tag_exhausted({}, o) : sessLow ? m.quota_tag_below({}, o) : "";
+  const weekTag = week?.exhausted ? m.quota_tag_exhausted({}, o) : weekLow ? m.quota_tag_below({}, o) : "";
+  const monTag = mon?.exhausted ? m.quota_tag_exhausted({}, o) : "";
 
   const parts = [
-    sess ? `${prefix ? "5h 剩" : "5 小时剩"} ${sess.remainingPct}%${sessTag}` : "",
-    week ? `周剩 ${week.remainingPct}%${weekTag}` : "",
-    mon ? `月剩 ${mon.remainingPct}%${monTag}` : "",
+    sess ? (prefix && locale === "zh-CN" ? `5h 剩 ${sess.remainingPct}%${sessTag}` : m.quota_line_5h({ pct: sess.remainingPct, tag: sessTag }, o)) : "",
+    week ? m.quota_line_weekly({ pct: week.remainingPct, tag: weekTag }, o) : "",
+    mon ? m.quota_line_monthly({ pct: mon.remainingPct, tag: monTag }, o) : "",
   ].filter(Boolean);
   return { text: prefix ? `${prefix} ${parts.join(" · ")}` : parts.join(" · "), warning };
 }
@@ -238,16 +250,18 @@ export function formatAgentQuotaLines(
   snapshots: readonly OrcaAgentQuotaSnapshot[],
   rule: QuotaDraftRule,
   nowMs: number,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): readonly { readonly text: string; readonly warning: boolean }[] {
+  const o = { locale };
   const norm = agent.trim().toLowerCase();
   const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm && s.status === "ok");
-  if (!snap) return [{ text: "暂无额度数据（默认放行）", warning: false }];
+  if (!snap) return [{ text: m.quota_no_data({}, o), warning: false }];
   if (norm === "antigravity" && snap.pools && snap.pools.length > 0) {
     const lines = snap.pools
-      .map((p) => formatWindowPairLine(p.label ?? p.poolId, p.session, p.weekly, p.monthly, rule, nowMs))
+      .map((p) => formatWindowPairLine(p.label ?? p.poolId, p.session, p.weekly, p.monthly, rule, nowMs, locale))
       .filter((x): x is { readonly text: string; readonly warning: boolean } => x !== null);
     if (lines.length > 0) return lines;
   }
-  const single = formatWindowPairLine("", snap.session, snap.weekly, snap.monthly, rule, nowMs);
-  return single ? [single] : [{ text: "暂无额度数据（默认放行）", warning: false }];
+  const single = formatWindowPairLine("", snap.session, snap.weekly, snap.monthly, rule, nowMs, locale);
+  return single ? [single] : [{ text: m.quota_no_data({}, o), warning: false }];
 }

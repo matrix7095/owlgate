@@ -177,13 +177,13 @@ export function handleDecideReview(
       if (decision.reviewStatus === "accepted") {
         return {
           ...okOutput("decide-review", { caseId, reviewStatus: "accepted", alreadyAccepted: true, decision }),
-          plainText: `决策 ${caseId} 已确认采纳，无需重复操作。\n`,
+          plainText: `Decision ${caseId} is already accepted; no action needed.\n`,
         };
       }
       const updated = store.updateDelegationDecisionReview(caseId, "accepted", nowIso);
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "accepted", decision: updated }),
-        plainText: `已确认采纳决策 ${caseId}（${decision.optionId ?? "-"}）。\n`,
+        plainText: `Accepted decision ${caseId} (${decision.optionId ?? "-"}).\n`,
       };
     }
 
@@ -191,7 +191,7 @@ export function handleDecideReview(
     if (decision.reviewStatus === "rolled_back") {
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, alreadyRolledBack: true, decision }),
-        plainText: `决策 ${caseId} 已回滚，跳过重复 Git 操作。\n`,
+        plainText: `Decision ${caseId} is already rolled back; skipped duplicate Git operation.\n`,
       };
     }
 
@@ -201,21 +201,29 @@ export function handleDecideReview(
     }
 
     const confirmManual = boolFlag(args.flags, "confirm-manual");
-    const manualFallback = (reason: string) => {
+    const manualFallback = (
+      reason: string,
+      reasonCode?: string,
+      reasonParams?: Readonly<Record<string, string | number>>,
+    ) => {
+      const codeFields = {
+        ...(reasonCode ? { reasonCode } : {}),
+        ...(reasonParams ? { reasonParams } : {}),
+      };
       if (confirmManual) {
         const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
         return {
-          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, compensation: comp, decision: updated }),
-          plainText: `已标记为人工回滚 ${caseId}：${comp.command ?? comp.summary}\n`,
+          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, ...codeFields, compensation: comp, decision: updated }),
+          plainText: `Marked decision ${caseId} as manually rolled back: ${comp.command ?? comp.summary}\n`,
         };
       }
       return {
         exitCode: 3,
         output: okOutput("decide-review", {
-          caseId, reviewStatus: decision.reviewStatus, executed: false, manualRequired: true, reason, compensation: comp,
+          caseId, reviewStatus: decision.reviewStatus, executed: false, manualRequired: true, reason, ...codeFields, compensation: comp,
           nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`,
         }).output,
-        plainText: `该补偿动作需人工执行（${reason}）：\n  摘要：${comp.summary}${comp.command ? `\n  参考命令：${comp.command}` : ""}\n完成后运行：owlgate decide-review ${caseId} --rollback --confirm-manual\n`,
+        plainText: `Compensation requires manual execution (${reason}):\n  Summary: ${comp.summary}${comp.command ? `\n  Command: ${comp.command}` : ""}\nAfter completing, run: owlgate decide-review ${caseId} --rollback --confirm-manual\n`,
       };
     };
 
@@ -224,7 +232,11 @@ export function handleDecideReview(
     const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
     if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
-        return manualFallback(`模型记录的 base_sha（${compBaseSha.slice(0, 7)}）与决策前基线（${trustedBaseSha.slice(0, 7)}）不一致`);
+        return manualFallback(
+          `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,
+          "base_sha_mismatch",
+          { recorded: compBaseSha.slice(0, 7), baseline: trustedBaseSha.slice(0, 7) },
+        );
       }
       const wt = caseRec.worktreePath;
       const runGit = (gitArgs: readonly string[]) => execFileSync("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
@@ -234,10 +246,18 @@ export function handleDecideReview(
         try {
           const curCtx = resolveRepoContext(wt);
           if (curCtx.repo !== caseRec.repo) {
-            return manualFallback(`当前仓库（${curCtx.repo}）与决策记录仓库（${caseRec.repo}）不一致`);
+            return manualFallback(
+              `Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`,
+              "repo_mismatch",
+              { current: curCtx.repo, expected: caseRec.repo },
+            );
           }
         } catch {
-          return manualFallback(`无法验证工作区 ${wt} 的仓库归属`);
+          return manualFallback(
+            `Unable to verify repository ownership for worktree ${wt}`,
+            "worktree_unverified",
+            { worktree: wt },
+          );
         }
       }
       let curBranch = "";
@@ -248,7 +268,11 @@ export function handleDecideReview(
         return errorOutput("decide-review", "ROLLBACK_FAILED", `git rev-parse failed: ${msg}`, 10);
       }
       if (caseRec.branch && caseRec.branch !== "(detached)" && curBranch !== caseRec.branch) {
-        return manualFallback(`当前分支（${curBranch || "detached"}）与决策记录分支（${caseRec.branch}）不一致`);
+        return manualFallback(
+          `Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`,
+          "branch_mismatch",
+          { current: curBranch || "detached", expected: caseRec.branch },
+        );
       }
 
       const dirty = runGit(["status", "--porcelain"]).trim();
@@ -271,7 +295,11 @@ export function handleDecideReview(
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
       }
       if (verifiedShas.length === 0) {
-        return manualFallback(`在 ${effectiveBaseSha.slice(0, 7)}..HEAD 的 ${totalCommits} 个提交中未找到归属于 ${caseId} 的提交标记（需包含 OwlGate-Decision: ${caseId}），拒绝盲目回滚区间`);
+        return manualFallback(
+          `None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`,
+          "missing_attribution_trailer",
+          { count: totalCommits, baseSha7: effectiveBaseSha.slice(0, 7), caseId },
+        );
       }
 
       try {
@@ -279,12 +307,17 @@ export function handleDecideReview(
       } catch (err) {
         try { runGit(["revert", "--abort"]); } catch {}
         const msg = err instanceof Error ? err.message : String(err);
-        return manualFallback(`自动回滚归属提交（${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}）发生冲突，已中止并恢复工作区：${msg}`);
+        const commits = verifiedShas.map((s) => s.slice(0, 7)).join(", ");
+        return manualFallback(
+          `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${msg}`,
+          "revert_conflict",
+          { commits, detail: msg },
+        );
       }
       const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: true, revertedCommits: verifiedShas, compensation: comp, decision: updated }),
-        plainText: `已执行补偿回滚 ${caseId}（仅回滚归属提交：${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}）。\n`,
+        plainText: `Executed compensation rollback for ${caseId} (reverted attributed commit(s): ${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}).\n`,
       };
     }
 
@@ -301,7 +334,7 @@ export function handleDecideReview(
         return errorOutput("decide-review", "L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3);
       }
     }
-    return manualFallback("不直接通过 shell 执行模型生成命令或人工步骤");
+    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell", "no_direct_shell");
   } finally {
     store.close();
   }

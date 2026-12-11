@@ -361,7 +361,7 @@ export function promotePolicyKeys(input: {
     const repoWrite = commitPreparedLayer(repoIn, repoLoaded.targetPath, repoPrep, repoTarget.effectiveRepoRoot); if (!repoWrite.ok) return repoWrite;
     return {
       ok: true as const, promotedKeys: promoted, globalPath: globalWrite.path, repoPath: repoWrite.path, globalHash: globalWrite.hash, repoHash: repoWrite.hash, policy: repoWrite.policy,
-      warnings: [...repoWrite.warnings, `已将 ${promoted.join(", ")} 提升至全局策略 ${globalWrite.path}：本仓库合并结果不变，但同主机其他仓库的默认策略将随之更新。`],
+      warnings: [...repoWrite.warnings, `Promoted ${promoted.join(", ")} to global policy ${globalWrite.path}: merged result for this repo is unchanged, and defaults for other repos on this host are updated.`],
     };
   });
   return locked.ok ? locked.value : locked;

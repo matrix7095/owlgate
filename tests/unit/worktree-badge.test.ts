@@ -131,26 +131,27 @@ describe("worktree badge kernel & lease lifecycle", () => {
     expect(formatWorktreeBadgePrefix("arbitrate", "minimal")).toBe("◈");
     expect(formatWorktreeBadgePrefix("human", "minimal")).toBe("❗");
 
-    expect(formatWorktreeBadgePrefix("plan", "text", 1)).toBe("[方案]");
-    expect(formatWorktreeBadgePrefix("plan", "text", 2)).toBe("[方案R2]");
-    expect(formatWorktreeBadgePrefix("review", "text", 3)).toBe("[审R3]");
-    expect(formatWorktreeBadgePrefix("decide", "text")).toBe("[决策]");
-    expect(formatWorktreeBadgePrefix("arbitrate", "text")).toBe("[仲裁]");
-    expect(formatWorktreeBadgePrefix("human", "text")).toBe("[人工]");
+    expect(formatWorktreeBadgePrefix("plan", "text", 1)).toBe("[Plan]");
+    expect(formatWorktreeBadgePrefix("plan", "text", 2)).toBe("[Plan R2]");
+    expect(formatWorktreeBadgePrefix("review", "text", 3)).toBe("[Rev R3]");
+    expect(formatWorktreeBadgePrefix("decide", "text")).toBe("[Decide]");
+    expect(formatWorktreeBadgePrefix("arbitrate", "text")).toBe("[Arb]");
+    expect(formatWorktreeBadgePrefix("human", "text")).toBe("[Human]");
 
     expect(stripManagedWorktreeBadgePrefix("💡 Feat live")).toBe("Feat live");
-    expect(stripManagedWorktreeBadgePrefix("🔦 💡 [审R2] ◎ Feat live")).toBe("Feat live");
+    expect(stripManagedWorktreeBadgePrefix("🔦 💡 [审R2] [Rev R2] ◎ Feat live")).toBe("Feat live");
+    expect(stripManagedWorktreeBadgePrefix("[方案] [Plan] [决策] [人工] Alpha")).toBe("Alpha");
     expect(applyWorktreeBadgePrefix("💡 Feat live", "review", "emoji", 2)).toBe("🔦 Feat live");
     expect(parseWorktreeBadgeConfig(null)).toEqual({ enabled: true, style: "emoji" });
     expect(parseWorktreeBadgeConfig("{bad json")).toEqual({ enabled: true, style: "emoji" });
 
-    expect(formatWorkerTerminalTitle("plan", 1)).toBe("OwlGate · 方案中");
-    expect(formatWorkerTerminalTitle("plan", 2)).toBe("OwlGate · 方案中 R2");
-    expect(formatWorkerTerminalTitle("review", 2)).toBe("OwlGate · 审核中 R2");
-    expect(formatWorkerTerminalTitle("review", 1, "block")).toBe("OwlGate · 审核拦截 R1");
-    expect(formatWorkerTerminalTitle("review", 1, "human")).toBe("OwlGate · 需人工");
-    expect(formatWorkerTerminalTitle("decide", 1)).toBe("OwlGate · 决策中");
-    expect(formatWorkerTerminalTitle("arbitrate", 1)).toBe("OwlGate · 仲裁中");
+    expect(formatWorkerTerminalTitle("plan", 1)).toBe("OwlGate · Plan");
+    expect(formatWorkerTerminalTitle("plan", 2)).toBe("OwlGate · Plan R2");
+    expect(formatWorkerTerminalTitle("review", 2)).toBe("OwlGate · Reviewing R2");
+    expect(formatWorkerTerminalTitle("review", 1, "block")).toBe("OwlGate · Review blocked R1");
+    expect(formatWorkerTerminalTitle("review", 1, "human")).toBe("OwlGate · Human");
+    expect(formatWorkerTerminalTitle("decide", 1)).toBe("OwlGate · Deciding");
+    expect(formatWorkerTerminalTitle("arbitrate", 1)).toBe("OwlGate · Arbitrating");
   });
 
   it("restores auto/fixed display names and preserves manual user renames", () => {
@@ -316,7 +317,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
 
       expect(await refreshActiveWorktreeBadgesForStyle(store, orca, "text")).toBe(1);
-      expect(state.get("/repo/wt-a")?.displayName).toBe("[审R2] Alpha");
+      expect(state.get("/repo/wt-a")?.displayName).toBe("[Rev R2] Alpha");
       expect(saveWorktreeBadgeConfig(store, { style: "minimal" })).toEqual({ enabled: true, style: "minimal" });
       expect(loadWorktreeBadgeConfig(store)).toEqual({ enabled: true, style: "minimal" });
       store.close();
@@ -342,10 +343,10 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const args = buildWorkerStartArgs({
         specPath: "/tmp/spec.md",
         agent: "claude",
-        taskTitle: "OwlGate · 审核中 R2",
+        taskTitle: "OwlGate · Reviewing R2",
       });
       expect(args).toContain("--task-title");
-      expect(args[args.indexOf("--task-title") + 1]).toBe("OwlGate · 审核中 R2");
+      expect(args[args.indexOf("--task-title") + 1]).toBe("OwlGate · Reviewing R2");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -417,10 +418,10 @@ describe("worktree badge kernel & lease lifecycle", () => {
         env: { ...process.env, ORCA_TERMINAL_HANDLE: "term-caller" },
       });
       expect(blockRes.exitCode).toBe(1);
-      expect(startTaskTitles).toEqual(["OwlGate · 审核中 R1"]);
+      expect(startTaskTitles).toEqual(["OwlGate · Reviewing R1"]);
       expect(renameCalls).toEqual([
-        { terminal: "term-rev-1", title: "OwlGate · 审核中 R1" },
-        { terminal: "term-rev-1", title: "OwlGate · 审核拦截 R1" },
+        { terminal: "term-rev-1", title: "OwlGate · Reviewing R1" },
+        { terminal: "term-rev-1", title: "OwlGate · Review blocked R1" },
       ]);
       expect(state.get(repoDir)?.displayName).toBe("Feat badge");
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "failure"]);
@@ -555,12 +556,12 @@ describe("worktree badge kernel & lease lifecycle", () => {
         // User renames to "🔦 BetaAuto"
         state.set("/repo/wt-auto", { ...state.get("/repo/wt-auto")!, displayName: "🔦 BetaAuto", displayNameMode: "fixed" });
         await refreshActiveWorktreeBadgesForStyle(store, orca, "text", { nowMs: t0 + 500 });
-        expect(state.get("/repo/wt-auto")?.displayName).toBe("[审R1] BetaAuto");
+        expect(state.get("/repo/wt-auto")?.displayName).toBe("[Rev R1] BetaAuto");
         // Stage transition to arbitrate preserves BetaAuto
         saveWorktreeBadgeConfig(store, { enabled: true, style: "text" });
         store.upsertCase(makeCase({ caseId: "arb-auto", role: "oracle", kind: "arbitrate", worktreePath: "/repo/wt-auto", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-auto", worktreePath: "/repo/wt-auto", caseId: "arb-auto", stage: "arbitrate", round: 1, nowMs: t0 + 2000 });
-        expect(state.get("/repo/wt-auto")?.displayName).toBe("[仲裁] BetaAuto");
+        expect(state.get("/repo/wt-auto")?.displayName).toBe("[Arb] BetaAuto");
         // Settle restores BetaAuto (fixed), never wt-auto / auto
         await settleWorktreeBadge(store, orca, { repoRoot: "/repo/wt-auto", worktreePath: "/repo/wt-auto", caseId: "arb-auto", outcome: "clear" });
         expect(state.get("/repo/wt-auto")?.displayName).toBe("BetaAuto");
@@ -646,7 +647,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
         await acquireWorktreeBadge(storeReset2, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-3", stage: "review", round: 1, nowMs: t0 });
         resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "feature/alpha", displayNameMode: "auto" });
         await refreshActiveWorktreeBadgesForStyle(storeReset2, resetState.orca, "text", { nowMs: t0 + 500 });
-        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("[审R1] feature/alpha");
+        expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("[Rev R1] feature/alpha");
         storeReset2.upsertCase(makeCase({ caseId: "rev-reset-3", worktreePath: "/repo/wt-reset", status: "pass" }));
         expect(await reconcileWorktreeBadges(storeReset2, resetState.orca, { nowMs: t0 + 30_000 })).toBe(1);
         expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
@@ -847,7 +848,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const arbQRes = await dispatchCli(["review", "--force", "--json"], { cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1, env });
       expect(arbQRes.exitCode).toBe(3);
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "pending"]);
-      expect(forgeWrites[1]?.description).toContain("需人工");
+      expect(forgeWrites[1]?.description).toContain("human input");
 
       // (d) Direct reviewer question -> pending -> pending with 需人工
       forgeWrites.length = 0;
@@ -855,7 +856,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const qRes = await dispatchCli(["review", "--force", "--json"], { cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1, env });
       expect(qRes.exitCode).toBe(3);
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "pending"]);
-      expect(forgeWrites[1]?.description).toContain("需人工");
+      expect(forgeWrites[1]?.description).toContain("human input");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

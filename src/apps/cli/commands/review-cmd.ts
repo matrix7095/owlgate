@@ -115,7 +115,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const reason = stringFlag(args.flags, "reason")?.trim();
       if (!reason) return failReview("SKIP_REASON_REQUIRED", "`owlgate review --skip` requires non-empty `--reason <text>`.", 2);
       const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]), existing = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
-      const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`, skipDesc = `用户跳过：${reason}`;
+      const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`, skipDesc = `User skipped: ${reason}`;
       recordInstant(caseId, "skipped", (existing?.round ?? 0) + 1, headSha, skipDesc, { from: existing, result: JSON.stringify({ skipped: true, reason }) });
       if (existing) await closeCaseLastTerminal(store, orca, existing.caseId);
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", skipDesc);
@@ -175,7 +175,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const now = new Date().toISOString(), caseId = reusableCase?.caseId ?? `rev-${randomUUID().slice(0, 8)}`;
 
     if (decision.action === "skip") {
-      const desc = `策略跳过：${decision.reason}`;
+      const desc = `Policy skip: ${decision.reason}`;
       recordInstant(caseId, "skipped", (reusableCase?.round ?? 0) + 1, headSha, desc, { baseSha, from: reusableCase, now, ruleIndex: decision.ruleIndex, result: JSON.stringify({ skipped: true, policySkip: true }) });
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", desc);
       return { ...okOutput("review", { caseId, status: "skipped", headSha, reason: decision.reason, forgeStatus }), plainText: `owlgate review: ${desc}\n` };
@@ -184,14 +184,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const humanRound = (reusableCase?.round ?? 0) + 1;
       recordInstant(caseId, "human", humanRound, headSha, decision.reason, { baseSha, lastReviewedSha: reusableCase?.lastReviewedSha ?? null, from: reusableCase, now, ruleIndex: decision.ruleIndex });
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round: humanRound }).catch(() => {});
-      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "pending", formatReviewStatusDescription(`需人工处理：${decision.reason}`, caseId));
+      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "pending", formatReviewStatusDescription(`Human review required: ${decision.reason}`, caseId));
       return failReview("ESCALATE_HUMAN", `Requires human review: ${decision.reason}`, 3, { caseId, ruleIndex: decision.ruleIndex, risk: risk.tier, forgeStatus });
     }
     if (decision.action === "no_model" || decision.action !== "review") return failReview("NO_AVAILABLE_MODEL", decision.reason, 4, { role: decision.role });
 
     const forceReview = boolFlag(args.flags, "force");
     if (!forceReview && !hasExplicitBase && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha) {
-      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription("已通过审查（同步状态）", latestBranchCase.caseId));
+      const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription("Review passed (status synced)", latestBranchCase.caseId));
       const shortSha = headSha.slice(0, 7);
       return {
         ...okOutput("review", {
@@ -207,7 +207,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       if (carry?.passedCase.lastReviewedSha) {
         const fromId = carry.passedCase.caseId, fromSha = carry.passedCase.lastReviewedSha, fromSha7 = fromSha.slice(0, 7);
         const carrySummary = `Carried forward PASS from ${fromId} (${fromSha7}); ${carry.sourceFileCount} non-generated file(s) identical.`;
-        recordInstant(caseId, "pass", 1, headSha, `同步主干后当前分支源码补丁未变化，沿用已通过审查 ${fromId} (${fromSha7})`, {
+        recordInstant(caseId, "pass", 1, headSha, `Source patch unchanged after sync; carried forward pass from ${fromId} (${fromSha7})`, {
           baseSha, from: { ...carry.passedCase, createdAt: now }, now, ruleIndex: decision.ruleIndex,
           result: JSON.stringify({ verdict: "PASS", head_sha: headSha, summary: carrySummary, findings: [], resolved_prior_ids: [], carried_forward_from: fromId, carried_forward_from_sha: fromSha }),
         });
@@ -299,7 +299,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       await acquireWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes }).catch(() => {});
       await writeCommitStatusSafe(
         forge, headSha, "pending",
-        formatReviewStatusDescription(`审核中 R${round} · ${decision.pick.agent}/${decision.pick.model}`, caseId, decision.pick.crossFamily),
+        formatReviewStatusDescription(`Reviewing R${round} · ${decision.pick.agent}/${decision.pick.model}`, caseId, decision.pick.crossFamily),
       );
 
       const session = await runWorkerSessionLoop<ReviewerConclusion>({
@@ -332,16 +332,16 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           store.upsertCase(reusableCase ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: "error", updatedAt: endIso });
           await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
           badgeSettled = true;
-          await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查派发失败", caseId)).catch(() => {});
+          await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("Review dispatch failed", caseId)).catch(() => {});
           forgeFinalized = true;
           return failReview("ORCA_DISPATCH_FAILED", session.errorMessage ?? `Failed to start reviewer worker (${session.notes.join("; ")})`, 10, { caseId, round, notes: session.notes });
         }
         const tamperedStep = session.kind === "tampered" ? stepReviewLoop(loopState, { type: "tampered" }, loopCfg) : null;
         const fail = {
-          tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "error" as const, forgeDesc: "审查期间工作区改动，本轮作废" },
-          timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "error" as const, forgeDesc: `审查超时（${timeoutMinutes}m）` },
-          question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "审查需人工介入" },
-          invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "审查结论无效，需人工介入" },
+          tampered: { status: "tampered" as const, reason: `${decision.reason} [tampered]`, close: Boolean(tamperedStep?.action.kind === "tampered" && tamperedStep.action.closeTerminal), code: "WORKTREE_TAMPERED", message: "Working tree or HEAD changed during review; round voided.", exitCode: 5, details: { caseId, round, headSha }, forgeState: "error" as const, forgeDesc: "Worktree modified during review; round voided" },
+          timeout: { status: "error" as const, reason: session.roundRecord.reason, close: true, code: "REVIEW_TIMEOUT", message: `Reviewer timed out after ${timeoutMinutes}m.`, exitCode: 10, details: { caseId, round, dispatchId: session.kind === "timeout" ? session.dispatchId : "" }, forgeState: "error" as const, forgeDesc: `Review timed out (${timeoutMinutes}m)` },
+          question: { status: "human" as const, reason: session.roundRecord.reason, close: false, code: "REVIEWER_QUESTION", message: `Reviewer asked a question requiring human input: ${session.kind === "question" ? session.questionBody : ""}`, exitCode: 3, details: { caseId, round, dispatchId: session.kind === "question" ? session.dispatchId : "", runId: session.kind === "question" ? session.runId : undefined }, forgeState: "pending" as const, forgeDesc: "Review requires human input" },
+          invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "Invalid review conclusion; human required" },
         }[session.kind];
         store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
         store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
@@ -449,7 +449,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
       }
       if (!forgeFinalized) {
-        await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("审查异常中断", caseId)).catch(() => {});
+        await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("Review interrupted unexpectedly", caseId)).catch(() => {});
       }
     }
   } finally { store.close(); }

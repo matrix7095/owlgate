@@ -297,7 +297,7 @@ describe("grantCodexHookTrust", () => {
     expect(fs.writes).toHaveLength(1);
     expect(Object.keys(fs.writes[0]!).sort()).toEqual([...w.keys].sort());
     expect(fs.writes[0]![w.keys[0]!]).toEqual({ trusted_hash: w.hashes[0] });
-    expect(formatCodexTrustReceipt(r)[0]).toContain("已自动信任");
+    expect(formatCodexTrustReceipt(r)[0]).toContain("auto-trusted");
   });
 
   it("skips without writing when Codex hashes something else (e.g. matcher changed after write)", async () => {
@@ -318,7 +318,7 @@ describe("grantCodexHookTrust", () => {
     expect(r.disabled).toEqual(w.keys);
     expect(fs.writes).toHaveLength(0);
     const lines = formatCodexTrustReceipt(r);
-    expect(lines.every((l) => l.includes("被显式禁用"))).toBe(true);
+    expect(lines.every((l) => l.includes("explicitly disabled"))).toBe(true);
   });
 
   it("reports unchanged when already trusted, skipped on failure before write", async () => {
@@ -327,7 +327,7 @@ describe("grantCodexHookTrust", () => {
     const ok = fakeSession({ list: () => w.keys.map((key, i) => ({ key, currentHash: w.hashes[i]!, trustStatus: "trusted", enabled: true })) });
     const r1 = await grantCodexHookTrust({ hooksJsonPath: w.hooksJsonPath, codexHome: home, slots: w.slots, openSession: ok.open });
     expect(r1.state).toBe("unchanged");
-    expect(formatCodexTrustReceipt(r1)[0]).toContain("已处于信任状态");
+    expect(formatCodexTrustReceipt(r1)[0]).toContain("already trusted");
 
     const bad = fakeSession({ list: () => [], failOn: "hooks/list" });
     const r2 = await grantCodexHookTrust({ hooksJsonPath: w.hooksJsonPath, codexHome: home, slots: w.slots, openSession: bad.open });
@@ -459,7 +459,7 @@ describe.skipIf(!posix)("owlgate guidance install (Codex auto-trust end to end)"
     expect(hooksDoc).toContain(`'${realpathSync(launcherInput.moduleFile)}' remind --client codex`);
     const data = res.output.data as Record<string, unknown>;
     expect((data["codexTrust"] as { state: string }).state).toBe("granted");
-    expect(res.plainText).toContain("Codex 钩子已自动信任");
+    expect(res.plainText).toContain("Codex hooks auto-trusted");
     expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "codex")?.state).toBe("active");
 
     const firstKey = Object.keys(written)[0]!;

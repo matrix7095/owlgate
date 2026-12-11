@@ -157,12 +157,32 @@ OwlGate 是 Orca 里的**安静检查器**。用户把审查交给 AI，不需�
 | token | 1000 以下原值；1000 以上写 `K`；100 万以上写 `M`，保留一位小数 | 360、2.2M |
 | 提交范围 | 7 位 SHA | `614a79b..9f3e2a1` |
 
-## 8. 文案
+## 8. 文案与双语规范（`en` / `zh-CN`）
 
-- 全部用中文，短句，不用感叹号。
-- **状态词固定**，只用这些：进行中、拦截、放行、批准、打回、选 \<选项\>、已裁决、跳过、需人工、出错、被篡改、无记录。同一个状态不换说法。
-- 步骤名固定：方案、决策、仲裁、审查 R\<n\>。
-- 按钮文案用动词开头：打开终端、恢复会话、添加候选、清除覆盖。
+- 面板与 Orca 插件 worker 支持 `en` 与 `zh-CN`（默认跟随 Orca `env.locale`，可在「主机与系统 / Host & System」手动切换；偏好仅保存在插件本地存储，不写入 `.owlgate/policy.yaml`）。
+- 短句，不用感叹号；所有面板与插件文案统一维护在 `messages/en.json` 与 `messages/zh-CN.json`（经 Paraglide 编译为 `src/apps/plugin/i18n/generated/`）。
+- **CLI 与 kernel 输出全英文**；CLI 写入的工作区文字前缀（`--style text`：`[Plan]`、`[Rev R2]`、`[Decide]`、`[Arb]`、`[Human]`）与终端标题（`OwlGate · ...`）固定使用英文（默认 `emoji` 样式语言无关）。
+- **状态词固定**（同一个状态不换说法）：
+
+| 语义 | `zh-CN` | `en` |
+|---|---|---|
+| running | 进行中 | Running |
+| block | 拦截 | Block |
+| pass | 放行 | Pass |
+| approve | 批准 | Approve |
+| revise | 打回 | Revise |
+| decided | 已决策 / 选 \<选项\> | Decided / Chose \<option\> |
+| ruled | 已裁决 | Ruled |
+| skipped | 跳过 | Skipped |
+| human | 需人工 | Human |
+| error | 出错 | Error |
+| tampered | 被篡改 | Tampered |
+| idle | 无记录 | No runs |
+
+- **步骤名固定**：
+  - `zh-CN`：方案、决策、仲裁、审查 R\<n\>
+  - `en`：Plan、Decide、Arbitrate、Review R\<n\>
+- 按钮文案用动词开头（如「打开终端 / Open terminal」、「添加候选 / Add candidate」、「清除覆盖 / Clear overrides」）。
 - 不写技术内部名（如 `case_id`、`upheld`）。需要时在详情区里，用 `Code` 组件原样显示。
 
 ## 9. 状态覆盖
@@ -198,7 +218,7 @@ OwlGate 是 Orca 里的**安静检查器**。用户把审查交给 AI，不需�
 - [ ] 状态色符合第 3 节；拦截不是红色，进行中不是琥珀色。
 - [ ] 列表和时间线按时间倒序。
 - [ ] 点击默认只展开详情；有副作用的操作是单独的按钮，并写明后果。
-- [ ] 360 px 和 480 px 宽度下都没有横向滚动、文字重叠或溢出。
+- [ ] 360 px 和 480 px 宽度下，`en` 和 `zh-CN` 都没有横向滚动、文字重叠或溢出。
 - [ ] 深色和浅色主题都检查过（`tools/panel-shots.ps1` 或 `orca plugin shot`）。
 - [ ] 加载、空、离线、出错四种状态都有处理。
 - [ ] 状态词和步骤名只用第 8 节列出的词。

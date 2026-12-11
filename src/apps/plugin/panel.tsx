@@ -14,18 +14,22 @@ import type {
   WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "./v1-panel-service.js";
 import { TimelineView, type TimelineScope } from "./panel/timeline.js";
-import { formatTokensCompact } from "./panel/format.js";
+import { formatGuidanceAgentActionHint, formatGuidanceAgentReason, formatTokensCompact } from "./panel/format.js";
 import {
   buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, DEFAULT_DELEGATION_DRAFT,
-  DEFAULT_DELEGATION_TIMEZONE, DELEGATION_SCRIPT_DEMOS, detectSystemTimezone, diffDelegationPatch,
-  formatDelegationSectionSummary, formatRemainingLeaseMs, LEASE_TTL_PRESETS, normalizeDelegationDraft,
-  rebaseDelegationDraft, validateDelegationDraft,
+  DEFAULT_DELEGATION_TIMEZONE, detectSystemTimezone, diffDelegationPatch,
+  formatDelegationSectionSummary, formatRemainingLeaseMs, getDelegationScriptDemos, getLeaseTtlPresets,
+  normalizeDelegationDraft, rebaseDelegationDraft, validateDelegationDraft,
   type DelegationDraftState, type DelegationScriptDemo, type DelegationScriptDemoId, type LeaseTtlPresetId,
 } from "./panel/delegation.js";
 import {
   buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
   formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
 } from "./panel/quota.js";
+import {
+  formatLocalHostLabel, formatRelativeTimeCompact, isLocalePreference, m, resolveLocale, shouldUseNativeRelativeTime,
+  type LocalePreference, type SupportedLocale,
+} from "./i18n/index.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
 export { normalizeWorktreePath };
@@ -101,25 +105,39 @@ const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA
 const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 
-const DEFAULT_HOSTS: readonly HostOptionView[] = [{ hostId: "local", label: "本地", kind: "local", reachable: true, stale: false }];
+const DEFAULT_HOSTS: readonly HostOptionView[] = [{ hostId: "local", label: "Local", kind: "local", reachable: true, stale: false }];
 const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
 const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
-const FAMILY_MODE_OPTIONS: readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] = [
-  { value: "prefer_cross", label: "优先跨家族" }, { value: "require_cross", label: "必须跨家族" }, { value: "any", label: "不限家族" },
-];
+function getFamilyModeOptions(locale: SupportedLocale): readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] {
+  return [
+    { value: "prefer_cross", label: m.policy_family_prefer({}, { locale }) },
+    { value: "require_cross", label: m.policy_family_require({}, { locale }) },
+    { value: "any", label: m.policy_family_any({}, { locale }) },
+  ];
+}
 const KIND_ORDER: Record<ModelKind, number> = { model: 0, alias: 1, group: 2 };
-const KIND_BADGES: Record<ModelKind, string | undefined> = { model: undefined, alias: "跟随最新", group: "路由组" };
+function getKindBadge(kind: ModelKind, locale: SupportedLocale): string | undefined {
+  if (kind === "alias") return m.policy_kind_alias({}, { locale });
+  if (kind === "group") return m.policy_kind_group({}, { locale });
+  return undefined;
+}
 const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" } as const;
 const PICKER_BOX = { ...CARD_BASE, radius: "sm", background: "card" } as const;
 const RESULT_BOX = { ...CARD_BASE, radius: "sm", background: "muted" } as const;
 const UNINSTALLABLE_GUIDANCE_STATES = new Set<GuidanceAgentState>(["active", "needs_trust", "disabled_by_user", "paused_by_switch"]);
-const AGENT_STATE_BADGES: Record<GuidanceAgentState, { readonly tone: Tone; readonly label: string }> = {
-  active: { tone: "success", label: "已安装" }, needs_trust: { tone: "warning", label: "待确认信任" },
-  disabled_by_user: { tone: "neutral", label: "已被禁用" }, partial: { tone: "warning", label: "部分生效" },
-  paused_by_switch: { tone: "neutral", label: "已关闭" }, not_installed: { tone: "neutral", label: "未安装" },
-  unsupported: { tone: "neutral", label: "暂不支持" },
-};
+function getAgentStateBadge(state: GuidanceAgentState, locale: SupportedLocale): { readonly tone: Tone; readonly label: string } {
+  const lo = { locale };
+  switch (state) {
+    case "active": return { tone: "success", label: m.guidance_state_active({}, lo) };
+    case "needs_trust": return { tone: "warning", label: m.guidance_state_needs_trust({}, lo) };
+    case "disabled_by_user": return { tone: "neutral", label: m.guidance_state_disabled_by_user({}, lo) };
+    case "partial": return { tone: "warning", label: m.guidance_state_partial({}, lo) };
+    case "paused_by_switch": return { tone: "neutral", label: m.guidance_state_paused_by_switch({}, lo) };
+    case "not_installed": return { tone: "neutral", label: m.guidance_state_not_installed({}, lo) };
+    case "unsupported": return { tone: "neutral", label: m.guidance_state_unsupported({}, lo) };
+  }
+}
 const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
@@ -136,6 +154,7 @@ const activeTab = atom<string>("panelTab", "timeline", { persist: "storage" });
 const settingsTabAtom = atom<string>("settingsTab", "review", { persist: "storage" });
 const settingsScopeAtom = atom<string>("settingsScope", GLOBAL_SCOPE, { persist: "storage" });
 const followWorkspaceAtom = atom<boolean>("followWorkspace", true, { persist: "storage" });
+const localePrefAtom = atom<LocalePreference>("panel.locale", "auto", { persist: "storage" });
 const activeWorktreeAtom = atom<ActiveWorktreeView | null>("panel.activeWorktree", null, { persist: "plugin" });
 const listScopeAtom = atom<string>("listScope", "worktree", { persist: "storage" });
 const expandedStepAtom = atom<string | null>(null);
@@ -237,10 +256,10 @@ const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
 const pauseTrack = mkSwitchTrack<boolean>();
 const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
 const DEFAULT_BADGE_CFG: WorktreeBadgeConfig = { enabled: true, style: "emoji" };
-function formatWorktreeBadgeTooltip(style: WorktreeBadgeStyle): string {
-  if (style === "minimal") return "方案中 ◇ · 审核中 ◎ · 仲裁中 ◈ · 需人工 ❗（自动显示在工作区标题前，结束自动还原；当前为 CLI 极简符号样式）";
-  if (style === "text") return "方案中 [方案] · 审核中 [审] · 仲裁中 [裁] · 需人工 [!]（自动显示在工作区标题前，结束自动还原；当前为 CLI 短文字样式）";
-  return "方案中 💡 · 审核中 🔦 · 仲裁中 🧭 · 需人工 ❗（自动显示在工作区标题前，结束自动还原）";
+function formatWorktreeBadgeTooltip(style: WorktreeBadgeStyle, locale: SupportedLocale): string {
+  if (style === "minimal") return m.settings_badge_desc_minimal({}, { locale });
+  if (style === "text") return m.settings_badge_desc_text({}, { locale });
+  return m.settings_badge_desc_emoji({}, { locale });
 }
 const guidanceToggleSeqByHost = new Map<string, number>();
 const guidanceRollbackByHost = new Map<string, GuidanceStatusPayload>();
@@ -290,6 +309,13 @@ const clearAllTimers = () => {
 
 const curHost = (): string => read(selectedHostAtom) || "local";
 const curScopeRaw = (): string => read(settingsScopeAtom) || GLOBAL_SCOPE;
+const curLocalePref = (): LocalePreference => {
+  const raw = read(localePrefAtom);
+  return isLocalePreference(raw) ? raw : "auto";
+};
+const curLocale = (): SupportedLocale => resolveLocale(curLocalePref(), env?.locale);
+const syncWorkerLocale = (preference: LocalePreference, locale: SupportedLocale): Promise<unknown> =>
+  plugin.request("v1.setLocale", { preference, locale }, { timeoutMs: 3_000 }).catch(() => {});
 const normalizeTab = (raw: string): PanelTab => (raw === "settings" ? "settings" : "timeline");
 const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
@@ -338,14 +364,15 @@ function overlayHostCacheForRepo(hostId: string, base: V1PanelSnapshot, requeste
     : { ...base, repoRoot: requestedRepo, policy: PLACEHOLDER_REPO_POLICY, overlay: true, policyPlaceholder: true };
 }
 
-function applyOptimisticGuidanceEnabled(prev: GuidanceStatusPayload, enabled: boolean): GuidanceStatusPayload {
+function applyOptimisticGuidanceEnabled(prev: GuidanceStatusPayload, enabled: boolean, locale: SupportedLocale): GuidanceStatusPayload {
+  const lo = { locale };
   return {
     enabled,
     agents: prev.agents.map((a) =>
       a.state === "active" && !enabled
-        ? { ...a, state: "paused_by_switch", reason: "钩子已安装，但全局提醒开关已关闭", actionHint: "打开「启用自动提醒」开关或运行 owlgate guidance on" }
+        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, lo), reasonCode: "paused_by_switch", actionHint: m.guidance_action_hint_paused({}, lo), actionHintCode: "paused_by_switch" }
         : a.state === "paused_by_switch" && enabled
-          ? { ...a, state: "active", reason: "已生效（会话启动、压缩后与每轮开始按需提醒）", actionHint: null }
+          ? { ...a, state: "active", reason: m.guidance_reason_active({}, lo), reasonCode: "active", actionHint: null, actionHintCode: null }
           : a,
     ),
   };
@@ -681,9 +708,9 @@ function scheduleStaleDeadline(snap: V1PanelSnapshot | null, isStale: boolean): 
   if (waitMs > 0) setTimer("stale", () => set(staleClockTickAtom, read(staleClockTickAtom) + 1), waitMs);
 }
 
-function formatClockTime(iso: string | null | undefined): string {
+function formatClockTime(iso: string | null | undefined, locale: SupportedLocale = curLocale()): string {
   const ms = iso ? Date.parse(iso) : Number.NaN;
-  if (!Number.isFinite(ms)) return "未知时间";
+  if (!Number.isFinite(ms)) return m.common_unknown_time({}, { locale });
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
@@ -844,9 +871,9 @@ async function loadGuidanceStatus(force = false): Promise<void> {
     const res = await plugin.request<V1GuidanceStatusResponse>("v1.guidance.status", { hostId, ...(force ? { force: true } : {}) }, { timeoutMs: REQ_TIMEOUT_MS });
     if (res?.ok && res.status) guidanceCache.set(hostId, { status: res.status, fetchedAtMs: Date.now() });
     if (seq !== seqs.guidance || curHost() !== hostId) return;
-    set(guidanceStateAtom, res?.ok && res.status ? { hostId, loading: false, status: res.status, error: null } : { hostId, loading: false, status: null, error: res?.error ?? "读取 Agent 自动提醒状态失败" });
+    set(guidanceStateAtom, res?.ok && res.status ? { hostId, loading: false, status: res.status, error: null } : { hostId, loading: false, status: null, error: res?.error ?? m.guidance_load_failed({}, { locale: curLocale() }) });
   } catch (err) {
-    if (seq === seqs.guidance && curHost() === hostId) set(guidanceStateAtom, { hostId, loading: false, status: null, error: errMsg(err, "读取 Agent 自动提醒状态失败") });
+    if (seq === seqs.guidance && curHost() === hostId) set(guidanceStateAtom, { hostId, loading: false, status: null, error: errMsg(err, m.guidance_load_failed({}, { locale: curLocale() })) });
   }
 }
 
@@ -862,7 +889,7 @@ async function loadModels(force = false): Promise<void> {
     set(modelsAtom, list); set(modelsStateAtom, { hostId, loading: false, fetchedAt, warnings, error });
   } catch (err) {
     if (seq !== seqs.models || curHost() !== hostId) return;
-    const msg = errMsg(err, "读取模型列表失败");
+    const msg = errMsg(err, m.notice_models_failed({}, { locale: curLocale() }));
     set(modelsStateAtom, { hostId, loading: false, fetchedAt: Date.now(), warnings: [msg], error: msg });
   }
 }
@@ -901,11 +928,11 @@ async function loadQuotas(force = false): Promise<void> {
       hostId, loading: false, fetchedAt,
       agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
       installedAgents: prev.hostId === hostId ? prev.installedAgents : (cached?.installedAgents ?? []),
-      unsupported, error: unsupported ? null : (res?.error ?? "额度暂不可用"),
+      unsupported, error: unsupported ? null : (res?.error ?? m.quota_unavailable({}, { locale: curLocale() })),
     });
   } catch (err) {
     if (seq !== seqs.quotas || curHost() !== hostId) return;
-    set(quotasStateAtom, { ...read(quotasStateAtom), hostId, loading: false, error: errMsg(err, "额度暂不可用") });
+    set(quotasStateAtom, { ...read(quotasStateAtom), hostId, loading: false, error: errMsg(err, m.quota_unavailable({}, { locale: curLocale() })) });
   }
 }
 
@@ -963,7 +990,7 @@ async function refreshSnapshot(
     return snap ?? null;
   } catch (err) {
     if (seq !== seqs.snapshot || curHost() !== hostId) return null;
-    const msg = errMsg(err, "加载 OwlGate 状态失败"), cur = readDisplayedSnapshot();
+    const msg = errMsg(err, m.notice_load_failed({}, { locale: curLocale() })), cur = readDisplayedSnapshot();
     if (!opts.silent || opts.markStaleOnError) {
       if (isHostSnap(cur, hostId)) {
         set(staleSnapshotAtom, true); set(liveSnapshotAtom, false); set(lastFetchErrorAtom, msg); scheduleStaleDeadline(cur, true);
@@ -1083,7 +1110,7 @@ async function switchHost(
   const target = nextHost.trim() || "local", wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
   const activeHost = curHost(), curSnap = readDisplayedSnapshot();
   if (opts.auto && target !== activeHost && read(draftAtom).dirty) {
-    set(noticeAtom, { tone: "warning", text: "当前设置页有未保存修改，已暂停自动切换主机；请先保存或撤销" });
+    set(noticeAtom, { tone: "warning", text: m.notice_host_switch_paused({}, { locale: curLocale() }) });
     return;
   }
   seqs.hostSwitchApplied += 1;
@@ -1251,30 +1278,30 @@ async function handleJump(target: {
       sessionId: target.sessionId, terminalHandle: target.terminalHandle, worktreePath: target.worktreePath,
       ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
       agent: target.agent, startedAt: target.startedAt, running: target.running,
-      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(),
+      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(), locale: curLocale(),
     });
     if (res?.message) set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
-  } catch (err) { set(noticeAtom, { tone: "danger", text: errMsg(err, "跳转会话失败") }); }
+  } catch (err) { set(noticeAtom, { tone: "danger", text: errMsg(err, m.notice_jump_failed({}, { locale: curLocale() })) }); }
   finally { if (read(jumpingStepKeyAtom) === lockKey) set(jumpingStepKeyAtom, null); }
 }
 
 async function handleOpenFindingFile(worktreePath: string, file: string, line: number | null): Promise<void> {
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line });
-    if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? "无法打开文件" });
-  } catch (err) { set(noticeAtom, { tone: "warning", text: errMsg(err, "无法打开文件") }); }
+    const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line, locale: curLocale() });
+    if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? m.notice_open_file_failed({}, { locale: curLocale() }) });
+  } catch (err) { set(noticeAtom, { tone: "warning", text: errMsg(err, m.notice_open_file_failed({}, { locale: curLocale() })) }); }
 }
 
 async function runHostAction(
   key: string, method: string, payload: Record<string, unknown>, fallbackOk: string,
   opts: { readonly timeoutMs?: number; readonly busyAtom?: Atom<boolean>; readonly failText?: string; readonly reloadDiagOnHost?: boolean } = {},
 ): Promise<boolean> {
-  const actionHost = curHost(), fail = opts.failText ?? "操作失败";
+  const actionHost = curHost(), fail = opts.failText ?? m.common_operation_failed({}, { locale: curLocale() });
   if (opts.busyAtom) set(opts.busyAtom, true); else set(pendingActionAtom, key);
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
+    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, locale: curLocale(), ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
     if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return Boolean(res?.ok); }
     if (res?.snapshot) applySnapshot(res.snapshot, false);
     set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? fallbackOk } : { tone: "danger", text: res?.error ?? res?.message ?? fail });
@@ -1304,13 +1331,14 @@ const sameCandidates = (a: readonly CandidateDraft[], b: readonly PolicyCandidat
 
 function validateConfigDraft(
   baseline: PolicySummaryView | null,
+  locale: SupportedLocale = curLocale(),
 ): { readonly ok: true; readonly patch: PolicySavePatch; readonly hasChanges: boolean } | { readonly ok: false; readonly reason: string } {
-  const d = read(draftAtom);
-  if (d.reviewer.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Reviewer 候选都需要选择模型" };
-  if (d.oracle.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: "每个 Oracle 候选都需要选择模型" };
+  const d = read(draftAtom), lo = { locale };
+  if (d.reviewer.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: m.policy_err_reviewer_model({}, lo) };
+  if (d.oracle.some((c) => !c.agent.trim() || !c.model.trim())) return { ok: false, reason: m.policy_err_oracle_model({}, lo) };
   const [arbitrateAfter, maxRounds, rotateRounds, rotateTokens] = [d.arbitrateAfter, d.maxRounds, d.rotateRounds, d.rotateTokens].map(parsePositiveInt);
-  if (arbitrateAfter == null || maxRounds == null || rotateRounds == null || rotateTokens == null) return { ok: false, reason: "轮数和 Token 阈值必须是正整数" };
-  if (maxRounds < arbitrateAfter) return { ok: false, reason: "轮数上限不能小于自动仲裁轮数" };
+  if (arbitrateAfter == null || maxRounds == null || rotateRounds == null || rotateTokens == null) return { ok: false, reason: m.policy_err_positive_int({}, lo) };
+  if (maxRounds < arbitrateAfter) return { ok: false, reason: m.policy_err_max_lt_arb({}, lo) };
   const rolesPatch: { oracle?: readonly CandidateDraft[]; reviewer?: readonly CandidateDraft[] } = {};
   if (!baseline || !sameCandidates(d.oracle, baseline.oracleCandidates)) rolesPatch.oracle = normCandidates(d.oracle, "xhigh");
   if (!baseline || !sameCandidates(d.reviewer, baseline.reviewerCandidates)) rolesPatch.reviewer = normCandidates(d.reviewer, "high");
@@ -1324,7 +1352,7 @@ function validateConfigDraft(
   ] as const) if (!baseline || nv !== pv) revPatch[k] = nv;
   const quotaPatch = diffQuotaPatch(d.quota, baseline ? normalizeQuotaMap(baseline.quota?.agents) : null);
   const draftScope: "global" | "repo" = d.scope === GLOBAL_SCOPE ? "global" : "repo";
-  const delValid = validateDelegationDraft(d.delegation, draftScope);
+  const delValid = validateDelegationDraft(d.delegation, draftScope, locale);
   if (!delValid.ok) return { ok: false, reason: delValid.reason };
   const delegationPatch = diffDelegationPatch(d.delegation, baseline ? normalizeDelegationDraft(baseline.delegation) : null, draftScope);
   const patch: PolicySavePatch = {
@@ -1431,6 +1459,8 @@ function hydrateHostViewFromPluginCaches(hostId: string): void {
 }
 
 async function initPanel(): Promise<void> {
+  const initPref = curLocalePref();
+  void syncWorkerLocale(initPref, resolveLocale(initPref, env?.locale));
   const initLookupSeq = ++seqs.workspaceLookup, initSwitchSeq = seqs.hostSwitchApplied;
   hydrateHostViewFromPluginCaches(curHost());
   let initRepoRoot: string | null = null;
@@ -1538,7 +1568,7 @@ const Btn = (p: {
   </Button>
 );
 const SysRow = (p: { readonly label: string; readonly right: unknown }) =>
-  <Row align="center" gap="sm"><Box width={68} shrink={false}><Muted>{p.label}</Muted></Box><Grow>{typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}</Grow></Row>;
+  <Row align="center" gap="sm"><Box width={88} shrink={false}><Muted>{p.label}</Muted></Box><Grow>{typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}</Grow></Row>;
 const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) =>
   <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border><SplitRow><Text size="sm" weight="semibold">{p.title}</Text>{p.right ? <NoShrink>{p.right}</NoShrink> : null}</SplitRow>{p.children}</Box>;
 const IconTitleRow = (p: {
@@ -1627,21 +1657,29 @@ export default function Panel() {
   const cliIsOutdated = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(targetCliVersion, snap.cliVersion) > 0);
   const cliIsNewer = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(snap.cliVersion, targetCliVersion) > 0);
   const isDarkTheme = env?.theme?.colorScheme !== "light";
+  const localePref = curLocalePref();
+  const locale = resolveLocale(localePref, env?.locale);
+  const lo = { locale };
 
   const hosts = snap?.hosts?.length ? snap.hosts : read(knownHostsAtom);
   const currentHost = hosts.find((h) => h.hostId === hostId);
-  const hostLabel = currentHost?.label ?? (hostId === "local" ? "本地" : hostId.replace(/^env:/, ""));
+  const hostLabel = currentHost
+    ? formatLocalHostLabel(currentHost.hostId, currentHost.label, locale)
+    : (hostId === "local" ? m.common_local({}, lo) : hostId.replace(/^env:/, ""));
   const hostOptions = (hosts.some((h) => h.hostId === hostId)
     ? hosts : [{ hostId, label: hostLabel, kind: "environment" as const, reachable: true, stale: false }, ...hosts]
-  ).map((h) => { const b = h.hostId === "local" ? "本地" : h.label; return { value: h.hostId, label: h.stale ? `${b}（离线）` : b }; });
+  ).map((h) => {
+    const b = formatLocalHostLabel(h.hostId, h.label, locale);
+    return { value: h.hostId, label: h.stale ? m.header_host_offline({ label: b }, lo) : b };
+  });
 
   const rawRepos = snap?.repos ?? [];
   const { scopeKey } = resolveActiveScope(curScopeRaw(), snap, hostId, false);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE, scopeRepoRoot = isGlobalScope ? null : scopeKey;
   const pendingScope = read(pendingScopeAtom);
   const scopeOptions = [
-    { value: GLOBAL_SCOPE, label: "全局默认" },
-    ...rawRepos.filter((r) => r.hasOverride === true).map((r) => ({ value: r.path, label: `${r.name}（有覆盖）` })),
+    { value: GLOBAL_SCOPE, label: m.settings_global_default({}, lo) },
+    ...rawRepos.filter((r) => r.hasOverride === true).map((r) => ({ value: r.path, label: m.settings_repo_override_opt({ name: r.name }, lo) })),
     ...rawRepos.filter((r) => r.hasOverride !== true).map((r) => ({ value: r.path, label: r.name })),
     ...(!isGlobalScope && !rawRepos.some((r) => r.path === scopeKey) ? [{ value: scopeKey, label: scopeKey }] : []),
   ];
@@ -1658,15 +1696,15 @@ export default function Panel() {
   const activeLease = snap?.delegation?.activeLease ?? null;
   const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
-    ? { tone: "neutral", text: isLoading ? "连接中" : "—" }
-    : snap.cliMissing ? { tone: "danger", text: "未连接" }
-      : isStaleSnapshot ? { tone: "warning", text: "已离线" }
-        : snap.paused ? { tone: "warning", text: "已暂停" }
+    ? { tone: "neutral", text: isLoading ? m.header_status_connecting({}, lo) : "—" }
+    : snap.cliMissing ? { tone: "danger", text: m.header_status_disconnected({}, lo) }
+      : isStaleSnapshot ? { tone: "warning", text: m.header_status_offline({}, lo) }
+        : snap.paused ? { tone: "warning", text: m.header_status_paused({}, lo) }
           : effectivePresence === "resting"
-            ? { tone: "neutral", text: remainingLeaseText ? `托管中 · 剩 ${remainingLeaseText}` : "托管中" }
-            : { tone: "success", text: "运行中" };
+            ? { tone: "neutral", text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
+            : { tone: "success", text: m.header_status_active({}, lo) };
 
-  const draftCheck = validateConfigDraft(activePol);
+  const draftCheck = validateConfigDraft(activePol, locale);
   const patchDraft = (update: Partial<DraftState>) => {
     const cur = read(draftAtom);
     set(draftAtom, {
@@ -1680,7 +1718,7 @@ export default function Panel() {
   };
   const fieldProps = (label: string, key: string, extra?: string) => {
     const src = !isGlobalScope ? activePol?.fieldSources?.[key] : undefined;
-    const tag = src === "repo" ? "仓库覆盖" : src === "global" ? "继承全局" : src === "default" ? "继承默认" : undefined;
+    const tag = src === "repo" ? m.settings_override_repo({}, lo) : src === "global" ? m.settings_inherit_global({}, lo) : src === "default" ? m.settings_inherit_default({}, lo) : undefined;
     const desc = [tag, extra].filter(Boolean).join(" · ");
     return desc ? { label, description: desc } : { label };
   };
@@ -1726,7 +1764,7 @@ export default function Panel() {
     if (opts.nonBlocking) bumpLaneCount(laneKey, 1); else set(pendingActionAtom, key);
     set(noticeAtom, null);
     try {
-      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQ_TIMEOUT_MS });
+      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, locale, ...payload }, { timeoutMs: REQ_TIMEOUT_MS });
       const nextPol = extractPolicyFromRes(res, actionScope, true);
       if (res?.ok) {
         if (method === "v1.config.promote") {
@@ -1754,7 +1792,7 @@ export default function Panel() {
           if (nextPol) { rememberScopedPolicy(actionHost, resolvedScope, nextPol); applyScopePol(actionHost, resolvedScope, nextPol, preserveDirty, curDraft); }
           else if (!preserveDirty) { set(scopedPolicyAtom, null); void loadScopedPolicy(resolvedScope, { skipCache: true }); }
         }
-        set(noticeAtom, { tone: "warning", text: res.error ?? "文件已被其他地方修改，已重新读取" });
+        set(noticeAtom, { tone: "warning", text: res.error ?? m.notice_conflict_reloaded({}, lo) });
         return false;
       }
       if (res?.ok) {
@@ -1768,10 +1806,10 @@ export default function Panel() {
         set(noticeAtom, { tone: "success", text: res.message ?? fallbackOk });
         return true;
       }
-      set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "操作失败" });
+      set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? m.common_operation_failed({}, lo) });
       return false;
     } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "操作失败") });
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.common_operation_failed({}, lo)) });
       return false;
     } finally {
       if (opts.nonBlocking) bumpLaneCount(laneKey, -1);
@@ -1845,7 +1883,7 @@ export default function Panel() {
             if (!hasNewDirty) syncDraftFromPolicy(lastConflict.policy, resolvedScope, actionHost);
           } else if (!hasNewDirty) { set(scopedPolicyAtom, null); void loadScopedPolicy(resolvedScope, { skipCache: true }); }
         }
-        set(noticeAtom, { tone: "warning", text: lastConflict.error ?? "文件已被其他地方修改，已重新读取" });
+        set(noticeAtom, { tone: "warning", text: lastConflict.error ?? m.notice_conflict_reloaded({}, lo) });
         return;
       }
 
@@ -1890,8 +1928,8 @@ export default function Panel() {
         }
         if (ordinaryFails.length === 0) set(noticeAtom, { tone: "success", text: lastConfirmed.message ?? lastConfirmed.fallbackOk });
         else {
-          const failedSummary = [...new Set(ordinaryFails.map((e) => e.error ?? "操作失败"))].join("；");
-          set(noticeAtom, { tone: "danger", text: recovered ? `部分配置保存失败（${failedSummary}），未保存的改动已保留在草稿中` : failedSummary });
+          const failedSummary = [...new Set(ordinaryFails.map((e) => e.error ?? m.common_operation_failed({}, lo)))].join("; ");
+          set(noticeAtom, { tone: "danger", text: recovered ? m.notice_partial_save_failed({ detail: failedSummary }, lo) : failedSummary });
         }
         return;
       }
@@ -1907,12 +1945,12 @@ export default function Panel() {
           else syncDraftFromPolicy(rollback.policy, actionScope, actionHost);
         }
       }
-      if (stillOnHost) set(noticeAtom, { tone: "danger", text: ordinaryFails[ordinaryFails.length - 1]?.error ?? "操作失败" });
+      if (stillOnHost) set(noticeAtom, { tone: "danger", text: ordinaryFails[ordinaryFails.length - 1]?.error ?? m.common_operation_failed({}, lo) });
     };
 
     void plugin.request<V1ActionResult>("v1.config.save", {
       hostId: actionHost, scope: layerScope, ...(actionRepoRoot ? { repoRoot: actionRepoRoot } : {}),
-      ...(h !== undefined ? { expectHash: h } : {}), ...(p ? { expectPath: p } : {}), patch,
+      ...(h !== undefined ? { expectHash: h } : {}), ...(p ? { expectPath: p } : {}), patch, locale,
     }, { timeoutMs: REQ_TIMEOUT_MS }).then((res) => {
       bumpLaneCount(laneKey, -1);
       const nextPol = extractPolicyFromRes(res, actionScope, false);
@@ -1925,12 +1963,12 @@ export default function Panel() {
       finalizeLaneBatch();
     }).catch((err) => {
       bumpLaneCount(laneKey, -1);
-      Object.assign(entry, { settled: true, ok: false, error: errMsg(err, "操作失败") });
+      Object.assign(entry, { settled: true, ok: false, error: errMsg(err, m.common_operation_failed({}, lo)) });
       finalizeLaneBatch();
     });
   };
 
-  const handleSaveConfig = () => { if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(draftCheck.patch, activePol, "配置已保存"); };
+  const handleSaveConfig = () => { if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(draftCheck.patch, activePol, m.notice_saved({}, lo)); };
   const handleRepoKeyAction = (kind: "unset" | "promote", keys: readonly string[]) => {
     if (!scopeRepoRoot || isDirty || scopeLoading) return;
     const ep = expectRepoPath(activePol), rh = expectHash(activePol, "repo"), isUnset = kind === "unset";
@@ -1940,7 +1978,7 @@ export default function Panel() {
       isUnset
         ? { scope: "repo", repoRoot: scopeRepoRoot, keys, ...(rh !== undefined ? { expectHash: rh } : {}), ...(ep ? { expectPath: ep } : {}) }
         : { repoRoot: scopeRepoRoot, keys, ...(rh !== undefined ? { expectRepoHash: rh } : {}), ...(gh !== undefined ? { expectGlobalHash: gh } : {}), ...(ep ? { expectRepoPath: ep } : {}) },
-      isUnset ? "已恢复继承全局设置" : "已设为全局默认并清理仓库覆盖", { nonBlocking: isUnset },
+      isUnset ? m.settings_unset_ok({}, lo) : m.settings_promoted_ok({}, lo), { nonBlocking: isUnset },
     );
   };
   const laneSaveInFlight = isLaneBusy(scopedCacheKey(hostId, scopeKey)) || isLaneBusy(scopedCacheKey(hostId, GLOBAL_SCOPE));
@@ -1948,19 +1986,19 @@ export default function Panel() {
     void runHostAction(
       opts?.reinstall ? "reinstall-cli" : "install-cli", "v1.installCli",
       { ...(opts?.reinstall ? { reinstall: true } : {}), ...(repoPath ? { repoRoot: repoPath } : {}) },
-      opts?.reinstall ? "CLI 已重装" : "CLI 已更新", { timeoutMs: INSTALL_TIMEOUT_MS },
+      opts?.reinstall ? m.notice_cli_reinstalled({}, lo) : m.notice_cli_updated({}, lo), { timeoutMs: INSTALL_TIMEOUT_MS },
     ).then(() => { if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system") void loadDiagnostics(); });
   };
   const isPinging = read(pingingAtom), isCheckingUpdate = read(checkingUpdateAtom);
   const handleCheckUpdate = () => runHostAction(
-    "check-update", "v1.checkUpdate", repoPath ? { repoRoot: repoPath } : {}, "检查完成",
-    { busyAtom: checkingUpdateAtom, failText: "检查更新失败", reloadDiagOnHost: true },
+    "check-update", "v1.checkUpdate", repoPath ? { repoRoot: repoPath } : {}, m.notice_update_check_done({}, lo),
+    { busyAtom: checkingUpdateAtom, failText: m.notice_update_check_failed({}, lo), reloadDiagOnHost: true },
   );
   const getCurrentDiagText = () => (diag.hostId === hostId && diag.reportText ? diag.reportText : "") || buildFallbackDiagText(hostId, snap, mState.warnings);
   const copyTextWithNotice = (text: string, okText: string) => {
     void plugin.request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
-      .then((res) => set(noticeAtom, res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: "复制失败：当前环境无可用剪贴板程序。" }))
-      .catch((err) => set(noticeAtom, { tone: "danger", text: `复制失败：${errMsg(err, String(err))}` }));
+      .then((res) => set(noticeAtom, res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: m.notice_copy_no_clipboard({}, lo) }))
+      .catch((err) => set(noticeAtom, { tone: "danger", text: m.notice_copy_failed({ detail: errMsg(err, String(err)) }, lo) }));
   };
   const handlePing = async () => {
     const targetHost = curHost();
@@ -1969,19 +2007,19 @@ export default function Panel() {
       const res = await plugin.request<V1PingResult>("v1.ping", { hostId: targetHost }, { timeoutMs: REQ_TIMEOUT_MS });
       if (curHost() !== targetHost) return;
       if (res?.connectionStats) patchHostSnapshotsInPlace(targetHost, (s) => ({ ...s, connectionStats: res.connectionStats! }), { includePanelAtoms: true });
-      if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.error ?? "测速失败" });
-    } catch (err) { if (curHost() === targetHost) set(noticeAtom, { tone: "danger", text: `测速失败：${errMsg(err, String(err))}` }); }
+      if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.error ?? m.system_conn_ping_failed({}, lo) });
+    } catch (err) { if (curHost() === targetHost) set(noticeAtom, { tone: "danger", text: m.system_conn_ping_failed_detail({ detail: errMsg(err, String(err)) }, lo) }); }
     finally { set(pingingAtom, false); }
   };
   const handleExportDiagnostics = () => {
     const exportHost = hostId, reportData = getCurrentDiagText();
     const suggestedName = `owlgate-diag-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`;
     const exportViaWorker = () => plugin.request<V1DiagnosticsExportResponse>("diagnostics.export", { hostId: exportHost, text: reportData }, { timeoutMs: 10_000 })
-      .then((r) => { if (curHost() === exportHost) set(noticeAtom, r?.ok && r.path ? { tone: "success", text: `日志已导出到 ${r.path}` } : { tone: "danger", text: r?.error ?? "导出日志失败" }); })
-      .catch((err) => { if (curHost() === exportHost) set(noticeAtom, { tone: "danger", text: `导出失败：${errMsg(err, String(err))}` }); });
+      .then((r) => { if (curHost() === exportHost) set(noticeAtom, r?.ok && r.path ? { tone: "success", text: m.system_diag_exported({ path: r.path }, lo) } : { tone: "danger", text: r?.error ?? m.system_diag_export_failed({}, lo) }); })
+      .catch((err) => { if (curHost() === exportHost) set(noticeAtom, { tone: "danger", text: m.system_diag_export_failed_detail({ detail: errMsg(err, String(err)) }, lo) }); });
     if (files && typeof files.saveAs === "function") {
       void files.saveAs({ suggestedName, mimeType: "text/plain", data: reportData })
-        .then((res) => { if (res?.status === "saved" && curHost() === exportHost) set(noticeAtom, { tone: "success", text: `已导出日志（${suggestedName}）` }); })
+        .then((res) => { if (res?.status === "saved" && curHost() === exportHost) set(noticeAtom, { tone: "success", text: m.system_diag_exported_name({ name: suggestedName }, lo) }); })
         .catch(() => void exportViaWorker());
       return;
     }
@@ -2007,7 +2045,7 @@ export default function Panel() {
       if (rv !== null) patchHostSnapshotsInPlace(actionHost, (s) => opts.patchField(s, rv));
       if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text });
     };
-    void plugin.request<V1ActionResult>(opts.method, { hostId: actionHost, ...opts.payload, ...(repoPath ? { repoRoot: repoPath } : {}) }, { timeoutMs: REQ_TIMEOUT_MS })
+    void plugin.request<V1ActionResult>(opts.method, { hostId: actionHost, ...opts.payload, ...(repoPath ? { repoRoot: repoPath } : {}), locale }, { timeoutMs: REQ_TIMEOUT_MS })
       .then((res) => {
         if (reqSeq.get(actionHost) !== reqId) {
           if (res?.ok && optimistic.has(actionHost) && reqId > (confirmedSeq.get(actionHost) ?? 0)) {
@@ -2029,20 +2067,20 @@ export default function Panel() {
   const handleSetPaused = (paused: boolean) => runOptimisticHostSwitch({
     method: "v1.pause.set", payload: { paused }, value: paused, track: pauseTrack,
     readField: (s) => s.paused, patchField: (s, v) => ({ ...s, paused: v }),
-    okText: paused ? "已暂停派发" : "已恢复派发", failText: "切换暂停状态失败",
+    okText: paused ? m.notice_paused_on({}, lo) : m.notice_paused_off({}, lo), failText: m.notice_pause_failed({}, lo),
   });
   const handleSaveScriptDemo = (demo: DelegationScriptDemo) => {
     if (files && typeof files.saveAs === "function") {
       void files.saveAs({ suggestedName: demo.fileName, mimeType: "text/javascript", data: demo.code })
         .then((res) => {
           if (res?.status === "saved") {
-            set(noticeAtom, { tone: "success", text: `已保存 ${demo.fileName}；若保存到 ~/.config/owlgate/probes/，可点「填入路径」再点「测试」` });
+            set(noticeAtom, { tone: "success", text: m.delegation_demo_saved({ fileName: demo.fileName }, lo) });
           }
         })
-        .catch(() => copyTextWithNotice(demo.code, `保存失败，已复制 ${demo.fileName} 到剪贴板`));
+        .catch(() => copyTextWithNotice(demo.code, m.delegation_demo_save_failed_copied({ fileName: demo.fileName }, lo)));
       return;
     }
-    copyTextWithNotice(demo.code, `已复制 ${demo.fileName} 到剪贴板`);
+    copyTextWithNotice(demo.code, m.delegation_copied_demo({ fileName: demo.fileName }, lo));
   };
   const handleTestDelegationScript = async () => {
     const actionHost = curHost();
@@ -2053,7 +2091,7 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1DelegationTestScriptResponse>(
         "v1.delegation.testScript",
-        { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai" },
+        { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai", locale },
         { timeoutMs: 10_000 },
       );
       if (curHost() !== actionHost) return;
@@ -2064,15 +2102,16 @@ export default function Panel() {
           ...(res.reason !== undefined ? { reason: res.reason } : {}),
         });
       } else {
-        set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: res?.error ?? "脚本检测失败" });
+        set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: res?.error ?? m.delegation_script_test_failed({}, lo) });
       }
     } catch (err) {
-      if (curHost() === actionHost) set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: errMsg(err, "脚本检测失败") });
+      if (curHost() === actionHost) set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: errMsg(err, m.delegation_script_test_failed({}, lo)) });
     }
   };
+  const leasePresets = getLeaseTtlPresets(locale);
   const handleGrantLease = async () => {
     const actionHost = curHost();
-    const preset = LEASE_TTL_PRESETS.find((p) => p.id === read(leaseTtlPresetAtom)) ?? LEASE_TTL_PRESETS[1]!;
+    const preset = leasePresets.find((p) => p.id === read(leaseTtlPresetAtom)) ?? leasePresets[1]!;
     const chosenScope: "repo" | "global" = read(leaseScopeAtom) === "repo" && repoPath ? "repo" : "global";
     const syncRemoteHosts = read(leaseSyncRemoteAtom);
     set(pendingActionAtom, "grant-lease");
@@ -2087,6 +2126,7 @@ export default function Panel() {
           ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
           ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
           ...(syncRemoteHosts ? { syncRemoteHosts: true } : {}),
+          locale,
         },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
@@ -2097,17 +2137,17 @@ export default function Panel() {
         if (res.skippedHosts && res.skippedHosts.length > 0) {
           set(noticeAtom, {
             tone: "warning",
-            title: `已签发租约，${res.skippedHosts.length} 台远端主机已跳过`,
-            text: res.skippedHosts.map((s) => `${s.label}：${s.reason}`).join("；"),
+            title: m.delegation_granted_partial_title({ count: String(res.skippedHosts.length) }, lo),
+            text: res.skippedHosts.map((s) => `${s.label}: ${s.reason}`).join("; "),
           });
         } else {
-          set(noticeAtom, { tone: "success", text: res.message ?? "已签发托管租约" });
+          set(noticeAtom, { tone: "success", text: res.message ?? m.delegation_granted({}, lo) });
         }
       } else {
-        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? "签发托管租约失败" });
+        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? m.delegation_grant_failed({}, lo) });
       }
     } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "签发托管租约失败") });
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_grant_failed({}, lo)) });
     } finally {
       if (read(pendingActionAtom) === "grant-lease") set(pendingActionAtom, null);
     }
@@ -2119,15 +2159,15 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1ActionResult>(
         "v1.delegation.revokeLease",
-        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
       if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
       if (res?.snapshot) applySnapshot(res.snapshot, false);
       set(leaseDrawerOpenAtom, false);
-      set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? "已撤销托管租约，切回在线模式" } : { tone: "danger", text: res?.error ?? res?.message ?? "撤销托管租约失败" });
+      set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? m.delegation_revoked({}, lo) } : { tone: "danger", text: res?.error ?? res?.message ?? m.delegation_revoke_failed({}, lo) });
     } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "撤销托管租约失败") });
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_revoke_failed({}, lo)) });
     } finally {
       if (read(pendingActionAtom) === "revoke-lease") set(pendingActionAtom, null);
     }
@@ -2139,19 +2179,20 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1ActionResult>(
         "v1.delegation.reviewDecision",
-        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
       if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
       if (res?.snapshot) applySnapshot(res.snapshot, false);
+      const errStr = res?.error ?? "";
       set(noticeAtom, res?.ok
-        ? { tone: "success", text: res.message ?? (action === "accept" ? "已确认采纳该决策" : "已推翻并回滚该决策") }
+        ? { tone: "success", text: res.message ?? (action === "accept" ? m.delegation_review_accept_ok({}, lo) : m.delegation_review_rollback_ok({}, lo)) }
         : {
-          tone: (res?.error ?? "").includes("需人工执行") ? "warning" : "danger",
-          text: res?.error ?? res?.message ?? "提交决策反馈失败",
+          tone: errStr.includes("需人工执行") || /manual (?:execution|rollback|compensation)/i.test(errStr) ? "warning" : "danger",
+          text: res?.error ?? res?.message ?? m.delegation_review_failed({}, lo),
         });
     } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "提交决策反馈失败") });
+      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_review_failed({}, lo)) });
     } finally {
       if (read(reviewingCaseIdAtom) === caseId) set(reviewingCaseIdAtom, null);
     }
@@ -2163,8 +2204,8 @@ export default function Panel() {
       style: patch.style !== undefined ? patch.style : cur.style,
     };
     const okText = patch.style !== undefined && patch.enabled === undefined
-      ? "已更新工作区状态图标样式"
-      : nextCfg.enabled ? "已开启工作区状态图标" : "已关闭工作区状态图标";
+      ? m.notice_badge_style_updated({}, lo)
+      : nextCfg.enabled ? m.notice_badge_enabled({}, lo) : m.notice_badge_disabled({}, lo);
     runOptimisticHostSwitch({
       method: "v1.worktreeBadge.set",
       payload: patch,
@@ -2173,20 +2214,20 @@ export default function Panel() {
       readField: (s) => s.worktreeBadge ?? DEFAULT_BADGE_CFG,
       patchField: (s, v) => ({ ...s, worktreeBadge: v }),
       okText,
-      failText: "更新工作区状态图标失败",
+      failText: m.notice_badge_failed({}, lo),
     });
   };
   const buildUpgradeAction = () => ({
-    label: pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion ?? snap?.pluginVersion ?? ""}`,
+    label: pending === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion ?? snap?.pluginVersion ?? "" }, lo),
     icon: "upload", tone: "accent" as const, onPress: () => handleInstallCli(),
   });
   const renderSourceBadgeOrReset = (keys: readonly string[], disabled: boolean) => {
     if (isGlobalScope) return null;
-    if (!keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return <Muted>继承全局</Muted>;
+    if (!keys.some((k) => activePol?.fieldSources?.[k] === "repo")) return <Muted>{m.settings_inherit_global({}, lo)}</Muted>;
     return (
       <Button variant="ghost" tone="accent" size="xs" disabled={disabled || isDirty || scopeLoading || laneSaveInFlight}
-        tooltip={isDirty ? "请先保存或撤销当前修改" : "恢复继承全局默认"} onPress={() => handleRepoKeyAction("unset", keys)}>
-        仓库覆盖 ↺
+        tooltip={isDirty ? m.settings_repo_override_reset_dirty_tip({}, lo) : m.settings_repo_override_reset_tip({}, lo)} onPress={() => handleRepoKeyAction("unset", keys)}>
+        {m.settings_repo_override_badge({}, lo)}
       </Button>
     );
   };
@@ -2229,6 +2270,7 @@ export default function Panel() {
     };
     const nowMs = Date.now();
 
+    const familyModeOptions = getFamilyModeOptions(locale);
     return (
       <Stack key={role} gap="xs">
         <SplitRow>
@@ -2236,9 +2278,9 @@ export default function Panel() {
           {renderSourceBadgeOrReset([`roles.${role}`, `cross_family.${role}`], locked)}
         </SplitRow>
         <SplitRow>
-          <Muted>按顺序选第一个可用的</Muted>
-          <Box maxWidth={148} shrink={false}>
-            <Select label={`${title} 跨家族策略`} labelHidden value={familyMode} options={FAMILY_MODE_OPTIONS} disabled={locked}
+          <Grow><Muted truncate>{m.settings_cand_subtitle({}, lo)}</Muted></Grow>
+          <Box maxWidth={152} shrink={false}>
+            <Select label={m.settings_cand_family_aria({ role: title }, lo)} labelHidden value={familyMode} options={familyModeOptions} disabled={locked}
               onChange={(v: string) => patchDraft(role === "oracle" ? { oracleFamily: normalizeFamilyMode(v) } : { reviewerFamily: normalizeFamilyMode(v) })} />
           </Box>
         </SplitRow>
@@ -2246,34 +2288,35 @@ export default function Panel() {
           const isOpen = Boolean(picker.open?.role === role && picker.open.index === idx);
           const tabAgent = picker.agent || cand.agent, q = picker.query.trim();
           const filtered = isOpen ? filterModels(models, tabAgent, picker.query) : [];
-          const modelMeta = models.find((m) => m.agent === cand.agent && m.model === cand.model);
+          const modelMeta = models.find((item) => item.agent === cand.agent && item.model === cand.model);
           const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
-          const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || "选择模型";
+          const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || m.settings_cand_pick_model({}, lo);
           const provUnavail = mState.warnings.some((w) => { const l = w.toLowerCase(); return l.startsWith(`${cand.agent.toLowerCase()}:`) || l.startsWith("orca:"); });
-          const availWarn = catalogLoaded && !modelMeta ? (!catalogComplete || provUnavail ? "模型目录暂不可用" : "当前主机未安装") : null;
+          const availWarn = catalogLoaded && !modelMeta ? (!catalogComplete || provUnavail ? m.settings_cand_unavail_catalog({}, lo) : m.settings_cand_unavail_host({}, lo)) : null;
           const candMeta = [agentLabel(cand.agent), cand.effort, availWarn].filter(Boolean).join(" · ");
-          const qHint = !availWarn ? evaluateCandidateQuotaHint(cand.agent, cand.model, modelMeta?.family, quotaSnapshots, draft.quota, nowMs) : { state: "healthy" as const };
+          const qHint = !availWarn ? evaluateCandidateQuotaHint(cand.agent, cand.model, modelMeta?.family, quotaSnapshots, draft.quota, nowMs, locale) : { state: "healthy" as const };
           const allowedEfforts: readonly Effort[] = modelMeta?.efforts?.length ? EFFORT_VALUES.filter((e) => modelMeta.efforts!.includes(e) || e === cand.effort) : EFFORT_VALUES;
-          const hasCurrentInList = filtered.some((m) => m.agent === cand.agent && m.model === cand.model);
+          const hasCurrentInList = filtered.some((item) => item.agent === cand.agent && item.model === cand.model);
+          const idxStr = String(idx + 1);
           return (
             <Stack key={`${role}-${idx}`} gap="xs">
               <HRow>
                 <Text size="xs" muted weight={idx === 0 ? "semibold" : "regular"}>{idx + 1}</Text>
                 <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
-                  <List label={`${title} 候选 ${idx + 1}`}>
+                  <List label={m.settings_cand_list_aria({ role: title, index: idxStr }, lo)}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
-                      <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: "首选" } : {})} meta={candMeta}
+                      <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: m.settings_cand_primary({}, lo) } : {})} meta={candMeta}
                         {...(qHint.hint ? { warnMeta: qHint.hint } : {})}
-                        right={isOpen ? <NoShrink><Text size="xs" tone="accent">收起 ▴</Text></NoShrink> : null} />
+                        right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null} />
                     </ListItem>
                   </List>
                 </Box>
                 {!isOpen ? (
                   <NoShrink>
                     <HRow>
-                      <GhostIcon icon="collapse" label={`上移 ${title} 候选 ${idx + 1}`} tooltip="上移一位" disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)} />
-                      <GhostIcon icon="expand" label={`下移 ${title} 候选 ${idx + 1}`} tooltip="下移一位" disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)} />
-                      <GhostIcon icon="delete" label={`删除 ${title} 候选 ${idx + 1}`} tooltip="删除候选" disabled={locked} onPress={() => removeItem(idx)} />
+                      <GhostIcon icon="collapse" label={m.settings_cand_move_up_aria({ role: title, index: idxStr }, lo)} tooltip={m.settings_cand_move_up_tip({}, lo)} disabled={locked || idx === 0} onPress={() => moveItem(idx, -1)} />
+                      <GhostIcon icon="expand" label={m.settings_cand_move_down_aria({ role: title, index: idxStr }, lo)} tooltip={m.settings_cand_move_down_tip({}, lo)} disabled={locked || idx === list.length - 1} onPress={() => moveItem(idx, 1)} />
+                      <GhostIcon icon="delete" label={m.settings_cand_delete_aria({ role: title, index: idxStr }, lo)} tooltip={m.settings_cand_delete_tip({}, lo)} disabled={locked} onPress={() => removeItem(idx)} />
                     </HRow>
                   </NoShrink>
                 ) : null}
@@ -2281,9 +2324,9 @@ export default function Panel() {
               {isOpen ? (
                 <Box {...PICKER_BOX}>
                   <HRow>
-                    <Grow><Input type="search" label={`${title} 候选 ${idx + 1} 搜索模型`} labelHidden value={picker.query} placeholder="搜索所有 Agent 和模型…" disabled={locked} onChange={(v: string) => set(pickerAtom, { ...read(pickerAtom), query: v })} /></Grow>
-                    <GhostIcon icon="refresh" label="刷新模型目录" tooltip="重新读取模型目录" disabled={mState.loading} onPress={() => void loadModels(true)} />
-                    <GhostIcon icon="close" label="收起模型选择" tooltip="收起" onPress={() => set(pickerAtom, CLOSED_PICKER)} />
+                    <Grow><Input type="search" label={m.settings_cand_search_aria({ role: title, index: idxStr }, lo)} labelHidden value={picker.query} placeholder={m.settings_cand_search_placeholder({}, lo)} disabled={locked} onChange={(v: string) => set(pickerAtom, { ...read(pickerAtom), query: v })} /></Grow>
+                    <GhostIcon icon="refresh" label={m.settings_cand_refresh_models_aria({}, lo)} tooltip={m.settings_cand_refresh_models_tip({}, lo)} disabled={mState.loading} onPress={() => void loadModels(true)} />
+                    <GhostIcon icon="close" label={m.settings_cand_picker_close_aria({}, lo)} tooltip={m.common_collapse({}, lo)} onPress={() => set(pickerAtom, CLOSED_PICKER)} />
                   </HRow>
                   <HRow wrap>
                     {orderedAgents.map((ag) => (
@@ -2291,27 +2334,27 @@ export default function Panel() {
                     ))}
                   </HRow>
                   {models.length === 0 && !mState.loading ? (
-                    <Input label={`${title} 候选 ${idx + 1} 模型 ID`} labelHidden value={cand.model} placeholder="输入模型名称（如 gpt-6.2-astra）" disabled={locked}
+                    <Input label={m.settings_cand_model_id_aria({ role: title, index: idxStr }, lo)} labelHidden value={cand.model} placeholder={m.settings_cand_model_placeholder({}, lo)} disabled={locked}
                       onChange={(v: string) => patchItem(idx, (it) => ({ ...it, agent: tabAgent, model: v }))} />
                   ) : (
                     <Box maxHeight={200} scroll="y">
-                      {filtered.length === 0 && (q || !cand.model) ? <Muted>{mState.loading ? "读取模型中…" : "无匹配模型"}</Muted> : (
-                        <List label={`${title} 候选 ${idx + 1} 可选模型`}>
+                      {filtered.length === 0 && (q || !cand.model) ? <Muted>{mState.loading ? m.settings_cand_loading_models({}, lo) : m.settings_cand_no_match({}, lo)}</Muted> : (
+                        <List label={m.settings_cand_options_aria({ role: title, index: idxStr }, lo)}>
                           {!q && tabAgent === cand.agent && cand.model && !hasCurrentInList ? (
-                            <ListItem key={`cur-${cand.agent}-${cand.model}`} title={cand.model} description="当前配置" icon="check" current disabled={locked} onPress={() => {}} />
+                            <ListItem key={`cur-${cand.agent}-${cand.model}`} title={cand.model} description={m.settings_cand_current_cfg({}, lo)} icon="check" current disabled={locked} onPress={() => {}} />
                           ) : null}
-                          {filtered.map((m) => {
-                            const isSelected = m.agent === cand.agent && m.model === cand.model;
-                            const badge = KIND_BADGES[modelKind(m)], desc = q ? [agentLabel(m.agent), badge].filter(Boolean).join(" · ") : badge;
-                            const iconSrc = modelIconPath(m.agent, m.model, isDarkTheme);
+                          {filtered.map((opt) => {
+                            const isSelected = opt.agent === cand.agent && opt.model === cand.model;
+                            const badge = getKindBadge(modelKind(opt), locale), desc = q ? [agentLabel(opt.agent), badge].filter(Boolean).join(" · ") : badge;
+                            const iconSrc = modelIconPath(opt.agent, opt.model, isDarkTheme);
                             return (
-                              <ListItem key={m.id} {...(!iconSrc ? { icon: isSelected ? "check" : "bot" } : {})} current={isSelected} disabled={locked}
+                              <ListItem key={opt.id} {...(!iconSrc ? { icon: isSelected ? "check" : "bot" } : {})} current={isSelected} disabled={locked}
                                 onPress={() => patchItem(idx, (it) => ({
-                                  ...it, agent: m.agent, model: m.model,
-                                  effort: m.efforts?.length && !m.efforts.includes(it.effort) ? m.efforts[m.efforts.length - 1]! : it.effort,
+                                  ...it, agent: opt.agent, model: opt.model,
+                                  effort: opt.efforts?.length && !opt.efforts.includes(it.effort) ? opt.efforts[opt.efforts.length - 1]! : it.effort,
                                 }))}>
-                                <IconTitleRow icon={iconSrc} title={modelDisplayName(m)} titleSize="xs" titleWeight={isSelected ? "semibold" : "regular"} meta={desc ?? null}
-                                  right={isSelected ? <StatusPill tone="accent" label="当前" /> : null} />
+                                <IconTitleRow icon={iconSrc} title={modelDisplayName(opt)} titleSize="xs" titleWeight={isSelected ? "semibold" : "regular"} meta={desc ?? null}
+                                  right={isSelected ? <StatusPill tone="accent" label={m.common_current({}, lo)} /> : null} />
                               </ListItem>
                             );
                           })}
@@ -2321,7 +2364,7 @@ export default function Panel() {
                   )}
                   <Separator />
                   <SplitRow>
-                    <NoShrink><Muted>思考强度</Muted></NoShrink>
+                    <NoShrink><Muted>{m.settings_cand_effort({}, lo)}</Muted></NoShrink>
                     <HRow wrap>
                       {allowedEfforts.map((eff) => (
                         <Btn key={eff} v={cand.effort === eff ? "solid" : "ghost"} tone={cand.effort === eff ? "accent" : "neutral"} disabled={locked}
@@ -2335,7 +2378,7 @@ export default function Panel() {
             </Stack>
           );
         })}
-        <Row><Btn icon="add" disabled={locked} onPress={addItem}>添加候选</Btn></Row>
+        <Row><Btn icon="add" disabled={locked} onPress={addItem}>{m.settings_add_candidate({}, lo)}</Btn></Row>
       </Stack>
     );
   };
@@ -2399,8 +2442,10 @@ export default function Panel() {
       snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={requestedScope}
       activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={expandedStepKey}
       jumpingStepKey={jumpingStepKey} reviewingCaseId={reviewingCaseId} models={models} isStaleSnapshot={isStaleSnapshot}
-      lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt) : null}
+      lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt, locale) : null}
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
+      locale={locale}
+      localePref={localePref}
       onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); }}
       onSelectWorktree={(wtPath) => { set(selectedWorktreeAtom, wtPath); set(listScopeAtom, "worktree"); set(expandedStepAtom, null); }}
       onToggleStep={(stepKey) => set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey)}
@@ -2429,13 +2474,13 @@ export default function Panel() {
     const activeCount = gAgents.filter((a) => a.state === "active").length;
     const supportedCount = gAgents.filter((a) => a.supported).length;
     const gBadge: { readonly tone: Tone; readonly label: string } =
-      gLoading && !gStatus ? { tone: "neutral", label: "读取中…" }
-        : gState.error && gState.hostId === hostId ? { tone: "warning", label: "不可用" }
+      gLoading && !gStatus ? { tone: "neutral", label: m.guidance_badge_loading({}, lo) }
+        : gState.error && gState.hostId === hostId ? { tone: "warning", label: m.guidance_badge_unavailable({}, lo) }
           : !gStatus ? { tone: "neutral", label: "—" }
-            : !gStatus.enabled ? { tone: "neutral", label: "已关闭" }
-              : supportedCount > 0 && activeCount === supportedCount ? { tone: "success", label: `${activeCount}/${supportedCount} 已生效` }
-                : activeCount > 0 ? { tone: "warning", label: `${activeCount}/${supportedCount} 已生效` }
-                  : { tone: "neutral", label: "未安装" };
+            : !gStatus.enabled ? { tone: "neutral", label: m.guidance_badge_off({}, lo) }
+              : supportedCount > 0 && activeCount === supportedCount ? { tone: "success", label: m.guidance_badge_active_ratio({ active: String(activeCount), supported: String(supportedCount) }, lo) }
+                : activeCount > 0 ? { tone: "warning", label: m.guidance_badge_active_ratio({ active: String(activeCount), supported: String(supportedCount) }, lo) }
+                  : { tone: "neutral", label: m.guidance_badge_not_installed({}, lo) };
     const gBusy = read(guidanceBusyAtom), gDisabled = isBusy || gBusy !== null || gLoading || !hostReady;
     const applyGuidance = (h: string, st: GuidanceStatusPayload) => {
       guidanceCache.set(h, { status: st, fetchedAtMs: Date.now() });
@@ -2450,63 +2495,65 @@ export default function Panel() {
       const reqSeq = (guidanceToggleSeqByHost.get(actionHost) ?? 0) + 1;
       guidanceToggleSeqByHost.set(actionHost, reqSeq);
       if (!guidanceRollbackByHost.has(actionHost)) guidanceRollbackByHost.set(actionHost, baseStatus);
-      const optimistic = applyOptimisticGuidanceEnabled(baseStatus, nextEnabled);
+      const optimistic = applyOptimisticGuidanceEnabled(baseStatus, nextEnabled, locale);
       applyGuidance(actionHost, optimistic); set(noticeAtom, null);
       const rollbackOnErr = (text: string) => {
         const rb = guidanceRollbackByHost.get(actionHost); guidanceRollbackByHost.delete(actionHost);
         if (rb) applyGuidance(actionHost, rb);
         if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text });
       };
-      void plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action: nextEnabled ? "on" : "off" }, { timeoutMs: REQ_TIMEOUT_MS })
+      void plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action: nextEnabled ? "on" : "off", locale }, { timeoutMs: REQ_TIMEOUT_MS })
         .then((res) => {
           if (guidanceToggleSeqByHost.get(actionHost) !== reqSeq) return;
-          if (!res?.ok) { rollbackOnErr(res?.error ?? "更新 Agent 自动提醒失败"); return; }
+          if (!res?.ok) { rollbackOnErr(res?.error ?? m.guidance_update_failed({}, lo)); return; }
           guidanceRollbackByHost.delete(actionHost);
           if (res.status) applyGuidance(actionHost, res.status);
-          if (curHost() === actionHost) setGuidanceNotice(res, nextEnabled ? "已开启自动提醒" : "已关闭自动提醒");
+          if (curHost() === actionHost) setGuidanceNotice(res, nextEnabled ? m.guidance_on_ok({}, lo) : m.guidance_off_ok({}, lo));
         })
-        .catch((err) => { if (guidanceToggleSeqByHost.get(actionHost) === reqSeq) rollbackOnErr(errMsg(err, "更新 Agent 自动提醒失败")); });
+        .catch((err) => { if (guidanceToggleSeqByHost.get(actionHost) === reqSeq) rollbackOnErr(errMsg(err, m.guidance_update_failed({}, lo))); });
     };
     const runGuidance = async (action: "install" | "uninstall", agent?: string) => {
       const actionHost = hostId, pKey = `guidance-${action}-${agent ?? "all"}`;
       set(guidanceBusyAtom, pKey); set(noticeAtom, null);
       try {
-        const res = await plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action, ...(agent ? { agent } : {}) }, { timeoutMs: REQ_TIMEOUT_MS });
+        const res = await plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action, ...(agent ? { agent } : {}), locale }, { timeoutMs: REQ_TIMEOUT_MS });
         if (curHost() !== actionHost) return;
         if (res?.ok) {
           if (res.status) applyGuidance(actionHost, res.status); else { guidanceCache.del(actionHost); void loadGuidanceStatus(true); }
-          setGuidanceNotice(res, "已更新 Agent 自动提醒");
-        } else set(noticeAtom, { tone: "danger", text: res?.error ?? "更新 Agent 自动提醒失败" });
-      } catch (err) { if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, "更新 Agent 自动提醒失败") }); }
+          setGuidanceNotice(res, m.guidance_updated({}, lo));
+        } else set(noticeAtom, { tone: "danger", text: res?.error ?? m.guidance_update_failed({}, lo) });
+      } catch (err) { if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.guidance_update_failed({}, lo)) }); }
       finally { if (read(guidanceBusyAtom) === pKey) set(guidanceBusyAtom, null); }
     };
 
     return (
-      <SysCard title="Agent 自动提醒" right={<HRow><StatusPill tone={gBadge.tone} label={gBadge.label} /><GhostIcon icon="refresh" label="刷新 Agent 提醒状态" disabled={gLoading || !hostReady} onPress={() => void loadGuidanceStatus(true)} /></HRow>}>
-        <Muted>会话开始时提醒先审方案再审查，不拦截操作</Muted>
+      <SysCard title={m.guidance_card_title({}, lo)} right={<HRow><StatusPill tone={gBadge.tone} label={gBadge.label} /><GhostIcon icon="refresh" label={m.guidance_refresh_label({}, lo)} disabled={gLoading || !hostReady} onPress={() => void loadGuidanceStatus(true)} /></HRow>}>
+        <Muted>{m.guidance_card_desc({}, lo)}</Muted>
         {gState.error && gState.hostId === hostId ? <Text size="xs" tone="warning">{gState.error}</Text>
-          : gLoading && !gStatus ? <Skeleton shape="text" lines={2} label="读取 Agent 自动提醒状态" />
+          : gLoading && !gStatus ? <Skeleton shape="text" lines={2} label={m.guidance_loading_skeleton({}, lo)} />
             : gStatus ? (
               <Stack gap="xs">
-                <Switch label="启用自动提醒" checked={gStatus.enabled} disabled={gDisabled} onChange={(c: boolean) => toggleGuidanceEnabled(c)} />
+                <Switch label={m.guidance_enable_switch({}, lo)} checked={gStatus.enabled} disabled={gDisabled} onChange={(c: boolean) => toggleGuidanceEnabled(c)} />
                 <Row gap="xs" wrap>
-                  <Btn v="outline" disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("install")}>{gBusy === "guidance-install-all" ? "安装中…" : "一键安装"}</Btn>
-                  <Btn disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("uninstall")}>{gBusy === "guidance-uninstall-all" ? "移除中…" : "全部移除"}</Btn>
+                  <Btn v="outline" disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("install")}>{gBusy === "guidance-install-all" ? m.common_installing({}, lo) : m.guidance_install_all({}, lo)}</Btn>
+                  <Btn disabled={gDisabled || supportedCount === 0} onPress={() => void runGuidance("uninstall")}>{gBusy === "guidance-uninstall-all" ? m.guidance_removing({}, lo) : m.guidance_remove_all({}, lo)}</Btn>
                 </Row>
-                {gAgents.length === 0 ? <Muted>当前主机未检测到已安装 Agent。</Muted> : (
+                {gAgents.length === 0 ? <Muted>{m.guidance_no_agents({}, lo)}</Muted> : (
                   <Stack gap="xs">
                     {gAgents.map((ag) => {
-                      const badge = AGENT_STATE_BADGES[ag.state], canInstall = ag.supported && (ag.state === "not_installed" || ag.state === "partial");
+                      const badge = getAgentStateBadge(ag.state, locale), canInstall = ag.supported && (ag.state === "not_installed" || ag.state === "partial");
                       const canUninstall = ag.supported && UNINSTALLABLE_GUIDANCE_STATES.has(ag.state);
-                      const subText = ag.state === "active" || (ag.state === "not_installed" && canInstall) ? null : (ag.actionHint ?? ag.reason);
+                      const subText = ag.state === "active" || (ag.state === "not_installed" && canInstall)
+                        ? null
+                        : (formatGuidanceAgentActionHint(ag, locale) ?? formatGuidanceAgentReason(ag, locale));
                       return (
                         <Stack key={ag.id} gap="none">
                           <SplitRow>
                             <HRow><BrandIcon src={modelIconPath(ag.id, "", isDarkTheme)} size={16} /><Text size="sm" weight="medium">{ag.name}</Text></HRow>
                             <HRow>
                               <StatusPill tone={badge.tone} label={badge.label} />
-                              {canInstall ? <Btn disabled={gDisabled} onPress={() => void runGuidance("install", ag.id)}>{ag.state === "partial" ? "补齐" : "安装"}</Btn>
-                                : canUninstall ? <Btn disabled={gDisabled} onPress={() => void runGuidance("uninstall", ag.id)}>移除</Btn> : null}
+                              {canInstall ? <Btn disabled={gDisabled} onPress={() => void runGuidance("install", ag.id)}>{ag.state === "partial" ? m.common_repair({}, lo) : m.common_install({}, lo)}</Btn>
+                                : canUninstall ? <Btn disabled={gDisabled} onPress={() => void runGuidance("uninstall", ag.id)}>{m.common_remove({}, lo)}</Btn> : null}
                             </HRow>
                           </SplitRow>
                           {subText ? <Muted>{subText}</Muted> : null}
@@ -2524,23 +2571,23 @@ export default function Panel() {
   const renderWorktreeBadgeCard = () => {
     const badgeCfg = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
     const disabled = !hostReady || Boolean(snap?.cliMissing);
-    const tipText = formatWorktreeBadgeTooltip(badgeCfg.style);
+    const tipText = formatWorktreeBadgeTooltip(badgeCfg.style, locale);
     const tipOpen = read(worktreeBadgeTipOpenAtom);
     return (
       <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
         <SplitRow>
           <HRow>
-            <Text size="sm" weight="medium">工作区状态图标</Text>
+            <Text size="sm" weight="medium">{m.settings_badge_title({}, lo)}</Text>
             <GhostIcon
               icon="info"
-              label="工作区状态图标说明"
+              label={m.settings_badge_info_label({}, lo)}
               tooltip={tipText}
               onPress={() => set(worktreeBadgeTipOpenAtom, !tipOpen)}
             />
           </HRow>
           <NoShrink>
             <Switch
-              label={badgeCfg.enabled ? "已开启" : "已关闭"}
+              label={badgeCfg.enabled ? m.common_on({}, lo) : m.common_off({}, lo)}
               checked={badgeCfg.enabled}
               disabled={disabled}
               onChange={(checked: boolean) => handleSetWorktreeBadge({ enabled: checked })}
@@ -2552,6 +2599,20 @@ export default function Panel() {
     );
   };
 
+  const handleLocaleChange = (raw: string) => {
+    const nextPref: LocalePreference = isLocalePreference(raw) ? raw : "auto";
+    const nextLocale = resolveLocale(nextPref, env?.locale);
+    set(localePrefAtom, nextPref);
+    void syncWorkerLocale(nextPref, nextLocale).then(() => {
+      if (curHost() === "local") void refreshSnapshot(undefined, false, { silent: true });
+    });
+  };
+  const localeOptions = [
+    { value: "auto", label: m.lang_auto({}, lo) },
+    { value: "en", label: m.lang_en({}, lo) },
+    { value: "zh-CN", label: m.lang_zh_cn({}, lo) },
+  ];
+
   const renderSystemTab = (diagnostics: readonly string[]) => {
     const isLocal = hostId === "local", stats = snap?.connectionStats;
     const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
@@ -2561,10 +2622,12 @@ export default function Panel() {
     const syncLastOkAtMs = snapLastOkAtMs ?? connLastOkAtMs;
     const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
     const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
-    const connBadge: { readonly tone: Tone; readonly label: string } = !snap ? { tone: "neutral", label: "连接中" }
-      : connFailed || snap.cliMissing || isStaleSnapshot ? { tone: "danger", label: "已离线" } : { tone: "success", label: "正常" };
-    const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? "进程内调用" : "orca 子进程";
-    const connChannel = isLocal ? "本机 CLI" : `${chKind}${stats?.spawnsPerCall != null ? `（${stats.spawnsPerCall} 进程/次）` : ""}`;
+    const connBadge: { readonly tone: Tone; readonly label: string } = !snap ? { tone: "neutral", label: m.header_status_connecting({}, lo) }
+      : connFailed || snap.cliMissing || isStaleSnapshot ? { tone: "danger", label: m.system_conn_offline({}, lo) } : { tone: "success", label: m.system_conn_ok({}, lo) };
+    const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? m.system_channel_in_process({}, lo) : m.system_channel_orca_sub({}, lo);
+    const connChannel = isLocal
+      ? m.common_local_cli({}, lo)
+      : stats?.spawnsPerCall != null ? m.system_channel_spawns({ kind: chKind, spawns: String(stats.spawnsPerCall) }, lo) : chKind;
     const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
     const manualUpgradeCmd = buildManualUpgradeCmd(isLocal, connPlatform, targetCliVersion ?? snap?.pluginVersion ?? "latest");
     const globalPolicyPath = snap?.policy?.layers?.global ?? null;
@@ -2574,38 +2637,40 @@ export default function Panel() {
     const catalogFetchedAt = useLocalModels ? mState.fetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
     const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
     const catalogWarnings = useLocalModels ? mState.warnings.length : (snap?.modelCatalog?.warningCount ?? 0);
-    const cliVersionText = snap?.cliMissing ? "未安装"
+    const cliVersionText = snap?.cliMissing ? m.system_cli_not_installed({}, lo)
       : snap?.cliVersion
         ? cliIsOutdated && targetCliVersion ? `v${snap.cliVersion} → v${targetCliVersion}`
-          : cliIsNewer && targetCliVersion ? `v${snap.cliVersion}（高于插件 v${targetCliVersion}）` : `v${snap.cliVersion}`
+          : cliIsNewer && targetCliVersion ? m.system_cli_newer_text({ cli: snap.cliVersion, plugin: targetCliVersion }, lo) : `v${snap.cliVersion}`
         : "—";
     const diagCount = diag.hostId === hostId ? diag.count : 0;
     const diagWarnCount = (diag.hostId === hostId ? diag.warnCount : 0) + diagnostics.length;
-    const diagDesc = diagCount > 0 || diagWarnCount > 0 ? `${diagCount} 条${diagWarnCount > 0 ? ` · ${diagWarnCount} 条警告` : ""} · 最近在上` : "暂无记录";
+    const diagDesc = diagCount > 0 || diagWarnCount > 0
+      ? m.system_diag_desc({ count: String(diagCount), warns: diagWarnCount > 0 ? m.system_diag_desc_warns({ count: String(diagWarnCount) }, lo) : "" }, lo)
+      : m.system_diag_desc_empty({}, lo);
 
     return (
       <Stack gap="sm">
-        <SysCard title="连接" right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
+        <SysCard title={m.system_conn_title({}, lo)} right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
           {connFailed ? (
             <Stack gap="none">
-              <Text size="xs" tone="warning">{syncLastOkAtMs != null ? `未更新 · 最后同步 ${formatClockTime(new Date(syncLastOkAtMs).toISOString())}` : "未更新 · 尚未连接成功"}</Text>
+              <Text size="xs" tone="warning">{syncLastOkAtMs != null ? m.system_conn_stale_last({ clock: formatClockTime(new Date(syncLastOkAtMs).toISOString(), locale) }, lo) : m.system_conn_stale_never({}, lo)}</Text>
               <Text size="xs" tone="danger" truncate>{connError}</Text>
             </Stack>
           ) : null}
-          <SysRow label="主机" right={`${hostLabel}${connPlatform ? `（${connPlatform}）` : ""}`} />
+          <SysRow label={m.system_conn_host({}, lo)} right={`${hostLabel}${connPlatform ? ` (${connPlatform})` : ""}`} />
           <SysRow
-            label="延时"
+            label={m.system_conn_latency({}, lo)}
             right={
               isLocal ? (
-                <Text size="xs">本机</Text>
+                <Text size="xs">{m.system_conn_latency_local({}, lo)}</Text>
               ) : isLoading || (isRefreshing && !hasLatency) ? (
-                <Skeleton shape="text" lines={1} label="读取延时" />
+                <Skeleton shape="text" lines={1} label={m.system_conn_latency_reading({}, lo)} />
               ) : (
                 <HRow>
                   <Text size="xs">
                     {hasLatency
                       ? stats?.medianRoundTripMs != null
-                        ? `最近 ${formatLatencySec(stats?.lastRoundTripMs)} · 中位 ${formatLatencySec(stats.medianRoundTripMs)}`
+                        ? m.system_conn_latency_stats({ last: formatLatencySec(stats?.lastRoundTripMs), med: formatLatencySec(stats.medianRoundTripMs) }, lo)
                         : `${formatLatencySec(stats?.lastRoundTripMs)}`
                       : "—"}
                   </Text>
@@ -2616,53 +2681,65 @@ export default function Panel() {
                     disabled={isBusy || isRefreshing || isPinging}
                     onPress={() => void handlePing()}
                   >
-                    {isPinging ? "测速中…" : "测速"}
+                    {isPinging ? m.system_conn_pinging({}, lo) : m.system_conn_ping({}, lo)}
                   </Button>
                 </HRow>
               )
             }
           />
-          <SysRow label="最近通信" right={isLoading ? <Skeleton shape="text" lines={1} label="读取最近通信时间" /> : connLastOkAtMs != null ? <RelativeTime at={connLastOkAtMs} format="short" /> : <Muted>—</Muted>} />
-          <SysRow label="通道" right={connChannel} />
+          <SysRow label={m.system_conn_last_contact({}, lo)} right={isLoading ? <Skeleton shape="text" lines={1} label={m.system_conn_last_contact_skeleton({}, lo)} /> : connLastOkAtMs != null ? (shouldUseNativeRelativeTime(locale, env?.locale, localePref) ? <RelativeTime at={connLastOkAtMs} format="short" /> : <Text size="xs">{formatRelativeTimeCompact(connLastOkAtMs, locale)}</Text>) : <Muted>—</Muted>} />
+          <SysRow label={m.system_conn_channel({}, lo)} right={connChannel} />
           <Separator />
-          <Switch label="跟随 Orca 自动切主机" checked={followWorkspace} onChange={(c: boolean) => { set(followWorkspaceAtom, c); if (c) void syncFollowWorkspaceNow(); else seqs.workspaceLookup += 1; }} />
+          <Switch label={m.system_follow_workspace({}, lo)} checked={followWorkspace} onChange={(c: boolean) => { set(followWorkspaceAtom, c); if (c) void syncFollowWorkspaceNow(); else seqs.workspaceLookup += 1; }} />
+          <SysRow
+            label={m.lang_label({}, lo)}
+            right={
+              <Select
+                label={m.lang_label({}, lo)}
+                labelHidden
+                value={localePref}
+                options={localeOptions}
+                onChange={handleLocaleChange}
+              />
+            }
+          />
         </SysCard>
         {renderGuidanceCard()}
         {renderWorktreeBadgeCard()}
-        <SysCard title="版本" right={cliIsOutdated ? <StatusPill tone="warning" label="版本过旧" /> : cliIsNewer ? <StatusPill tone="neutral" label="CLI 较新" /> : snap && !snap.cliMissing ? <StatusPill tone="success" label="最新" /> : null}>
-          <SysRow label="插件" right={`v${snap?.pluginVersion ?? "—"}`} />
+        <SysCard title={m.system_version_title({}, lo)} right={cliIsOutdated ? <StatusPill tone="warning" label={m.system_cli_outdated_badge({}, lo)} /> : cliIsNewer ? <StatusPill tone="neutral" label={m.system_cli_newer_badge({}, lo)} /> : snap && !snap.cliMissing ? <StatusPill tone="success" label={m.system_cli_up_to_date_badge({}, lo)} /> : null}>
+          <SysRow label={m.system_plugin_label({}, lo)} right={`v${snap?.pluginVersion ?? "—"}`} />
           <SysRow label="CLI" right={cliVersionText} />
-          {snap?.localCliPath ? renderCopyPathRow("路径", snap.localCliPath, "—", "复制 CLI 路径", "CLI 路径已复制") : null}
+          {snap?.localCliPath ? renderCopyPathRow(m.system_path_label({}, lo), snap.localCliPath, "—", m.system_cli_path_copy_aria({}, lo), m.system_cli_path_copied({}, lo)) : null}
           {cliIsOutdated ? (
-            <SplitRow><Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow><GhostIcon icon="copy" label="复制升级命令" onPress={() => copyTextWithNotice(manualUpgradeCmd, "升级命令已复制到剪贴板")} /></SplitRow>
+            <SplitRow><Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow><GhostIcon icon="copy" label={m.system_upgrade_cmd_copy_aria({}, lo)} onPress={() => copyTextWithNotice(manualUpgradeCmd, m.system_upgrade_cmd_copied({}, lo))} /></SplitRow>
           ) : null}
           <Row gap="xs" wrap>
-            {snap?.cliMissing ? <Btn v="solid" tone="accent" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装 CLI"}</Btn>
-              : cliIsOutdated && targetCliVersion ? <Btn v="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : `升级至 v${targetCliVersion}`}</Btn> : null}
-            <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={() => void handleCheckUpdate()}>{isCheckingUpdate ? "检查中…" : "检查更新"}</Btn>
-            {snap && !snap.cliMissing ? <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? "重装中…" : "重装 CLI"}</Btn> : null}
+            {snap?.cliMissing ? <Btn v="solid" tone="accent" icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}</Btn>
+              : cliIsOutdated && targetCliVersion ? <Btn v="solid" tone="accent" icon="upload" disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion }, lo)}</Btn> : null}
+            <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={() => void handleCheckUpdate()}>{isCheckingUpdate ? m.system_checking_update({}, lo) : m.system_check_update({}, lo)}</Btn>
+            {snap && !snap.cliMissing ? <Btn icon="download" disabled={cliActionLocked} onPress={() => handleInstallCli({ reinstall: true })}>{pending === "reinstall-cli" ? m.system_reinstalling({}, lo) : m.system_reinstall_cli({}, lo)}</Btn> : null}
           </Row>
         </SysCard>
-        <Collapsible title="排查日志" description={diagDesc}>
+        <Collapsible title={m.system_diag_title({}, lo)} description={diagDesc}>
           <Stack gap="xs">
             <HRow>
-              <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>导出</Btn>
-              <Btn v="outline" icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={() => copyTextWithNotice(getCurrentDiagText(), "日志已复制到剪贴板")}>复制</Btn>
-              <GhostIcon icon="refresh" label="刷新日志" disabled={diag.loading} onPress={() => void loadDiagnostics()} />
-              <GhostIcon icon="delete" label="清空日志" tooltip="清空当前主机日志" disabled={diag.count === 0}
+              <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>{m.common_export({}, lo)}</Btn>
+              <Btn v="outline" icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={() => copyTextWithNotice(getCurrentDiagText(), m.system_diag_copied({}, lo))}>{m.common_copy({}, lo)}</Btn>
+              <GhostIcon icon="refresh" label={m.system_diag_refresh_aria({}, lo)} disabled={diag.loading} onPress={() => void loadDiagnostics()} />
+              <GhostIcon icon="delete" label={m.system_diag_clear_aria({}, lo)} tooltip={m.system_diag_clear_tip({}, lo)} disabled={diag.count === 0}
                 onPress={() => { void plugin.request<{ readonly ok: boolean }>("diagnostics.clear", { hostId }, { timeoutMs: 10_000 }).then(() => loadDiagnostics()).catch(() => {}); }} />
             </HRow>
             <CodeView code={getCurrentDiagText()} language="log" maxHeight="md" wrap />
           </Stack>
         </Collapsible>
-        <Collapsible title="环境详情" description={catalogFetchedAt != null ? `策略路径 · ${catalogCount} 个模型` : "策略路径与模型目录"}>
+        <Collapsible title={m.system_env_title({}, lo)} description={catalogFetchedAt != null ? m.system_env_desc_counts({ count: String(catalogCount) }, lo) : m.system_env_desc_default({}, lo)}>
           <Stack gap="xs">
-            {renderCopyPathRow("全局策略", globalPolicyPath, "未配置（内置默认）", "复制全局策略路径", "全局策略路径已复制")}
-            {renderCopyPathRow("仓库覆盖", repoPolicyPath, "无覆盖", "复制仓库策略路径", "仓库策略路径已复制")}
+            {renderCopyPathRow(m.system_env_global_label({}, lo), globalPolicyPath, m.system_env_global_empty({}, lo), m.system_env_global_copy_aria({}, lo), m.system_env_global_copied({}, lo))}
+            {renderCopyPathRow(m.system_env_repo_label({}, lo), repoPolicyPath, m.system_env_repo_empty({}, lo), m.system_env_repo_copy_aria({}, lo), m.system_env_repo_copied({}, lo))}
             <Separator />
-            <SysRow label="模型数量" right={catalogFetchedAt != null ? `${catalogCount} 个` : <Muted>—</Muted>} />
-            <SysRow label="上次读取" right={catalogFetchedAt != null ? <RelativeTime at={catalogFetchedAt} format="short" /> : <Muted>—</Muted>} />
-            <SysRow label="告警" right={`${catalogWarnings} 条`} />
+            <SysRow label={m.system_env_model_label({}, lo)} right={catalogFetchedAt != null ? m.system_env_model_count({ count: String(catalogCount) }, lo) : <Muted>—</Muted>} />
+            <SysRow label={m.system_env_last_fetch({}, lo)} right={catalogFetchedAt != null ? (shouldUseNativeRelativeTime(locale, env?.locale, localePref) ? <RelativeTime at={catalogFetchedAt} format="short" /> : <Text size="xs">{formatRelativeTimeCompact(catalogFetchedAt, locale)}</Text>) : <Muted>—</Muted>} />
+            <SysRow label={m.system_env_warnings_label({}, lo)} right={m.system_env_warnings_count({ count: String(catalogWarnings) }, lo)} />
           </Stack>
         </Collapsible>
       </Stack>
@@ -2707,15 +2784,15 @@ export default function Panel() {
     const rotTokensDisplay = rotTokensNum ? formatTokensCompact(rotTokensNum) : draft.rotateTokens;
     const diagnostics = [
       ...mState.warnings,
-      ...(snap?.hostError ? [`主机: ${snap.hostError}`] : []),
-      ...(activePol?.error ? [`策略: ${activePol.error}`] : []),
+      ...(snap?.hostError ? [`host: ${snap.hostError}`] : []),
+      ...(activePol?.error ? [`policy: ${activePol.error}`] : []),
     ];
     const selectSettingsTab = (next: SettingsTab) => { set(settingsTabAtom, next); hydrateSettingsSubTab(next, hostId, false); };
     const loopFieldRows = [
-      [{ label: "自动仲裁（轮）", key: "review.arbitrate_after", field: "arbitrateAfter" as const, placeholder: "3" },
-       { label: "轮数上限（轮）", key: "review.max_rounds", field: "maxRounds" as const, placeholder: "6" }],
-      [{ label: "轮换间隔（轮）", key: "review.rotate_after_rounds", field: "rotateRounds" as const, placeholder: "3" },
-       { label: "轮换 Token", key: "review.rotate_after_tokens", field: "rotateTokens" as const, placeholder: "400000" }],
+      [{ label: m.settings_loop_arb_label({}, lo), key: "review.arbitrate_after", field: "arbitrateAfter" as const, placeholder: "3" },
+       { label: m.settings_loop_max_label({}, lo), key: "review.max_rounds", field: "maxRounds" as const, placeholder: "6" }],
+      [{ label: m.settings_loop_rot_rounds_label({}, lo), key: "review.rotate_after_rounds", field: "rotateRounds" as const, placeholder: "3" },
+       { label: m.settings_loop_rot_tokens_label({}, lo), key: "review.rotate_after_tokens", field: "rotateTokens" as const, placeholder: "400000" }],
     ] as const;
     const canSave = Boolean(isDirty && activePol && draftCheck.ok && draftCheck.hasChanges && !locked && (isGlobalScope || scopeRepoRoot));
     const findRepoOption = (p: string | null | undefined) => {
@@ -2728,7 +2805,7 @@ export default function Panel() {
         return Boolean(rawRepos.find((r) => normalizeWorktreePath(r.path) === normO)?.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP));
       }) ?? null;
     };
-    const stripRepoName = (label: string) => label.replace(/^项目：\s*/, "").replace(/（(?:有|已)覆盖）$/, "").trim();
+    const stripRepoName = (label: string) => label.replace(/^(?:项目：|Project:)\s*/, "").replace(/(?:（(?:有|已)覆盖）|\s*\(overrides\))$/, "").trim();
     const workspaceRepoOption =
       (activeWtSummary?.hostId === hostId ? (findRepoOption(activeWtSummary.path) ?? findRepoOption(activeWtSummary.repoRoot)) : null) ??
       findRepoOption(snap?.repoRoot) ??
@@ -2750,46 +2827,46 @@ export default function Panel() {
     return (
       <Stack gap="sm">
         <SplitRow>
-          <HRow><Button variant="ghost" size="xs" onPress={() => handleTabChange("timeline")}>← 时间线</Button><Text size="sm" weight="semibold">{isDirty ? "设置 •" : "设置"}</Text></HRow>
-          <HRow>{read(configSaveInFlightAtom) > 0 ? <StatusPill tone="neutral" label="同步中…" /> : null}{isDirty ? <StatusPill tone="warning" label="未保存" /> : null}</HRow>
+          <HRow><Button variant="ghost" size="xs" onPress={() => handleTabChange("timeline")}>{m.settings_back_timeline({}, lo)}</Button><Text size="sm" weight="semibold">{isDirty ? m.settings_title_dirty({}, lo) : m.settings_title({}, lo)}</Text></HRow>
+          <HRow>{read(configSaveInFlightAtom) > 0 ? <StatusPill tone="neutral" label={m.common_syncing({}, lo)} /> : null}{isDirty ? <StatusPill tone="warning" label={m.common_unsaved({}, lo)} /> : null}</HRow>
         </SplitRow>
         <Segmented items={[
-          { id: "review", label: isDirty ? "策略 •" : "策略", active: sTab === "review", onPress: () => selectSettingsTab("review") },
-          { id: "system", label: "主机与系统", active: sTab === "system", onPress: () => selectSettingsTab("system") },
+          { id: "review", label: isDirty ? m.settings_tab_policy_dirty({}, lo) : m.settings_tab_policy({}, lo), active: sTab === "review", onPress: () => selectSettingsTab("review") },
+          { id: "system", label: m.settings_tab_system({}, lo), active: sTab === "system", onPress: () => selectSettingsTab("system") },
         ]} />
         {sTab === "review" ? (
-          !snap ? (isLoading ? <Stack gap="sm"><Skeleton shape="text" lines={2} label="加载设置" /><Separator /><Skeleton shape="block" lines={3} label="加载策略配置" /></Stack> : <Box />) : (
+          !snap ? (isLoading ? <Stack gap="sm"><Skeleton shape="text" lines={2} label={m.settings_loading_title({}, lo)} /><Separator /><Skeleton shape="block" lines={3} label={m.settings_loading_policy({}, lo)} /></Stack> : <Box />) : (
             <Stack gap="sm">
               <Stack gap="xs">
-                <Muted>作用于</Muted>
+                <Muted>{m.settings_scope_label({}, lo)}</Muted>
                 <Segmented items={[
-                  { id: "repo", label: activeRepoDisplayName ? `本仓库 ${activeRepoDisplayName}` : "本仓库", active: !isGlobalScope, disabled: isBusy || !activeRepoScopeKey, onPress: () => { if (activeRepoScopeKey) switchScopeSegment(activeRepoScopeKey); } },
-                  { id: "global", label: "全局默认", active: isGlobalScope, disabled: isBusy, onPress: () => switchScopeSegment(GLOBAL_SCOPE) },
+                  { id: "repo", label: activeRepoDisplayName ? m.settings_repo_named({ name: activeRepoDisplayName }, lo) : m.settings_repo_label({}, lo), active: !isGlobalScope, disabled: isBusy || !activeRepoScopeKey, onPress: () => { if (activeRepoScopeKey) switchScopeSegment(activeRepoScopeKey); } },
+                  { id: "global", label: m.settings_global_default({}, lo), active: isGlobalScope, disabled: isBusy, onPress: () => switchScopeSegment(GLOBAL_SCOPE) },
                 ]} />
                 {switchableWorkspaceRepo ? (
                   <SplitRow wrap>
-                    <Muted>{`当前编辑：${activeRepoDisplayName ?? scopeKey}`}</Muted>
-                    <Button variant="ghost" tone="accent" size="xs" disabled={isBusy} onPress={() => switchScopeSegment(switchableWorkspaceRepo.value)}>{`切换到 ${switchableWorkspaceRepo.name}`}</Button>
+                    <Muted>{m.settings_editing_repo({ name: activeRepoDisplayName ?? scopeKey }, lo)}</Muted>
+                    <Button variant="ghost" tone="accent" size="xs" disabled={isBusy} onPress={() => switchScopeSegment(switchableWorkspaceRepo.value)}>{m.settings_switch_repo({ name: switchableWorkspaceRepo.name }, lo)}</Button>
                   </SplitRow>
                 ) : null}
                 {!isGlobalScope ? (
                   <SplitRow wrap>
-                    <Muted>{overriddenKeys.length > 0 ? `本仓库覆盖 ${overriddenKeys.length} 项，其余继承全局` : "当前仓库全部继承全局默认"}</Muted>
-                    {overriddenKeys.length > 0 ? <Button variant="ghost" tone="danger" size="xs" disabled={locked || isDirty || laneSaveInFlight} onPress={() => handleRepoKeyAction("unset", overriddenKeys)}>清除覆盖</Button> : null}
+                    <Muted>{overriddenKeys.length > 0 ? m.settings_override_count({ count: String(overriddenKeys.length) }, lo) : m.settings_inherit_all({}, lo)}</Muted>
+                    {overriddenKeys.length > 0 ? <Button variant="ghost" tone="danger" size="xs" disabled={locked || isDirty || laneSaveInFlight} onPress={() => handleRepoKeyAction("unset", overriddenKeys)}>{m.settings_clear_overrides({}, lo)}</Button> : null}
                   </SplitRow>
                 ) : null}
               </Stack>
               {pendingScope ? (
                 <Box {...RESULT_BOX}>
-                  <Text size="xs" weight="medium">当前范围有未保存的修改，放弃修改？</Text>
-                  <Row gap="xs"><Btn v="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>放弃修改</Btn><Btn onPress={() => set(pendingScopeAtom, null)}>取消</Btn></Row>
+                  <Text size="xs" weight="medium">{m.settings_discard_prompt({}, lo)}</Text>
+                  <Row gap="xs"><Btn v="solid" tone="warning" onPress={() => applyScopeSwitch(pendingScope)}>{m.settings_discard_btn({}, lo)}</Btn><Btn onPress={() => set(pendingScopeAtom, null)}>{m.common_cancel({}, lo)}</Btn></Row>
                 </Box>
               ) : null}
               <Separator />
-              {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? <Muted>未读取到可用模型，详情见「主机与系统」中的排查日志。</Muted> : null}
-              {renderCandidateEditor("reviewer", "Reviewer", "审查代码", quotaSnapshots)}
+              {models.length === 0 && !mState.loading && mState.warnings.length > 0 ? <Muted>{m.settings_no_models_warn({}, lo)}</Muted> : null}
+              {renderCandidateEditor("reviewer", "Reviewer", m.settings_reviewer_desc({}, lo), quotaSnapshots)}
               <Separator />
-              {renderCandidateEditor("oracle", "Oracle", "方案 · 决策 · 仲裁", quotaSnapshots)}
+              {renderCandidateEditor("oracle", "Oracle", m.settings_oracle_desc({}, lo), quotaSnapshots)}
               <Separator />
               {(() => {
                 const scriptTest = read(scriptTestStateAtom);
@@ -2797,26 +2874,30 @@ export default function Panel() {
                 const testMatches = curScript.length > 0 && scriptTest.script === curScript;
                 const snapProbe = snap?.delegation?.scriptProbe;
                 const stateLabel = (st: "online" | "resting" | "default" | undefined): string =>
-                  st === "resting" ? "当前托管" : st === "online" ? "当前在线" : "回退默认时段";
-                let scriptStatusText = "未配置时按默认时段判断";
+                  st === "resting" ? m.delegation_script_state_resting({}, lo) : st === "online" ? m.delegation_script_state_online({}, lo) : m.delegation_script_state_default({}, lo);
+                let scriptStatusText = m.delegation_script_unconfigured({}, lo);
                 let scriptStatusTone: Tone = "neutral";
                 if (curScript) {
                   if (testMatches && scriptTest.testing) {
-                    scriptStatusText = "正在测试脚本…";
+                    scriptStatusText = m.delegation_script_testing({}, lo);
                   } else if (testMatches && scriptTest.ok === true) {
                     scriptStatusTone = "success";
-                    scriptStatusText = `脚本正常 · ${stateLabel(scriptTest.state)}${scriptTest.reason ? `（${scriptTest.reason}）` : ""}`;
+                    scriptStatusText = scriptTest.reason
+                      ? m.delegation_script_ok_reason({ state: stateLabel(scriptTest.state), reason: scriptTest.reason }, lo)
+                      : m.delegation_script_ok({ state: stateLabel(scriptTest.state) }, lo);
                   } else if (testMatches && scriptTest.ok === false) {
                     scriptStatusTone = "warning";
-                    scriptStatusText = `脚本异常 · ${scriptTest.error ?? "已回退默认时段"}`;
+                    scriptStatusText = m.delegation_script_err({ detail: scriptTest.error ?? m.delegation_script_err_fallback({}, lo) }, lo);
                   } else if (snapProbe && snapProbe.ok && snapProbe.state) {
                     scriptStatusTone = "success";
-                    scriptStatusText = `脚本正常 · ${stateLabel(snapProbe.state)}${snapProbe.reason ? `（${snapProbe.reason}）` : ""}`;
+                    scriptStatusText = snapProbe.reason
+                      ? m.delegation_script_ok_reason({ state: stateLabel(snapProbe.state), reason: snapProbe.reason }, lo)
+                      : m.delegation_script_ok({ state: stateLabel(snapProbe.state) }, lo);
                   } else if (snapProbe && !snapProbe.ok && snapProbe.error) {
                     scriptStatusTone = "warning";
-                    scriptStatusText = `脚本异常 · ${snapProbe.error}`;
+                    scriptStatusText = m.delegation_script_err({ detail: snapProbe.error }, lo);
                   } else {
-                    scriptStatusText = "尚未测试 · 返回 online / resting / default";
+                    scriptStatusText = m.delegation_script_untested({}, lo);
                   }
                 }
                 const customTzMode = read(customTzModeAtom);
@@ -2824,25 +2905,27 @@ export default function Panel() {
                   currentTz: draft.delegation.timezone,
                   systemTz: detectSystemTimezone(),
                   includeCurrent: !customTzMode,
+                  locale,
                 });
                 const selectedTzValue = customTzMode
                   ? CUSTOM_TIMEZONE_OPTION
                   : (draft.delegation.timezone.trim() || DEFAULT_DELEGATION_TIMEZONE);
                 const demoOpen = read(scriptDemoOpenAtom);
-                const activeDemo = DELEGATION_SCRIPT_DEMOS.find((d) => d.id === read(scriptDemoIdAtom)) ?? DELEGATION_SCRIPT_DEMOS[0]!;
+                const scriptDemos = getDelegationScriptDemos(locale);
+                const activeDemo = scriptDemos.find((d) => d.id === read(scriptDemoIdAtom)) ?? scriptDemos[0]!;
                 return (
                   <Collapsible
-                    title="托管"
-                    description={formatDelegationSectionSummary(draft.delegation, isGlobalScope ? "global" : "repo", snap?.delegation)}
+                    title={m.delegation_section_title({}, lo)}
+                    description={formatDelegationSectionSummary(draft.delegation, isGlobalScope ? "global" : "repo", snap?.delegation, locale)}
                     defaultOpen={false}
                   >
                     {isGlobalScope ? (
                       <Stack gap="xs">
                         <Row gap="xs">
                           <Box grow minWidth={0}>
-                            <Field label="默认托管时段">
+                            <Field label={m.delegation_quiet_window_label({}, lo)}>
                               <Input
-                                label="默认托管时段"
+                                label={m.delegation_quiet_window_label({}, lo)}
                                 labelHidden
                                 value={draft.delegation.quietWindowText}
                                 placeholder="23:00-08:30"
@@ -2852,9 +2935,9 @@ export default function Panel() {
                             </Field>
                           </Box>
                           <Box grow minWidth={0}>
-                            <Field label="时区">
+                            <Field label={m.delegation_tz_label({}, lo)}>
                               <Select
-                                label="时区"
+                                label={m.delegation_tz_label({}, lo)}
                                 labelHidden
                                 value={selectedTzValue}
                                 options={tzOptions}
@@ -2872,21 +2955,21 @@ export default function Panel() {
                           </Box>
                         </Row>
                         {customTzMode ? (
-                          <Field label="自定义 IANA 时区">
+                          <Field label={m.delegation_custom_tz_label({}, lo)}>
                             <Input
-                              label="自定义 IANA 时区"
+                              label={m.delegation_custom_tz_label({}, lo)}
                               labelHidden
                               value={draft.delegation.timezone}
-                              placeholder="如 Europe/Amsterdam"
+                              placeholder={m.delegation_custom_tz_placeholder({}, lo)}
                               disabled={locked}
                               onChange={(v: string) => patchDraft({ delegation: { ...read(draftAtom).delegation, timezone: v } })}
                             />
                           </Field>
                         ) : null}
                         <Stack gap="xs">
-                          <Field label="自定义脚本（可选，覆盖默认时段）">
+                          <Field label={m.delegation_custom_script_label({}, lo)}>
                             <Input
-                              label="自定义脚本路径"
+                              label={m.delegation_custom_script_path_aria({}, lo)}
                               labelHidden
                               value={draft.delegation.script}
                               placeholder="~/.config/owlgate/probes/holiday-cn.mjs"
@@ -2904,10 +2987,10 @@ export default function Panel() {
                             <NoShrink>
                               <HRow>
                                 <Btn onPress={() => set(scriptDemoOpenAtom, !demoOpen)}>
-                                  {demoOpen ? "收起示例" : "查看示例"}
+                                  {demoOpen ? m.delegation_demo_hide({}, lo) : m.delegation_demo_show({}, lo)}
                                 </Btn>
                                 <Btn v="outline" disabled={locked || !curScript || (testMatches && scriptTest.testing)} onPress={() => void handleTestDelegationScript()}>
-                                  {testMatches && scriptTest.testing ? "测试中…" : "测试"}
+                                  {testMatches && scriptTest.testing ? m.common_testing({}, lo) : m.common_test({}, lo)}
                                 </Btn>
                               </HRow>
                             </NoShrink>
@@ -2916,7 +2999,7 @@ export default function Panel() {
                             <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
                               <SplitRow wrap>
                                 <HRow>
-                                  {DELEGATION_SCRIPT_DEMOS.map((d) => (
+                                  {scriptDemos.map((d) => (
                                     <Btn
                                       key={d.id}
                                       v={activeDemo.id === d.id ? "outline" : "ghost"}
@@ -2928,9 +3011,9 @@ export default function Panel() {
                                   ))}
                                 </HRow>
                                 <HRow>
-                                  <Btn icon="copy" onPress={() => copyTextWithNotice(activeDemo.code, `已复制 ${activeDemo.fileName}`)}>复制代码</Btn>
+                                  <Btn icon="copy" onPress={() => copyTextWithNotice(activeDemo.code, m.delegation_copied_demo({ fileName: activeDemo.fileName }, lo))}>{m.delegation_copy_code({}, lo)}</Btn>
                                   {files && typeof files.saveAs === "function" ? (
-                                    <Btn icon="download" onPress={() => handleSaveScriptDemo(activeDemo)}>保存文件</Btn>
+                                    <Btn icon="download" onPress={() => handleSaveScriptDemo(activeDemo)}>{m.delegation_save_file({}, lo)}</Btn>
                                   ) : null}
                                   <Btn
                                     tone="accent"
@@ -2940,12 +3023,12 @@ export default function Panel() {
                                       set(scriptTestStateAtom, IDLE_SCRIPT_TEST);
                                     }}
                                   >
-                                    填入路径
+                                    {m.delegation_fill_path({}, lo)}
                                   </Btn>
                                 </HRow>
                               </SplitRow>
-                              <Muted>{`${activeDemo.summary}。支持 .mjs / .js / .py / .ps1 或可执行脚本，2 秒内向 stdout 输出 resting / online / default 或单行 JSON {"state":"resting","reason":"..."}（可读 OWLGATE_TIMEZONE、OWLGATE_NOW_ISO）。`}</Muted>
-                              <Muted>{`建议保存到 ${activeDemo.suggestedPath} 后点「填入路径」再点「测试」；若保存到其他目录，请改为实际路径。`}</Muted>
+                              <Muted>{m.delegation_demo_protocol({ summary: activeDemo.summary }, lo)}</Muted>
+                              <Muted>{m.delegation_demo_hint_save({ path: activeDemo.suggestedPath }, lo)}</Muted>
                               <CodeView code={activeDemo.code} language="javascript" maxHeight="sm" wrap />
                             </Box>
                           ) : null}
@@ -2955,36 +3038,36 @@ export default function Panel() {
                       <Stack gap="xs">
                         <SplitRow>
                           <Switch
-                            label="允许本仓库托管"
+                            label={m.delegation_allow_repo({}, lo)}
                             checked={draft.delegation.enabled}
                             disabled={locked}
                             onChange={(c: boolean) => patchDraft({ delegation: { ...read(draftAtom).delegation, enabled: c } })}
                           />
                           <NoShrink>{renderSourceBadgeOrReset(["delegation.enabled"], locked)}</NoShrink>
                         </SplitRow>
-                        <Muted>时段与脚本继承全局设置；关闭后本仓库所有决策转人工。L2 红线（policy/l2-rules.yaml）永不代决。</Muted>
+                        <Muted>{m.delegation_repo_hint({}, lo)}</Muted>
                       </Stack>
                     )}
                   </Collapsible>
                 );
               })()}
               <Separator />
-              <Collapsible title="额度保底" description={formatQuotaSectionSummary(draft.quota, agentLabel, orderedQuotaAgents)} defaultOpen={false}>
+              <Collapsible title={m.quota_section_title({}, lo)} description={formatQuotaSectionSummary(draft.quota, agentLabel, orderedQuotaAgents, locale)} defaultOpen={false}>
                 <Stack gap="xs">
                   <SplitRow>
-                    <Grow><Muted>任一窗口低于所设阈值时，跳过该 Agent</Muted></Grow>
+                    <Grow><Muted>{m.quota_section_desc({}, lo)}</Muted></Grow>
                     <NoShrink>
                       <HRow>
                         {renderSourceBadgeOrReset(quotaFieldKeys, locked)}
-                        <GhostIcon icon="refresh" label="刷新额度" tooltip="重新读取各 Agent 剩余额度" disabled={!hostReady || (qState.hostId === hostId && qState.loading)} onPress={() => void loadQuotas(true)} />
+                        <GhostIcon icon="refresh" label={m.quota_refresh_label({}, lo)} tooltip={m.quota_refresh_tip({}, lo)} disabled={!hostReady || (qState.hostId === hostId && qState.loading)} onPress={() => void loadQuotas(true)} />
                       </HRow>
                     </NoShrink>
                   </SplitRow>
                   {orderedQuotaAgents.map((ag, agIdx) => {
                     const rule = getQuotaRule(draft.quota, ag);
                     const lines = quotaUnavailable
-                      ? [{ text: "额度暂不可用", warning: false }]
-                      : formatAgentQuotaLines(ag, quotaSnapshots, rule, Date.now());
+                      ? [{ text: m.quota_unavailable({}, lo), warning: false }]
+                      : formatAgentQuotaLines(ag, quotaSnapshots, rule, Date.now(), locale);
                     return (
                       <Stack key={ag} gap="xs">
                         {agIdx > 0 ? <Separator /> : null}
@@ -2993,7 +3076,7 @@ export default function Panel() {
                             <BrandIcon src={modelIconPath(ag, "", isDarkTheme) ?? OWLGATE_ICON_PATH} size={16} />
                             <Text size="sm" weight="medium" truncate>{agentLabel(ag)}</Text>
                           </HRow>
-                          {quotaLoading ? <Skeleton shape="text" lines={1} label={`读取 ${agentLabel(ag)} 额度`} /> : (
+                          {quotaLoading ? <Skeleton shape="text" lines={1} label={m.quota_skeleton_label({ agent: agentLabel(ag) }, lo)} /> : (
                             <Stack gap="none">
                               {lines.map((ln, lnIdx) => (
                                 <Text key={lnIdx} size="xs" muted={!ln.warning} {...(ln.warning ? { tone: "warning" as const } : {})} truncate>{ln.text}</Text>
@@ -3003,11 +3086,11 @@ export default function Panel() {
                         </Stack>
                         <Row gap="xs">
                           <Box grow minWidth={0}>
-                            <Select label={`${agentLabel(ag)} 5 小时额度阈值`} labelHidden value={String(rule.session)} options={buildQuotaWindowOptions("session", rule.session)} disabled={locked}
+                            <Select label={m.quota_select_5h_aria({ agent: agentLabel(ag) }, lo)} labelHidden value={String(rule.session)} options={buildQuotaWindowOptions("session", rule.session, locale)} disabled={locked}
                               onChange={(v: string) => setAgentQuota(ag, "session", v)} />
                           </Box>
                           <Box grow minWidth={0}>
-                            <Select label={`${agentLabel(ag)} 周额度阈值`} labelHidden value={String(rule.weekly)} options={buildQuotaWindowOptions("weekly", rule.weekly)} disabled={locked}
+                            <Select label={m.quota_select_weekly_aria({ agent: agentLabel(ag) }, lo)} labelHidden value={String(rule.weekly)} options={buildQuotaWindowOptions("weekly", rule.weekly, locale)} disabled={locked}
                               onChange={(v: string) => setAgentQuota(ag, "weekly", v)} />
                           </Box>
                         </Row>
@@ -3017,10 +3100,10 @@ export default function Panel() {
                 </Stack>
               </Collapsible>
               <Separator />
-              <Collapsible title="循环与轮换" description={`${draft.arbitrateAfter || "3"} 轮仲裁 · 上限 ${draft.maxRounds || "6"} 轮`} defaultOpen={false}>
+              <Collapsible title={m.settings_loop_title({}, lo)} description={m.settings_loop_summary({ arb: draft.arbitrateAfter || "3", max: draft.maxRounds || "6" }, lo)} defaultOpen={false}>
                 <Stack gap="xs">
                   <SplitRow>
-                    <Grow><Text size="xs" muted>{`连续拦截 ${draft.arbitrateAfter || "3"} 轮后交 Oracle 仲裁，最多 ${draft.maxRounds || "6"} 轮；每 ${draft.rotateRounds || "3"} 轮或 ${rotTokensDisplay} Token 轮换会话。`}</Text></Grow>
+                    <Grow><Text size="xs" muted>{m.settings_loop_desc({ arb: draft.arbitrateAfter || "3", max: draft.maxRounds || "6", rotRounds: draft.rotateRounds || "3", rotTokens: rotTokensDisplay }, lo)}</Text></Grow>
                     {renderSourceBadgeOrReset(["review.arbitrate_after", "review.max_rounds", "review.rotate_after_rounds", "review.rotate_after_tokens"], locked)}
                   </SplitRow>
                   {loopFieldRows.map((rowItems, rowIdx) => (
@@ -3040,8 +3123,8 @@ export default function Panel() {
                 <Stack gap="xs">
                   <Separator />
                   <HRow>
-                    <Btn v="solid" tone="accent" disabled={!canSave} onPress={handleSaveConfig}>保存</Btn>
-                    <Btn disabled={isBusy} onPress={() => { const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}>撤销</Btn>
+                    <Btn v="solid" tone="accent" disabled={!canSave} onPress={handleSaveConfig}>{m.common_save({}, lo)}</Btn>
+                    <Btn disabled={isBusy} onPress={() => { const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}>{m.common_undo({}, lo)}</Btn>
                   </HRow>
                   {!draftCheck.ok ? <Text size="xs" tone="warning">{draftCheck.reason}</Text> : null}
                 </Stack>
@@ -3057,12 +3140,12 @@ export default function Panel() {
   const staleSinceIso = snap ? (snap.lastSuccessAt ?? snap.refreshedAt) : null;
   const staleSinceMs = staleSinceIso ? Date.parse(staleSinceIso) : Number.NaN;
   const isOverOneMinuteStale = Boolean(snap && isStaleSnapshot && Number.isFinite(staleSinceMs) && Date.now() - staleSinceMs > STALE_RED_BANNER_MS);
-  const staleClock = formatClockTime(staleSinceIso), staleErr = lastFetchErr ?? snap?.hostError ?? null;
-  const staleTitle = hasPriorSuccess ? `未更新 · 最后成功 ${staleClock}` : "未更新 · 尚未连接成功";
+  const staleClock = formatClockTime(staleSinceIso, locale), staleErr = lastFetchErr ?? snap?.hostError ?? null;
+  const staleTitle = hasPriorSuccess ? m.notice_stale_title_prior({ clock: staleClock }, lo) : m.notice_stale_title_never({}, lo);
   const staleUpgradeAction = cliUpgradeReady && cliIsOutdated ? buildUpgradeAction() : undefined;
-  const staleLead = hasPriorSuccess ? `数据自 ${staleClock} 起已超过 1 分钟未更新` : `自 ${staleClock} 起超过 1 分钟尚未连接成功`;
+  const staleLead = hasPriorSuccess ? m.notice_stale_lead_prior({ clock: staleClock }, lo) : m.notice_stale_lead_never({ clock: staleClock }, lo);
   const staleNotice = isOverOneMinuteStale ? {
-    tone: "danger" as const, title: staleTitle, text: staleErr ? `${staleLead}：${staleErr}` : `${staleLead}，正在连接 ${hostLabel}…`,
+    tone: "danger" as const, title: staleTitle, text: staleErr ? m.notice_stale_with_err({ lead: staleLead, err: staleErr }, lo) : m.notice_stale_reconnecting({ lead: staleLead, host: hostLabel }, lo),
     ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}),
   } : snap && isStaleSnapshot && staleErr && !snap.cliMissing ? {
     tone: "warning" as const, title: staleTitle, text: staleErr, ...(staleUpgradeAction ? { action: staleUpgradeAction } : {}),
@@ -3077,43 +3160,45 @@ export default function Panel() {
     tone: notice.tone, ...(notice.title ? { title: notice.title } : {}), text: notice.text, dismissible: true,
     ...(conflictRetryReady && conflictRetry ? {
       action: {
-        label: "用我的修改覆盖", tone: "warning" as const,
+        label: m.notice_conflict_overwrite({}, lo), tone: "warning" as const,
         onPress: () => {
           const base = livePol ?? activePol;
           if (!base) return;
           if (isDirty) {
-            const later = validateConfigDraft(draft.baseline?.policy ?? base);
+            const later = validateConfigDraft(draft.baseline?.policy ?? base, locale);
             if (!later.ok) { set(noticeAtom, { tone: "warning", text: later.reason }); return; }
             const combined = mergePatchForPanel(conflictRetry.patch, later.patch);
             if (Object.keys(combined).length === 0) {
               set(conflictRetryAtom, null); syncDraftFromPolicy(base, scopeKey, hostId);
-              set(noticeAtom, { tone: "success", text: "配置已与最新内容一致" }); return;
+              set(noticeAtom, { tone: "success", text: m.notice_conflict_up_to_date({}, lo) }); return;
             }
-            runOptimisticConfigSave(combined, base, "配置已覆盖保存"); return;
+            runOptimisticConfigSave(combined, base, m.notice_saved_overwrite({}, lo)); return;
           }
-          runOptimisticConfigSave(conflictRetry.patch, base, "配置已覆盖保存");
+          runOptimisticConfigSave(conflictRetry.patch, base, m.notice_saved_overwrite({}, lo));
         },
       },
     } : {}),
   } : staleNotice ?? (snap?.cliMissing ? {
-    tone: "warning", title: `${hostLabel} 尚未安装 owlgate CLI`,
-    text: snap.hostError ?? "安装后即可在该主机查看记录并保存策略。",
-    action: { label: pending === "install-cli" ? "安装中…" : "一键安装 CLI", icon: "download", onPress: () => handleInstallCli() },
+    tone: "warning", title: m.notice_cli_missing_title({ host: hostLabel }, lo),
+    text: snap.hostError ?? m.notice_cli_missing_text({}, lo),
+    action: { label: pending === "install-cli" ? m.common_installing({}, lo) : m.notice_cli_install_btn({}, lo), icon: "download", onPress: () => handleInstallCli() },
   } : snap?.hostError ? {
-    tone: "warning", title: cliIsOutdated ? `${hostLabel} CLI 需要升级` : `主机 ${hostLabel} 连接异常`,
+    tone: "warning", title: cliIsOutdated ? m.notice_cli_outdated_title({ host: hostLabel }, lo) : m.notice_host_conn_error_title({ host: hostLabel }, lo),
     text: snap.hostError, ...(cliIsOutdated ? { action: buildUpgradeAction() } : {}),
-  } : snap?.policy?.error ? { tone: "danger", title: "策略配置错误", text: snap.policy.error } : null);
+  } : snap?.policy?.error ? { tone: "danger", title: m.notice_policy_error_title({}, lo), text: snap.policy.error } : null);
 
   return (
     <Box direction="column" gap="xs" height="100%" minHeight={0}>
       <Box direction="column" gap="xs" shrink={false}>
         <SplitRow>
-          <HRow><Heading level={2}>OwlGate</Heading><StatusPill tone={headerStatus.tone} label={headerStatus.text} /></HRow>
-          <HRow>
-            <Box maxWidth={168} shrink={false}><Select label="服务器主机" labelHidden value={hostId} options={hostOptions} onChange={(v: string) => void switchHost(v, { manual: true })} /></Box>
-            <GhostIcon icon="refresh" label="刷新" tooltip="刷新当前主机状态" size="sm" disabled={isRefreshing} onPress={() => void refreshSnapshot(undefined, true)} />
-            <IconButton icon="settings" label="设置" tooltip={tab === "settings" ? "返回时间线" : "打开设置"} size="sm" variant={tab === "settings" ? "solid" : "ghost"} tone={tab === "settings" ? "accent" : "neutral"} onPress={() => handleTabChange(tab === "settings" ? "timeline" : "settings")} />
-          </HRow>
+          <Grow><HRow><Heading level={2}>OwlGate</Heading><StatusPill tone={headerStatus.tone} label={headerStatus.text} /></HRow></Grow>
+          <NoShrink>
+            <HRow>
+              <Box maxWidth={124} shrink={false}><Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={(v: string) => void switchHost(v, { manual: true })} /></Box>
+              <GhostIcon icon="refresh" label={m.common_refresh({}, lo)} tooltip={m.header_refresh_tip({}, lo)} size="sm" disabled={isRefreshing} onPress={() => void refreshSnapshot(undefined, true)} />
+              <IconButton icon="settings" label={m.common_settings({}, lo)} tooltip={tab === "settings" ? m.header_settings_back_tip({}, lo) : m.header_settings_open_tip({}, lo)} size="sm" variant={tab === "settings" ? "solid" : "ghost"} tone={tab === "settings" ? "accent" : "neutral"} onPress={() => handleTabChange(tab === "settings" ? "timeline" : "settings")} />
+            </HRow>
+          </NoShrink>
         </SplitRow>
         {unifiedNotice ? (
           <Callout tone={unifiedNotice.tone} {...(unifiedNotice.title ? { title: unifiedNotice.title } : {})}>
@@ -3130,7 +3215,7 @@ export default function Panel() {
                   {unifiedNotice.action.label}
                 </Btn>
               ) : null}
-              {unifiedNotice.dismissible ? <Btn onPress={() => { set(noticeAtom, null); set(conflictRetryAtom, null); }}>关闭</Btn> : null}
+              {unifiedNotice.dismissible ? <Btn onPress={() => { set(noticeAtom, null); set(conflictRetryAtom, null); }}>{m.common_close({}, lo)}</Btn> : null}
             </SplitRow>
           </Callout>
         ) : null}
@@ -3145,27 +3230,27 @@ export default function Panel() {
           return (
             <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
               <SplitRow>
-                <Text size="xs" weight="semibold">签发托管租约</Text>
-                <GhostIcon icon="close" label="关闭托管抽屉" onPress={() => set(leaseDrawerOpenAtom, false)} />
+                <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
+                <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={() => set(leaseDrawerOpenAtom, false)} />
               </SplitRow>
               <HRow wrap>
-                {LEASE_TTL_PRESETS.map((p) => (
+                {leasePresets.map((p) => (
                   <Btn key={p.id} v={leasePreset === p.id ? "solid" : "outline"} tone="neutral" disabled={isBusy} onPress={() => set(leaseTtlPresetAtom, p.id)}>
                     {p.label}
                   </Btn>
                 ))}
               </HRow>
               <Segmented items={[
-                { id: "repo", label: "仅当前仓库", active: leaseScope === "repo" && Boolean(repoPath), disabled: isBusy || !repoPath, onPress: () => set(leaseScopeAtom, "repo") },
-                { id: "global", label: "当前主机全部仓库", active: leaseScope === "global" || !repoPath, disabled: isBusy, onPress: () => set(leaseScopeAtom, "global") },
+                { id: "repo", label: m.delegation_scope_repo({}, lo), active: leaseScope === "repo" && Boolean(repoPath), disabled: isBusy || !repoPath, onPress: () => set(leaseScopeAtom, "repo") },
+                { id: "global", label: m.delegation_scope_global({}, lo), active: leaseScope === "global" || !repoPath, disabled: isBusy, onPress: () => set(leaseScopeAtom, "global") },
               ]} />
               {hasPairedRemotes ? (
-                <Switch label="同时下发到已连接远端主机" checked={leaseSyncRemote} disabled={isBusy} onChange={(c: boolean) => set(leaseSyncRemoteAtom, c)} />
+                <Switch label={m.delegation_sync_remote({}, lo)} checked={leaseSyncRemote} disabled={isBusy} onChange={(c: boolean) => set(leaseSyncRemoteAtom, c)} />
               ) : null}
-              <Muted>到期自动切回在线，L2 红线永不代决</Muted>
+              <Muted>{m.delegation_drawer_hint({}, lo)}</Muted>
               <HRow>
-                <Btn v="solid" tone="accent" disabled={isBusy} onPress={() => void handleGrantLease()}>{pending === "grant-lease" ? "签发中…" : "签发租约"}</Btn>
-                <Btn v="outline" disabled={isBusy} onPress={() => set(leaseDrawerOpenAtom, false)}>取消</Btn>
+                <Btn v="solid" tone="accent" disabled={isBusy} onPress={() => void handleGrantLease()}>{pending === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}</Btn>
+                <Btn v="outline" disabled={isBusy} onPress={() => set(leaseDrawerOpenAtom, false)}>{m.common_cancel({}, lo)}</Btn>
               </HRow>
             </Box>
           );
@@ -3176,16 +3261,16 @@ export default function Panel() {
             <HRow>
               {snap?.cliMissing ? (
                 <HRow>
-                  <Muted truncate>{`v${snap.pluginVersion}`}</Muted><StatusPill tone="danger" label="CLI 未装" />
-                  <Btn v="solid" icon="download" tip={`安装 CLI v${targetCliVersion ?? snap.pluginVersion}`} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "安装中…" : "安装"}</Btn>
+                  <Muted truncate>{`v${snap.pluginVersion}`}</Muted><StatusPill tone="danger" label={m.system_footer_cli_missing({}, lo)} />
+                  <Btn v="solid" icon="download" tip={m.system_footer_install_tip({ version: targetCliVersion ?? snap.pluginVersion }, lo)} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_installing({}, lo) : m.common_install({}, lo)}</Btn>
                 </HRow>
               ) : snap?.cliVersion && cliIsOutdated ? (
                 <HRow>
                   <Muted truncate>{`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}</Muted>
-                  <Btn v="solid" tone="accent" icon="upload" tip={`升级 CLI 至 v${targetCliVersion ?? snap.pluginVersion}`} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? "升级中…" : "升级"}</Btn>
+                  <Btn v="solid" tone="accent" icon="upload" tip={m.system_footer_upgrade_tip({ version: targetCliVersion ?? snap.pluginVersion }, lo)} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn>
                 </HRow>
               ) : (
-                <Muted truncate>{snap?.cliVersion && snap.cliVersion === snap.pluginVersion ? `v${snap.pluginVersion}` : snap?.cliVersion ? `插件 v${snap.pluginVersion} · CLI v${snap.cliVersion}` : `v${snap?.pluginVersion ?? "—"}`}</Muted>
+                <Muted truncate>{snap?.cliVersion && snap.cliVersion === snap.pluginVersion ? `v${snap.pluginVersion}` : snap?.cliVersion ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo) : `v${snap?.pluginVersion ?? "—"}`}</Muted>
               )}
             </HRow>
           </Grow>
@@ -3196,17 +3281,17 @@ export default function Panel() {
                   <Btn
                     v="solid"
                     tone="accent"
-                    tip={activeLease ? "托管租约生效中，点击撤销并切回在线" : "托管中，点击切回在线"}
+                    tip={activeLease ? m.delegation_footer_revoke_tip({}, lo) : m.delegation_footer_go_online_tip({}, lo)}
                     disabled={isBusy}
                     onPress={() => void handleRevokeLease()}
                   >
-                    {pending === "revoke-lease" ? "撤销中…" : activeLease ? "撤销租约" : "切回在线"}
+                    {pending === "revoke-lease" ? m.delegation_footer_revoking({}, lo) : activeLease ? m.delegation_footer_revoke({}, lo) : m.delegation_footer_go_online({}, lo)}
                   </Btn>
                 ) : (
                   <Btn
                     v={read(leaseDrawerOpenAtom) ? "ghost" : "outline"}
                     tone="neutral"
-                    tip="签发带过期时间的托管租约"
+                    tip={m.delegation_footer_btn_tip({}, lo)}
                     disabled={isBusy}
                     onPress={() => {
                       const next = !read(leaseDrawerOpenAtom);
@@ -3214,13 +3299,13 @@ export default function Panel() {
                       set(leaseDrawerOpenAtom, next);
                     }}
                   >
-                    托管
+                    {m.delegation_footer_btn({}, lo)}
                   </Btn>
                 )}
                 <IconButton
                   icon={snap?.paused ? "play" : "pause"}
-                  label={snap?.paused ? "恢复派发" : "暂停派发"}
-                  tooltip={snap?.paused ? "恢复派发" : "暂停派发"}
+                  label={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
+                  tooltip={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
                   size="xs"
                   variant={snap?.paused ? "solid" : "ghost"}
                   tone={snap?.paused ? "warning" : "neutral"}

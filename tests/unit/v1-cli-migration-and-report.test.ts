@@ -16,11 +16,11 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(resJson.exitCode, `command "${cmd}" should exit 1`).toBe(1);
       expect(resJson.output.ok).toBe(false);
       expect(resJson.output.error?.code).toBe("UNKNOWN_COMMAND");
-      expect(resJson.output.error?.message).toContain("未知命令");
+      expect(resJson.output.error?.message).toContain("Unknown command");
 
       const resPlain = await runCli([cmd]);
       expect(resPlain.exitCode).toBe(1);
-      expect(resPlain.plainText).toContain("未知命令");
+      expect(resPlain.plainText).toContain("Unknown command");
     }
   });
 
@@ -113,7 +113,7 @@ describe("CLI unknown commands, status/report/config", () => {
         cwd: dir,
         v1DbPath: dbPath,
       });
-      expect(repPlain.plainText).toContain("未审方案");
+      expect(repPlain.plainText).toContain("unplanned");
 
       const cfgShow = await runCli(["config", "show", "--json"], { cwd: dir });
       expect(cfgShow.exitCode).toBe(0);

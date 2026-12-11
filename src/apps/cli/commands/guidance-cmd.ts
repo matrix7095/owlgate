@@ -22,8 +22,8 @@ import { withV1Store } from "./review-helpers.js";
 
 const DISPLAY_NAMES: Readonly<Record<GuidanceAgentId, string>> = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode" };
 const STATE_LABELS: Readonly<Record<GuidanceAgentStatus["state"], string>> = {
-  active: "已生效", paused_by_switch: "已关闭", not_installed: "未安装",
-  partial: "部分生效", needs_trust: "待确认信任", disabled_by_user: "已被禁用", unsupported: "暂不支持",
+  active: "active", paused_by_switch: "paused", not_installed: "not installed",
+  partial: "partial", needs_trust: "needs trust", disabled_by_user: "disabled", unsupported: "unsupported",
 };
 
 export interface GuidanceRuntimeOptions extends ClientHooksOptions {
@@ -87,8 +87,8 @@ export function buildGuidanceStatus(opts?: GuidanceRuntimeOptions): GuidanceStat
 
 const formatStatusText = (s: GuidanceStatusPayload): string =>
   `${[
-    `OwlGate 自动提醒：${s.enabled ? "已开启" : "已关闭"}`,
-    ...(s.agents.length === 0 ? ["  (未检测到已安装 Agent)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]} · ${a.reason}${a.actionHint ? ` — ${a.actionHint}` : ""}`)),
+    `OwlGate auto-guidance: ${s.enabled ? "enabled" : "disabled"}`,
+    ...(s.agents.length === 0 ? ["  (no installed agents detected)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]} · ${a.reason}${a.actionHint ? ` — ${a.actionHint}` : ""}`)),
   ].join("\n")}\n`;
 
 export async function handleGuidance(
@@ -111,7 +111,7 @@ export async function handleGuidance(
     let targets: readonly GuidanceAgentId[];
     if (explicit !== undefined) {
       const norm = normalizeGuidanceAgentId(explicit);
-      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `不支持的 Agent "${explicit}"。当前支持：${SUPPORTED_GUIDANCE_AGENTS.join(", ")}。`, 2);
+      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")}.`, 2);
       targets = [norm];
     } else targets = getAgents().map((a) => normalizeGuidanceAgentId(a.id)).filter((id): id is GuidanceAgentId => isSupportedGuidanceAgent(id));
 
@@ -122,14 +122,14 @@ export async function handleGuidance(
       updatedPaths.push(...r.updatedPaths); preservedInertSlots += r.preservedInertSlots; warnings.push(...r.warnings);
       if (r.codexPending) codexTrust = await trustInstalledCodexHooks(r.codexPending, baseOpts);
     }
-    if (targets.length === 0) warnings.push(`当前主机未检测到支持自动提醒的已安装 Agent，未${sub === "install" ? "写入" : "修改"}任何客户端配置。`);
+    if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${sub === "install" ? "written" : "modified"}.`);
     else if (sub === "install") setGuidance("1");
 
     return render(
       { action: sub, targets, updatedPaths, preservedInertSlots, ...(codexTrust ? { codexTrust } : {}) },
       warnings,
-      [...(updatedPaths.length ? [`已更新：${updatedPaths.join("、")}`] : []), ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []), ...warnings.map((w) => `注意：${w}`)],
+      [...(updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : []), ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []), ...warnings.map((w) => `Note: ${w}`)],
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `未知子命令 "${sub}"。用法：owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
 }

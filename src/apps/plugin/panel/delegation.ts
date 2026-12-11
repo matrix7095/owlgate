@@ -1,3 +1,4 @@
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type {
   DelegationSnapshotView,
   PolicyDelegationQuietWindowView,
@@ -21,12 +22,17 @@ export interface LeaseTtlPreset {
   readonly untilClock: string | null;
 }
 
-export const LEASE_TTL_PRESETS: readonly LeaseTtlPreset[] = [
-  { id: "2h", label: "2 小时", forDuration: "2h", untilClock: null },
-  { id: "4h", label: "4 小时", forDuration: "4h", untilClock: null },
-  { id: "8h", label: "8 小时", forDuration: "8h", untilClock: null },
-  { id: "until_0900", label: "至 09:00", forDuration: null, untilClock: "09:00" },
-];
+export function getLeaseTtlPresets(locale: SupportedLocale = DEFAULT_LOCALE): readonly LeaseTtlPreset[] {
+  const o = { locale };
+  return [
+    { id: "2h", label: m.delegation_ttl_2h({}, o), forDuration: "2h", untilClock: null },
+    { id: "4h", label: m.delegation_ttl_4h({}, o), forDuration: "4h", untilClock: null },
+    { id: "8h", label: m.delegation_ttl_8h({}, o), forDuration: "8h", untilClock: null },
+    { id: "until_0900", label: m.delegation_ttl_until_0900({}, o), forDuration: null, untilClock: "09:00" },
+  ];
+}
+
+export const LEASE_TTL_PRESETS: readonly LeaseTtlPreset[] = getLeaseTtlPresets("en");
 
 export const DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai";
 
@@ -35,6 +41,7 @@ export const CUSTOM_TIMEZONE_OPTION = "__custom__";
 export interface DelegationTimezonePreset {
   readonly value: string;
   readonly city: string;
+  readonly cityEn: string;
 }
 
 export interface DelegationTimezoneOption {
@@ -43,26 +50,26 @@ export interface DelegationTimezoneOption {
 }
 
 export const DELEGATION_TIMEZONE_PRESETS: readonly DelegationTimezonePreset[] = [
-  { value: "Asia/Shanghai", city: "上海 / 北京" },
-  { value: "Asia/Hong_Kong", city: "香港" },
-  { value: "Asia/Taipei", city: "台北" },
-  { value: "Asia/Singapore", city: "新加坡" },
-  { value: "Asia/Tokyo", city: "东京" },
-  { value: "Asia/Seoul", city: "首尔" },
-  { value: "Australia/Sydney", city: "悉尼" },
-  { value: "Pacific/Auckland", city: "奥克兰" },
-  { value: "Asia/Kolkata", city: "印度" },
-  { value: "Asia/Dubai", city: "迪拜" },
-  { value: "Europe/London", city: "伦敦" },
-  { value: "Europe/Berlin", city: "柏林" },
-  { value: "Europe/Paris", city: "巴黎" },
-  { value: "America/New_York", city: "纽约" },
-  { value: "America/Chicago", city: "芝加哥" },
-  { value: "America/Denver", city: "丹佛" },
-  { value: "America/Los_Angeles", city: "洛杉矶" },
-  { value: "America/Vancouver", city: "温哥华" },
-  { value: "America/Toronto", city: "多伦多" },
-  { value: "UTC", city: "UTC" },
+  { value: "Asia/Shanghai", city: "上海 / 北京", cityEn: "Shanghai / Beijing" },
+  { value: "Asia/Hong_Kong", city: "香港", cityEn: "Hong Kong" },
+  { value: "Asia/Taipei", city: "台北", cityEn: "Taipei" },
+  { value: "Asia/Singapore", city: "新加坡", cityEn: "Singapore" },
+  { value: "Asia/Tokyo", city: "东京", cityEn: "Tokyo" },
+  { value: "Asia/Seoul", city: "首尔", cityEn: "Seoul" },
+  { value: "Australia/Sydney", city: "悉尼", cityEn: "Sydney" },
+  { value: "Pacific/Auckland", city: "奥克兰", cityEn: "Auckland" },
+  { value: "Asia/Kolkata", city: "印度", cityEn: "India" },
+  { value: "Asia/Dubai", city: "迪拜", cityEn: "Dubai" },
+  { value: "Europe/London", city: "伦敦", cityEn: "London" },
+  { value: "Europe/Berlin", city: "柏林", cityEn: "Berlin" },
+  { value: "Europe/Paris", city: "巴黎", cityEn: "Paris" },
+  { value: "America/New_York", city: "纽约", cityEn: "New York" },
+  { value: "America/Chicago", city: "芝加哥", cityEn: "Chicago" },
+  { value: "America/Denver", city: "丹佛", cityEn: "Denver" },
+  { value: "America/Los_Angeles", city: "洛杉矶", cityEn: "Los Angeles" },
+  { value: "America/Vancouver", city: "温哥华", cityEn: "Vancouver" },
+  { value: "America/Toronto", city: "多伦多", cityEn: "Toronto" },
+  { value: "UTC", city: "UTC", cityEn: "UTC" },
 ];
 
 export function formatTimezoneOffsetLabel(tz: string, now: Date = new Date()): string | null {
@@ -97,7 +104,10 @@ export function buildDelegationTimezoneOptions(opts?: {
   readonly systemTz?: string | null;
   readonly includeCurrent?: boolean;
   readonly now?: Date;
+  readonly locale?: SupportedLocale;
 }): readonly DelegationTimezoneOption[] {
+  const locale = opts?.locale ?? DEFAULT_LOCALE;
+  const o = { locale };
   const now = opts?.now ?? new Date();
   const seen = new Set<string>();
   const out: DelegationTimezoneOption[] = [];
@@ -109,32 +119,34 @@ export function buildDelegationTimezoneOptions(opts?: {
 
   if (cur && cur !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(cur)) {
     const off = formatTimezoneOffsetLabel(cur, now);
-    out.push({ value: cur, label: off ? `${off} · ${cur}（当前）` : `${cur}（当前）` });
+    out.push({ value: cur, label: m.delegation_tz_current({ label: off ? `${off} · ${cur}` : cur }, o) });
     seen.add(cur);
   }
 
   if (sys && sys !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(sys) && !seen.has(sys) && isValidTimezoneClient(sys)) {
     const off = formatTimezoneOffsetLabel(sys, now);
-    out.push({ value: sys, label: off ? `${off} · ${sys}（本机）` : `${sys}（本机）` });
+    out.push({ value: sys, label: m.delegation_tz_local({ label: off ? `${off} · ${sys}` : sys }, o) });
     seen.add(sys);
   }
 
   for (const preset of DELEGATION_TIMEZONE_PRESETS) {
     if (seen.has(preset.value)) continue;
     const off = formatTimezoneOffsetLabel(preset.value, now);
+    const city = locale === "zh-CN" ? preset.city : preset.cityEn;
     out.push({
       value: preset.value,
-      label: off ? `${off} · ${preset.city}` : `${preset.city}（${preset.value}）`,
+      label: off ? `${off} · ${city}` : `${city} (${preset.value})`,
     });
     seen.add(preset.value);
   }
 
-  out.push({ value: CUSTOM_TIMEZONE_OPTION, label: "其他 IANA 时区…" });
+  out.push({ value: CUSTOM_TIMEZONE_OPTION, label: m.delegation_custom_tz_option({}, o) });
   return out;
 }
 
 export {
   DELEGATION_SCRIPT_DEMOS,
+  getDelegationScriptDemos,
   type DelegationScriptDemo,
   type DelegationScriptDemoId,
 } from "./delegation-demos.js";
@@ -180,32 +192,35 @@ export function normalizeDelegationDraft(raw: PolicyDelegationView | undefined):
 export function parseQuietWindowText(
   rawText: string,
   rawTimezone: string,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): { readonly ok: true; readonly value: PolicyDelegationQuietWindowView | null } | { readonly ok: false; readonly reason: string } {
+  const o = { locale };
   const text = rawText.trim();
   if (!text) return { ok: true, value: null };
   const match = QUIET_WINDOW_RE.exec(text);
-  if (!match) return { ok: false, reason: "默认托管时段格式必须为 HH:MM-HH:MM（如 23:00-08:30）" };
+  if (!match) return { ok: false, reason: m.delegation_err_window_format({}, o) };
   const sh = Number.parseInt(match[1]!, 10);
   const sm = Number.parseInt(match[2]!, 10);
   const eh = Number.parseInt(match[3]!, 10);
   const em = Number.parseInt(match[4]!, 10);
   if (sh < 0 || sh > 23 || eh < 0 || eh > 23 || sm < 0 || sm > 59 || em < 0 || em > 59) {
-    return { ok: false, reason: "默认托管时段的小时范围是 00-23，分钟范围是 00-59" };
+    return { ok: false, reason: m.delegation_err_window_range({}, o) };
   }
   const start = `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`;
   const end = `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}`;
-  if (start === end) return { ok: false, reason: "默认托管时段的起止时间不能相同" };
+  if (start === end) return { ok: false, reason: m.delegation_err_window_same({}, o) };
   const tz = rawTimezone.trim() || DEFAULT_DELEGATION_TIMEZONE;
-  if (!isValidTimezoneClient(tz)) return { ok: false, reason: `时区无效：${tz}（请使用 IANA 时区，如 Asia/Shanghai）` };
+  if (!isValidTimezoneClient(tz)) return { ok: false, reason: m.delegation_err_invalid_tz({ tz }, o) };
   return { ok: true, value: { start, end, timezone: tz } };
 }
 
 export function validateDelegationDraft(
   draft: DelegationDraftState,
   scope: "global" | "repo",
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (scope === "repo") return { ok: true };
-  const parsed = parseQuietWindowText(draft.quietWindowText, draft.timezone);
+  const parsed = parseQuietWindowText(draft.quietWindowText, draft.timezone, locale);
   return parsed.ok ? { ok: true } : { ok: false, reason: parsed.reason };
 }
 
@@ -264,15 +279,19 @@ export function formatDelegationSectionSummary(
   draft: DelegationDraftState,
   scope: "global" | "repo",
   snap?: DelegationSnapshotView | null,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): string {
+  const o = { locale };
   if (scope === "repo") {
-    if (!draft.enabled) return "本仓库已关闭";
-    return draft.quietWindowText.trim() ? `已允许 · ${draft.quietWindowText.trim()}` : "已允许 · 继承全局";
+    if (!draft.enabled) return m.delegation_summary_repo_disabled({}, o);
+    return draft.quietWindowText.trim()
+      ? m.delegation_summary_repo_allowed_window({ window: draft.quietWindowText.trim() }, o)
+      : m.delegation_summary_repo_allowed_inherit({}, o);
   }
   const parts: string[] = [];
   if (draft.quietWindowText.trim()) parts.push(draft.quietWindowText.trim());
-  if (draft.script.trim()) parts.push("自定义脚本");
-  if (parts.length === 0) return snap?.activeLease ? "临时租约生效中" : "未设默认时段";
+  if (draft.script.trim()) parts.push(m.delegation_summary_custom_script({}, o));
+  if (parts.length === 0) return snap?.activeLease ? m.delegation_summary_temp_lease({}, o) : m.delegation_summary_no_window({}, o);
   return parts.join(" · ");
 }
 
@@ -291,8 +310,12 @@ export interface CompensationSummaryView {
   readonly detail: string;
 }
 
-export function parseCompensationSummary(compensationJson: string | null | undefined): CompensationSummaryView | null {
+export function parseCompensationSummary(
+  compensationJson: string | null | undefined,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): CompensationSummaryView | null {
   if (!compensationJson || !compensationJson.trim()) return null;
+  const o = { locale };
   try {
     const parsed = JSON.parse(compensationJson) as {
       readonly kind?: unknown;
@@ -307,16 +330,20 @@ export function parseCompensationSummary(compensationJson: string | null | undef
     if (kind === "git_revert") {
       const rawSha = typeof parsed.base_sha === "string" ? parsed.base_sha : typeof parsed.baseSha === "string" ? parsed.baseSha : "";
       const sha = rawSha.trim() ? rawSha.trim().slice(0, 7) : null;
-      return { kind, label: "按提交归属回滚", detail: sha ? `基准 ${sha} · 仅回滚本决策提交` : "按提交归属回滚" };
+      return {
+        kind,
+        label: m.delegation_comp_git_revert_label({}, o),
+        detail: sha ? m.delegation_comp_git_revert_detail({ sha }, o) : m.delegation_comp_git_revert_label({}, o),
+      };
     }
     if (kind === "command") {
-      const cmd = typeof parsed.command === "string" && parsed.command.trim() ? parsed.command.trim() : "需手动执行补偿命令";
-      return { kind, label: "建议补偿命令（需手动执行）", detail: cmd };
+      const cmd = typeof parsed.command === "string" && parsed.command.trim() ? parsed.command.trim() : m.delegation_comp_command_fallback({}, o);
+      return { kind, label: m.delegation_comp_command_label({}, o), detail: cmd };
     }
     const rawNote = typeof parsed.summary === "string" ? parsed.summary : typeof parsed.manualNote === "string" ? parsed.manualNote : "";
-    const note = rawNote.trim() || "需人工审阅并回滚";
-    return { kind: "manual_steps", label: "人工处理", detail: note };
+    const note = rawNote.trim() || m.delegation_comp_manual_fallback({}, o);
+    return { kind: "manual_steps", label: m.delegation_comp_manual_label({}, o), detail: note };
   } catch {
-    return { kind: "manual_steps", label: "人工处理", detail: compensationJson.trim() };
+    return { kind: "manual_steps", label: m.delegation_comp_manual_label({}, o), detail: compensationJson.trim() };
   }
 }

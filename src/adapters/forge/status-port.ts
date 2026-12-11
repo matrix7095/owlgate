@@ -172,9 +172,9 @@ export class GiteaForgePort extends BaseHttpForgePort {
 
 export class GenericGitForgePort implements ForgePort {
   readonly kind = "generic-git" as const;
-  async setCommitStatus(_input: CommitStatusInput): Promise<CommitStatusResult> { return { ok: false, message: "generic-git 远端不支持提交状态检查，仅提供本地 pre-push 软拦截。" }; }
+  async setCommitStatus(_input: CommitStatusInput): Promise<CommitStatusResult> { return { ok: false, message: "generic-git remote does not support commit status checks; local pre-push soft gating only." }; }
   async getCommitStatus(_sha: string, _context: string): Promise<CommitStatusRecord | null> { return null; }
-  async requireStatus(_branch: string, _context: string): Promise<RequireStatusResult> { return { configured: false, manualSteps: ["纯 git 远端不支持必需状态检查，只能软拦截（依赖本地 pre-push）。"] }; }
+  async requireStatus(_branch: string, _context: string): Promise<RequireStatusResult> { return { configured: false, manualSteps: ["Plain git remotes do not support required status checks; local pre-push soft gating only."] }; }
   async getPullRequest(_prRef: string): Promise<PullRequestInfo | null> { return null; }
 }
 
@@ -195,6 +195,6 @@ export async function resolveRepoForgePort(
 }
 
 export function formatReviewStatusDescription(summary: string, caseId: string, crossFamily?: boolean | null): string {
-  const full = `${summary}${crossFamily === false ? " [同家族]" : ""} (${caseId})`;
+  const full = `${summary}${crossFamily === false ? " [same-family]" : ""} (${caseId})`;
   return full.length <= 140 ? full : `${full.slice(0, 137)}...`;
 }

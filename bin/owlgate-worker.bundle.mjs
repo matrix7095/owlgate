@@ -28,6 +28,10 @@ var __commonJS = (cb, mod) => function __require2() {
     throw mod = 0, e;
   }
 };
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
     for (let key of __getOwnPropNames(from))
@@ -13043,12 +13047,12 @@ function getMinutesInTimezone(nowMs, timezone) {
   const minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
   return hour * 60 + minute;
 }
-function isWithinQuietWindow(nowMs, window) {
-  if (!window) return false;
-  const start = parseClockMinutes(window.start);
-  const end = parseClockMinutes(window.end);
+function isWithinQuietWindow(nowMs, window2) {
+  if (!window2) return false;
+  const start = parseClockMinutes(window2.start);
+  const end = parseClockMinutes(window2.end);
   if (start === null || end === null || start === end) return false;
-  const current = getMinutesInTimezone(nowMs, window.timezone);
+  const current = getMinutesInTimezone(nowMs, window2.timezone);
   return start < end ? current >= start && current < end : current >= start || current < end;
 }
 function parseUntilMs(hhmm, timezone, nowMs) {
@@ -13099,7 +13103,8 @@ function resolveDelegationRoute(input) {
     return {
       presence: liveLease ? "resting" : "online",
       route: "paused",
-      reason: "owlgate \u6D3E\u53D1\u5DF2\u6682\u505C\u3002",
+      reason: "OwlGate dispatch is paused.",
+      reasonCode: "paused",
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -13110,7 +13115,9 @@ function resolveDelegationRoute(input) {
     return {
       presence: liveLease ? "resting" : "online",
       route: "pep_blocked",
-      reason: input.pep.reason ?? "PEP \u62D2\u7EDD\u81EA\u52A8\u4EE3\u51B3\u3002",
+      reason: input.pep.reason ?? "PEP rejected automatic delegation.",
+      reasonCode: input.pep.reasonCode ?? "pep_blocked",
+      ...input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {},
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -13121,7 +13128,8 @@ function resolveDelegationRoute(input) {
     return {
       presence: "online",
       route: "pep_blocked",
-      reason: "\u672C\u4ED3\u5E93\u7B56\u7565\u5DF2\u5173\u95ED\u6258\u7BA1\uFF08delegation.enabled = false\uFF09\u3002",
+      reason: "Delegation is disabled in this repository (delegation.enabled = false).",
+      reasonCode: "disabled_in_repo",
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -13132,7 +13140,9 @@ function resolveDelegationRoute(input) {
     return {
       presence: "resting",
       route: "lease",
-      reason: `\u547D\u4E2D\u6D3B\u8DC3\u6258\u7BA1\u79DF\u7EA6 ${liveLease.leaseId}\uFF08\u5269\u4F59\u914D\u989D ${remainingBudget}/${liveLease.maxDecisions}\uFF09\u3002`,
+      reason: `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`,
+      reasonCode: "lease_active",
+      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions },
       allowOracleDecide: (remainingBudget ?? 0) > 0,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -13144,7 +13154,9 @@ function resolveDelegationRoute(input) {
     return {
       presence: "resting",
       route: "script_resting",
-      reason: probe.reason ? `\u81EA\u5B9A\u4E49\u811A\u672C\u5224\u5B9A\u6258\u7BA1\uFF1A${probe.reason}` : "\u81EA\u5B9A\u4E49\u811A\u672C\u5224\u5B9A\u5F53\u524D\u8FDB\u5165\u6258\u7BA1\u3002",
+      reason: probe.reason ? `Custom script selected resting: ${probe.reason}` : "Custom script selected resting mode.",
+      reasonCode: "script_resting",
+      ...probe.reason ? { reasonParams: { detail: probe.reason } } : {},
       allowOracleDecide: true,
       activeLease: null,
       remainingLeaseMs: null,
@@ -13155,7 +13167,9 @@ function resolveDelegationRoute(input) {
     return {
       presence: "online",
       route: "script_online",
-      reason: probe.reason ? `\u81EA\u5B9A\u4E49\u811A\u672C\u5224\u5B9A\u5728\u7EBF\uFF1A${probe.reason}` : "\u81EA\u5B9A\u4E49\u811A\u672C\u5224\u5B9A\u5F53\u524D\u5728\u7EBF\u3002",
+      reason: probe.reason ? `Custom script selected online: ${probe.reason}` : "Custom script selected online mode.",
+      reasonCode: "script_online",
+      ...probe.reason ? { reasonParams: { detail: probe.reason } } : {},
       allowOracleDecide: false,
       activeLease: null,
       remainingLeaseMs: null,
@@ -13166,7 +13180,9 @@ function resolveDelegationRoute(input) {
     return {
       presence: "resting",
       route: "quiet_window",
-      reason: `\u5F53\u524D\u65F6\u95F4\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF08${cfg.quiet_window.start}\u2013${cfg.quiet_window.end} ${cfg.quiet_window.timezone}\uFF09\u3002`,
+      reason: `Within default quiet window (${cfg.quiet_window.start}-${cfg.quiet_window.end} ${cfg.quiet_window.timezone}).`,
+      reasonCode: "quiet_window",
+      reasonParams: { start: cfg.quiet_window.start, end: cfg.quiet_window.end, timezone: cfg.quiet_window.timezone },
       allowOracleDecide: true,
       activeLease: null,
       remainingLeaseMs: null,
@@ -13176,7 +13192,8 @@ function resolveDelegationRoute(input) {
   return {
     presence: "online",
     route: "default_online",
-    reason: "\u5F53\u524D\u5728\u7EBF\uFF0CL1 \u51B3\u7B56\u4EA4\u7531\u4EBA\u5DE5\u786E\u8BA4\u3002",
+    reason: "Online; L1 decisions require human confirmation.",
+    reasonCode: "online_default",
     allowOracleDecide: false,
     activeLease: null,
     remainingLeaseMs: null,
@@ -13336,29 +13353,34 @@ function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) 
 function classifyModelQuota(quota, threshold) {
   if (!quota) return { state: "healthy" };
   const prefix = quota.poolLabel ? `${quota.poolLabel} ` : "";
+  const poolProp = quota.poolLabel ? { poolLabel: quota.poolLabel } : {};
   if (quota.sessionExhausted || quota.sessionRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}5 \u5C0F\u65F6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+    return { state: "exhausted", window: "session", remainingPct: 0, ...poolProp, detail: `${prefix}5h quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
   if (quota.weeklyExhausted || quota.weeklyRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}\u5468\u989D\u5EA6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+    return { state: "exhausted", window: "weekly", remainingPct: 0, ...poolProp, detail: `${prefix}weekly quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
   if (quota.monthlyExhausted || quota.monthlyRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}\u6708\u989D\u5EA6\u5DF2\u8017\u5C3D (0%)`, shortHint: "\u989D\u5EA6\u5DF2\u8017\u5C3D" };
+    return { state: "exhausted", window: "monthly", remainingPct: 0, ...poolProp, detail: `${prefix}monthly quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
   const violations = [];
   if (threshold.session > 0 && quota.sessionRemainingPct !== void 0 && quota.sessionRemainingPct < threshold.session) {
-    violations.push({ label: "5 \u5C0F\u65F6", shortLabel: "5 \u5C0F\u65F6\u5269", remaining: quota.sessionRemainingPct, limit: threshold.session });
+    violations.push({ window: "session", label: "5h", shortLabel: "5h left", remaining: quota.sessionRemainingPct, limit: threshold.session });
   }
   if (threshold.weekly > 0 && quota.weeklyRemainingPct !== void 0 && quota.weeklyRemainingPct < threshold.weekly) {
-    violations.push({ label: "\u5468", shortLabel: "\u5468\u5269", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
+    violations.push({ window: "weekly", label: "weekly", shortLabel: "Weekly left", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
   }
   if (violations.length === 0) return { state: "healthy" };
   violations.sort((a, b) => a.remaining - b.remaining);
   const worst = violations[0];
   return {
     state: "degraded",
-    detail: `${prefix}${worst.label}\u5269 ${worst.remaining}% < ${worst.limit}%`,
-    shortHint: `${worst.shortLabel} ${worst.remaining}%\uFF0C\u4F18\u5148\u8DF3\u8FC7`
+    window: worst.window,
+    remainingPct: worst.remaining,
+    limitPct: worst.limit,
+    ...poolProp,
+    detail: `${prefix}${worst.label} left ${worst.remaining}% < ${worst.limit}%`,
+    shortHint: `${worst.shortLabel} ${worst.remaining}%, skip preferred`
   };
 }
 
@@ -13428,14 +13450,14 @@ function matchesCondition(cond, input, totalLines, glob) {
   return true;
 }
 function describeRule(rule, ruleIndex) {
-  if ("default" in rule) return `\u547D\u4E2D\u9ED8\u8BA4\u89C4\u5219 #${ruleIndex}`;
+  if ("default" in rule) return `Matched default rule #${ruleIndex}`;
   const parts = [
     rule.when.risk ? `risk=${rule.when.risk}` : "",
     rule.when.event ? `event=${rule.when.event}` : "",
     rule.when.paths ? `paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}` : "",
     rule.when.lines_changed ? `lines_changed ${rule.when.lines_changed}` : ""
   ].filter(Boolean);
-  return `\u547D\u4E2D\u89C4\u5219 #${ruleIndex}\uFF08${parts.join(", ")}\uFF09`;
+  return `Matched rule #${ruleIndex} (${parts.join(", ")})`;
 }
 var normalizeFamily = (v) => {
   const t = v?.trim().toLowerCase();
@@ -13452,11 +13474,11 @@ function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEf
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
     const cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
     if (cls.state === "exhausted") {
-      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "\u989D\u5EA6\u5DF2\u8017\u5C3D" });
+      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "quota exhausted" });
       continue;
     }
     if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
-      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "\u989D\u5EA6\u4F4E\u4E8E\u9608\u503C" });
+      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
       continue;
     }
     const isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
@@ -13468,7 +13490,7 @@ function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEf
         family,
         crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family),
         ...isDegradedFallback ? { quotaFallback: true } : {},
-        ...isDegradedFallback && cls.detail ? { quotaNote: `\u5168\u90E8\u5019\u9009\u4F4E\u4E8E\u914D\u989D\u9608\u503C\uFF0C\u964D\u7EA7\u515C\u5E95\u4F7F\u7528 ${c.agent}/${c.model}\uFF08${cls.detail}\uFF09` } : {}
+        ...isDegradedFallback && cls.detail ? { quotaNote: `All candidates below quota threshold; falling back to ${c.agent}/${c.model} (${cls.detail})` } : {}
       },
       skipped
     };
@@ -13485,11 +13507,11 @@ function formatSkippedQuotaNote(skipped) {
     seen.add(key);
     deduped.push(s);
   }
-  return `\u5DF2\u56E0\u914D\u989D\u8DF3\u8FC7 ${deduped.map((s) => `${s.agent}/${s.model}\uFF08${s.detail}\uFF09`).join("\u3001")}`;
+  return `Skipped due to quota: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
 }
 function attachQuotaNote(pick, skipped) {
   const skippedNote = formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model)));
-  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("\uFF1B");
+  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("; ");
   return combined ? { ...pick, quotaNote: combined } : pick;
 }
 function shouldReuseSession(policy, reviewState, selected) {
@@ -13504,7 +13526,7 @@ function decide(policy, input, glob) {
     return {
       action: "human",
       ruleIndex: l2Idx,
-      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "\u786E\u5B9A\u6027\u98CE\u9669\u4E3A L2\uFF0C\u5185\u6838\u5F3A\u5236\u8F6C\u4EBA\u5DE5\u5904\u7406\uFF08\u4E0D\u53D7\u89C4\u5219\u987A\u5E8F\u5F71\u54CD\uFF09"
+      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order"
     };
   }
   const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles);
@@ -13518,7 +13540,7 @@ function decide(policy, input, glob) {
     if (srcMatch === null || srcMatch.rule.then.action === "review") eff = srcMatch;
   }
   const matchedRule = eff?.rule ?? null, ruleIndex = eff?.index ?? -1, thenAction = matchedRule?.then ?? { action: "review" };
-  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "\u672A\u547D\u4E2D\u663E\u5F0F\u89C4\u5219\uFF0C\u9ED8\u8BA4\u6267\u884C\u5BA1\u67E5";
+  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "No explicit rule matched; defaulting to review";
   switch (thenAction.action) {
     case "skip":
       return { action: "skip", reason: baseReason, ruleIndex };
@@ -13527,9 +13549,9 @@ function decide(policy, input, glob) {
     case "review": {
       const reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy);
       const cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
-      const noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}\uFF1B${detail}` });
+      const noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
       if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === false)) {
-        return noModel(`\u89C4\u5219\u6307\u5B9A\u6A21\u578B ${thenAction.model} \u5DF2\u7981\u7528\uFF08enabled: false\uFF09`);
+        return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
       }
       const authorFamily = normalizeFamily(input.authorFamily);
       const selectReviewer = (treatDegradedAsHealthy) => {
@@ -13541,36 +13563,36 @@ function decide(policy, input, glob) {
         };
         const skippedExhaustedSuffix = () => {
           const note = formatSkippedQuotaNote(skippedAll);
-          return note ? `\uFF08${note}\uFF09` : "";
+          return note ? ` (${note})` : "";
         };
         const wrapOk = (p, crossFamily, detail) => {
           const annotated = attachQuotaNote(p, skippedAll);
-          const fullDetail = annotated.quotaNote ? `${detail}\uFF1B${annotated.quotaNote}` : detail;
+          const fullDetail = annotated.quotaNote ? `${detail}; ${annotated.quotaNote}` : detail;
           return { ok: true, pick: annotated, crossFamily, detail: fullDetail };
         };
         if (authorFamily === null) {
           const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
-          return p ? wrapOk(p, null, `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u6309\u5019\u9009\u987A\u5E8F\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `\u4F5C\u8005\u5BB6\u65CF\u672A\u77E5\uFF0C\u4E14\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`) : { ok: false, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
         }
         if (reviewerMode === "any") {
           const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
-          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any\uFF0C\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`) : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
         }
         if (reviewerMode === "require_cross") {
           const p = tryScan(authorFamily, false) ?? (treatDegradedAsHealthy ? null : tryScan(authorFamily, true));
-          return p ? wrapOk(p, true, `\u8DE8\u5BB6\u65CF\u9009\u7528 ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross\uFF0C\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF08\u4F5C\u8005\u5BB6\u65CF\uFF1A${authorFamily}\uFF09${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
         }
         const hCross = tryScan(authorFamily, false);
-        if (hCross) return wrapOk(hCross, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${hCross.agent}/${hCross.model}`);
+        if (hCross) return wrapOk(hCross, true, `Picked cross-family ${hCross.agent}/${hCross.model}`);
         const hSame = tryScan(null, false);
-        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${hSame.model}`);
+        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `No cross-family model available; fell back to same-family ${hSame.model}`);
         if (!treatDegradedAsHealthy) {
           const dCross = tryScan(authorFamily, true);
-          if (dCross) return wrapOk(dCross, true, `\u4F18\u5148\u8DE8\u5BB6\u65CF\u9009\u7528 ${dCross.agent}/${dCross.model}`);
+          if (dCross) return wrapOk(dCross, true, `Picked cross-family ${dCross.agent}/${dCross.model}`);
           const dSame = tryScan(null, true);
-          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `\u65E0\u53EF\u7528\u8DE8\u5BB6\u65CF\u6A21\u578B\uFF0C\u5DF2\u7528\u540C\u5BB6\u65CF ${dSame.model}`);
+          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `No cross-family model available; fell back to same-family ${dSame.model}`);
         }
-        return { ok: false, detail: `\u5019\u9009\u8868\u4E2D\u65E0\u53EF\u7528 Reviewer \u6A21\u578B${skippedExhaustedSuffix()}` };
+        return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
       };
       const buildReviewDecision = (selected, reuseSession, extraNote) => ({
         action: "review",
@@ -13578,7 +13600,7 @@ function decide(policy, input, glob) {
         pick: { ...selected.pick, crossFamily: selected.crossFamily },
         reuseSession,
         ruleIndex,
-        reason: `${baseReason}\uFF1B${selected.detail}${extraNote ? `\uFF1B${extraNote}` : ""}${thenAction.effort !== void 0 ? `\uFF08\u89C4\u5219 #${ruleIndex} \u8986\u76D6\u6863\u4F4D\u4E3A ${selected.pick.effort}\uFF09` : `\uFF08\u6CBF\u7528\u5019\u9009\u6A21\u578B\u6863\u4F4D ${selected.pick.effort}\uFF09`}`
+        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== void 0 ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`
       });
       const fresh = selectReviewer(false);
       const prevAgent = input.reviewState?.agent?.trim() || null;
@@ -13587,7 +13609,7 @@ function decide(policy, input, glob) {
       if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
         const nonDegraded = selectReviewer(true);
         if (nonDegraded.ok && nonDegraded.pick.agent === prevAgent && nonDegraded.pick.model === prevModel && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)) {
-          return buildReviewDecision(nonDegraded, true, "\u6CBF\u7528\u5B58\u6D3B\u4F1A\u8BDD\uFF08\u5F53\u524D\u4F4E\u4F59\u91CF\u672A\u8017\u5C3D\uFF09");
+          return buildReviewDecision(nonDegraded, true, "Reusing live session (low quota, not exhausted)");
         }
       }
       if (!fresh.ok) return noModel(fresh.detail);
@@ -14141,7 +14163,7 @@ function loadPolicy(repoRoot, options) {
     const rel = detectPolicyRelaxation({ previous: base, next: afterGlobal.value }, new PicomatchGlobMatcher());
     if (rel.length > 0) {
       globalRelaxations.push(...rel);
-      warnings.push(`\u5168\u5C40\u7B56\u7565 ${globalPath} \u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981\uFF1A${rel.join("\uFF1B")}`);
+      warnings.push(`Global policy ${globalPath} relaxed default gates: ${rel.join("; ")}`);
     }
     policyBeforeRepo = structuredClone(afterGlobal.value);
     layers = { ...layers, global: globalPath };
@@ -14167,7 +14189,7 @@ function loadPolicy(repoRoot, options) {
     layers = { ...layers, repo: repoPath };
     topSource = "repo";
     topPath = repoPath;
-    if (inheritedFromPrimary) warnings.push(`\u5F53\u524D\u5DE5\u4F5C\u6811\u7EE7\u627F\u4E86\u4E3B\u4ED3\u7B56\u7565\u6587\u4EF6\uFF1A${repoPath}`);
+    if (inheritedFromPrimary) warnings.push(`Current worktree inherited primary repo policy: ${repoPath}`);
   }
   const finalChecked = validateOwlGatePolicy2(acc);
   if (!finalChecked.ok) {
@@ -14191,7 +14213,7 @@ function loadPolicy(repoRoot, options) {
     const rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
     if (rel.length > 0) {
       inheritedRepoRelaxations = rel;
-      warnings.push(`\u4E3B\u4ED3\u7B56\u7565 ${topPath} \u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981\uFF1A${rel.join("\uFF1B")}`);
+      warnings.push(`Primary repo policy ${topPath} relaxed default gates: ${rel.join("; ")}`);
     }
   }
   return {
@@ -14208,7 +14230,14 @@ function loadPolicy(repoRoot, options) {
   };
 }
 function resolvePolicyForHook(repoRoot, options) {
-  const mkWarn = (err, label) => ({ path: err.path, notifyTitle: `owlgate: ${label}\u7B56\u7565\u6709\u8BEF\uFF08\u5DF2\u5FFD\u7565${label}\u5C42\u5E76\u7EE7\u7EED\u62E6\u622A\uFF09`, notifyBody: `${err.error}\u3002\u8BF7\u4FEE\u590D ${err.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`, issues: err.issues });
+  const mkWarn = (err, label, layer) => ({
+    path: err.path,
+    layer,
+    detail: err.error,
+    notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`,
+    notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`,
+    issues: err.issues
+  });
   const toOk = (r, gw2, irw2) => ({
     passThrough: false,
     source: r.source,
@@ -14226,15 +14255,15 @@ function resolvePolicyForHook(repoRoot, options) {
   let gw, irw, opts = { ...options };
   for (let i = 0; i < 2 && !cur.ok; i += 1) {
     if (cur.source === "global" && !gw) {
-      gw = mkWarn(cur, "\u5168\u5C40");
+      gw = mkWarn(cur, "global", "global");
       opts = { ...opts, ignoreGlobal: true };
     } else if (cur.inheritedFromPrimary && !irw) {
-      irw = mkWarn(cur, "\u4E3B\u4ED3");
+      irw = mkWarn(cur, "primary repo", "primary_repo");
       opts = { ...opts, repoPolicyOverride: null };
     } else break;
     cur = loadPolicy(repoRoot, opts);
   }
-  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u6709\u8BEF\uFF08\u672C\u6B21\u653E\u884C\uFF09", notifyBody: `${cur.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`, issues: cur.issues };
+  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, errorDetail: cur.error, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
 }
 function mergeL2RuleSetsMonotonic(baseline, extra) {
   const dedupe = (base, add, keyFn) => {
@@ -15843,19 +15872,15 @@ function parseCodexHookTrustState(tomlText) {
 }
 function formatCodexTrustReceipt(r) {
   const lines = [], allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
-  if (r.state === "granted") lines.push(`Codex \u94A9\u5B50\u5DF2\u81EA\u52A8\u4FE1\u4EFB${r.configPath ? `\uFF1A${r.configPath}` : ""}`);
-  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex \u94A9\u5B50\u5DF2\u5904\u4E8E\u4FE1\u4EFB\u72B6\u6001");
-  else if (r.state === "skipped") lines.push(`Codex \u81EA\u52A8\u4FE1\u4EFB\u672A\u6267\u884C\uFF08${r.reason ?? "\u672A\u77E5\u539F\u56E0"}\uFF09\uFF0C\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB`);
+  if (r.state === "granted") lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`);
+  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex hooks already trusted");
+  else if (r.state === "skipped") lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`);
   else if (r.state === "unconfirmed") {
-    lines.push(`Codex \u81EA\u52A8\u4FE1\u4EFB\u672A\u80FD\u786E\u8BA4\uFF08${r.reason ?? "\u590D\u67E5\u672A\u901A\u8FC7"}\uFF09\uFF0C\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u68C0\u67E5`, ...r.persistedOnly.map((k) => `  \u5DF2\u5199\u5165\u4F46\u672A\u786E\u8BA4\uFF1A${k}`), ...r.unresolved.map((k) => `  \u672A\u786E\u8BA4\uFF1A${k}`));
+    lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`));
   }
-  for (const k of r.disabled) lines.push(`Codex \u94A9\u5B50\u88AB\u663E\u5F0F\u7981\u7528\uFF0C\u672A\u81EA\u52A8\u542F\u7528\uFF1A${k}`);
+  for (const k of r.disabled) lines.push(`Codex hook explicitly disabled (not auto-enabled): ${k}`);
   return lines;
 }
-var guidanceActionMessage = (label, receipt, warnings) => {
-  const detail = receipt ? formatCodexTrustReceipt(receipt).join("\uFF1B") : warnings[0] ?? "";
-  return detail ? `${label}\uFF08${detail}\uFF09` : label;
-};
 function parseCodexTrustReceipt(raw) {
   if (!isPlainObject2(raw)) return null;
   const state = raw["state"];
@@ -15877,15 +15902,30 @@ function codexSlotsTrust(hooksJsonPath, slots, state, hashOf) {
 }
 function summarizeAgentGuidanceStatus(input) {
   const id = normalizeGuidanceAgentId(input.id), paths = input.configPaths;
-  const mk = (state, reason, actionHint, supported = true) => ({ id, name: input.name, supported, state, reason, actionHint, configPaths: supported ? paths : [] });
-  if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "\u8BE5 Agent \u6682\u4E0D\u652F\u6301\u81EA\u52A8\u63D0\u9192\uFF08\u53EF\u914D\u5408\u5168\u5C40 owlgate Skill \u4E0E\u63A8\u9001\u9632\u7EBF\u4F7F\u7528\uFF09", null, false);
+  const mk = (state, reason, actionHint, opts = {}) => {
+    const supported = opts.supported ?? true;
+    return {
+      id,
+      name: input.name,
+      supported,
+      state,
+      reason,
+      reasonCode: state,
+      ...opts.reasonParams ? { reasonParams: opts.reasonParams } : {},
+      actionHint,
+      actionHintCode: opts.actionHintCode ?? null,
+      ...opts.actionHintParams ? { actionHintParams: opts.actionHintParams } : {},
+      configPaths: supported ? paths : []
+    };
+  };
+  if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "Auto-guidance is not supported for this agent yet (use the global owlgate skill and push guard)", null, { supported: false, actionHintCode: null });
   const installed = paths.filter((p) => p.installed).length;
-  if (paths.length === 0 || installed === 0) return mk("not_installed", "\u5C1A\u672A\u6302\u8F7D OwlGate \u81EA\u52A8\u63D0\u9192\u94A9\u5B50", `\u8FD0\u884C owlgate guidance install --agent ${id}`);
-  if (installed < paths.length) return mk("partial", `\u5DF2\u6709 ${installed}/${paths.length} \u4E2A\u914D\u7F6E\u6587\u4EF6\u6302\u8F7D\u94A9\u5B50\uFF0C\u90E8\u5206\u914D\u7F6E\u526F\u672C\u7F3A\u5931`, `\u70B9\u51FB\u300C\u8865\u9F50\u300D\u6216\u8FD0\u884C owlgate guidance install --agent ${id}`);
-  if (id === "codex" && paths.some((p) => p.disabled === true)) return mk("disabled_by_user", "Codex \u4E2D OwlGate \u94A9\u5B50\u88AB\u663E\u5F0F\u7981\u7528\uFF08enabled = false\uFF09\uFF0C\u672A\u81EA\u52A8\u542F\u7528", "\u5982\u9700\u542F\u7528\uFF0C\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u542F\u7528 OwlGate \u94A9\u5B50");
-  if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "\u5DF2\u5199\u5165 Codex \u94A9\u5B50\uFF0C\u7B49\u5F85\u7528\u6237\u9996\u6B21\u786E\u8BA4\u4FE1\u4EFB", "\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB OwlGate \u94A9\u5B50");
-  if (!input.guidanceEnabled) return mk("paused_by_switch", "\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED", "\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on");
-  return mk("active", "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09", null);
+  if (paths.length === 0 || installed === 0) return mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`, { actionHintCode: "install", actionHintParams: { id } });
+  if (installed < paths.length) return mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Click "Repair" or run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } });
+  if (id === "codex" && paths.some((p) => p.disabled === true)) return mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook", { actionHintCode: "disabled_by_user" });
+  if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook", { actionHintCode: "needs_trust" });
+  if (!input.guidanceEnabled) return mk("paused_by_switch", "Hook installed, but global guidance switch is off", 'Enable "Auto guidance" or run owlgate guidance on', { actionHintCode: "paused_by_switch" });
+  return mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null, { actionHintCode: null });
 }
 
 // src/kernel/worktree-badge.ts
@@ -15912,7 +15952,7 @@ var MINIMAL_PREFIXES = {
   arbitrate: "\u25C8",
   human: "\u2757"
 };
-var MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
+var MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:Plan(?:\s*R\d+)?|Rev(?:\s*R\d+)?|Decide|Arb|Human|方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
 function isWorktreeBadgeStyle(value) {
   return typeof value === "string" && VALID_STYLES.has(value);
 }
@@ -15974,11 +16014,11 @@ function formatWorktreeBadgePrefix(stage, style, round) {
   if (style === "emoji") return EMOJI_PREFIXES[stage];
   if (style === "minimal") return MINIMAL_PREFIXES[stage];
   const r = typeof round === "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
-  if (stage === "plan") return r && r > 1 ? `[\u65B9\u6848R${r}]` : "[\u65B9\u6848]";
-  if (stage === "review") return r ? `[\u5BA1R${r}]` : "[\u5BA1]";
-  if (stage === "decide") return "[\u51B3\u7B56]";
-  if (stage === "arbitrate") return "[\u4EF2\u88C1]";
-  return "[\u4EBA\u5DE5]";
+  if (stage === "plan") return r && r > 1 ? `[Plan R${r}]` : "[Plan]";
+  if (stage === "review") return r ? `[Rev R${r}]` : "[Rev]";
+  if (stage === "decide") return "[Decide]";
+  if (stage === "arbitrate") return "[Arb]";
+  return "[Human]";
 }
 function stripManagedWorktreeBadgePrefix(displayName) {
   let out = displayName;
@@ -16333,6 +16373,8 @@ function syncAndResolveDelegationSync(input) {
     presence: routeRes.presence,
     route: routeRes.route,
     reason: routeRes.reason,
+    ...routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {},
+    ...routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {},
     allowOracleDecide: routeRes.allowOracleDecide,
     enabled: cfg.enabled,
     activeLease: routeRes.activeLease,
@@ -16836,7 +16878,7 @@ function promotePolicyKeys(input) {
       globalHash: globalWrite.hash,
       repoHash: repoWrite.hash,
       policy: repoWrite.policy,
-      warnings: [...repoWrite.warnings, `\u5DF2\u5C06 ${promoted.join(", ")} \u63D0\u5347\u81F3\u5168\u5C40\u7B56\u7565 ${globalWrite.path}\uFF1A\u672C\u4ED3\u5E93\u5408\u5E76\u7ED3\u679C\u4E0D\u53D8\uFF0C\u4F46\u540C\u4E3B\u673A\u5176\u4ED6\u4ED3\u5E93\u7684\u9ED8\u8BA4\u7B56\u7565\u5C06\u968F\u4E4B\u66F4\u65B0\u3002`]
+      warnings: [...repoWrite.warnings, `Promoted ${promoted.join(", ")} to global policy ${globalWrite.path}: merged result for this repo is unchanged, and defaults for other repos on this host are updated.`]
     };
   });
   return locked.ok ? locked.value : locked;
@@ -17391,21 +17433,21 @@ function handleDecideReview(args, ctx) {
       if (decision.reviewStatus === "accepted") {
         return {
           ...okOutput("decide-review", { caseId, reviewStatus: "accepted", alreadyAccepted: true, decision }),
-          plainText: `\u51B3\u7B56 ${caseId} \u5DF2\u786E\u8BA4\u91C7\u7EB3\uFF0C\u65E0\u9700\u91CD\u590D\u64CD\u4F5C\u3002
+          plainText: `Decision ${caseId} is already accepted; no action needed.
 `
         };
       }
       const updated = store.updateDelegationDecisionReview(caseId, "accepted", nowIso);
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "accepted", decision: updated }),
-        plainText: `\u5DF2\u786E\u8BA4\u91C7\u7EB3\u51B3\u7B56 ${caseId}\uFF08${decision.optionId ?? "-"}\uFF09\u3002
+        plainText: `Accepted decision ${caseId} (${decision.optionId ?? "-"}).
 `
       };
     }
     if (decision.reviewStatus === "rolled_back") {
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, alreadyRolledBack: true, decision }),
-        plainText: `\u51B3\u7B56 ${caseId} \u5DF2\u56DE\u6EDA\uFF0C\u8DF3\u8FC7\u91CD\u590D Git \u64CD\u4F5C\u3002
+        plainText: `Decision ${caseId} is already rolled back; skipped duplicate Git operation.
 `
       };
     }
@@ -17414,12 +17456,16 @@ function handleDecideReview(args, ctx) {
       return errorOutput("decide-review", "NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
     }
     const confirmManual = boolFlag(args.flags, "confirm-manual");
-    const manualFallback = (reason) => {
+    const manualFallback = (reason, reasonCode, reasonParams) => {
+      const codeFields = {
+        ...reasonCode ? { reasonCode } : {},
+        ...reasonParams ? { reasonParams } : {}
+      };
       if (confirmManual) {
         const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
         return {
-          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, compensation: comp, decision: updated }),
-          plainText: `\u5DF2\u6807\u8BB0\u4E3A\u4EBA\u5DE5\u56DE\u6EDA ${caseId}\uFF1A${comp.command ?? comp.summary}
+          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, ...codeFields, compensation: comp, decision: updated }),
+          plainText: `Marked decision ${caseId} as manually rolled back: ${comp.command ?? comp.summary}
 `
         };
       }
@@ -17431,13 +17477,14 @@ function handleDecideReview(args, ctx) {
           executed: false,
           manualRequired: true,
           reason,
+          ...codeFields,
           compensation: comp,
           nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`
         }).output,
-        plainText: `\u8BE5\u8865\u507F\u52A8\u4F5C\u9700\u4EBA\u5DE5\u6267\u884C\uFF08${reason}\uFF09\uFF1A
-  \u6458\u8981\uFF1A${comp.summary}${comp.command ? `
-  \u53C2\u8003\u547D\u4EE4\uFF1A${comp.command}` : ""}
-\u5B8C\u6210\u540E\u8FD0\u884C\uFF1Aowlgate decide-review ${caseId} --rollback --confirm-manual
+        plainText: `Compensation requires manual execution (${reason}):
+  Summary: ${comp.summary}${comp.command ? `
+  Command: ${comp.command}` : ""}
+After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manual
 `
       };
     };
@@ -17446,7 +17493,11 @@ function handleDecideReview(args, ctx) {
     const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
     if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
-        return manualFallback(`\u6A21\u578B\u8BB0\u5F55\u7684 base_sha\uFF08${compBaseSha.slice(0, 7)}\uFF09\u4E0E\u51B3\u7B56\u524D\u57FA\u7EBF\uFF08${trustedBaseSha.slice(0, 7)}\uFF09\u4E0D\u4E00\u81F4`);
+        return manualFallback(
+          `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,
+          "base_sha_mismatch",
+          { recorded: compBaseSha.slice(0, 7), baseline: trustedBaseSha.slice(0, 7) }
+        );
       }
       const wt = caseRec.worktreePath;
       const runGit2 = (gitArgs) => execFileSync5("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
@@ -17454,10 +17505,18 @@ function handleDecideReview(args, ctx) {
         try {
           const curCtx = resolveRepoContext(wt);
           if (curCtx.repo !== caseRec.repo) {
-            return manualFallback(`\u5F53\u524D\u4ED3\u5E93\uFF08${curCtx.repo}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u4ED3\u5E93\uFF08${caseRec.repo}\uFF09\u4E0D\u4E00\u81F4`);
+            return manualFallback(
+              `Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`,
+              "repo_mismatch",
+              { current: curCtx.repo, expected: caseRec.repo }
+            );
           }
         } catch {
-          return manualFallback(`\u65E0\u6CD5\u9A8C\u8BC1\u5DE5\u4F5C\u533A ${wt} \u7684\u4ED3\u5E93\u5F52\u5C5E`);
+          return manualFallback(
+            `Unable to verify repository ownership for worktree ${wt}`,
+            "worktree_unverified",
+            { worktree: wt }
+          );
         }
       }
       let curBranch = "";
@@ -17468,7 +17527,11 @@ function handleDecideReview(args, ctx) {
         return errorOutput("decide-review", "ROLLBACK_FAILED", `git rev-parse failed: ${msg}`, 10);
       }
       if (caseRec.branch && caseRec.branch !== "(detached)" && curBranch !== caseRec.branch) {
-        return manualFallback(`\u5F53\u524D\u5206\u652F\uFF08${curBranch || "detached"}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u5206\u652F\uFF08${caseRec.branch}\uFF09\u4E0D\u4E00\u81F4`);
+        return manualFallback(
+          `Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`,
+          "branch_mismatch",
+          { current: curBranch || "detached", expected: caseRec.branch }
+        );
       }
       const dirty = runGit2(["status", "--porcelain"]).trim();
       if (dirty.length > 0) {
@@ -17488,7 +17551,11 @@ function handleDecideReview(args, ctx) {
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
       }
       if (verifiedShas.length === 0) {
-        return manualFallback(`\u5728 ${effectiveBaseSha.slice(0, 7)}..HEAD \u7684 ${totalCommits} \u4E2A\u63D0\u4EA4\u4E2D\u672A\u627E\u5230\u5F52\u5C5E\u4E8E ${caseId} \u7684\u63D0\u4EA4\u6807\u8BB0\uFF08\u9700\u5305\u542B OwlGate-Decision: ${caseId}\uFF09\uFF0C\u62D2\u7EDD\u76F2\u76EE\u56DE\u6EDA\u533A\u95F4`);
+        return manualFallback(
+          `None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`,
+          "missing_attribution_trailer",
+          { count: totalCommits, baseSha7: effectiveBaseSha.slice(0, 7), caseId }
+        );
       }
       try {
         runGit2(["revert", "--no-edit", ...verifiedShas]);
@@ -17498,12 +17565,17 @@ function handleDecideReview(args, ctx) {
         } catch {
         }
         const msg = err instanceof Error ? err.message : String(err);
-        return manualFallback(`\u81EA\u52A8\u56DE\u6EDA\u5F52\u5C5E\u63D0\u4EA4\uFF08${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}\uFF09\u53D1\u751F\u51B2\u7A81\uFF0C\u5DF2\u4E2D\u6B62\u5E76\u6062\u590D\u5DE5\u4F5C\u533A\uFF1A${msg}`);
+        const commits = verifiedShas.map((s) => s.slice(0, 7)).join(", ");
+        return manualFallback(
+          `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${msg}`,
+          "revert_conflict",
+          { commits, detail: msg }
+        );
       }
       const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: true, revertedCommits: verifiedShas, compensation: comp, decision: updated }),
-        plainText: `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}\uFF08\u4EC5\u56DE\u6EDA\u5F52\u5C5E\u63D0\u4EA4\uFF1A${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}\uFF09\u3002
+        plainText: `Executed compensation rollback for ${caseId} (reverted attributed commit(s): ${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}).
 `
       };
     }
@@ -17519,7 +17591,7 @@ function handleDecideReview(args, ctx) {
         return errorOutput("decide-review", "L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3);
       }
     }
-    return manualFallback("\u4E0D\u76F4\u63A5\u901A\u8FC7 shell \u6267\u884C\u6A21\u578B\u751F\u6210\u547D\u4EE4\u6216\u4EBA\u5DE5\u6B65\u9AA4");
+    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell", "no_direct_shell");
   } finally {
     store.close();
   }
@@ -17569,21 +17641,21 @@ function findGitRoot(start) {
 }
 function resolveGuidanceLauncher(input) {
   const no = (reason) => ({ ok: false, reason });
-  if (input.platform === "win32") return no("Windows \u6682\u4E0D\u652F\u6301\u81EA\u52A8\u4FE1\u4EFB");
+  if (input.platform === "win32") return no("Auto-trust is not supported on Windows yet");
   const interp = realFile(input.execPath);
-  if (!interp || !isPosixSafeLauncherPath(interp)) return no("\u65E0\u6CD5\u786E\u8BA4 node \u89E3\u91CA\u5668\u8DEF\u5F84");
-  if (findGitRoot(dirname6(interp))) return no("node \u89E3\u91CA\u5668\u4F4D\u4E8E\u4EE3\u7801\u4ED3\u5E93\u5185");
+  if (!interp || !isPosixSafeLauncherPath(interp)) return no("Cannot verify node interpreter path");
+  if (findGitRoot(dirname6(interp))) return no("node interpreter resides inside a git repository");
   const moduleFile = realFile(input.moduleFile);
-  if (!moduleFile) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
+  if (!moduleFile) return no("Cannot resolve current owlgate entrypoint");
   const modDir = dirname6(moduleFile), modBase = basename3(moduleFile);
   const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join10(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
-  if (!entryCandidate) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
+  if (!entryCandidate) return no("Cannot resolve current owlgate entrypoint");
   const entry = realFile(entryCandidate);
-  if (!entry || !isPosixSafeLauncherPath(entry)) return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
+  if (!entry || !isPosixSafeLauncherPath(entry)) return no("Cannot resolve current owlgate entrypoint");
   const entryDirName = basename3(dirname6(entry));
-  if (entryDirName !== "bin" && entryDirName !== "dist") return no("\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u8FD0\u884C\u7684 owlgate \u5165\u53E3");
+  if (entryDirName !== "bin" && entryDirName !== "dist") return no("Cannot resolve current owlgate entrypoint");
   const root = dirname6(dirname6(entry));
-  if (findGitRoot(root)) return no("owlgate \u5165\u53E3\u4F4D\u4E8E\u4EE3\u7801\u4ED3\u5E93\u5185\uFF08\u5F00\u53D1\u7248\u672C\uFF09");
+  if (findGitRoot(root)) return no("owlgate entrypoint resides inside a git repository (dev build)");
   const sameDir = (a, b) => {
     try {
       return realpathSync4(a) === realpathSync4(b);
@@ -17601,11 +17673,11 @@ function resolveGuidanceLauncher(input) {
     } catch {
     }
   }
-  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate \u4E0D\u662F\u7528\u6237\u7EA7\u5B89\u88C5\uFF08\u63D2\u4EF6\u3001\u6258\u7BA1\u5B89\u88C5\u6216 npm \u5168\u5C40\uFF09");
+  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
   const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
-  if (!git) return no("\u672A\u627E\u5230\u4ED3\u5E93\u5916\u7684 git");
+  if (!git) return no("No git executable found outside git repositories");
   const path = [.../* @__PURE__ */ new Set([dirname6(git), "/usr/bin", "/bin"])].join(":");
-  if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git \u8DEF\u5F84\u65E0\u6CD5\u5B89\u5168\u5F15\u7528");
+  if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git path cannot be safely quoted");
   return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
 var defaultLauncherInput = (homeDir, orcaUserDataDir, platform) => ({
@@ -17667,12 +17739,12 @@ async function openCodexAppServerSession(opts) {
     }
   };
   const timer = setTimeout(() => {
-    failAll(new Error(`codex app-server \u8D85\u65F6\uFF08${opts.timeoutMs}ms\uFF09`));
+    failAll(new Error(`codex app-server timed out (${opts.timeoutMs}ms)`));
     kill();
   }, opts.timeoutMs);
   timer.unref();
   child.on("error", failAll);
-  child.on("close", () => failAll(new Error("codex app-server \u5DF2\u9000\u51FA")));
+  child.on("close", () => failAll(new Error("codex app-server exited")));
   child.stdin.on("error", failAll);
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -17685,7 +17757,7 @@ async function openCodexAppServerSession(opts) {
         const p = typeof msg.id === "number" ? pending.get(msg.id) : void 0;
         if (!p) continue;
         pending.delete(msg.id);
-        if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server \u8FD4\u56DE\u9519\u8BEF")));
+        if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server returned an error")));
         else p.resolve(msg.result);
       } catch {
       }
@@ -17746,7 +17818,7 @@ async function grantCodexHookTrust(input) {
   try {
     session = await input.openSession();
   } catch (err) {
-    return skipped(`\u65E0\u6CD5\u542F\u52A8 codex app-server\uFF1A${err instanceof Error ? err.message : String(err)}`);
+    return skipped(`Failed to start codex app-server: ${err instanceof Error ? err.message : String(err)}`);
   }
   let sent = false;
   const configPath = join10(input.codexHome, "config.toml");
@@ -17754,8 +17826,8 @@ async function grantCodexHookTrust(input) {
     const byKey = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h]));
     for (const e of expected) {
       const h = byKey.get(e.key);
-      if (!h) return skipped(`Codex \u672A\u5217\u51FA OwlGate \u5199\u5165\u7684\u94A9\u5B50 ${e.key}`);
-      if (h.currentHash !== e.hash) return skipped(`Codex \u8BA1\u7B97\u7684\u94A9\u5B50\u54C8\u5E0C\u4E0E OwlGate \u5199\u5165\u7684\u5185\u5BB9\u4E0D\u4E00\u81F4\uFF1A${e.key}`);
+      if (!h) return skipped(`Codex did not list OwlGate hook ${e.key}`);
+      if (h.currentHash !== e.hash) return skipped(`Codex hook hash does not match OwlGate content: ${e.key}`);
     }
     const disabled = expected.filter((e) => byKey.get(e.key).enabled === false).map((e) => e.key);
     const toSend = expected.filter((e) => byKey.get(e.key).enabled !== false && byKey.get(e.key).trustStatus !== "trusted");
@@ -17769,7 +17841,7 @@ async function grantCodexHookTrust(input) {
       const { matched: confirmed, disabled: reDisabled, unresolved } = classify(relisted, (h) => h?.enabled === false, (h, hash) => Boolean(h && h.currentHash === hash && h.trustStatus === "trusted"));
       return {
         state: unresolved.length === 0 ? "granted" : "unconfirmed",
-        ...unresolved.length > 0 ? { reason: "\u590D\u67E5\u65F6\u90E8\u5206\u94A9\u5B50\u672A\u5904\u4E8E\u4FE1\u4EFB\u72B6\u6001" } : {},
+        ...unresolved.length > 0 ? { reason: "Some hooks were not trusted on re-check" } : {},
         configPath: typeof res?.filePath === "string" ? res.filePath : configPath,
         confirmed,
         disabled: reDisabled,
@@ -17872,9 +17944,9 @@ function readJsonObjectStrict(filePath) {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u5408\u6CD5 JSON\uFF0C\u5DF2\u653E\u5F03\u4FEE\u6539\u4EE5\u907F\u514D\u635F\u574F\uFF1A${filePath}\uFF08${errMsg2(err)}\uFF09`);
+    throw new Error(`Config file is not valid JSON; aborted write to avoid corruption: ${filePath} (${errMsg2(err)})`);
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`\u914D\u7F6E\u6587\u4EF6\u9876\u5C42\u4E0D\u662F JSON \u5BF9\u8C61\uFF0C\u5DF2\u653E\u5F03\u4FEE\u6539\uFF1A${filePath}`);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`Config file root is not a JSON object; aborted write: ${filePath}`);
   return parsed;
 }
 function writeTextAtomic(filePath, content) {
@@ -17991,11 +18063,11 @@ function installClientGuidanceHooks(agentId, opts) {
     if (existsSync10(targetPath)) {
       try {
         if (!inspectOpenCodePluginSource(readFileSync9(targetPath, "utf8")).owned) {
-          warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u5199\uFF1A${targetPath}`);
+          warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped overwrite: ${targetPath}`);
           return { updatedPaths, preservedInertSlots: 0, warnings };
         }
       } catch (err) {
-        warnings.push(`\u65E0\u6CD5\u8BFB\u53D6\u5DF2\u6709 OpenCode \u63D2\u4EF6\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u5199\uFF1A${targetPath}\uFF08${errMsg2(err)}\uFF09`);
+        warnings.push(`Failed to read existing OpenCode plugin file; skipped overwrite: ${targetPath} (${errMsg2(err)})`);
         return { updatedPaths, preservedInertSlots: 0, warnings };
       }
     }
@@ -18016,7 +18088,7 @@ async function trustInstalledCodexHooks(pending, opts) {
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome) => {
     const env = resolveEnv(opts), trustedPath = filterTrustedPath(env["PATH"]), codexPath = resolveCodexExecutable(trustedPath);
-    if (!codexPath) throw new Error("\u672A\u627E\u5230 codex \u53EF\u6267\u884C\u6587\u4EF6");
+    if (!codexPath) throw new Error("codex executable not found");
     return openCodexAppServerSession({ codexPath, codexHome, env: { ...env, PATH: trustedPath.join(":") }, timeoutMs: 2e4 });
   });
   return grantCodexHookTrust({ hooksJsonPath: pending.hooksJsonPath, codexHome: pending.codexHome, slots: pending.slots, openSession: () => openSession(pending.codexHome) });
@@ -18043,13 +18115,13 @@ function uninstallClientGuidanceHooks(agentId, opts) {
       if (!existsSync10(filePath)) continue;
       try {
         if (!inspectOpenCodePluginSource(readFileSync9(filePath, "utf8")).owned) {
-          warnings.push(`\u6587\u4EF6\u4E0D\u662F OwlGate \u6258\u7BA1\u7684 OpenCode \u63D2\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u79FB\u9664\uFF1A${filePath}`);
+          warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped removal: ${filePath}`);
           continue;
         }
         unlinkSync(filePath);
         updatedPaths.push(filePath);
       } catch (err) {
-        warnings.push(`\u79FB\u9664 OpenCode \u63D2\u4EF6\u5931\u8D25\uFF1A${filePath}\uFF08${errMsg2(err)}\uFF09`);
+        warnings.push(`Failed to remove OpenCode plugin: ${filePath} (${errMsg2(err)})`);
       }
     }
     return { updatedPaths, preservedInertSlots, warnings };
@@ -18064,7 +18136,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
         updatedPaths.push(codex.hooksJsonPath);
       }
       preservedInertSlots += res.preservedInertSlots;
-      if (res.preservedInertSlots > 0) warnings.push(`Codex hooks.json \u4E2D\u5B58\u5728\u4F4D\u4E8E OwlGate \u4E4B\u540E\u7684\u5176\u4ED6\u94A9\u5B50\uFF0C\u5DF2\u4FDD\u7559 ${res.preservedInertSlots} \u4E2A\u65E0\u64CD\u4F5C\u5360\u4F4D\u69FD\u4EE5\u907F\u514D\u540E\u7EED\u94A9\u5B50\u5931\u53BB\u4FE1\u4EFB\u3002`);
+      if (res.preservedInertSlots > 0) warnings.push(`Codex hooks.json has other hooks after OwlGate; preserved ${res.preservedInertSlots} inert placeholder slot(s) to avoid invalidating their trust.`);
     }
   }
   return { updatedPaths, preservedInertSlots, warnings };
@@ -18125,13 +18197,13 @@ function readRemindDbState(dbPath, query) {
 // src/apps/cli/commands/guidance-cmd.ts
 var DISPLAY_NAMES = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode" };
 var STATE_LABELS = {
-  active: "\u5DF2\u751F\u6548",
-  paused_by_switch: "\u5DF2\u5173\u95ED",
-  not_installed: "\u672A\u5B89\u88C5",
-  partial: "\u90E8\u5206\u751F\u6548",
-  needs_trust: "\u5F85\u786E\u8BA4\u4FE1\u4EFB",
-  disabled_by_user: "\u5DF2\u88AB\u7981\u7528",
-  unsupported: "\u6682\u4E0D\u652F\u6301"
+  active: "active",
+  paused_by_switch: "paused",
+  not_installed: "not installed",
+  partial: "partial",
+  needs_trust: "needs trust",
+  disabled_by_user: "disabled",
+  unsupported: "unsupported"
 };
 function discoverInstalledAgents(opts) {
   const fromOrca = opts?.installedAgents ?? listInstalledOrcaAgents();
@@ -18162,8 +18234,8 @@ function buildGuidanceStatus(opts) {
   return { enabled: guidanceEnabled, agents };
 }
 var formatStatusText = (s) => `${[
-  `OwlGate \u81EA\u52A8\u63D0\u9192\uFF1A${s.enabled ? "\u5DF2\u5F00\u542F" : "\u5DF2\u5173\u95ED"}`,
-  ...s.agents.length === 0 ? ["  (\u672A\u68C0\u6D4B\u5230\u5DF2\u5B89\u88C5 Agent)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]} \xB7 ${a.reason}${a.actionHint ? ` \u2014 ${a.actionHint}` : ""}`)
+  `OwlGate auto-guidance: ${s.enabled ? "enabled" : "disabled"}`,
+  ...s.agents.length === 0 ? ["  (no installed agents detected)"] : s.agents.map((a) => `  - ${a.name} (${a.id}): ${STATE_LABELS[a.state]} \xB7 ${a.reason}${a.actionHint ? ` \u2014 ${a.actionHint}` : ""}`)
 ].join("\n")}
 `;
 async function handleGuidance(args, ctx, extraOpts) {
@@ -18187,7 +18259,7 @@ async function handleGuidance(args, ctx, extraOpts) {
     let targets;
     if (explicit !== void 0) {
       const norm = normalizeGuidanceAgentId(explicit);
-      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `\u4E0D\u652F\u6301\u7684 Agent "${explicit}"\u3002\u5F53\u524D\u652F\u6301\uFF1A${SUPPORTED_GUIDANCE_AGENTS.join(", ")}\u3002`, 2);
+      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")}.`, 2);
       targets = [norm];
     } else targets = getAgents().map((a) => normalizeGuidanceAgentId(a.id)).filter((id) => isSupportedGuidanceAgent(id));
     const updatedPaths = [], warnings = [];
@@ -18199,15 +18271,15 @@ async function handleGuidance(args, ctx, extraOpts) {
       warnings.push(...r.warnings);
       if (r.codexPending) codexTrust = await trustInstalledCodexHooks(r.codexPending, baseOpts);
     }
-    if (targets.length === 0) warnings.push(`\u5F53\u524D\u4E3B\u673A\u672A\u68C0\u6D4B\u5230\u652F\u6301\u81EA\u52A8\u63D0\u9192\u7684\u5DF2\u5B89\u88C5 Agent\uFF0C\u672A${sub === "install" ? "\u5199\u5165" : "\u4FEE\u6539"}\u4EFB\u4F55\u5BA2\u6237\u7AEF\u914D\u7F6E\u3002`);
+    if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${sub === "install" ? "written" : "modified"}.`);
     else if (sub === "install") setGuidance("1");
     return render(
       { action: sub, targets, updatedPaths, preservedInertSlots, ...codexTrust ? { codexTrust } : {} },
       warnings,
-      [...updatedPaths.length ? [`\u5DF2\u66F4\u65B0\uFF1A${updatedPaths.join("\u3001")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `\u6CE8\u610F\uFF1A${w}`)]
+      [...updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `Note: ${w}`)]
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `\u672A\u77E5\u5B50\u547D\u4EE4 "${sub}"\u3002\u7528\u6CD5\uFF1Aowlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
 }
 
 // src/apps/cli/worktree-badge-service.ts
@@ -18471,7 +18543,7 @@ var HostTimingTracker = class {
       e.lastOkAt = sample.atMs;
       e.lastError = null;
       if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
-    } else e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "\u8FDE\u63A5\u5931\u8D25";
+    } else e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "Connection failed";
   }
   snapshot(hostId, meta = {}) {
     const e = this.byHost.get(hostId);
@@ -18490,6 +18562,19198 @@ var HostTimingTracker = class {
 
 // src/apps/plugin/host-capabilities.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/i18n/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/i18n/generated/messages.js
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/i18n/generated/messages/_index.js
+var index_exports = {};
+__export(index_exports, {
+  common_cancel: () => common_cancel3,
+  common_close: () => common_close3,
+  common_collapse: () => common_collapse3,
+  common_copy: () => common_copy3,
+  common_current: () => common_current3,
+  common_default: () => common_default3,
+  common_export: () => common_export3,
+  common_install: () => common_install3,
+  common_installing: () => common_installing3,
+  common_local: () => common_local3,
+  common_local_cli: () => common_local_cli3,
+  common_none: () => common_none3,
+  common_off: () => common_off3,
+  common_offline: () => common_offline3,
+  common_on: () => common_on3,
+  common_operation_failed: () => common_operation_failed3,
+  common_paired_env: () => common_paired_env3,
+  common_refresh: () => common_refresh3,
+  common_remove: () => common_remove3,
+  common_repair: () => common_repair3,
+  common_retry: () => common_retry3,
+  common_save: () => common_save3,
+  common_settings: () => common_settings3,
+  common_submitting: () => common_submitting3,
+  common_syncing: () => common_syncing3,
+  common_test: () => common_test3,
+  common_testing: () => common_testing3,
+  common_undo: () => common_undo3,
+  common_unknown_time: () => common_unknown_time3,
+  common_unsaved: () => common_unsaved3,
+  common_upgrade: () => common_upgrade3,
+  common_upgrading: () => common_upgrading3,
+  delegation_accept: () => delegation_accept3,
+  delegation_accepted: () => delegation_accepted3,
+  delegation_allow_repo: () => delegation_allow_repo3,
+  delegation_comp_command_fallback: () => delegation_comp_command_fallback3,
+  delegation_comp_command_label: () => delegation_comp_command_label3,
+  delegation_comp_git_revert_detail: () => delegation_comp_git_revert_detail3,
+  delegation_comp_git_revert_label: () => delegation_comp_git_revert_label3,
+  delegation_comp_manual_fallback: () => delegation_comp_manual_fallback3,
+  delegation_comp_manual_label: () => delegation_comp_manual_label3,
+  delegation_copied_demo: () => delegation_copied_demo3,
+  delegation_copy_code: () => delegation_copy_code3,
+  delegation_custom_script_label: () => delegation_custom_script_label3,
+  delegation_custom_script_path_aria: () => delegation_custom_script_path_aria3,
+  delegation_custom_tz_label: () => delegation_custom_tz_label3,
+  delegation_custom_tz_option: () => delegation_custom_tz_option3,
+  delegation_custom_tz_placeholder: () => delegation_custom_tz_placeholder3,
+  delegation_demo_hide: () => delegation_demo_hide3,
+  delegation_demo_hint_save: () => delegation_demo_hint_save3,
+  delegation_demo_holiday_label: () => delegation_demo_holiday_label3,
+  delegation_demo_holiday_summary: () => delegation_demo_holiday_summary3,
+  delegation_demo_protocol: () => delegation_demo_protocol3,
+  delegation_demo_save_failed_copied: () => delegation_demo_save_failed_copied3,
+  delegation_demo_saved: () => delegation_demo_saved3,
+  delegation_demo_show: () => delegation_demo_show3,
+  delegation_demo_weekend_label: () => delegation_demo_weekend_label3,
+  delegation_demo_weekend_summary: () => delegation_demo_weekend_summary3,
+  delegation_drawer_close: () => delegation_drawer_close3,
+  delegation_drawer_hint: () => delegation_drawer_hint3,
+  delegation_drawer_title: () => delegation_drawer_title3,
+  delegation_err_invalid_tz: () => delegation_err_invalid_tz3,
+  delegation_err_window_format: () => delegation_err_window_format3,
+  delegation_err_window_range: () => delegation_err_window_range3,
+  delegation_err_window_same: () => delegation_err_window_same3,
+  delegation_fill_path: () => delegation_fill_path3,
+  delegation_footer_btn: () => delegation_footer_btn3,
+  delegation_footer_btn_tip: () => delegation_footer_btn_tip3,
+  delegation_footer_go_online: () => delegation_footer_go_online3,
+  delegation_footer_go_online_tip: () => delegation_footer_go_online_tip3,
+  delegation_footer_revoke: () => delegation_footer_revoke3,
+  delegation_footer_revoke_tip: () => delegation_footer_revoke_tip3,
+  delegation_footer_revoking: () => delegation_footer_revoking3,
+  delegation_grant_btn: () => delegation_grant_btn3,
+  delegation_grant_failed: () => delegation_grant_failed3,
+  delegation_granted: () => delegation_granted3,
+  delegation_granted_partial_title: () => delegation_granted_partial_title3,
+  delegation_granted_with_skips: () => delegation_granted_with_skips3,
+  delegation_granting: () => delegation_granting3,
+  delegation_pending_count: () => delegation_pending_count3,
+  delegation_pending_title: () => delegation_pending_title3,
+  delegation_quiet_window_label: () => delegation_quiet_window_label3,
+  delegation_reason_disabled_in_repo: () => delegation_reason_disabled_in_repo3,
+  delegation_reason_lease_active: () => delegation_reason_lease_active3,
+  delegation_reason_lease_budget_exhausted: () => delegation_reason_lease_budget_exhausted3,
+  delegation_reason_online_default: () => delegation_reason_online_default3,
+  delegation_reason_paused: () => delegation_reason_paused3,
+  delegation_reason_pep_blocked: () => delegation_reason_pep_blocked3,
+  delegation_reason_pep_invalid_path: () => delegation_reason_pep_invalid_path3,
+  delegation_reason_pep_l2_risk: () => delegation_reason_pep_l2_risk3,
+  delegation_reason_pep_outside_allowed_paths: () => delegation_reason_pep_outside_allowed_paths3,
+  delegation_reason_quiet_window: () => delegation_reason_quiet_window3,
+  delegation_reason_script_online: () => delegation_reason_script_online3,
+  delegation_reason_script_online_detail: () => delegation_reason_script_online_detail3,
+  delegation_reason_script_resting: () => delegation_reason_script_resting3,
+  delegation_reason_script_resting_detail: () => delegation_reason_script_resting_detail3,
+  delegation_repo_hint: () => delegation_repo_hint3,
+  delegation_review_accept_ok: () => delegation_review_accept_ok3,
+  delegation_review_failed: () => delegation_review_failed3,
+  delegation_review_rollback_ok: () => delegation_review_rollback_ok3,
+  delegation_revoke_failed: () => delegation_revoke_failed3,
+  delegation_revoked: () => delegation_revoked3,
+  delegation_rollback: () => delegation_rollback3,
+  delegation_rolled_back: () => delegation_rolled_back3,
+  delegation_save_file: () => delegation_save_file3,
+  delegation_scope_global: () => delegation_scope_global3,
+  delegation_scope_repo: () => delegation_scope_repo3,
+  delegation_script_err: () => delegation_script_err3,
+  delegation_script_err_fallback: () => delegation_script_err_fallback3,
+  delegation_script_ok: () => delegation_script_ok3,
+  delegation_script_ok_reason: () => delegation_script_ok_reason3,
+  delegation_script_state_default: () => delegation_script_state_default3,
+  delegation_script_state_online: () => delegation_script_state_online3,
+  delegation_script_state_resting: () => delegation_script_state_resting3,
+  delegation_script_test_failed: () => delegation_script_test_failed3,
+  delegation_script_testing: () => delegation_script_testing3,
+  delegation_script_unconfigured: () => delegation_script_unconfigured3,
+  delegation_script_untested: () => delegation_script_untested3,
+  delegation_section_title: () => delegation_section_title3,
+  delegation_summary_custom_script: () => delegation_summary_custom_script3,
+  delegation_summary_no_window: () => delegation_summary_no_window3,
+  delegation_summary_repo_allowed_inherit: () => delegation_summary_repo_allowed_inherit3,
+  delegation_summary_repo_allowed_window: () => delegation_summary_repo_allowed_window3,
+  delegation_summary_repo_disabled: () => delegation_summary_repo_disabled3,
+  delegation_summary_temp_lease: () => delegation_summary_temp_lease3,
+  delegation_sync_remote: () => delegation_sync_remote3,
+  delegation_ttl_2h: () => delegation_ttl_2h3,
+  delegation_ttl_4h: () => delegation_ttl_4h3,
+  delegation_ttl_8h: () => delegation_ttl_8h3,
+  delegation_ttl_until_0900: () => delegation_ttl_until_09003,
+  delegation_tz_current: () => delegation_tz_current3,
+  delegation_tz_label: () => delegation_tz_label3,
+  delegation_tz_local: () => delegation_tz_local3,
+  footer_pause_dispatch: () => footer_pause_dispatch3,
+  footer_resume_dispatch: () => footer_resume_dispatch3,
+  gate_notify_carry_forward_body: () => gate_notify_carry_forward_body3,
+  gate_notify_carry_forward_title: () => gate_notify_carry_forward_title3,
+  gate_notify_delegation_conflict_blocking_title: () => gate_notify_delegation_conflict_blocking_title3,
+  gate_notify_delegation_conflict_enforcing_title: () => gate_notify_delegation_conflict_enforcing_title3,
+  gate_notify_global_relaxed_body: () => gate_notify_global_relaxed_body3,
+  gate_notify_global_relaxed_title: () => gate_notify_global_relaxed_title3,
+  gate_notify_invalid_global_title: () => gate_notify_invalid_global_title3,
+  gate_notify_invalid_layer_body: () => gate_notify_invalid_layer_body3,
+  gate_notify_invalid_policy_allow_body: () => gate_notify_invalid_policy_allow_body3,
+  gate_notify_invalid_policy_allow_title: () => gate_notify_invalid_policy_allow_title3,
+  gate_notify_invalid_primary_title: () => gate_notify_invalid_primary_title3,
+  gate_notify_multi_layer_title: () => gate_notify_multi_layer_title3,
+  gate_notify_primary_relaxed_body: () => gate_notify_primary_relaxed_body3,
+  gate_notify_primary_relaxed_title: () => gate_notify_primary_relaxed_title3,
+  gate_notify_retired_enforce_body: () => gate_notify_retired_enforce_body3,
+  gate_notify_retired_key_title: () => gate_notify_retired_key_title3,
+  gate_notify_retired_reviewer_family_body: () => gate_notify_retired_reviewer_family_body3,
+  gate_policy_err_default_missing: () => gate_policy_err_default_missing3,
+  gate_policy_err_delegation_conflict: () => gate_policy_err_delegation_conflict3,
+  gate_policy_err_forbidden_repo_keys: () => gate_policy_err_forbidden_repo_keys3,
+  gate_policy_err_invalid_config: () => gate_policy_err_invalid_config3,
+  gate_policy_err_invalid_timezone: () => gate_policy_err_invalid_timezone3,
+  gate_policy_err_io: () => gate_policy_err_io3,
+  gate_policy_err_l2_human_removed: () => gate_policy_err_l2_human_removed3,
+  gate_policy_err_merged_config: () => gate_policy_err_merged_config3,
+  gate_policy_err_merged_global: () => gate_policy_err_merged_global3,
+  gate_policy_err_yaml: () => gate_policy_err_yaml3,
+  gate_relax_cross_family: () => gate_relax_cross_family3,
+  gate_relax_delegation_enabled: () => gate_relax_delegation_enabled3,
+  gate_relax_delegation_paths_broadened: () => gate_relax_delegation_paths_broadened3,
+  gate_relax_delegation_paths_removed: () => gate_relax_delegation_paths_removed3,
+  gate_relax_l2_human: () => gate_relax_l2_human3,
+  gate_relax_l2_rules: () => gate_relax_l2_rules3,
+  gate_relax_skip_rule: () => gate_relax_skip_rule3,
+  guidance_action_hint_disabled: () => guidance_action_hint_disabled3,
+  guidance_action_hint_install: () => guidance_action_hint_install3,
+  guidance_action_hint_needs_trust: () => guidance_action_hint_needs_trust3,
+  guidance_action_hint_partial: () => guidance_action_hint_partial3,
+  guidance_action_hint_paused: () => guidance_action_hint_paused3,
+  guidance_badge_active_ratio: () => guidance_badge_active_ratio3,
+  guidance_badge_loading: () => guidance_badge_loading3,
+  guidance_badge_not_installed: () => guidance_badge_not_installed3,
+  guidance_badge_off: () => guidance_badge_off3,
+  guidance_badge_unavailable: () => guidance_badge_unavailable3,
+  guidance_card_desc: () => guidance_card_desc3,
+  guidance_card_title: () => guidance_card_title3,
+  guidance_enable_switch: () => guidance_enable_switch3,
+  guidance_install_all: () => guidance_install_all3,
+  guidance_load_failed: () => guidance_load_failed3,
+  guidance_loading_skeleton: () => guidance_loading_skeleton3,
+  guidance_no_agents: () => guidance_no_agents3,
+  guidance_off_ok: () => guidance_off_ok3,
+  guidance_on_ok: () => guidance_on_ok3,
+  guidance_reason_active: () => guidance_reason_active3,
+  guidance_reason_disabled: () => guidance_reason_disabled3,
+  guidance_reason_needs_trust: () => guidance_reason_needs_trust3,
+  guidance_reason_not_installed: () => guidance_reason_not_installed3,
+  guidance_reason_partial: () => guidance_reason_partial3,
+  guidance_reason_paused: () => guidance_reason_paused3,
+  guidance_reason_unsupported: () => guidance_reason_unsupported3,
+  guidance_refresh_label: () => guidance_refresh_label3,
+  guidance_remove_all: () => guidance_remove_all3,
+  guidance_removing: () => guidance_removing3,
+  guidance_state_active: () => guidance_state_active3,
+  guidance_state_disabled_by_user: () => guidance_state_disabled_by_user3,
+  guidance_state_needs_trust: () => guidance_state_needs_trust3,
+  guidance_state_not_installed: () => guidance_state_not_installed3,
+  guidance_state_partial: () => guidance_state_partial3,
+  guidance_state_paused_by_switch: () => guidance_state_paused_by_switch3,
+  guidance_state_unsupported: () => guidance_state_unsupported3,
+  guidance_update_failed: () => guidance_update_failed3,
+  guidance_updated: () => guidance_updated3,
+  header_host_offline: () => header_host_offline3,
+  header_host_select_label: () => header_host_select_label3,
+  header_refresh_tip: () => header_refresh_tip3,
+  header_settings_back_tip: () => header_settings_back_tip3,
+  header_settings_open_tip: () => header_settings_open_tip3,
+  header_status_active: () => header_status_active3,
+  header_status_connecting: () => header_status_connecting3,
+  header_status_delegated: () => header_status_delegated3,
+  header_status_delegated_rem: () => header_status_delegated_rem3,
+  header_status_disconnected: () => header_status_disconnected3,
+  header_status_offline: () => header_status_offline3,
+  header_status_paused: () => header_status_paused3,
+  lang_auto: () => lang_auto3,
+  lang_en: () => lang_en3,
+  lang_label: () => lang_label3,
+  lang_zh_cn: () => lang_zh_cn3,
+  notice_badge_disabled: () => notice_badge_disabled3,
+  notice_badge_enabled: () => notice_badge_enabled3,
+  notice_badge_failed: () => notice_badge_failed3,
+  notice_badge_style_updated: () => notice_badge_style_updated3,
+  notice_cli_install_btn: () => notice_cli_install_btn3,
+  notice_cli_missing_text: () => notice_cli_missing_text3,
+  notice_cli_missing_title: () => notice_cli_missing_title3,
+  notice_cli_outdated_title: () => notice_cli_outdated_title3,
+  notice_cli_reinstalled: () => notice_cli_reinstalled3,
+  notice_cli_updated: () => notice_cli_updated3,
+  notice_conflict_overwrite: () => notice_conflict_overwrite3,
+  notice_conflict_reloaded: () => notice_conflict_reloaded3,
+  notice_conflict_up_to_date: () => notice_conflict_up_to_date3,
+  notice_copy_failed: () => notice_copy_failed3,
+  notice_copy_no_clipboard: () => notice_copy_no_clipboard3,
+  notice_host_conn_error_title: () => notice_host_conn_error_title3,
+  notice_host_switch_paused: () => notice_host_switch_paused3,
+  notice_jump_failed: () => notice_jump_failed3,
+  notice_load_failed: () => notice_load_failed3,
+  notice_models_failed: () => notice_models_failed3,
+  notice_open_file_failed: () => notice_open_file_failed3,
+  notice_partial_save_failed: () => notice_partial_save_failed3,
+  notice_pause_failed: () => notice_pause_failed3,
+  notice_paused_off: () => notice_paused_off3,
+  notice_paused_on: () => notice_paused_on3,
+  notice_policy_error_title: () => notice_policy_error_title3,
+  notice_saved: () => notice_saved3,
+  notice_saved_overwrite: () => notice_saved_overwrite3,
+  notice_stale_lead_never: () => notice_stale_lead_never3,
+  notice_stale_lead_prior: () => notice_stale_lead_prior3,
+  notice_stale_reconnecting: () => notice_stale_reconnecting3,
+  notice_stale_title_never: () => notice_stale_title_never3,
+  notice_stale_title_prior: () => notice_stale_title_prior3,
+  notice_stale_with_err: () => notice_stale_with_err3,
+  notice_update_check_done: () => notice_update_check_done3,
+  notice_update_check_failed: () => notice_update_check_failed3,
+  policy_action_deep_effort: () => policy_action_deep_effort3,
+  policy_action_fast_effort: () => policy_action_fast_effort3,
+  policy_action_human: () => policy_action_human3,
+  policy_action_no_model: () => policy_action_no_model3,
+  policy_action_skip: () => policy_action_skip3,
+  policy_action_standard: () => policy_action_standard3,
+  policy_action_standard_effort: () => policy_action_standard_effort3,
+  policy_cond_and: () => policy_cond_and3,
+  policy_cond_custom: () => policy_cond_custom3,
+  policy_cond_default: () => policy_cond_default3,
+  policy_cond_docs_only: () => policy_cond_docs_only3,
+  policy_cond_event_arbitrate: () => policy_cond_event_arbitrate3,
+  policy_cond_event_decide: () => policy_cond_event_decide3,
+  policy_cond_event_other: () => policy_cond_event_other3,
+  policy_cond_event_plan: () => policy_cond_event_plan3,
+  policy_cond_event_review: () => policy_cond_event_review3,
+  policy_cond_key_paths: () => policy_cond_key_paths3,
+  policy_cond_lines_eq: () => policy_cond_lines_eq3,
+  policy_cond_lines_gt: () => policy_cond_lines_gt3,
+  policy_cond_lines_gte: () => policy_cond_lines_gte3,
+  policy_cond_lines_lt: () => policy_cond_lines_lt3,
+  policy_cond_lines_lte: () => policy_cond_lines_lte3,
+  policy_cond_lines_other: () => policy_cond_lines_other3,
+  policy_cond_lines_spec: () => policy_cond_lines_spec3,
+  policy_cond_model_hint: () => policy_cond_model_hint3,
+  policy_cond_paths_only: () => policy_cond_paths_only3,
+  policy_cond_risk_l0: () => policy_cond_risk_l03,
+  policy_cond_risk_l1: () => policy_cond_risk_l13,
+  policy_cond_risk_l2: () => policy_cond_risk_l23,
+  policy_cond_risk_other: () => policy_cond_risk_other3,
+  policy_err_max_lt_arb: () => policy_err_max_lt_arb3,
+  policy_err_oracle_model: () => policy_err_oracle_model3,
+  policy_err_positive_int: () => policy_err_positive_int3,
+  policy_err_reviewer_model: () => policy_err_reviewer_model3,
+  policy_family_any: () => policy_family_any3,
+  policy_family_prefer: () => policy_family_prefer3,
+  policy_family_require: () => policy_family_require3,
+  policy_kind_alias: () => policy_kind_alias3,
+  policy_kind_group: () => policy_kind_group3,
+  quota_degraded_hint: () => quota_degraded_hint3,
+  quota_exhausted_hint: () => quota_exhausted_hint3,
+  quota_line_5h: () => quota_line_5h3,
+  quota_line_monthly: () => quota_line_monthly3,
+  quota_line_weekly: () => quota_line_weekly3,
+  quota_no_data: () => quota_no_data3,
+  quota_opt_below: () => quota_opt_below3,
+  quota_opt_unlimited: () => quota_opt_unlimited3,
+  quota_prefix_5h: () => quota_prefix_5h3,
+  quota_prefix_weekly: () => quota_prefix_weekly3,
+  quota_refresh_label: () => quota_refresh_label3,
+  quota_refresh_tip: () => quota_refresh_tip3,
+  quota_section_desc: () => quota_section_desc3,
+  quota_section_title: () => quota_section_title3,
+  quota_select_5h_aria: () => quota_select_5h_aria3,
+  quota_select_weekly_aria: () => quota_select_weekly_aria3,
+  quota_short_5h: () => quota_short_5h3,
+  quota_short_weekly: () => quota_short_weekly3,
+  quota_skeleton_label: () => quota_skeleton_label3,
+  quota_summary_many: () => quota_summary_many3,
+  quota_summary_unlimited: () => quota_summary_unlimited3,
+  quota_summary_weekly_short: () => quota_summary_weekly_short3,
+  quota_tag_below: () => quota_tag_below3,
+  quota_tag_exhausted: () => quota_tag_exhausted3,
+  quota_unavailable: () => quota_unavailable3,
+  scope_host: () => scope_host3,
+  scope_project: () => scope_project3,
+  scope_worktree: () => scope_worktree3,
+  settings_add_candidate: () => settings_add_candidate3,
+  settings_back_timeline: () => settings_back_timeline3,
+  settings_badge_desc_emoji: () => settings_badge_desc_emoji3,
+  settings_badge_desc_minimal: () => settings_badge_desc_minimal3,
+  settings_badge_desc_text: () => settings_badge_desc_text3,
+  settings_badge_info_label: () => settings_badge_info_label3,
+  settings_badge_title: () => settings_badge_title3,
+  settings_cand_current_cfg: () => settings_cand_current_cfg3,
+  settings_cand_delete_aria: () => settings_cand_delete_aria3,
+  settings_cand_delete_tip: () => settings_cand_delete_tip3,
+  settings_cand_effort: () => settings_cand_effort3,
+  settings_cand_family_aria: () => settings_cand_family_aria3,
+  settings_cand_list_aria: () => settings_cand_list_aria3,
+  settings_cand_loading_models: () => settings_cand_loading_models3,
+  settings_cand_model_id_aria: () => settings_cand_model_id_aria3,
+  settings_cand_model_placeholder: () => settings_cand_model_placeholder3,
+  settings_cand_move_down_aria: () => settings_cand_move_down_aria3,
+  settings_cand_move_down_tip: () => settings_cand_move_down_tip3,
+  settings_cand_move_up_aria: () => settings_cand_move_up_aria3,
+  settings_cand_move_up_tip: () => settings_cand_move_up_tip3,
+  settings_cand_no_match: () => settings_cand_no_match3,
+  settings_cand_options_aria: () => settings_cand_options_aria3,
+  settings_cand_pick_model: () => settings_cand_pick_model3,
+  settings_cand_picker_close_aria: () => settings_cand_picker_close_aria3,
+  settings_cand_primary: () => settings_cand_primary3,
+  settings_cand_refresh_models_aria: () => settings_cand_refresh_models_aria3,
+  settings_cand_refresh_models_tip: () => settings_cand_refresh_models_tip3,
+  settings_cand_search_aria: () => settings_cand_search_aria3,
+  settings_cand_search_placeholder: () => settings_cand_search_placeholder3,
+  settings_cand_subtitle: () => settings_cand_subtitle3,
+  settings_cand_unavail_catalog: () => settings_cand_unavail_catalog3,
+  settings_cand_unavail_host: () => settings_cand_unavail_host3,
+  settings_clear_overrides: () => settings_clear_overrides3,
+  settings_discard_btn: () => settings_discard_btn3,
+  settings_discard_prompt: () => settings_discard_prompt3,
+  settings_editing_repo: () => settings_editing_repo3,
+  settings_global_default: () => settings_global_default3,
+  settings_inherit_all: () => settings_inherit_all3,
+  settings_inherit_default: () => settings_inherit_default3,
+  settings_inherit_global: () => settings_inherit_global3,
+  settings_loading_policy: () => settings_loading_policy3,
+  settings_loading_title: () => settings_loading_title3,
+  settings_loop_arb_label: () => settings_loop_arb_label3,
+  settings_loop_desc: () => settings_loop_desc3,
+  settings_loop_max_label: () => settings_loop_max_label3,
+  settings_loop_rot_rounds_label: () => settings_loop_rot_rounds_label3,
+  settings_loop_rot_tokens_label: () => settings_loop_rot_tokens_label3,
+  settings_loop_summary: () => settings_loop_summary3,
+  settings_loop_title: () => settings_loop_title3,
+  settings_no_models_warn: () => settings_no_models_warn3,
+  settings_oracle_desc: () => settings_oracle_desc3,
+  settings_override_count: () => settings_override_count3,
+  settings_override_repo: () => settings_override_repo3,
+  settings_promoted_ok: () => settings_promoted_ok3,
+  settings_repo_label: () => settings_repo_label3,
+  settings_repo_named: () => settings_repo_named3,
+  settings_repo_override_badge: () => settings_repo_override_badge3,
+  settings_repo_override_opt: () => settings_repo_override_opt3,
+  settings_repo_override_reset_dirty_tip: () => settings_repo_override_reset_dirty_tip3,
+  settings_repo_override_reset_tip: () => settings_repo_override_reset_tip3,
+  settings_reviewer_desc: () => settings_reviewer_desc3,
+  settings_scope_label: () => settings_scope_label3,
+  settings_switch_repo: () => settings_switch_repo3,
+  settings_tab_policy: () => settings_tab_policy3,
+  settings_tab_policy_dirty: () => settings_tab_policy_dirty3,
+  settings_tab_system: () => settings_tab_system3,
+  settings_title: () => settings_title3,
+  settings_title_dirty: () => settings_title_dirty3,
+  settings_unset_ok: () => settings_unset_ok3,
+  status_approve: () => status_approve3,
+  status_block: () => status_block3,
+  status_decided: () => status_decided3,
+  status_decided_opt: () => status_decided_opt3,
+  status_error: () => status_error3,
+  status_human: () => status_human3,
+  status_idle: () => status_idle3,
+  status_pass: () => status_pass3,
+  status_revise: () => status_revise3,
+  status_ruled: () => status_ruled3,
+  status_running: () => status_running3,
+  status_skipped: () => status_skipped3,
+  status_tampered: () => status_tampered3,
+  statusbar_delegated: () => statusbar_delegated3,
+  statusbar_disconnected: () => statusbar_disconnected3,
+  statusbar_human_many: () => statusbar_human_many3,
+  statusbar_human_one: () => statusbar_human_one3,
+  statusbar_offline: () => statusbar_offline3,
+  statusbar_paused: () => statusbar_paused3,
+  statusbar_resting_pill: () => statusbar_resting_pill3,
+  statusbar_resting_suffix: () => statusbar_resting_suffix3,
+  statusbar_running_many: () => statusbar_running_many3,
+  statusbar_running_more: () => statusbar_running_more3,
+  statusbar_running_one: () => statusbar_running_one3,
+  statusbar_running_primary_plus: () => statusbar_running_primary_plus3,
+  statusbar_stage_arbitrate: () => statusbar_stage_arbitrate3,
+  statusbar_stage_decide: () => statusbar_stage_decide3,
+  statusbar_stage_plan: () => statusbar_stage_plan3,
+  statusbar_stage_plan_round: () => statusbar_stage_plan_round3,
+  statusbar_stage_review: () => statusbar_stage_review3,
+  statusbar_stage_running: () => statusbar_stage_running3,
+  statusbar_tip_active: () => statusbar_tip_active3,
+  statusbar_tip_cli_missing: () => statusbar_tip_cli_missing3,
+  statusbar_tip_default: () => statusbar_tip_default3,
+  statusbar_tip_delegated: () => statusbar_tip_delegated3,
+  statusbar_tip_delegated_rem: () => statusbar_tip_delegated_rem3,
+  statusbar_tip_human: () => statusbar_tip_human3,
+  statusbar_tip_offline: () => statusbar_tip_offline3,
+  statusbar_tip_paused: () => statusbar_tip_paused3,
+  statusbar_tip_running_footer: () => statusbar_tip_running_footer3,
+  statusbar_tip_running_head: () => statusbar_tip_running_head3,
+  statusbar_tip_running_inline: () => statusbar_tip_running_inline3,
+  step_arbitrate: () => step_arbitrate3,
+  step_decide: () => step_decide3,
+  step_plan: () => step_plan3,
+  step_review: () => step_review3,
+  step_running_arbitrate: () => step_running_arbitrate3,
+  step_running_decide: () => step_running_decide3,
+  step_running_plan: () => step_running_plan3,
+  step_running_review: () => step_running_review3,
+  system_channel_in_process: () => system_channel_in_process3,
+  system_channel_orca_sub: () => system_channel_orca_sub3,
+  system_channel_spawns: () => system_channel_spawns3,
+  system_check_update: () => system_check_update3,
+  system_checking_update: () => system_checking_update3,
+  system_cli_newer_badge: () => system_cli_newer_badge3,
+  system_cli_newer_text: () => system_cli_newer_text3,
+  system_cli_not_installed: () => system_cli_not_installed3,
+  system_cli_outdated_badge: () => system_cli_outdated_badge3,
+  system_cli_path_copied: () => system_cli_path_copied3,
+  system_cli_path_copy_aria: () => system_cli_path_copy_aria3,
+  system_cli_up_to_date_badge: () => system_cli_up_to_date_badge3,
+  system_conn_channel: () => system_conn_channel3,
+  system_conn_host: () => system_conn_host3,
+  system_conn_last_contact: () => system_conn_last_contact3,
+  system_conn_last_contact_skeleton: () => system_conn_last_contact_skeleton3,
+  system_conn_latency: () => system_conn_latency3,
+  system_conn_latency_local: () => system_conn_latency_local3,
+  system_conn_latency_reading: () => system_conn_latency_reading3,
+  system_conn_latency_stats: () => system_conn_latency_stats3,
+  system_conn_offline: () => system_conn_offline3,
+  system_conn_ok: () => system_conn_ok3,
+  system_conn_ping: () => system_conn_ping3,
+  system_conn_ping_failed: () => system_conn_ping_failed3,
+  system_conn_ping_failed_detail: () => system_conn_ping_failed_detail3,
+  system_conn_pinging: () => system_conn_pinging3,
+  system_conn_stale_last: () => system_conn_stale_last3,
+  system_conn_stale_never: () => system_conn_stale_never3,
+  system_conn_title: () => system_conn_title3,
+  system_diag_clear_aria: () => system_diag_clear_aria3,
+  system_diag_clear_tip: () => system_diag_clear_tip3,
+  system_diag_copied: () => system_diag_copied3,
+  system_diag_desc: () => system_diag_desc3,
+  system_diag_desc_empty: () => system_diag_desc_empty3,
+  system_diag_desc_warns: () => system_diag_desc_warns3,
+  system_diag_export_failed: () => system_diag_export_failed3,
+  system_diag_export_failed_detail: () => system_diag_export_failed_detail3,
+  system_diag_exported: () => system_diag_exported3,
+  system_diag_exported_name: () => system_diag_exported_name3,
+  system_diag_refresh_aria: () => system_diag_refresh_aria3,
+  system_diag_title: () => system_diag_title3,
+  system_env_desc_counts: () => system_env_desc_counts3,
+  system_env_desc_default: () => system_env_desc_default3,
+  system_env_global_copied: () => system_env_global_copied3,
+  system_env_global_copy_aria: () => system_env_global_copy_aria3,
+  system_env_global_empty: () => system_env_global_empty3,
+  system_env_global_label: () => system_env_global_label3,
+  system_env_last_fetch: () => system_env_last_fetch3,
+  system_env_model_count: () => system_env_model_count3,
+  system_env_model_label: () => system_env_model_label3,
+  system_env_repo_copied: () => system_env_repo_copied3,
+  system_env_repo_copy_aria: () => system_env_repo_copy_aria3,
+  system_env_repo_empty: () => system_env_repo_empty3,
+  system_env_repo_label: () => system_env_repo_label3,
+  system_env_title: () => system_env_title3,
+  system_env_warnings_count: () => system_env_warnings_count3,
+  system_env_warnings_label: () => system_env_warnings_label3,
+  system_follow_workspace: () => system_follow_workspace3,
+  system_footer_cli_missing: () => system_footer_cli_missing3,
+  system_footer_install_tip: () => system_footer_install_tip3,
+  system_footer_plugin_cli: () => system_footer_plugin_cli3,
+  system_footer_upgrade_tip: () => system_footer_upgrade_tip3,
+  system_install_cli: () => system_install_cli3,
+  system_path_label: () => system_path_label3,
+  system_plugin_label: () => system_plugin_label3,
+  system_reinstall_cli: () => system_reinstall_cli3,
+  system_reinstalling: () => system_reinstalling3,
+  system_upgrade_cmd_copied: () => system_upgrade_cmd_copied3,
+  system_upgrade_cmd_copy_aria: () => system_upgrade_cmd_copy_aria3,
+  system_upgrade_to: () => system_upgrade_to3,
+  system_version_title: () => system_version_title3,
+  timeline_advisories_count: () => timeline_advisories_count3,
+  timeline_all_pass: () => timeline_all_pass3,
+  timeline_brief_open: () => timeline_brief_open3,
+  timeline_brief_pass_fixed: () => timeline_brief_pass_fixed3,
+  timeline_brief_running: () => timeline_brief_running3,
+  timeline_brief_state: () => timeline_brief_state3,
+  timeline_btn_open: () => timeline_btn_open3,
+  timeline_btn_opening: () => timeline_btn_opening3,
+  timeline_btn_resume: () => timeline_btn_resume3,
+  timeline_btn_resuming: () => timeline_btn_resuming3,
+  timeline_count_blocked: () => timeline_count_blocked3,
+  timeline_count_human: () => timeline_count_human3,
+  timeline_count_passed: () => timeline_count_passed3,
+  timeline_count_running: () => timeline_count_running3,
+  timeline_diff_branch: () => timeline_diff_branch3,
+  timeline_diff_clean: () => timeline_diff_clean3,
+  timeline_diff_files: () => timeline_diff_files3,
+  timeline_diff_label: () => timeline_diff_label3,
+  timeline_diff_working: () => timeline_diff_working3,
+  timeline_dispute_prefix: () => timeline_dispute_prefix3,
+  timeline_empty_hint_plan: () => timeline_empty_hint_plan3,
+  timeline_empty_preview_human: () => timeline_empty_preview_human3,
+  timeline_empty_preview_label: () => timeline_empty_preview_label3,
+  timeline_empty_preview_review: () => timeline_empty_preview_review3,
+  timeline_empty_preview_skip: () => timeline_empty_preview_skip3,
+  timeline_empty_title: () => timeline_empty_title3,
+  timeline_finding_advisory: () => timeline_finding_advisory3,
+  timeline_finding_overruled: () => timeline_finding_overruled3,
+  timeline_finding_resolved_round: () => timeline_finding_resolved_round3,
+  timeline_finding_upheld: () => timeline_finding_upheld3,
+  timeline_fixed_badge: () => timeline_fixed_badge3,
+  timeline_fixed_heading: () => timeline_fixed_heading3,
+  timeline_host_empty: () => timeline_host_empty3,
+  timeline_host_subtitle: () => timeline_host_subtitle3,
+  timeline_inline_advisories: () => timeline_inline_advisories3,
+  timeline_inline_all_fixed: () => timeline_inline_all_fixed3,
+  timeline_inline_open: () => timeline_inline_open3,
+  timeline_inline_open_fixed: () => timeline_inline_open_fixed3,
+  timeline_list_project_aria: () => timeline_list_project_aria3,
+  timeline_list_step_aria: () => timeline_list_step_aria3,
+  timeline_list_worktree_aria: () => timeline_list_worktree_aria3,
+  timeline_open_file_line_tip: () => timeline_open_file_line_tip3,
+  timeline_open_file_tip: () => timeline_open_file_tip3,
+  timeline_pill_block: () => timeline_pill_block3,
+  timeline_pill_block_count: () => timeline_pill_block_count3,
+  timeline_project_empty: () => timeline_project_empty3,
+  timeline_project_subtitle: () => timeline_project_subtitle3,
+  timeline_rule_index: () => timeline_rule_index3,
+  timeline_ruling_prefix: () => timeline_ruling_prefix3,
+  timeline_sev_blocker: () => timeline_sev_blocker3,
+  timeline_sev_major: () => timeline_sev_major3,
+  timeline_sev_minor: () => timeline_sev_minor3,
+  timeline_skeleton_steps: () => timeline_skeleton_steps3,
+  timeline_skeleton_title: () => timeline_skeleton_title3,
+  timeline_snippet_fixed: () => timeline_snippet_fixed3,
+  timeline_snippet_fixed_found: () => timeline_snippet_fixed_found3,
+  timeline_snippet_found: () => timeline_snippet_found3,
+  timeline_stale_never: () => timeline_stale_never3,
+  timeline_stale_prior: () => timeline_stale_prior3,
+  timeline_totals_issues: () => timeline_totals_issues3,
+  timeline_totals_issues_clean: () => timeline_totals_issues_clean3,
+  timeline_totals_issues_fixed: () => timeline_totals_issues_fixed3,
+  timeline_totals_issues_left: () => timeline_totals_issues_left3,
+  timeline_totals_issues_left_sep: () => timeline_totals_issues_left_sep3,
+  timeline_totals_issues_tips: () => timeline_totals_issues_tips3,
+  timeline_totals_time: () => timeline_totals_time3,
+  timeline_totals_tokens: () => timeline_totals_tokens3,
+  timeline_trigger_prefix: () => timeline_trigger_prefix3,
+  timeline_ungrouped: () => timeline_ungrouped3,
+  worker_cli_check_failed: () => worker_cli_check_failed3,
+  worker_cli_check_missing: () => worker_cli_check_missing3,
+  worker_cli_check_newer: () => worker_cli_check_newer3,
+  worker_cli_check_sync: () => worker_cli_check_sync3,
+  worker_cli_check_up_to_date: () => worker_cli_check_up_to_date3,
+  worker_cli_install_failed: () => worker_cli_install_failed3,
+  worker_cli_preserved: () => worker_cli_preserved3,
+  worker_cli_ready: () => worker_cli_ready3,
+  worker_codex_trust_disabled: () => worker_codex_trust_disabled3,
+  worker_codex_trust_granted: () => worker_codex_trust_granted3,
+  worker_codex_trust_persisted_only: () => worker_codex_trust_persisted_only3,
+  worker_codex_trust_recheck_failed: () => worker_codex_trust_recheck_failed3,
+  worker_codex_trust_skipped: () => worker_codex_trust_skipped3,
+  worker_codex_trust_unchanged: () => worker_codex_trust_unchanged3,
+  worker_codex_trust_unconfirmed: () => worker_codex_trust_unconfirmed3,
+  worker_codex_trust_unknown_reason: () => worker_codex_trust_unknown_reason3,
+  worker_codex_trust_unresolved: () => worker_codex_trust_unresolved3,
+  worker_config_empty: () => worker_config_empty3,
+  worker_config_missing_repo: () => worker_config_missing_repo3,
+  worker_config_missing_repo_save: () => worker_config_missing_repo_save3,
+  worker_config_promote_empty: () => worker_config_promote_empty3,
+  worker_config_promote_failed: () => worker_config_promote_failed3,
+  worker_config_save_failed: () => worker_config_save_failed3,
+  worker_config_saved_global: () => worker_config_saved_global3,
+  worker_config_saved_local: () => worker_config_saved_local3,
+  worker_config_saved_remote: () => worker_config_saved_remote3,
+  worker_config_unset_empty: () => worker_config_unset_empty3,
+  worker_config_unset_failed: () => worker_config_unset_failed3,
+  worker_decision_accepted: () => worker_decision_accepted3,
+  worker_decision_accepted_opt: () => worker_decision_accepted_opt3,
+  worker_decision_already_accepted: () => worker_decision_already_accepted3,
+  worker_decision_already_rolled_back: () => worker_decision_already_rolled_back3,
+  worker_decision_manual_fallback: () => worker_decision_manual_fallback3,
+  worker_decision_manual_next: () => worker_decision_manual_next3,
+  worker_decision_manual_rollback: () => worker_decision_manual_rollback3,
+  worker_decision_manual_summary_cmd: () => worker_decision_manual_summary_cmd3,
+  worker_decision_missing_id: () => worker_decision_missing_id3,
+  worker_decision_reason_base_sha_mismatch: () => worker_decision_reason_base_sha_mismatch3,
+  worker_decision_reason_branch_mismatch: () => worker_decision_reason_branch_mismatch3,
+  worker_decision_reason_missing_trailer: () => worker_decision_reason_missing_trailer3,
+  worker_decision_reason_no_direct_shell: () => worker_decision_reason_no_direct_shell3,
+  worker_decision_reason_repo_mismatch: () => worker_decision_reason_repo_mismatch3,
+  worker_decision_reason_revert_conflict: () => worker_decision_reason_revert_conflict3,
+  worker_decision_reason_worktree_unverified: () => worker_decision_reason_worktree_unverified3,
+  worker_decision_rolled_back: () => worker_decision_rolled_back3,
+  worker_decision_rolled_back_commits: () => worker_decision_rolled_back_commits3,
+  worker_decision_updated: () => worker_decision_updated3,
+  worker_guidance_install_agent: () => worker_guidance_install_agent3,
+  worker_guidance_install_all: () => worker_guidance_install_all3,
+  worker_guidance_invalid_action: () => worker_guidance_invalid_action3,
+  worker_guidance_read_failed: () => worker_guidance_read_failed3,
+  worker_guidance_remote_failed: () => worker_guidance_remote_failed3,
+  worker_guidance_uninstall_agent: () => worker_guidance_uninstall_agent3,
+  worker_guidance_uninstall_all: () => worker_guidance_uninstall_all3,
+  worker_host_unreachable: () => worker_host_unreachable3,
+  worker_lease_no_slug: () => worker_lease_no_slug3,
+  worker_lease_remote_ambiguous: () => worker_lease_remote_ambiguous3,
+  worker_lease_remote_failed: () => worker_lease_remote_failed3,
+  worker_lease_remote_missing_repo: () => worker_lease_remote_missing_repo3,
+  worker_lease_remote_unsupported: () => worker_lease_remote_unsupported3,
+  worker_open_file_failed: () => worker_open_file_failed3,
+  worker_open_file_invalid_path: () => worker_open_file_invalid_path3,
+  worker_open_file_no_ws: () => worker_open_file_no_ws3,
+  worker_open_file_unsupported: () => worker_open_file_unsupported3,
+  worker_pause_off: () => worker_pause_off3,
+  worker_pause_on: () => worker_pause_on3,
+  worker_quotas_read_failed: () => worker_quotas_read_failed3,
+  worker_remote_cli_install_failed: () => worker_remote_cli_install_failed3,
+  worker_remote_cli_install_timeout: () => worker_remote_cli_install_timeout3,
+  worker_remote_cli_installer_timeout: () => worker_remote_cli_installer_timeout3,
+  worker_remote_cli_no_handle: () => worker_remote_cli_no_handle3,
+  worker_remote_cli_no_workspace: () => worker_remote_cli_no_workspace3,
+  worker_remote_cli_open_term_failed: () => worker_remote_cli_open_term_failed3,
+  worker_remote_cli_synced: () => worker_remote_cli_synced3,
+  worker_remote_cli_synced_preserved: () => worker_remote_cli_synced_preserved3,
+  worker_remote_cli_transfer_failed: () => worker_remote_cli_transfer_failed3,
+  worker_remote_cli_transfer_timeout: () => worker_remote_cli_transfer_timeout3,
+  worker_remote_guidance_outdated: () => worker_remote_guidance_outdated3,
+  worker_remote_jump_fallback: () => worker_remote_jump_fallback3,
+  worker_remote_jump_fallback_err: () => worker_remote_jump_fallback_err3,
+  worker_remote_jump_focused: () => worker_remote_jump_focused3,
+  worker_remote_jump_focused_resume_err: () => worker_remote_jump_focused_resume_err3,
+  worker_remote_jump_running_focused: () => worker_remote_jump_running_focused3,
+  worker_script_missing: () => worker_script_missing3,
+  worker_session_missing: () => worker_session_missing3,
+  worker_session_open_err: () => worker_session_open_err3,
+  worker_session_remote_err: () => worker_session_remote_err3,
+  worker_session_remote_focused: () => worker_session_remote_focused3,
+  worker_session_remote_focused_resume_err: () => worker_session_remote_focused_resume_err3,
+  worker_session_remote_missing: () => worker_session_remote_missing3,
+  worker_session_resume_err: () => worker_session_resume_err3,
+  worker_session_running_focused: () => worker_session_running_focused3,
+  worker_session_running_unreachable: () => worker_session_running_unreachable3,
+  worker_session_ws_err: () => worker_session_ws_err3,
+  worker_target_conflict: () => worker_target_conflict3
+});
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/i18n/generated/runtime.js
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var URLPattern = {};
+var baseLocale = "en";
+var locales = (
+  /** @type {const} */
+  ["en", "zh-CN"]
+);
+var cookieName = "PARAGLIDE_LOCALE";
+var cookieMaxAge = 3456e4;
+var cookieDomain = "";
+var cookieSameSite = (
+  /** @type {"lax" | "strict" | "none" | undefined} */
+  void 0
+);
+var cookieSecure = (
+  /** @type {boolean | "auto"} */
+  false
+);
+var localStorageKey = "PARAGLIDE_LOCALE";
+var strategy = [
+  "globalVariable",
+  "baseLocale"
+];
+var routeStrategies = [];
+var urlPatterns = [
+  {
+    "pattern": ":protocol://:domain(.*)::port?/:path(.*)?",
+    "localized": [
+      [
+        "zh-CN",
+        ":protocol://:domain(.*)::port?/zh-CN/:path(.*)?"
+      ],
+      [
+        "en",
+        ":protocol://:domain(.*)::port?/:path(.*)?"
+      ]
+    ]
+  }
+];
+var trailingSlash = void 0;
+var serverAsyncLocalStorage = void 0;
+var isServer = typeof window === "undefined";
+var experimentalStaticLocale = void 0;
+var TREE_SHAKE_COOKIE_STRATEGY_USED = false;
+var TREE_SHAKE_URL_STRATEGY_USED = false;
+var TREE_SHAKE_GLOBAL_VARIABLE_STRATEGY_USED = true;
+var TREE_SHAKE_PREFERRED_LANGUAGE_STRATEGY_USED = false;
+var TREE_SHAKE_DEFAULT_URL_PATTERN_USED = true;
+var TREE_SHAKE_LOCAL_STORAGE_STRATEGY_USED = false;
+globalThis.__paraglide = /** @type {any} */
+globalThis.__paraglide ?? {};
+var _locale;
+var localeInitiallySet = false;
+var getLocale = () => {
+  if (experimentalStaticLocale !== void 0) {
+    return experimentalStaticLocale;
+  }
+  if (serverAsyncLocalStorage) {
+    const locale = serverAsyncLocalStorage?.getStore()?.locale;
+    if (locale) {
+      return locale;
+    }
+  }
+  const url = !isServer && (routeStrategies.length > 0 || TREE_SHAKE_URL_STRATEGY_USED) && typeof window !== "undefined" ? window.location?.href : void 0;
+  const resolved = resolveLocaleWithStrategies(url ? getStrategyForUrl(url) : strategy, url);
+  if (resolved) {
+    if (!localeInitiallySet) {
+      _locale = resolved;
+      localeInitiallySet = true;
+      setLocale(resolved, { reload: false });
+    }
+    return resolved;
+  }
+  throw new Error("No locale found. Read the docs https://paraglidejs.com/errors#no-locale-found");
+};
+function resolveLocaleWithStrategies(strategyToUse, urlForUrlStrategy) {
+  let locale;
+  for (const strat of strategyToUse) {
+    if (TREE_SHAKE_COOKIE_STRATEGY_USED && strat === "cookie") {
+      locale = extractLocaleFromCookie();
+    } else if (strat === "baseLocale") {
+      locale = baseLocale;
+    } else if (TREE_SHAKE_URL_STRATEGY_USED && strat === "url" && !isServer && typeof urlForUrlStrategy === "string") {
+      locale = extractLocaleFromUrl(urlForUrlStrategy);
+    } else if (TREE_SHAKE_GLOBAL_VARIABLE_STRATEGY_USED && strat === "globalVariable" && _locale !== void 0) {
+      locale = _locale;
+    } else if (TREE_SHAKE_PREFERRED_LANGUAGE_STRATEGY_USED && strat === "preferredLanguage" && !isServer) {
+      locale = extractLocaleFromNavigator();
+    } else if (TREE_SHAKE_LOCAL_STORAGE_STRATEGY_USED && strat === "localStorage" && !isServer) {
+      try {
+        locale = localStorage.getItem(localStorageKey) ?? void 0;
+      } catch {
+        locale = void 0;
+      }
+    } else if (isCustomStrategy(strat) && customClientStrategies.has(strat)) {
+      const handler = customClientStrategies.get(strat);
+      if (handler) {
+        const result = handler.getLocale();
+        if (result instanceof Promise) {
+          continue;
+        }
+        if (result !== void 0) {
+          return assertIsLocale(result);
+        }
+      }
+    }
+    const matchedLocale = toLocale(locale);
+    if (matchedLocale) {
+      return matchedLocale;
+    }
+  }
+  return void 0;
+}
+var navigateOrReload = (newLocation) => {
+  if (newLocation) {
+    window.location.href = newLocation;
+  } else {
+    window.location.reload();
+  }
+};
+var setLocale = (newLocale, options) => {
+  const optionsWithDefaults = {
+    reload: true,
+    ...options
+  };
+  if (experimentalStaticLocale !== void 0 && newLocale !== experimentalStaticLocale && optionsWithDefaults.reload === false) {
+    console.warn(`Paraglide: setLocale(${JSON.stringify(newLocale)}, { reload: false }) cannot switch away from the statically built locale ${JSON.stringify(experimentalStaticLocale)}. A document navigation is required; reload has been forced to true.`);
+    optionsWithDefaults.reload = true;
+  }
+  let currentLocale;
+  try {
+    currentLocale = getLocale();
+  } catch {
+  }
+  const customSetLocalePromises = [];
+  let newLocation = void 0;
+  let strategyToUse = strategy;
+  if (!isServer && typeof window !== "undefined" && window.location?.href) {
+    strategyToUse = getStrategyForUrl(window.location.href);
+  }
+  for (const strat of strategyToUse) {
+    if (TREE_SHAKE_GLOBAL_VARIABLE_STRATEGY_USED && strat === "globalVariable") {
+      _locale = newLocale;
+    } else if (TREE_SHAKE_COOKIE_STRATEGY_USED && strat === "cookie") {
+      if (isServer || typeof document === "undefined" || typeof window === "undefined") {
+        continue;
+      }
+      let cookieString = `${cookieName}=${newLocale}; path=/; max-age=${cookieMaxAge}`;
+      if (cookieDomain) {
+        cookieString += `; domain=${cookieDomain}`;
+      }
+      if (cookieSameSite) {
+        cookieString += `; samesite=${cookieSameSite}`;
+      }
+      if (cookieSecure === true || cookieSecure === "auto" && window.location?.protocol === "https:") {
+        cookieString += "; secure";
+      }
+      try {
+        document.cookie = cookieString;
+      } catch {
+      }
+      clearLocaleCookieCache();
+    } else if (strat === "baseLocale") {
+      continue;
+    } else if (TREE_SHAKE_URL_STRATEGY_USED && strat === "url" && typeof window !== "undefined") {
+      newLocation = localizeUrl(window.location.href, {
+        locale: newLocale
+      }).href;
+    } else if (TREE_SHAKE_LOCAL_STORAGE_STRATEGY_USED && strat === "localStorage" && typeof window !== "undefined") {
+      try {
+        localStorage.setItem(localStorageKey, newLocale);
+      } catch {
+      }
+    } else if (isCustomStrategy(strat) && customClientStrategies.has(strat)) {
+      const handler = customClientStrategies.get(strat);
+      if (handler) {
+        let result = handler.setLocale(newLocale);
+        if (result instanceof Promise) {
+          result = result.catch((error) => {
+            throw new Error(`Custom strategy "${strat}" setLocale failed.`, {
+              cause: error
+            });
+          });
+          customSetLocalePromises.push(result);
+        }
+      }
+    }
+  }
+  const runReload = () => {
+    if (!isServer && optionsWithDefaults.reload && window.location && newLocale !== currentLocale) {
+      navigateOrReload(newLocation);
+    }
+  };
+  if (customSetLocalePromises.length) {
+    return Promise.all(customSetLocalePromises).then(() => {
+      runReload();
+    });
+  }
+  runReload();
+  return;
+};
+var getUrlOrigin = () => {
+  if (serverAsyncLocalStorage) {
+    return serverAsyncLocalStorage.getStore()?.origin ?? "http://fallback.com";
+  } else if (typeof window !== "undefined") {
+    return window.location.origin;
+  }
+  return "http://fallback.com";
+};
+var localesByLowerCase;
+function toLocale(value) {
+  if (typeof value !== "string") {
+    return void 0;
+  }
+  localesByLowerCase ??= mapLocalesByLowerCase();
+  return localesByLowerCase.get(value.toLowerCase());
+}
+function mapLocalesByLowerCase() {
+  const map = /* @__PURE__ */ new Map();
+  for (const locale of locales) {
+    const lowerCase = locale.toLowerCase();
+    if (!map.has(lowerCase))
+      map.set(lowerCase, locale);
+  }
+  return map;
+}
+function assertIsLocale(input) {
+  const locale = toLocale(input);
+  if (locale)
+    return locale;
+  throw new Error(`Invalid locale: ${input}. Expected one of: ${locales.join(", ")}`);
+}
+function normalizeTrailingSlash(url) {
+  if (trailingSlash === void 0 || url.pathname === "/") {
+    return url;
+  }
+  if (trailingSlash === "never") {
+    url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  } else if (trailingSlash === "always") {
+    url.pathname = url.pathname.replace(/\/+$/, "") + "/";
+  }
+  return url;
+}
+function getUrlPattern(pattern, url) {
+  return new URLPattern(pattern, url.href);
+}
+function getRoutingConfigVersion() {
+  return 0;
+}
+function currentRoutingConfigVersion() {
+  return 0;
+}
+function getUrlPatternCandidates(_url) {
+  return urlPatterns;
+}
+function getRouteStrategyCandidates(_url) {
+  return routeStrategies;
+}
+function execUrlPattern(pattern, url) {
+  if (trailingSlash === void 0 || url.pathname === "/") {
+    return pattern.exec(url.href);
+  }
+  const alias = new URL(url);
+  if (trailingSlash === "always") {
+    alias.pathname = alias.pathname.replace(/\/+$/, "") || "/";
+    return pattern.exec(alias.href) ?? pattern.exec(url.href);
+  } else if (trailingSlash === "never") {
+    const match = pattern.exec(url.href);
+    if (match) {
+      return match;
+    }
+    alias.pathname = alias.pathname.replace(/\/+$/, "") + "/";
+    return pattern.exec(alias.href);
+  }
+  return pattern.exec(url.href);
+}
+var localeCookiePattern = /* @__PURE__ */ (() => {
+  const cookieNamePattern = cookieName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|;\\s*)${cookieNamePattern}=([^;]*)`);
+})();
+var noCachedLocale = /* @__PURE__ */ Symbol();
+var cachedLocaleFromCookie = noCachedLocale;
+function clearLocaleCookieCache() {
+  cachedLocaleFromCookie = noCachedLocale;
+}
+function scheduleLocaleCookieCacheClear() {
+  if (typeof queueMicrotask === "function") {
+    queueMicrotask(clearLocaleCookieCache);
+  } else {
+    Promise.resolve().then(clearLocaleCookieCache);
+  }
+}
+function extractLocaleFromCookie() {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (cachedLocaleFromCookie !== noCachedLocale) {
+    return cachedLocaleFromCookie;
+  }
+  let match;
+  try {
+    match = document.cookie.match(localeCookiePattern);
+  } catch {
+    return;
+  }
+  const locale = match?.[1];
+  cachedLocaleFromCookie = toLocale(locale);
+  scheduleLocaleCookieCacheClear();
+  return cachedLocaleFromCookie;
+}
+function extractLocaleFromNavigator() {
+  if (!navigator?.languages?.length) {
+    return void 0;
+  }
+  const languages = navigator.languages.map((lang) => ({
+    fullTag: lang,
+    baseTag: lang.split("-")[0]
+  }));
+  for (const lang of languages) {
+    const fullLocale = toLocale(lang.fullTag);
+    if (fullLocale) {
+      return fullLocale;
+    }
+    const baseLocale2 = toLocale(lang.baseTag);
+    if (baseLocale2) {
+      return baseLocale2;
+    }
+  }
+  return void 0;
+}
+var cachedLocaleConfigVersion = -1;
+var cachedUrl;
+var cachedLocale;
+function extractLocaleFromUrl(url) {
+  const urlString = typeof url === "string" ? url : url.href;
+  const configVersion = TREE_SHAKE_DEFAULT_URL_PATTERN_USED ? 0 : getRoutingConfigVersion();
+  if (cachedUrl === urlString && cachedLocaleConfigVersion === configVersion) {
+    return cachedLocale;
+  }
+  let result;
+  if (TREE_SHAKE_DEFAULT_URL_PATTERN_USED) {
+    const urlObj = typeof url === "string" ? new URL(url, "http://example.com") : new URL(url);
+    result = defaultUrlPatternExtractLocale(normalizeTrailingSlash(urlObj));
+  } else {
+    const urlObj = normalizeTrailingSlash(typeof url === "string" ? new URL(url) : new URL(url));
+    for (const element of getUrlPatternCandidates(urlObj)) {
+      for (const [locale, localizedPattern] of element.localized) {
+        const match = execUrlPattern(getUrlPattern(localizedPattern, urlObj), urlObj);
+        if (match) {
+          result = locale;
+          break;
+        }
+      }
+      if (result)
+        break;
+    }
+  }
+  cachedLocaleConfigVersion = configVersion;
+  cachedUrl = urlString;
+  cachedLocale = result;
+  return result;
+}
+function defaultUrlPatternExtractLocale(url) {
+  const pathSegments2 = url.pathname.split("/").filter(Boolean);
+  return toLocale(pathSegments2[0]) || baseLocale;
+}
+function localizeUrl(url, options) {
+  const targetLocale = options?.locale ? assertIsLocale(options?.locale) : getLocale();
+  if (TREE_SHAKE_DEFAULT_URL_PATTERN_USED) {
+    return localizeUrlDefaultPattern(url, targetLocale);
+  }
+  const originalUrl = url instanceof URL ? url : new URL(typeof url === "string" ? url : url.href);
+  const urlObj = trailingSlash === void 0 ? originalUrl : normalizeTrailingSlash(new URL(originalUrl));
+  for (const element of getUrlPatternCandidates(urlObj)) {
+    const fastPathLocalized = localizeUrlFastPath(urlObj, targetLocale, element);
+    if (fastPathLocalized !== void 0) {
+      return normalizeTrailingSlash(fastPathLocalized);
+    }
+    for (const [, localizedPattern] of element.localized) {
+      const match = execUrlPattern(getUrlPattern(localizedPattern, urlObj), urlObj);
+      if (!match) {
+        continue;
+      }
+      const targetPattern = element.localized.find(([locale]) => locale === targetLocale)?.[1];
+      if (!targetPattern) {
+        continue;
+      }
+      const localizedUrl = fillPattern(targetPattern, aggregateGroups(match), urlObj.origin);
+      return normalizeTrailingSlash(fillMissingUrlParts(localizedUrl, match));
+    }
+    const unlocalizedMatch = execUrlPattern(getUrlPattern(element.pattern, urlObj), urlObj);
+    if (unlocalizedMatch) {
+      const targetPattern = element.localized.find(([locale]) => locale === targetLocale)?.[1];
+      if (targetPattern) {
+        const localizedUrl = fillPattern(targetPattern, aggregateGroups(unlocalizedMatch), urlObj.origin);
+        return normalizeTrailingSlash(fillMissingUrlParts(localizedUrl, unlocalizedMatch));
+      }
+    }
+  }
+  return originalUrl;
+}
+function localizeUrlDefaultPattern(url, locale) {
+  const urlObj = normalizeTrailingSlash(typeof url === "string" ? new URL(url, getUrlOrigin()) : new URL(url.href));
+  const currentLocale = extractLocaleFromUrl(urlObj);
+  if (currentLocale === locale) {
+    return normalizeTrailingSlash(urlObj);
+  }
+  const pathSegments2 = urlObj.pathname.replace(/^\/+/, "").split("/");
+  if (pathSegments2.length > 0 && toLocale(pathSegments2[0])) {
+    pathSegments2.shift();
+  }
+  if (locale === baseLocale) {
+    urlObj.pathname = "/" + pathSegments2.join("/");
+  } else {
+    urlObj.pathname = "/" + locale + "/" + pathSegments2.join("/");
+  }
+  return normalizeTrailingSlash(urlObj);
+}
+function deLocalizeUrl(url) {
+  if (TREE_SHAKE_DEFAULT_URL_PATTERN_USED) {
+    return deLocalizeUrlDefaultPattern(url);
+  }
+  const originalUrl = url instanceof URL ? url : new URL(typeof url === "string" ? url : url.href);
+  const urlObj = trailingSlash === void 0 ? originalUrl : normalizeTrailingSlash(new URL(originalUrl));
+  for (const element of getUrlPatternCandidates(urlObj)) {
+    const fastPathDeLocalized = deLocalizeUrlFastPath(urlObj, element);
+    if (fastPathDeLocalized !== void 0) {
+      return normalizeTrailingSlash(fastPathDeLocalized);
+    }
+    for (const [, localizedPattern] of element.localized) {
+      const match = execUrlPattern(getUrlPattern(localizedPattern, urlObj), urlObj);
+      if (match) {
+        const groups = aggregateGroups(match);
+        const baseUrl = fillPattern(element.pattern, groups, urlObj.origin);
+        return normalizeTrailingSlash(fillMissingUrlParts(baseUrl, match));
+      }
+    }
+    const unlocalizedMatch = execUrlPattern(getUrlPattern(element.pattern, urlObj), urlObj);
+    if (unlocalizedMatch) {
+      const baseUrl = fillPattern(element.pattern, aggregateGroups(unlocalizedMatch), urlObj.origin);
+      return normalizeTrailingSlash(fillMissingUrlParts(baseUrl, unlocalizedMatch));
+    }
+  }
+  return originalUrl;
+}
+function deLocalizeUrlDefaultPattern(url) {
+  const urlObj = normalizeTrailingSlash(typeof url === "string" ? new URL(url, getUrlOrigin()) : new URL(url.href));
+  const pathSegments2 = urlObj.pathname.replace(/^\/+/, "").split("/");
+  if (pathSegments2.length > 0 && toLocale(pathSegments2[0])) {
+    urlObj.pathname = "/" + pathSegments2.slice(1).join("/");
+  }
+  return normalizeTrailingSlash(urlObj);
+}
+function fillMissingUrlParts(url, match) {
+  if (match.protocol.groups["0"]) {
+    url.protocol = match.protocol.groups["0"] ?? "";
+  }
+  if (match.hostname.groups["0"]) {
+    url.hostname = match.hostname.groups["0"] ?? "";
+  }
+  if (match.username.groups["0"]) {
+    url.username = match.username.groups["0"] ?? "";
+  }
+  if (match.password.groups["0"]) {
+    url.password = match.password.groups["0"] ?? "";
+  }
+  if (match.port.groups["0"]) {
+    url.port = match.port.groups["0"] ?? "";
+  }
+  if (match.pathname.groups["0"]) {
+    url.pathname = match.pathname.groups["0"] ?? "";
+  }
+  if (match.search.groups["0"]) {
+    url.search = match.search.groups["0"] ?? "";
+  }
+  if (match.hash.groups["0"]) {
+    url.hash = match.hash.groups["0"] ?? "";
+  }
+  return url;
+}
+function fillPattern(pattern, values, origin) {
+  let processedPattern = pattern.replace(/(https?:\/\/[^:/]+):(\d+)(\/|$)/g, (_, protocol, port, slash) => {
+    return `${protocol}#PORT-${port}#${slash}`;
+  });
+  let processedGroupDelimiters = processedPattern.replace(/\{([^{}]*)\}([?+*]?)/g, (_, content, modifier) => {
+    if (modifier === "?") {
+      return content;
+    }
+    return content;
+  });
+  let filled = processedGroupDelimiters.replace(/(\/?):([a-zA-Z0-9_]+)(\([^)]*\))?([?+*]?)/g, (_, slash, name, __, modifier) => {
+    const value = values[name];
+    if (value === null) {
+      return "";
+    }
+    if (modifier === "?") {
+      return value !== void 0 ? `${slash}${value}` : "";
+    }
+    if (modifier === "+" || modifier === "*") {
+      if (value === void 0 && modifier === "+") {
+        throw new Error(`Missing value for "${name}" (one or more required)`);
+      }
+      return value ? `${slash}${value}` : "";
+    }
+    if (value === void 0) {
+      throw new Error(`Missing value for "${name}"`);
+    }
+    return `${slash}${value}`;
+  });
+  filled = filled.replace(/#PORT-(\d+)#/g, ":$1");
+  return new URL(filled, origin);
+}
+function aggregateGroups(match) {
+  return {
+    ...match.hash.groups,
+    ...match.hostname.groups,
+    ...match.password.groups,
+    ...match.pathname.groups,
+    ...match.port.groups,
+    ...match.protocol.groups,
+    ...match.search.groups,
+    ...match.username.groups
+  };
+}
+var fastPathRouteCache = /* @__PURE__ */ new WeakMap();
+function localizeUrlFastPath(urlObj, targetLocale, element) {
+  const route = getFastPathRoute(element);
+  if (route === null)
+    return void 0;
+  for (const localized of route.localized) {
+    const suffix2 = matchFastPathPattern(localized.pattern, urlObj);
+    if (suffix2 === void 0)
+      continue;
+    const target = route.localized.find((candidate) => candidate.locale === targetLocale)?.pattern;
+    if (target === void 0)
+      continue;
+    return applyFastPathPattern(target, suffix2, urlObj);
+  }
+  const suffix = matchFastPathPattern(route.base, urlObj);
+  if (suffix !== void 0) {
+    const target = route.localized.find((candidate) => candidate.locale === targetLocale)?.pattern;
+    if (target !== void 0) {
+      return applyFastPathPattern(target, suffix, urlObj);
+    }
+  }
+  return void 0;
+}
+function deLocalizeUrlFastPath(urlObj, element) {
+  const route = getFastPathRoute(element);
+  if (route === null)
+    return void 0;
+  for (const localized of route.localized) {
+    const suffix2 = matchFastPathPattern(localized.pattern, urlObj);
+    if (suffix2 !== void 0) {
+      return applyFastPathPattern(route.base, suffix2, urlObj);
+    }
+  }
+  const suffix = matchFastPathPattern(route.base, urlObj);
+  if (suffix !== void 0) {
+    return applyFastPathPattern(route.base, suffix, urlObj);
+  }
+  return void 0;
+}
+function getFastPathRoute(element) {
+  const cached = fastPathRouteCache.get(element);
+  if (cached?.version === currentRoutingConfigVersion())
+    return cached.route;
+  const base = parseFastPathPattern(element.pattern);
+  if (base === void 0) {
+    fastPathRouteCache.set(element, {
+      version: currentRoutingConfigVersion(),
+      route: null
+    });
+    return null;
+  }
+  const localized = [];
+  for (const [locale, pattern] of element.localized) {
+    const parsed = parseFastPathPattern(pattern);
+    if (parsed === void 0 || parsed.pathMode !== base.pathMode) {
+      fastPathRouteCache.set(element, {
+        version: currentRoutingConfigVersion(),
+        route: null
+      });
+      return null;
+    }
+    localized.push({ locale, pattern: parsed });
+  }
+  const route = { base, localized };
+  fastPathRouteCache.set(element, {
+    version: currentRoutingConfigVersion(),
+    route
+  });
+  return route;
+}
+function parseFastPathPattern(pattern) {
+  const wildcard = pattern.match(/\/:path(?:\(\.\*\)(?:\?)?|\*)$/);
+  if (wildcard === null || wildcard.index === void 0)
+    return void 0;
+  const prefix = pattern.slice(0, wildcard.index);
+  const originAndPath = parseFastPathOriginAndPath(prefix);
+  if (originAndPath === void 0)
+    return void 0;
+  const pathMode = wildcard[0].endsWith("*") ? "segments" : wildcard[0].endsWith("?") ? "catch-all-optional" : "catch-all-required";
+  return { ...originAndPath, pathMode };
+}
+function parseFastPathOriginAndPath(prefix) {
+  if (prefix === "" || prefix.startsWith("/")) {
+    if (hasUrlPatternSyntax(prefix))
+      return void 0;
+    return {
+      protocol: void 0,
+      hostname: void 0,
+      port: void 0,
+      pathnamePrefix: normalizePathPrefix(prefix),
+      pathMode: "catch-all-optional"
+    };
+  }
+  const dynamicProtocol = prefix.match(/^:protocol:\/\/([^/]+)(\/.*)?$/);
+  const staticOrigin = prefix.match(/^([A-Za-z][A-Za-z\d+.-]*):\/\/([^/]+)(\/.*)?$/);
+  if (dynamicProtocol !== null) {
+    const dynamicHost = dynamicProtocol[1] ?? "";
+    const hostMatch2 = dynamicHost.match(/^([^:(){}?*+]+)(?::(\d+))?$/);
+    if (hostMatch2 === null || dynamicProtocol[2] !== void 0 && hasUrlPatternSyntax(dynamicProtocol[2])) {
+      return void 0;
+    }
+    return {
+      protocol: void 0,
+      hostname: (hostMatch2[1] ?? "").toLowerCase(),
+      port: hostMatch2[2],
+      pathnamePrefix: normalizePathPrefix(dynamicProtocol[2] ?? ""),
+      pathMode: "catch-all-optional"
+    };
+  }
+  if (staticOrigin === null)
+    return void 0;
+  const host = staticOrigin[2] ?? "";
+  const pathname = staticOrigin[3];
+  const hostMatch = host.match(/^([^:(){}?*+]+)(?::(\d+))?$/);
+  if (hostMatch === null || pathname !== void 0 && hasUrlPatternSyntax(pathname)) {
+    return void 0;
+  }
+  return {
+    protocol: `${staticOrigin[1]}:`,
+    hostname: (hostMatch[1] ?? "").toLowerCase(),
+    port: normalizePatternPort(hostMatch[2], `${staticOrigin[1]}:`),
+    pathnamePrefix: normalizePathPrefix(pathname ?? ""),
+    pathMode: "catch-all-optional"
+  };
+}
+function normalizePatternPort(port, protocol) {
+  if (port === "80" && protocol === "http:")
+    return "";
+  if (port === "443" && protocol === "https:")
+    return "";
+  return port;
+}
+function hasUrlPatternSyntax(value) {
+  return /[:(){}?*+]/.test(value);
+}
+function normalizePathPrefix(pathname) {
+  if (pathname === "" || pathname === "/")
+    return "/";
+  return pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+}
+function matchFastPathPattern(pattern, urlObj) {
+  if (pattern.protocol !== void 0 && pattern.protocol !== urlObj.protocol) {
+    return void 0;
+  }
+  if (pattern.hostname !== void 0 && pattern.hostname !== urlObj.hostname.toLowerCase()) {
+    return void 0;
+  }
+  if (pattern.hostname !== void 0) {
+    const expectedPort = pattern.port ?? defaultPortForProtocol(pattern.protocol ?? urlObj.protocol);
+    if (expectedPort !== urlObj.port)
+      return void 0;
+  }
+  const prefix = pattern.pathnamePrefix;
+  if (prefix === "/") {
+    if (urlObj.pathname.startsWith("//"))
+      return void 0;
+    if (pattern.pathMode === "segments") {
+      return isNonEmptyPathSegments(urlObj.pathname) ? urlObj.pathname : void 0;
+    }
+    return urlObj.pathname;
+  }
+  if (urlObj.pathname === prefix) {
+    return pattern.pathMode === "catch-all-required" ? void 0 : "";
+  }
+  if (urlObj.pathname.startsWith(`${prefix}/`)) {
+    const suffix = urlObj.pathname.slice(prefix.length);
+    if (suffix.startsWith("//"))
+      return void 0;
+    if (pattern.pathMode === "segments" && !isNonEmptyPathSegments(suffix)) {
+      return void 0;
+    }
+    return suffix;
+  }
+  return void 0;
+}
+function isNonEmptyPathSegments(pathname) {
+  return pathname.length > 1 && !pathname.endsWith("/") && !pathname.includes("//");
+}
+function defaultPortForProtocol(protocol) {
+  if (protocol === "http:")
+    return "";
+  if (protocol === "https:")
+    return "";
+  return "";
+}
+function applyFastPathPattern(pattern, suffix, source) {
+  const localized = new URL(source.href);
+  if (pattern.protocol !== void 0)
+    localized.protocol = pattern.protocol;
+  if (pattern.hostname !== void 0) {
+    localized.hostname = pattern.hostname;
+    localized.port = pattern.port ?? defaultPortForProtocol(localized.protocol);
+  }
+  localized.pathname = joinFastPathPrefix(pattern.pathnamePrefix, suffix);
+  return localized;
+}
+function joinFastPathPrefix(prefix, suffix) {
+  if (prefix === "/")
+    return suffix === "" ? "/" : suffix;
+  if (suffix === "")
+    return prefix;
+  return `${prefix}${suffix.startsWith("/") ? suffix : `/${suffix}`}`;
+}
+var cachedRouteConfigVersion = -1;
+var cachedRouteStrategyUrl;
+var cachedRouteStrategy;
+function findMatchingRouteStrategy(url) {
+  if (routeStrategies.length === 0) {
+    return void 0;
+  }
+  const urlString = typeof url === "string" ? url : url.href;
+  const configVersion = getRoutingConfigVersion();
+  if (cachedRouteStrategyUrl === urlString && cachedRouteConfigVersion === configVersion) {
+    return cachedRouteStrategy;
+  }
+  const publicUrl = normalizeTrailingSlash(new URL(urlString, "http://example.com"));
+  const canonicalUrl = deLocalizeUrl(publicUrl);
+  const candidateUrls = canonicalUrl.href === publicUrl.href ? [publicUrl] : [publicUrl, canonicalUrl];
+  let match;
+  for (const candidateUrl of candidateUrls) {
+    for (const routeStrategy of getRouteStrategyCandidates(candidateUrl)) {
+      const pattern = getUrlPattern(routeStrategy.match, candidateUrl);
+      if (execUrlPattern(pattern, candidateUrl)) {
+        match = routeStrategy;
+        break;
+      }
+    }
+    if (match)
+      break;
+  }
+  cachedRouteConfigVersion = configVersion;
+  cachedRouteStrategyUrl = urlString;
+  cachedRouteStrategy = match;
+  return match;
+}
+function getStrategyForUrl(url) {
+  const routeStrategy = findMatchingRouteStrategy(url);
+  if (routeStrategy && routeStrategy.exclude !== true && Array.isArray(routeStrategy.strategy)) {
+    return routeStrategy.strategy;
+  }
+  return strategy;
+}
+var customClientStrategies = /* @__PURE__ */ new Map();
+function isCustomStrategy(strategy2) {
+  return typeof strategy2 === "string" && /^custom-[A-Za-z0-9_-]+$/.test(strategy2);
+}
+
+// src/apps/plugin/i18n/generated/messages/en.js
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var common_cancel = (
+  /** @type {(inputs: Common_CancelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Cancel`
+    );
+  }
+);
+var common_close = (
+  /** @type {(inputs: Common_CloseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Close`
+    );
+  }
+);
+var common_collapse = (
+  /** @type {(inputs: Common_CollapseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Collapse`
+    );
+  }
+);
+var common_copy = (
+  /** @type {(inputs: Common_CopyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy`
+    );
+  }
+);
+var common_current = (
+  /** @type {(inputs: Common_CurrentInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Current`
+    );
+  }
+);
+var common_default = (
+  /** @type {(inputs: Common_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Default`
+    );
+  }
+);
+var common_export = (
+  /** @type {(inputs: Common_ExportInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Export`
+    );
+  }
+);
+var common_install = (
+  /** @type {(inputs: Common_InstallInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Install`
+    );
+  }
+);
+var common_installing = (
+  /** @type {(inputs: Common_InstallingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Installing\u2026`
+    );
+  }
+);
+var common_local = (
+  /** @type {(inputs: Common_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Local`
+    );
+  }
+);
+var common_local_cli = (
+  /** @type {(inputs: Common_Local_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Local CLI`
+    );
+  }
+);
+var common_none = (
+  /** @type {(inputs: Common_NoneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `None`
+    );
+  }
+);
+var common_off = (
+  /** @type {(inputs: Common_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Off`
+    );
+  }
+);
+var common_offline = (
+  /** @type {(inputs: Common_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Offline`
+    );
+  }
+);
+var common_on = (
+  /** @type {(inputs: Common_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `On`
+    );
+  }
+);
+var common_operation_failed = (
+  /** @type {(inputs: Common_Operation_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Operation failed`
+    );
+  }
+);
+var common_paired_env = (
+  /** @type {(inputs: Common_Paired_EnvInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Paired env ${i?.envName}`
+    );
+  }
+);
+var common_refresh = (
+  /** @type {(inputs: Common_RefreshInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh`
+    );
+  }
+);
+var common_remove = (
+  /** @type {(inputs: Common_RemoveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Remove`
+    );
+  }
+);
+var common_repair = (
+  /** @type {(inputs: Common_RepairInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Repair`
+    );
+  }
+);
+var common_retry = (
+  /** @type {(inputs: Common_RetryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Retry`
+    );
+  }
+);
+var common_save = (
+  /** @type {(inputs: Common_SaveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Save`
+    );
+  }
+);
+var common_settings = (
+  /** @type {(inputs: Common_SettingsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Settings`
+    );
+  }
+);
+var common_submitting = (
+  /** @type {(inputs: Common_SubmittingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Submitting\u2026`
+    );
+  }
+);
+var common_syncing = (
+  /** @type {(inputs: Common_SyncingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Syncing\u2026`
+    );
+  }
+);
+var common_test = (
+  /** @type {(inputs: Common_TestInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Test`
+    );
+  }
+);
+var common_testing = (
+  /** @type {(inputs: Common_TestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Testing\u2026`
+    );
+  }
+);
+var common_undo = (
+  /** @type {(inputs: Common_UndoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Discard`
+    );
+  }
+);
+var common_unknown_time = (
+  /** @type {(inputs: Common_Unknown_TimeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unknown time`
+    );
+  }
+);
+var common_unsaved = (
+  /** @type {(inputs: Common_UnsavedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unsaved`
+    );
+  }
+);
+var common_upgrade = (
+  /** @type {(inputs: Common_UpgradeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Upgrade`
+    );
+  }
+);
+var common_upgrading = (
+  /** @type {(inputs: Common_UpgradingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Upgrading\u2026`
+    );
+  }
+);
+var delegation_accept = (
+  /** @type {(inputs: Delegation_AcceptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Accept`
+    );
+  }
+);
+var delegation_accepted = (
+  /** @type {(inputs: Delegation_AcceptedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Accepted`
+    );
+  }
+);
+var delegation_allow_repo = (
+  /** @type {(inputs: Delegation_Allow_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Allow delegation in this repo`
+    );
+  }
+);
+var delegation_comp_command_fallback = (
+  /** @type {(inputs: Delegation_Comp_Command_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Run compensation command manually`
+    );
+  }
+);
+var delegation_comp_command_label = (
+  /** @type {(inputs: Delegation_Comp_Command_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Suggested rollback command (manual)`
+    );
+  }
+);
+var delegation_comp_git_revert_detail = (
+  /** @type {(inputs: Delegation_Comp_Git_Revert_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Base ${i?.sha} \xB7 reverts decision commits only`
+    );
+  }
+);
+var delegation_comp_git_revert_label = (
+  /** @type {(inputs: Delegation_Comp_Git_Revert_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Attributed commit revert`
+    );
+  }
+);
+var delegation_comp_manual_fallback = (
+  /** @type {(inputs: Delegation_Comp_Manual_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Review and roll back manually`
+    );
+  }
+);
+var delegation_comp_manual_label = (
+  /** @type {(inputs: Delegation_Comp_Manual_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Manual handling`
+    );
+  }
+);
+var delegation_copied_demo = (
+  /** @type {(inputs: Delegation_Copied_DemoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Copied ${i?.fileName}`
+    );
+  }
+);
+var delegation_copy_code = (
+  /** @type {(inputs: Delegation_Copy_CodeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy code`
+    );
+  }
+);
+var delegation_custom_script_label = (
+  /** @type {(inputs: Delegation_Custom_Script_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script (optional, overrides quiet window)`
+    );
+  }
+);
+var delegation_custom_script_path_aria = (
+  /** @type {(inputs: Delegation_Custom_Script_Path_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script path`
+    );
+  }
+);
+var delegation_custom_tz_label = (
+  /** @type {(inputs: Delegation_Custom_Tz_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom IANA timezone`
+    );
+  }
+);
+var delegation_custom_tz_option = (
+  /** @type {(inputs: Delegation_Custom_Tz_OptionInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Other IANA timezone\u2026`
+    );
+  }
+);
+var delegation_custom_tz_placeholder = (
+  /** @type {(inputs: Delegation_Custom_Tz_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `e.g. Europe/Amsterdam`
+    );
+  }
+);
+var delegation_demo_hide = (
+  /** @type {(inputs: Delegation_Demo_HideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Hide examples`
+    );
+  }
+);
+var delegation_demo_hint_save = (
+  /** @type {(inputs: Delegation_Demo_Hint_SaveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Save to ${i?.path}, click "Use path", then click "Test" (or enter your actual path).`
+    );
+  }
+);
+var delegation_demo_holiday_label = (
+  /** @type {(inputs: Delegation_Demo_Holiday_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `China holidays`
+    );
+  }
+);
+var delegation_demo_holiday_summary = (
+  /** @type {(inputs: Delegation_Demo_Holiday_SummaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegate on statutory holidays & weekends; use quiet window on makeup workdays`
+    );
+  }
+);
+var delegation_demo_protocol = (
+  /** @type {(inputs: Delegation_Demo_ProtocolInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}. Supports .mjs / .js / .py / .ps1 or executables returning resting / online / default or one-line JSON within 2s (reads OWLGATE_TIMEZONE, OWLGATE_NOW_ISO).`
+    );
+  }
+);
+var delegation_demo_save_failed_copied = (
+  /** @type {(inputs: Delegation_Demo_Save_Failed_CopiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Save failed; copied ${i?.fileName} to clipboard`
+    );
+  }
+);
+var delegation_demo_saved = (
+  /** @type {(inputs: Delegation_Demo_SavedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Saved ${i?.fileName}; if saved under ~/.config/owlgate/probes/, click "Use path" then "Test"`
+    );
+  }
+);
+var delegation_demo_show = (
+  /** @type {(inputs: Delegation_Demo_ShowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Examples`
+    );
+  }
+);
+var delegation_demo_weekend_label = (
+  /** @type {(inputs: Delegation_Demo_Weekend_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Minimal example`
+    );
+  }
+);
+var delegation_demo_weekend_summary = (
+  /** @type {(inputs: Delegation_Demo_Weekend_SummaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegate all day on weekends; follow quiet window on weekdays`
+    );
+  }
+);
+var delegation_drawer_close = (
+  /** @type {(inputs: Delegation_Drawer_CloseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Close delegation drawer`
+    );
+  }
+);
+var delegation_drawer_hint = (
+  /** @type {(inputs: Delegation_Drawer_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Returns to online automatically on expiry; L2 red lines are never delegated`
+    );
+  }
+);
+var delegation_drawer_title = (
+  /** @type {(inputs: Delegation_Drawer_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Grant delegation lease`
+    );
+  }
+);
+var delegation_err_invalid_tz = (
+  /** @type {(inputs: Delegation_Err_Invalid_TzInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid timezone: ${i?.tz} (use an IANA timezone such as Asia/Shanghai)`
+    );
+  }
+);
+var delegation_err_window_format = (
+  /** @type {(inputs: Delegation_Err_Window_FormatInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quiet window must be HH:MM-HH:MM (e.g. 23:00-08:30)`
+    );
+  }
+);
+var delegation_err_window_range = (
+  /** @type {(inputs: Delegation_Err_Window_RangeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quiet window hours must be 00-23 and minutes 00-59`
+    );
+  }
+);
+var delegation_err_window_same = (
+  /** @type {(inputs: Delegation_Err_Window_SameInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quiet window start and end cannot be identical`
+    );
+  }
+);
+var delegation_fill_path = (
+  /** @type {(inputs: Delegation_Fill_PathInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Use path`
+    );
+  }
+);
+var delegation_footer_btn = (
+  /** @type {(inputs: Delegation_Footer_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegate`
+    );
+  }
+);
+var delegation_footer_btn_tip = (
+  /** @type {(inputs: Delegation_Footer_Btn_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Grant a time-bounded delegation lease`
+    );
+  }
+);
+var delegation_footer_go_online = (
+  /** @type {(inputs: Delegation_Footer_Go_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Go online`
+    );
+  }
+);
+var delegation_footer_go_online_tip = (
+  /** @type {(inputs: Delegation_Footer_Go_Online_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegated; click to return online`
+    );
+  }
+);
+var delegation_footer_revoke = (
+  /** @type {(inputs: Delegation_Footer_RevokeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Revoke lease`
+    );
+  }
+);
+var delegation_footer_revoke_tip = (
+  /** @type {(inputs: Delegation_Footer_Revoke_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Active lease; click to revoke and return online`
+    );
+  }
+);
+var delegation_footer_revoking = (
+  /** @type {(inputs: Delegation_Footer_RevokingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Revoking\u2026`
+    );
+  }
+);
+var delegation_grant_btn = (
+  /** @type {(inputs: Delegation_Grant_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Grant lease`
+    );
+  }
+);
+var delegation_grant_failed = (
+  /** @type {(inputs: Delegation_Grant_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to grant delegation lease`
+    );
+  }
+);
+var delegation_granted = (
+  /** @type {(inputs: Delegation_GrantedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation lease granted`
+    );
+  }
+);
+var delegation_granted_partial_title = (
+  /** @type {(inputs: Delegation_Granted_Partial_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Lease granted; ${i?.count} remote host(s) skipped`
+    );
+  }
+);
+var delegation_granted_with_skips = (
+  /** @type {(inputs: Delegation_Granted_With_SkipsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation lease granted (${i?.count} remote host(s) skipped: ${i?.hosts})`
+    );
+  }
+);
+var delegation_granting = (
+  /** @type {(inputs: Delegation_GrantingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Granting\u2026`
+    );
+  }
+);
+var delegation_pending_count = (
+  /** @type {(inputs: Delegation_Pending_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count}`
+    );
+  }
+);
+var delegation_pending_title = (
+  /** @type {(inputs: Delegation_Pending_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Pending delegated decisions`
+    );
+  }
+);
+var delegation_quiet_window_label = (
+  /** @type {(inputs: Delegation_Quiet_Window_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quiet window`
+    );
+  }
+);
+var delegation_reason_disabled_in_repo = (
+  /** @type {(inputs: Delegation_Reason_Disabled_In_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation is disabled in this repository (delegation.enabled = false).`
+    );
+  }
+);
+var delegation_reason_lease_active = (
+  /** @type {(inputs: Delegation_Reason_Lease_ActiveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Matched active delegation lease ${i?.leaseId} (remaining quota ${i?.remaining}/${i?.max}).`
+    );
+  }
+);
+var delegation_reason_lease_budget_exhausted = (
+  /** @type {(inputs: Delegation_Reason_Lease_Budget_ExhaustedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation lease ${i?.leaseId} decision quota exhausted (${i?.used}/${i?.max}).`
+    );
+  }
+);
+var delegation_reason_online_default = (
+  /** @type {(inputs: Delegation_Reason_Online_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Online; L1 decisions require human confirmation.`
+    );
+  }
+);
+var delegation_reason_paused = (
+  /** @type {(inputs: Delegation_Reason_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate dispatch is paused.`
+    );
+  }
+);
+var delegation_reason_pep_blocked = (
+  /** @type {(inputs: Delegation_Reason_Pep_BlockedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `PEP rejected automatic delegation.`
+    );
+  }
+);
+var delegation_reason_pep_invalid_path = (
+  /** @type {(inputs: Delegation_Reason_Pep_Invalid_PathInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Path validation failed: ${i?.detail}`
+    );
+  }
+);
+var delegation_reason_pep_l2_risk = (
+  /** @type {(inputs: Delegation_Reason_Pep_L2_RiskInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Matched L2 red line (${i?.rules}); escalated to human.`
+    );
+  }
+);
+var delegation_reason_pep_outside_allowed_paths = (
+  /** @type {(inputs: Delegation_Reason_Pep_Outside_Allowed_PathsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Affected paths outside delegation.allowed_paths: ${i?.paths}`
+    );
+  }
+);
+var delegation_reason_quiet_window = (
+  /** @type {(inputs: Delegation_Reason_Quiet_WindowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Within default quiet window (${i?.start}-${i?.end} ${i?.timezone}).`
+    );
+  }
+);
+var delegation_reason_script_online = (
+  /** @type {(inputs: Delegation_Reason_Script_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script selected online mode.`
+    );
+  }
+);
+var delegation_reason_script_online_detail = (
+  /** @type {(inputs: Delegation_Reason_Script_Online_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script selected online: ${i?.detail}`
+    );
+  }
+);
+var delegation_reason_script_resting = (
+  /** @type {(inputs: Delegation_Reason_Script_RestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script selected resting mode.`
+    );
+  }
+);
+var delegation_reason_script_resting_detail = (
+  /** @type {(inputs: Delegation_Reason_Script_Resting_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script selected resting: ${i?.detail}`
+    );
+  }
+);
+var delegation_repo_hint = (
+  /** @type {(inputs: Delegation_Repo_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Window and script inherit from global; disabling escalates all repo decisions to human. L2 red lines (policy/l2-rules.yaml) are never delegated.`
+    );
+  }
+);
+var delegation_review_accept_ok = (
+  /** @type {(inputs: Delegation_Review_Accept_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision accepted`
+    );
+  }
+);
+var delegation_review_failed = (
+  /** @type {(inputs: Delegation_Review_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to submit decision review`
+    );
+  }
+);
+var delegation_review_rollback_ok = (
+  /** @type {(inputs: Delegation_Review_Rollback_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision rolled back`
+    );
+  }
+);
+var delegation_revoke_failed = (
+  /** @type {(inputs: Delegation_Revoke_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to revoke delegation lease`
+    );
+  }
+);
+var delegation_revoked = (
+  /** @type {(inputs: Delegation_RevokedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation lease revoked; back online`
+    );
+  }
+);
+var delegation_rollback = (
+  /** @type {(inputs: Delegation_RollbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Roll back`
+    );
+  }
+);
+var delegation_rolled_back = (
+  /** @type {(inputs: Delegation_Rolled_BackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rolled back`
+    );
+  }
+);
+var delegation_save_file = (
+  /** @type {(inputs: Delegation_Save_FileInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Save file`
+    );
+  }
+);
+var delegation_scope_global = (
+  /** @type {(inputs: Delegation_Scope_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `All repos on this host`
+    );
+  }
+);
+var delegation_scope_repo = (
+  /** @type {(inputs: Delegation_Scope_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Current repo only`
+    );
+  }
+);
+var delegation_script_err = (
+  /** @type {(inputs: Delegation_Script_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Script error \xB7 ${i?.detail}`
+    );
+  }
+);
+var delegation_script_err_fallback = (
+  /** @type {(inputs: Delegation_Script_Err_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `fell back to quiet window`
+    );
+  }
+);
+var delegation_script_ok = (
+  /** @type {(inputs: Delegation_Script_OkInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Script OK \xB7 ${i?.state}`
+    );
+  }
+);
+var delegation_script_ok_reason = (
+  /** @type {(inputs: Delegation_Script_Ok_ReasonInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Script OK \xB7 ${i?.state} (${i?.reason})`
+    );
+  }
+);
+var delegation_script_state_default = (
+  /** @type {(inputs: Delegation_Script_State_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Fall back to quiet window`
+    );
+  }
+);
+var delegation_script_state_online = (
+  /** @type {(inputs: Delegation_Script_State_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Online`
+    );
+  }
+);
+var delegation_script_state_resting = (
+  /** @type {(inputs: Delegation_Script_State_RestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegated`
+    );
+  }
+);
+var delegation_script_test_failed = (
+  /** @type {(inputs: Delegation_Script_Test_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Script test failed`
+    );
+  }
+);
+var delegation_script_testing = (
+  /** @type {(inputs: Delegation_Script_TestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Testing script\u2026`
+    );
+  }
+);
+var delegation_script_unconfigured = (
+  /** @type {(inputs: Delegation_Script_UnconfiguredInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Uses quiet window when unset`
+    );
+  }
+);
+var delegation_script_untested = (
+  /** @type {(inputs: Delegation_Script_UntestedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not tested \xB7 outputs online / resting / default`
+    );
+  }
+);
+var delegation_section_title = (
+  /** @type {(inputs: Delegation_Section_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegation`
+    );
+  }
+);
+var delegation_summary_custom_script = (
+  /** @type {(inputs: Delegation_Summary_Custom_ScriptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script`
+    );
+  }
+);
+var delegation_summary_no_window = (
+  /** @type {(inputs: Delegation_Summary_No_WindowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No quiet window`
+    );
+  }
+);
+var delegation_summary_repo_allowed_inherit = (
+  /** @type {(inputs: Delegation_Summary_Repo_Allowed_InheritInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Allowed \xB7 inherits global`
+    );
+  }
+);
+var delegation_summary_repo_allowed_window = (
+  /** @type {(inputs: Delegation_Summary_Repo_Allowed_WindowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Allowed \xB7 ${i?.window}`
+    );
+  }
+);
+var delegation_summary_repo_disabled = (
+  /** @type {(inputs: Delegation_Summary_Repo_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Disabled in repo`
+    );
+  }
+);
+var delegation_summary_temp_lease = (
+  /** @type {(inputs: Delegation_Summary_Temp_LeaseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Temporary lease active`
+    );
+  }
+);
+var delegation_sync_remote = (
+  /** @type {(inputs: Delegation_Sync_RemoteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Also sync to connected remote hosts`
+    );
+  }
+);
+var delegation_ttl_2h = (
+  /** @type {(inputs: Delegation_Ttl_2hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `2h`
+    );
+  }
+);
+var delegation_ttl_4h = (
+  /** @type {(inputs: Delegation_Ttl_4hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `4h`
+    );
+  }
+);
+var delegation_ttl_8h = (
+  /** @type {(inputs: Delegation_Ttl_8hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `8h`
+    );
+  }
+);
+var delegation_ttl_until_0900 = (
+  /** @type {(inputs: Delegation_Ttl_Until_0900Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Until 09:00`
+    );
+  }
+);
+var delegation_tz_current = (
+  /** @type {(inputs: Delegation_Tz_CurrentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label} (current)`
+    );
+  }
+);
+var delegation_tz_label = (
+  /** @type {(inputs: Delegation_Tz_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Timezone`
+    );
+  }
+);
+var delegation_tz_local = (
+  /** @type {(inputs: Delegation_Tz_LocalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label} (system)`
+    );
+  }
+);
+var footer_pause_dispatch = (
+  /** @type {(inputs: Footer_Pause_DispatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Pause dispatch`
+    );
+  }
+);
+var footer_resume_dispatch = (
+  /** @type {(inputs: Footer_Resume_DispatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Resume dispatch`
+    );
+  }
+);
+var gate_notify_carry_forward_body = (
+  /** @type {(inputs: Gate_Notify_Carry_Forward_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Branch source patch matches passed review ${i?.caseId} (${i?.sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`
+    );
+  }
+);
+var gate_notify_carry_forward_title = (
+  /** @type {(inputs: Gate_Notify_Carry_Forward_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Carried forward review pass from ${i?.sha7}`
+    );
+  }
+);
+var gate_notify_delegation_conflict_blocking_title = (
+  /** @type {(inputs: Gate_Notify_Delegation_Conflict_Blocking_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Repo delegation override conflicts with global policy (still blocking)`
+    );
+  }
+);
+var gate_notify_delegation_conflict_enforcing_title = (
+  /** @type {(inputs: Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)`
+    );
+  }
+);
+var gate_notify_global_relaxed_body = (
+  /** @type {(inputs: Gate_Notify_Global_Relaxed_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Global policy ${i?.path} includes relaxations: ${i?.detail}`
+    );
+  }
+);
+var gate_notify_global_relaxed_title = (
+  /** @type {(inputs: Gate_Notify_Global_Relaxed_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Global policy relaxed default gates`
+    );
+  }
+);
+var gate_notify_invalid_global_title = (
+  /** @type {(inputs: Gate_Notify_Invalid_Global_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Invalid global policy (ignored global layer; gating active)`
+    );
+  }
+);
+var gate_notify_invalid_layer_body = (
+  /** @type {(inputs: Gate_Notify_Invalid_Layer_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.error}. Fix ${i?.path} and run \`owlgate config show\` to verify.`
+    );
+  }
+);
+var gate_notify_invalid_policy_allow_body = (
+  /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.error}. Fix it and run \`owlgate policy test\` to verify.`
+    );
+  }
+);
+var gate_notify_invalid_policy_allow_title = (
+  /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: invalid policy config (allowed through)`
+    );
+  }
+);
+var gate_notify_invalid_primary_title = (
+  /** @type {(inputs: Gate_Notify_Invalid_Primary_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Invalid primary repo policy (ignored primary repo layer; gating active)`
+    );
+  }
+);
+var gate_notify_multi_layer_title = (
+  /** @type {(inputs: Gate_Notify_Multi_Layer_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Policy warnings (multi-layer)`
+    );
+  }
+);
+var gate_notify_primary_relaxed_body = (
+  /** @type {(inputs: Gate_Notify_Primary_Relaxed_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Inherited primary repo policy ${i?.path} includes relaxations: ${i?.detail}`
+    );
+  }
+);
+var gate_notify_primary_relaxed_title = (
+  /** @type {(inputs: Gate_Notify_Primary_Relaxed_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Primary repo policy relaxed default gates`
+    );
+  }
+);
+var gate_notify_retired_enforce_body = (
+  /** @type {(inputs: Gate_Notify_Retired_Enforce_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Policy file ${i?.path} uses retired key \`enforce\` (blocked). Remove that line and re-run review (or skip once with \`owlgate review --skip --reason "<reason>"\`).`
+    );
+  }
+);
+var gate_notify_retired_key_title = (
+  /** @type {(inputs: Gate_Notify_Retired_Key_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Policy contains retired key (blocked)`
+    );
+  }
+);
+var gate_notify_retired_reviewer_family_body = (
+  /** @type {(inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate: Policy file ${i?.path} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`
+    );
+  }
+);
+var gate_policy_err_default_missing = (
+  /** @type {(inputs: Gate_Policy_Err_Default_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Built-in default policy not found (expected policy/default.yaml).`
+    );
+  }
+);
+var gate_policy_err_delegation_conflict = (
+  /** @type {(inputs: Gate_Policy_Err_Delegation_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo policy ${i?.path} cannot relax global delegation boundary: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_forbidden_repo_keys = (
+  /** @type {(inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid repo policy ${i?.path}: personal delegation keys (${i?.keys}) must be configured in global policy only.`
+    );
+  }
+);
+var gate_policy_err_invalid_config = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid policy config in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_invalid_timezone = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_TimezoneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid policy config in ${i?.path}: invalid IANA timezone "${i?.timezone}".`
+    );
+  }
+);
+var gate_policy_err_io = (
+  /** @type {(inputs: Gate_Policy_Err_IoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to read policy file ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_l2_human_removed = (
+  /** @type {(inputs: Gate_Policy_Err_L2_Human_RemovedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Global policy ${i?.path} cannot remove the L2 human escalation rule (INV-18).`
+    );
+  }
+);
+var gate_policy_err_merged_config = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid merged policy config in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_merged_global = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_GlobalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid merged policy after global layer ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_yaml = (
+  /** @type {(inputs: Gate_Policy_Err_YamlInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid YAML syntax in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_relax_cross_family = (
+  /** @type {(inputs: Gate_Relax_Cross_FamilyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: cross_family.${i?.role} weakened (${i?.prev} -> ${i?.next})`
+    );
+  }
+);
+var gate_relax_delegation_enabled = (
+  /** @type {(inputs: Gate_Relax_Delegation_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.enabled re-enabled over disabled baseline`
+    );
+  }
+);
+var gate_relax_delegation_paths_broadened = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_BroadenedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.allowed_paths broadened beyond baseline`
+    );
+  }
+);
+var gate_relax_delegation_paths_removed = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_RemovedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.allowed_paths removed or emptied`
+    );
+  }
+);
+var gate_relax_l2_human = (
+  /** @type {(inputs: Gate_Relax_L2_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: L2 human escalation rule removed or weakened`
+    );
+  }
+);
+var gate_relax_l2_rules = (
+  /** @type {(inputs: Gate_Relax_L2_RulesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: L2 rules removed or weakened`
+    );
+  }
+);
+var gate_relax_skip_rule = (
+  /** @type {(inputs: Gate_Relax_Skip_RuleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: skip rule added or broadened`
+    );
+  }
+);
+var guidance_action_hint_disabled = (
+  /** @type {(inputs: Guidance_Action_Hint_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Run /hooks in Codex to enable the OwlGate hook`
+    );
+  }
+);
+var guidance_action_hint_install = (
+  /** @type {(inputs: Guidance_Action_Hint_InstallInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Run owlgate guidance install --agent ${i?.id}`
+    );
+  }
+);
+var guidance_action_hint_needs_trust = (
+  /** @type {(inputs: Guidance_Action_Hint_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Run /hooks in Codex to trust the OwlGate hook`
+    );
+  }
+);
+var guidance_action_hint_partial = (
+  /** @type {(inputs: Guidance_Action_Hint_PartialInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Click "Repair" or run owlgate guidance install --agent ${i?.id}`
+    );
+  }
+);
+var guidance_action_hint_paused = (
+  /** @type {(inputs: Guidance_Action_Hint_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Turn on "Enable auto-guidance" or run owlgate guidance on`
+    );
+  }
+);
+var guidance_badge_active_ratio = (
+  /** @type {(inputs: Guidance_Badge_Active_RatioInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.active}/${i?.supported} active`
+    );
+  }
+);
+var guidance_badge_loading = (
+  /** @type {(inputs: Guidance_Badge_LoadingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading\u2026`
+    );
+  }
+);
+var guidance_badge_not_installed = (
+  /** @type {(inputs: Guidance_Badge_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not installed`
+    );
+  }
+);
+var guidance_badge_off = (
+  /** @type {(inputs: Guidance_Badge_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Off`
+    );
+  }
+);
+var guidance_badge_unavailable = (
+  /** @type {(inputs: Guidance_Badge_UnavailableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unavailable`
+    );
+  }
+);
+var guidance_card_desc = (
+  /** @type {(inputs: Guidance_Card_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reminds agents to plan and review at session start without blocking actions`
+    );
+  }
+);
+var guidance_card_title = (
+  /** @type {(inputs: Guidance_Card_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Agent Auto-Guidance`
+    );
+  }
+);
+var guidance_enable_switch = (
+  /** @type {(inputs: Guidance_Enable_SwitchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Enable auto-guidance`
+    );
+  }
+);
+var guidance_install_all = (
+  /** @type {(inputs: Guidance_Install_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Install all`
+    );
+  }
+);
+var guidance_load_failed = (
+  /** @type {(inputs: Guidance_Load_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to load Agent auto-guidance status`
+    );
+  }
+);
+var guidance_loading_skeleton = (
+  /** @type {(inputs: Guidance_Loading_SkeletonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading Agent auto-guidance status`
+    );
+  }
+);
+var guidance_no_agents = (
+  /** @type {(inputs: Guidance_No_AgentsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No installed agents detected on this host.`
+    );
+  }
+);
+var guidance_off_ok = (
+  /** @type {(inputs: Guidance_Off_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto-guidance disabled`
+    );
+  }
+);
+var guidance_on_ok = (
+  /** @type {(inputs: Guidance_On_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto-guidance enabled`
+    );
+  }
+);
+var guidance_reason_active = (
+  /** @type {(inputs: Guidance_Reason_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Active (reminds on session start, compaction, and turn start)`
+    );
+  }
+);
+var guidance_reason_disabled = (
+  /** @type {(inputs: Guidance_Reason_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate hook is explicitly disabled in Codex (enabled = false)`
+    );
+  }
+);
+var guidance_reason_needs_trust = (
+  /** @type {(inputs: Guidance_Reason_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex hook written; awaiting first-time trust confirmation`
+    );
+  }
+);
+var guidance_reason_not_installed = (
+  /** @type {(inputs: Guidance_Reason_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate auto-guidance hook is not installed`
+    );
+  }
+);
+var guidance_reason_partial = (
+  /** @type {(inputs: Guidance_Reason_PartialInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Installed in ${i?.installed}/${i?.total} config files; some copies missing`
+    );
+  }
+);
+var guidance_reason_paused = (
+  /** @type {(inputs: Guidance_Reason_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Hook installed, but global guidance switch is off`
+    );
+  }
+);
+var guidance_reason_unsupported = (
+  /** @type {(inputs: Guidance_Reason_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto-guidance not supported yet (use the global owlgate skill and push guard)`
+    );
+  }
+);
+var guidance_refresh_label = (
+  /** @type {(inputs: Guidance_Refresh_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh Agent guidance status`
+    );
+  }
+);
+var guidance_remove_all = (
+  /** @type {(inputs: Guidance_Remove_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Remove all`
+    );
+  }
+);
+var guidance_removing = (
+  /** @type {(inputs: Guidance_RemovingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Removing\u2026`
+    );
+  }
+);
+var guidance_state_active = (
+  /** @type {(inputs: Guidance_State_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Installed`
+    );
+  }
+);
+var guidance_state_disabled_by_user = (
+  /** @type {(inputs: Guidance_State_Disabled_By_UserInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Disabled`
+    );
+  }
+);
+var guidance_state_needs_trust = (
+  /** @type {(inputs: Guidance_State_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Needs trust`
+    );
+  }
+);
+var guidance_state_not_installed = (
+  /** @type {(inputs: Guidance_State_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not installed`
+    );
+  }
+);
+var guidance_state_partial = (
+  /** @type {(inputs: Guidance_State_PartialInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Partial`
+    );
+  }
+);
+var guidance_state_paused_by_switch = (
+  /** @type {(inputs: Guidance_State_Paused_By_SwitchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Off`
+    );
+  }
+);
+var guidance_state_unsupported = (
+  /** @type {(inputs: Guidance_State_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unsupported`
+    );
+  }
+);
+var guidance_update_failed = (
+  /** @type {(inputs: Guidance_Update_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to update Agent auto-guidance`
+    );
+  }
+);
+var guidance_updated = (
+  /** @type {(inputs: Guidance_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Agent auto-guidance updated`
+    );
+  }
+);
+var header_host_offline = (
+  /** @type {(inputs: Header_Host_OfflineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label} (offline)`
+    );
+  }
+);
+var header_host_select_label = (
+  /** @type {(inputs: Header_Host_Select_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Host`
+    );
+  }
+);
+var header_refresh_tip = (
+  /** @type {(inputs: Header_Refresh_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh current host status`
+    );
+  }
+);
+var header_settings_back_tip = (
+  /** @type {(inputs: Header_Settings_Back_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Back to timeline`
+    );
+  }
+);
+var header_settings_open_tip = (
+  /** @type {(inputs: Header_Settings_Open_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Open settings`
+    );
+  }
+);
+var header_status_active = (
+  /** @type {(inputs: Header_Status_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Active`
+    );
+  }
+);
+var header_status_connecting = (
+  /** @type {(inputs: Header_Status_ConnectingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Connecting`
+    );
+  }
+);
+var header_status_delegated = (
+  /** @type {(inputs: Header_Status_DelegatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Delegated`
+    );
+  }
+);
+var header_status_delegated_rem = (
+  /** @type {(inputs: Header_Status_Delegated_RemInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto ${i?.rem}`
+    );
+  }
+);
+var header_status_disconnected = (
+  /** @type {(inputs: Header_Status_DisconnectedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Disconnected`
+    );
+  }
+);
+var header_status_offline = (
+  /** @type {(inputs: Header_Status_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Offline`
+    );
+  }
+);
+var header_status_paused = (
+  /** @type {(inputs: Header_Status_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Paused`
+    );
+  }
+);
+var lang_auto = (
+  /** @type {(inputs: Lang_AutoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto (Follow Orca)`
+    );
+  }
+);
+var lang_en = (
+  /** @type {(inputs: Lang_EnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `English`
+    );
+  }
+);
+var lang_label = (
+  /** @type {(inputs: Lang_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Language`
+    );
+  }
+);
+var lang_zh_cn = (
+  /** @type {(inputs: Lang_Zh_CnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B80\u4F53\u4E2D\u6587`
+    );
+  }
+);
+var notice_badge_disabled = (
+  /** @type {(inputs: Notice_Badge_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree status badge disabled`
+    );
+  }
+);
+var notice_badge_enabled = (
+  /** @type {(inputs: Notice_Badge_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree status badge enabled`
+    );
+  }
+);
+var notice_badge_failed = (
+  /** @type {(inputs: Notice_Badge_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to update worktree status badge`
+    );
+  }
+);
+var notice_badge_style_updated = (
+  /** @type {(inputs: Notice_Badge_Style_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree status badge style updated`
+    );
+  }
+);
+var notice_cli_install_btn = (
+  /** @type {(inputs: Notice_Cli_Install_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Install CLI`
+    );
+  }
+);
+var notice_cli_missing_text = (
+  /** @type {(inputs: Notice_Cli_Missing_TextInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Install CLI to view history and save policy on this host.`
+    );
+  }
+);
+var notice_cli_missing_title = (
+  /** @type {(inputs: Notice_Cli_Missing_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate CLI not installed on ${i?.host}`
+    );
+  }
+);
+var notice_cli_outdated_title = (
+  /** @type {(inputs: Notice_Cli_Outdated_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI upgrade needed on ${i?.host}`
+    );
+  }
+);
+var notice_cli_reinstalled = (
+  /** @type {(inputs: Notice_Cli_ReinstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI reinstalled`
+    );
+  }
+);
+var notice_cli_updated = (
+  /** @type {(inputs: Notice_Cli_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI updated`
+    );
+  }
+);
+var notice_conflict_overwrite = (
+  /** @type {(inputs: Notice_Conflict_OverwriteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Overwrite with mine`
+    );
+  }
+);
+var notice_conflict_reloaded = (
+  /** @type {(inputs: Notice_Conflict_ReloadedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `File changed externally; reloaded latest`
+    );
+  }
+);
+var notice_conflict_up_to_date = (
+  /** @type {(inputs: Notice_Conflict_Up_To_DateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Configuration already matches latest`
+    );
+  }
+);
+var notice_copy_failed = (
+  /** @type {(inputs: Notice_Copy_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy failed: ${i?.detail}`
+    );
+  }
+);
+var notice_copy_no_clipboard = (
+  /** @type {(inputs: Notice_Copy_No_ClipboardInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy failed: no clipboard utility available in this environment.`
+    );
+  }
+);
+var notice_host_conn_error_title = (
+  /** @type {(inputs: Notice_Host_Conn_Error_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Connection issue on ${i?.host}`
+    );
+  }
+);
+var notice_host_switch_paused = (
+  /** @type {(inputs: Notice_Host_Switch_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unsaved edits in Settings; paused auto host switch. Save or discard first.`
+    );
+  }
+);
+var notice_jump_failed = (
+  /** @type {(inputs: Notice_Jump_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to jump to session`
+    );
+  }
+);
+var notice_load_failed = (
+  /** @type {(inputs: Notice_Load_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to load OwlGate status`
+    );
+  }
+);
+var notice_models_failed = (
+  /** @type {(inputs: Notice_Models_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to load model catalog`
+    );
+  }
+);
+var notice_open_file_failed = (
+  /** @type {(inputs: Notice_Open_File_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to open file`
+    );
+  }
+);
+var notice_partial_save_failed = (
+  /** @type {(inputs: Notice_Partial_Save_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Some config edits failed (${i?.detail}); unsaved edits kept in draft`
+    );
+  }
+);
+var notice_pause_failed = (
+  /** @type {(inputs: Notice_Pause_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to toggle pause state`
+    );
+  }
+);
+var notice_paused_off = (
+  /** @type {(inputs: Notice_Paused_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Dispatch resumed`
+    );
+  }
+);
+var notice_paused_on = (
+  /** @type {(inputs: Notice_Paused_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Dispatch paused`
+    );
+  }
+);
+var notice_policy_error_title = (
+  /** @type {(inputs: Notice_Policy_Error_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy config error`
+    );
+  }
+);
+var notice_saved = (
+  /** @type {(inputs: Notice_SavedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Configuration saved`
+    );
+  }
+);
+var notice_saved_overwrite = (
+  /** @type {(inputs: Notice_Saved_OverwriteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Configuration overwritten and saved`
+    );
+  }
+);
+var notice_stale_lead_never = (
+  /** @type {(inputs: Notice_Stale_Lead_NeverInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Not connected for over 1 minute since ${i?.clock}`
+    );
+  }
+);
+var notice_stale_lead_prior = (
+  /** @type {(inputs: Notice_Stale_Lead_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Data unchanged for over 1 minute since ${i?.clock}`
+    );
+  }
+);
+var notice_stale_reconnecting = (
+  /** @type {(inputs: Notice_Stale_ReconnectingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.lead}; reconnecting to ${i?.host}\u2026`
+    );
+  }
+);
+var notice_stale_title_never = (
+  /** @type {(inputs: Notice_Stale_Title_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not updated \xB7 never connected`
+    );
+  }
+);
+var notice_stale_title_prior = (
+  /** @type {(inputs: Notice_Stale_Title_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Stale \xB7 last OK ${i?.clock}`
+    );
+  }
+);
+var notice_stale_with_err = (
+  /** @type {(inputs: Notice_Stale_With_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.lead}: ${i?.err}`
+    );
+  }
+);
+var notice_update_check_done = (
+  /** @type {(inputs: Notice_Update_Check_DoneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Update check complete`
+    );
+  }
+);
+var notice_update_check_failed = (
+  /** @type {(inputs: Notice_Update_Check_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Update check failed`
+    );
+  }
+);
+var policy_action_deep_effort = (
+  /** @type {(inputs: Policy_Action_Deep_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Deep \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_action_fast_effort = (
+  /** @type {(inputs: Policy_Action_Fast_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Fast \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_action_human = (
+  /** @type {(inputs: Policy_Action_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Human`
+    );
+  }
+);
+var policy_action_no_model = (
+  /** @type {(inputs: Policy_Action_No_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No model`
+    );
+  }
+);
+var policy_action_skip = (
+  /** @type {(inputs: Policy_Action_SkipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Skip review`
+    );
+  }
+);
+var policy_action_standard = (
+  /** @type {(inputs: Policy_Action_StandardInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Review`
+    );
+  }
+);
+var policy_action_standard_effort = (
+  /** @type {(inputs: Policy_Action_Standard_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Review \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_cond_and = (
+  /** @type {(inputs: Policy_Cond_AndInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` & `
+    );
+  }
+);
+var policy_cond_custom = (
+  /** @type {(inputs: Policy_Cond_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom condition`
+    );
+  }
+);
+var policy_cond_default = (
+  /** @type {(inputs: Policy_Cond_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `All other code changes (default)`
+    );
+  }
+);
+var policy_cond_docs_only = (
+  /** @type {(inputs: Policy_Cond_Docs_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Docs or changesets only`
+    );
+  }
+);
+var policy_cond_event_arbitrate = (
+  /** @type {(inputs: Policy_Cond_Event_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitration`
+    );
+  }
+);
+var policy_cond_event_decide = (
+  /** @type {(inputs: Policy_Cond_Event_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision`
+    );
+  }
+);
+var policy_cond_event_other = (
+  /** @type {(inputs: Policy_Cond_Event_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Event: ${i?.event}`
+    );
+  }
+);
+var policy_cond_event_plan = (
+  /** @type {(inputs: Policy_Cond_Event_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan review`
+    );
+  }
+);
+var policy_cond_event_review = (
+  /** @type {(inputs: Policy_Cond_Event_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Code review`
+    );
+  }
+);
+var policy_cond_key_paths = (
+  /** @type {(inputs: Policy_Cond_Key_PathsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Touches critical paths`
+    );
+  }
+);
+var policy_cond_lines_eq = (
+  /** @type {(inputs: Policy_Cond_Lines_EqInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `equals`
+    );
+  }
+);
+var policy_cond_lines_gt = (
+  /** @type {(inputs: Policy_Cond_Lines_GtInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `>`
+    );
+  }
+);
+var policy_cond_lines_gte = (
+  /** @type {(inputs: Policy_Cond_Lines_GteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `>=`
+    );
+  }
+);
+var policy_cond_lines_lt = (
+  /** @type {(inputs: Policy_Cond_Lines_LtInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `<`
+    );
+  }
+);
+var policy_cond_lines_lte = (
+  /** @type {(inputs: Policy_Cond_Lines_LteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `<=`
+    );
+  }
+);
+var policy_cond_lines_other = (
+  /** @type {(inputs: Policy_Cond_Lines_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Changed lines ${i?.expr}`
+    );
+  }
+);
+var policy_cond_lines_spec = (
+  /** @type {(inputs: Policy_Cond_Lines_SpecInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Diff ${i?.op} ${i?.count} lines`
+    );
+  }
+);
+var policy_cond_model_hint = (
+  /** @type {(inputs: Policy_Cond_Model_HintInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Model: ${i?.model}`
+    );
+  }
+);
+var policy_cond_paths_only = (
+  /** @type {(inputs: Policy_Cond_Paths_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Specified paths only`
+    );
+  }
+);
+var policy_cond_risk_l0 = (
+  /** @type {(inputs: Policy_Cond_Risk_L0Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Low-risk change (L0)`
+    );
+  }
+);
+var policy_cond_risk_l1 = (
+  /** @type {(inputs: Policy_Cond_Risk_L1Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Medium-risk change (L1)`
+    );
+  }
+);
+var policy_cond_risk_l2 = (
+  /** @type {(inputs: Policy_Cond_Risk_L2Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `High-risk change (L2 red line)`
+    );
+  }
+);
+var policy_cond_risk_other = (
+  /** @type {(inputs: Policy_Cond_Risk_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Risk level ${i?.risk}`
+    );
+  }
+);
+var policy_err_max_lt_arb = (
+  /** @type {(inputs: Policy_Err_Max_Lt_ArbInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Max rounds cannot be less than auto-arbitrate rounds`
+    );
+  }
+);
+var policy_err_oracle_model = (
+  /** @type {(inputs: Policy_Err_Oracle_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Every Oracle candidate needs a model`
+    );
+  }
+);
+var policy_err_positive_int = (
+  /** @type {(inputs: Policy_Err_Positive_IntInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rounds and token thresholds must be positive integers`
+    );
+  }
+);
+var policy_err_reviewer_model = (
+  /** @type {(inputs: Policy_Err_Reviewer_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Every Reviewer candidate needs a model`
+    );
+  }
+);
+var policy_family_any = (
+  /** @type {(inputs: Policy_Family_AnyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Any family`
+    );
+  }
+);
+var policy_family_prefer = (
+  /** @type {(inputs: Policy_Family_PreferInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Prefer cross`
+    );
+  }
+);
+var policy_family_require = (
+  /** @type {(inputs: Policy_Family_RequireInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Require cross`
+    );
+  }
+);
+var policy_kind_alias = (
+  /** @type {(inputs: Policy_Kind_AliasInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Latest`
+    );
+  }
+);
+var policy_kind_group = (
+  /** @type {(inputs: Policy_Kind_GroupInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Router`
+    );
+  }
+);
+var quota_degraded_hint = (
+  /** @type {(inputs: Quota_Degraded_HintInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.window} ${i?.pct}%, skip preferred`
+    );
+  }
+);
+var quota_exhausted_hint = (
+  /** @type {(inputs: Quota_Exhausted_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quota exhausted`
+    );
+  }
+);
+var quota_line_5h = (
+  /** @type {(inputs: Quota_Line_5hInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `5h left ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_line_monthly = (
+  /** @type {(inputs: Quota_Line_MonthlyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Monthly left ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_line_weekly = (
+  /** @type {(inputs: Quota_Line_WeeklyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Weekly left ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_no_data = (
+  /** @type {(inputs: Quota_No_DataInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No quota data (pass by default)`
+    );
+  }
+);
+var quota_opt_below = (
+  /** @type {(inputs: Quota_Opt_BelowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.prefix} < ${i?.pct}%`
+    );
+  }
+);
+var quota_opt_unlimited = (
+  /** @type {(inputs: Quota_Opt_UnlimitedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.prefix} unlimited`
+    );
+  }
+);
+var quota_prefix_5h = (
+  /** @type {(inputs: Quota_Prefix_5hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `5h`
+    );
+  }
+);
+var quota_prefix_weekly = (
+  /** @type {(inputs: Quota_Prefix_WeeklyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Weekly`
+    );
+  }
+);
+var quota_refresh_label = (
+  /** @type {(inputs: Quota_Refresh_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh quotas`
+    );
+  }
+);
+var quota_refresh_tip = (
+  /** @type {(inputs: Quota_Refresh_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Re-read remaining quotas per Agent`
+    );
+  }
+);
+var quota_section_desc = (
+  /** @type {(inputs: Quota_Section_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Skip an Agent when any window drops below its threshold`
+    );
+  }
+);
+var quota_section_title = (
+  /** @type {(inputs: Quota_Section_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quota Floor`
+    );
+  }
+);
+var quota_select_5h_aria = (
+  /** @type {(inputs: Quota_Select_5h_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} 5h quota threshold`
+    );
+  }
+);
+var quota_select_weekly_aria = (
+  /** @type {(inputs: Quota_Select_Weekly_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} weekly quota threshold`
+    );
+  }
+);
+var quota_short_5h = (
+  /** @type {(inputs: Quota_Short_5hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `5h left`
+    );
+  }
+);
+var quota_short_weekly = (
+  /** @type {(inputs: Quota_Short_WeeklyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Weekly left`
+    );
+  }
+);
+var quota_skeleton_label = (
+  /** @type {(inputs: Quota_Skeleton_LabelInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading ${i?.agent} quota`
+    );
+  }
+);
+var quota_summary_many = (
+  /** @type {(inputs: Quota_Summary_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} agents configured`
+    );
+  }
+);
+var quota_summary_unlimited = (
+  /** @type {(inputs: Quota_Summary_UnlimitedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unlimited`
+    );
+  }
+);
+var quota_summary_weekly_short = (
+  /** @type {(inputs: Quota_Summary_Weekly_ShortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `wk<${i?.pct}%`
+    );
+  }
+);
+var quota_tag_below = (
+  /** @type {(inputs: Quota_Tag_BelowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` (low)`
+    );
+  }
+);
+var quota_tag_exhausted = (
+  /** @type {(inputs: Quota_Tag_ExhaustedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` (exhausted)`
+    );
+  }
+);
+var quota_unavailable = (
+  /** @type {(inputs: Quota_UnavailableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Quota unavailable`
+    );
+  }
+);
+var scope_host = (
+  /** @type {(inputs: Scope_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Host`
+    );
+  }
+);
+var scope_project = (
+  /** @type {(inputs: Scope_ProjectInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Project`
+    );
+  }
+);
+var scope_worktree = (
+  /** @type {(inputs: Scope_WorktreeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree`
+    );
+  }
+);
+var settings_add_candidate = (
+  /** @type {(inputs: Settings_Add_CandidateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Add candidate`
+    );
+  }
+);
+var settings_back_timeline = (
+  /** @type {(inputs: Settings_Back_TimelineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u2190 Timeline`
+    );
+  }
+);
+var settings_badge_desc_emoji = (
+  /** @type {(inputs: Settings_Badge_Desc_EmojiInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan \u{1F4A1} \xB7 Review \u{1F526} \xB7 Arbitrate \u{1F9ED} \xB7 Human \u2757 (auto-prefixed to worktree title, restored when done)`
+    );
+  }
+);
+var settings_badge_desc_minimal = (
+  /** @type {(inputs: Settings_Badge_Desc_MinimalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan \u25C7 \xB7 Review \u25CE \xB7 Arbitrate \u25C8 \xB7 Human \u2757 (auto-prefixed to worktree title, restored when done; CLI minimal style)`
+    );
+  }
+);
+var settings_badge_desc_text = (
+  /** @type {(inputs: Settings_Badge_Desc_TextInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan [Plan] \xB7 Review [Rev] \xB7 Arbitrate [Arb] \xB7 Human [Human] (auto-prefixed to worktree title, restored when done; CLI text style)`
+    );
+  }
+);
+var settings_badge_info_label = (
+  /** @type {(inputs: Settings_Badge_Info_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree status badge help`
+    );
+  }
+);
+var settings_badge_title = (
+  /** @type {(inputs: Settings_Badge_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree status badge`
+    );
+  }
+);
+var settings_cand_current_cfg = (
+  /** @type {(inputs: Settings_Cand_Current_CfgInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Current setting`
+    );
+  }
+);
+var settings_cand_delete_aria = (
+  /** @type {(inputs: Settings_Cand_Delete_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Remove ${i?.role} candidate ${i?.index}`
+    );
+  }
+);
+var settings_cand_delete_tip = (
+  /** @type {(inputs: Settings_Cand_Delete_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Remove candidate`
+    );
+  }
+);
+var settings_cand_effort = (
+  /** @type {(inputs: Settings_Cand_EffortInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Effort`
+    );
+  }
+);
+var settings_cand_family_aria = (
+  /** @type {(inputs: Settings_Cand_Family_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} cross-family policy`
+    );
+  }
+);
+var settings_cand_list_aria = (
+  /** @type {(inputs: Settings_Cand_List_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} candidate ${i?.index}`
+    );
+  }
+);
+var settings_cand_loading_models = (
+  /** @type {(inputs: Settings_Cand_Loading_ModelsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading models\u2026`
+    );
+  }
+);
+var settings_cand_model_id_aria = (
+  /** @type {(inputs: Settings_Cand_Model_Id_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} candidate ${i?.index} model ID`
+    );
+  }
+);
+var settings_cand_model_placeholder = (
+  /** @type {(inputs: Settings_Cand_Model_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Enter model name (e.g. gpt-6.2-astra)`
+    );
+  }
+);
+var settings_cand_move_down_aria = (
+  /** @type {(inputs: Settings_Cand_Move_Down_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Move ${i?.role} candidate ${i?.index} down`
+    );
+  }
+);
+var settings_cand_move_down_tip = (
+  /** @type {(inputs: Settings_Cand_Move_Down_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Move down`
+    );
+  }
+);
+var settings_cand_move_up_aria = (
+  /** @type {(inputs: Settings_Cand_Move_Up_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Move ${i?.role} candidate ${i?.index} up`
+    );
+  }
+);
+var settings_cand_move_up_tip = (
+  /** @type {(inputs: Settings_Cand_Move_Up_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Move up`
+    );
+  }
+);
+var settings_cand_no_match = (
+  /** @type {(inputs: Settings_Cand_No_MatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No matching models`
+    );
+  }
+);
+var settings_cand_options_aria = (
+  /** @type {(inputs: Settings_Cand_Options_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} candidate ${i?.index} available models`
+    );
+  }
+);
+var settings_cand_pick_model = (
+  /** @type {(inputs: Settings_Cand_Pick_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Select model`
+    );
+  }
+);
+var settings_cand_picker_close_aria = (
+  /** @type {(inputs: Settings_Cand_Picker_Close_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Close model picker`
+    );
+  }
+);
+var settings_cand_primary = (
+  /** @type {(inputs: Settings_Cand_PrimaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Primary`
+    );
+  }
+);
+var settings_cand_refresh_models_aria = (
+  /** @type {(inputs: Settings_Cand_Refresh_Models_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh model catalog`
+    );
+  }
+);
+var settings_cand_refresh_models_tip = (
+  /** @type {(inputs: Settings_Cand_Refresh_Models_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reload model catalog`
+    );
+  }
+);
+var settings_cand_search_aria = (
+  /** @type {(inputs: Settings_Cand_Search_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Search models for ${i?.role} candidate ${i?.index}`
+    );
+  }
+);
+var settings_cand_search_placeholder = (
+  /** @type {(inputs: Settings_Cand_Search_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Search all agents and models\u2026`
+    );
+  }
+);
+var settings_cand_subtitle = (
+  /** @type {(inputs: Settings_Cand_SubtitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Picks first available in order`
+    );
+  }
+);
+var settings_cand_unavail_catalog = (
+  /** @type {(inputs: Settings_Cand_Unavail_CatalogInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Catalog unavailable`
+    );
+  }
+);
+var settings_cand_unavail_host = (
+  /** @type {(inputs: Settings_Cand_Unavail_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not installed on host`
+    );
+  }
+);
+var settings_clear_overrides = (
+  /** @type {(inputs: Settings_Clear_OverridesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Clear overrides`
+    );
+  }
+);
+var settings_discard_btn = (
+  /** @type {(inputs: Settings_Discard_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Discard`
+    );
+  }
+);
+var settings_discard_prompt = (
+  /** @type {(inputs: Settings_Discard_PromptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unsaved edits in current scope. Discard?`
+    );
+  }
+);
+var settings_editing_repo = (
+  /** @type {(inputs: Settings_Editing_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Editing: ${i?.name}`
+    );
+  }
+);
+var settings_global_default = (
+  /** @type {(inputs: Settings_Global_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global default`
+    );
+  }
+);
+var settings_inherit_all = (
+  /** @type {(inputs: Settings_Inherit_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Inherits all from global default`
+    );
+  }
+);
+var settings_inherit_default = (
+  /** @type {(inputs: Settings_Inherit_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Default`
+    );
+  }
+);
+var settings_inherit_global = (
+  /** @type {(inputs: Settings_Inherit_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global`
+    );
+  }
+);
+var settings_loading_policy = (
+  /** @type {(inputs: Settings_Loading_PolicyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading policy`
+    );
+  }
+);
+var settings_loading_title = (
+  /** @type {(inputs: Settings_Loading_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading settings`
+    );
+  }
+);
+var settings_loop_arb_label = (
+  /** @type {(inputs: Settings_Loop_Arb_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Auto-arbitrate (rounds)`
+    );
+  }
+);
+var settings_loop_desc = (
+  /** @type {(inputs: Settings_Loop_DescInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitrate via Oracle after ${i?.arb} consecutive blocks (max ${i?.max} rounds); rotate session every ${i?.rotRounds} rounds or ${i?.rotTokens} tokens.`
+    );
+  }
+);
+var settings_loop_max_label = (
+  /** @type {(inputs: Settings_Loop_Max_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Max rounds`
+    );
+  }
+);
+var settings_loop_rot_rounds_label = (
+  /** @type {(inputs: Settings_Loop_Rot_Rounds_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rotate every (rounds)`
+    );
+  }
+);
+var settings_loop_rot_tokens_label = (
+  /** @type {(inputs: Settings_Loop_Rot_Tokens_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rotate tokens`
+    );
+  }
+);
+var settings_loop_summary = (
+  /** @type {(inputs: Settings_Loop_SummaryInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Arb ${i?.arb} \xB7 Max ${i?.max}`
+    );
+  }
+);
+var settings_loop_title = (
+  /** @type {(inputs: Settings_Loop_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loop & Rotation`
+    );
+  }
+);
+var settings_no_models_warn = (
+  /** @type {(inputs: Settings_No_Models_WarnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No models loaded. See Diagnostics under "Host & System".`
+    );
+  }
+);
+var settings_oracle_desc = (
+  /** @type {(inputs: Settings_Oracle_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan \xB7 Decide \xB7 Arbitrate`
+    );
+  }
+);
+var settings_override_count = (
+  /** @type {(inputs: Settings_Override_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} repo override(s); rest inherit global`
+    );
+  }
+);
+var settings_override_repo = (
+  /** @type {(inputs: Settings_Override_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo override`
+    );
+  }
+);
+var settings_promoted_ok = (
+  /** @type {(inputs: Settings_Promoted_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Promoted to global default and cleared repo override`
+    );
+  }
+);
+var settings_repo_label = (
+  /** @type {(inputs: Settings_Repo_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `This repo`
+    );
+  }
+);
+var settings_repo_named = (
+  /** @type {(inputs: Settings_Repo_NamedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo ${i?.name}`
+    );
+  }
+);
+var settings_repo_override_badge = (
+  /** @type {(inputs: Settings_Repo_Override_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Override \u21BA`
+    );
+  }
+);
+var settings_repo_override_opt = (
+  /** @type {(inputs: Settings_Repo_Override_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.name} (overrides)`
+    );
+  }
+);
+var settings_repo_override_reset_dirty_tip = (
+  /** @type {(inputs: Settings_Repo_Override_Reset_Dirty_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Save or discard current edits first`
+    );
+  }
+);
+var settings_repo_override_reset_tip = (
+  /** @type {(inputs: Settings_Repo_Override_Reset_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reset to inherit global default`
+    );
+  }
+);
+var settings_reviewer_desc = (
+  /** @type {(inputs: Settings_Reviewer_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Code review`
+    );
+  }
+);
+var settings_scope_label = (
+  /** @type {(inputs: Settings_Scope_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Scope`
+    );
+  }
+);
+var settings_switch_repo = (
+  /** @type {(inputs: Settings_Switch_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Switch to ${i?.name}`
+    );
+  }
+);
+var settings_tab_policy = (
+  /** @type {(inputs: Settings_Tab_PolicyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy`
+    );
+  }
+);
+var settings_tab_policy_dirty = (
+  /** @type {(inputs: Settings_Tab_Policy_DirtyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy \u2022`
+    );
+  }
+);
+var settings_tab_system = (
+  /** @type {(inputs: Settings_Tab_SystemInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Host & System`
+    );
+  }
+);
+var settings_title = (
+  /** @type {(inputs: Settings_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Settings`
+    );
+  }
+);
+var settings_title_dirty = (
+  /** @type {(inputs: Settings_Title_DirtyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Settings \u2022`
+    );
+  }
+);
+var settings_unset_ok = (
+  /** @type {(inputs: Settings_Unset_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Restored global inheritance`
+    );
+  }
+);
+var status_approve = (
+  /** @type {(inputs: Status_ApproveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Approve`
+    );
+  }
+);
+var status_block = (
+  /** @type {(inputs: Status_BlockInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Block`
+    );
+  }
+);
+var status_decided = (
+  /** @type {(inputs: Status_DecidedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decided`
+    );
+  }
+);
+var status_decided_opt = (
+  /** @type {(inputs: Status_Decided_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Chose ${i?.option}`
+    );
+  }
+);
+var status_error = (
+  /** @type {(inputs: Status_ErrorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Error`
+    );
+  }
+);
+var status_human = (
+  /** @type {(inputs: Status_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Human`
+    );
+  }
+);
+var status_idle = (
+  /** @type {(inputs: Status_IdleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No runs`
+    );
+  }
+);
+var status_pass = (
+  /** @type {(inputs: Status_PassInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Pass`
+    );
+  }
+);
+var status_revise = (
+  /** @type {(inputs: Status_ReviseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Revise`
+    );
+  }
+);
+var status_ruled = (
+  /** @type {(inputs: Status_RuledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Ruled`
+    );
+  }
+);
+var status_running = (
+  /** @type {(inputs: Status_RunningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Running`
+    );
+  }
+);
+var status_skipped = (
+  /** @type {(inputs: Status_SkippedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Skipped`
+    );
+  }
+);
+var status_tampered = (
+  /** @type {(inputs: Status_TamperedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Tampered`
+    );
+  }
+);
+var statusbar_delegated = (
+  /** @type {(inputs: Statusbar_DelegatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 Delegated`
+    );
+  }
+);
+var statusbar_disconnected = (
+  /** @type {(inputs: Statusbar_DisconnectedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 Disconnected`
+    );
+  }
+);
+var statusbar_human_many = (
+  /** @type {(inputs: Statusbar_Human_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.count} Human`
+    );
+  }
+);
+var statusbar_human_one = (
+  /** @type {(inputs: Statusbar_Human_OneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 Human`
+    );
+  }
+);
+var statusbar_offline = (
+  /** @type {(inputs: Statusbar_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 Offline`
+    );
+  }
+);
+var statusbar_paused = (
+  /** @type {(inputs: Statusbar_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 Paused`
+    );
+  }
+);
+var statusbar_resting_pill = (
+  /** @type {(inputs: Statusbar_Resting_PillInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 Delegated`
+    );
+  }
+);
+var statusbar_resting_suffix = (
+  /** @type {(inputs: Statusbar_Resting_SuffixInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 Delegated`
+    );
+  }
+);
+var statusbar_running_many = (
+  /** @type {(inputs: Statusbar_Running_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.count} running${i?.resting}`
+    );
+  }
+);
+var statusbar_running_more = (
+  /** @type {(inputs: Statusbar_Running_MoreInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\xB7 +${i?.count} more running`
+    );
+  }
+);
+var statusbar_running_one = (
+  /** @type {(inputs: Statusbar_Running_OneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.stage}${i?.resting}`
+    );
+  }
+);
+var statusbar_running_primary_plus = (
+  /** @type {(inputs: Statusbar_Running_Primary_PlusInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.stage} (+${i?.extra})${i?.resting}`
+    );
+  }
+);
+var statusbar_stage_arbitrate = (
+  /** @type {(inputs: Statusbar_Stage_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitrating`
+    );
+  }
+);
+var statusbar_stage_decide = (
+  /** @type {(inputs: Statusbar_Stage_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Deciding`
+    );
+  }
+);
+var statusbar_stage_plan = (
+  /** @type {(inputs: Statusbar_Stage_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Planning`
+    );
+  }
+);
+var statusbar_stage_plan_round = (
+  /** @type {(inputs: Statusbar_Stage_Plan_RoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Planning R${i?.round}`
+    );
+  }
+);
+var statusbar_stage_review = (
+  /** @type {(inputs: Statusbar_Stage_ReviewInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Reviewing R${i?.round}`
+    );
+  }
+);
+var statusbar_stage_running = (
+  /** @type {(inputs: Statusbar_Stage_RunningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Running`
+    );
+  }
+);
+var statusbar_tip_active = (
+  /** @type {(inputs: Statusbar_Tip_ActiveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}): Active \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_cli_missing = (
+  /** @type {(inputs: Statusbar_Tip_Cli_MissingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}): CLI not installed \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_default = (
+  /** @type {(inputs: Statusbar_Tip_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate: click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_delegated = (
+  /** @type {(inputs: Statusbar_Tip_DelegatedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}): Delegated${i?.rem} \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_delegated_rem = (
+  /** @type {(inputs: Statusbar_Tip_Delegated_RemInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      ` (${i?.rem} left)`
+    );
+  }
+);
+var statusbar_tip_human = (
+  /** @type {(inputs: Statusbar_Tip_HumanInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}${i?.resting}): ${i?.count} worktree(s) need human attention \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_offline = (
+  /** @type {(inputs: Statusbar_Tip_OfflineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}): Host offline \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_paused = (
+  /** @type {(inputs: Statusbar_Tip_PausedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}): Dispatch paused \u2014 click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_running_footer = (
+  /** @type {(inputs: Statusbar_Tip_Running_FooterInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Click to toggle sidebar`
+    );
+  }
+);
+var statusbar_tip_running_head = (
+  /** @type {(inputs: Statusbar_Tip_Running_HeadInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}${i?.resting}): ${i?.count} gate(s) running`
+    );
+  }
+);
+var statusbar_tip_running_inline = (
+  /** @type {(inputs: Statusbar_Tip_Running_InlineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate (${i?.host}${i?.resting}): ${i?.count} gate(s) running \u2014 click to toggle sidebar`
+    );
+  }
+);
+var step_arbitrate = (
+  /** @type {(inputs: Step_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitrate`
+    );
+  }
+);
+var step_decide = (
+  /** @type {(inputs: Step_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decide`
+    );
+  }
+);
+var step_plan = (
+  /** @type {(inputs: Step_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan`
+    );
+  }
+);
+var step_review = (
+  /** @type {(inputs: Step_ReviewInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Review R${i?.round}`
+    );
+  }
+);
+var step_running_arbitrate = (
+  /** @type {(inputs: Step_Running_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitrating`
+    );
+  }
+);
+var step_running_decide = (
+  /** @type {(inputs: Step_Running_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Deciding`
+    );
+  }
+);
+var step_running_plan = (
+  /** @type {(inputs: Step_Running_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reviewing plan`
+    );
+  }
+);
+var step_running_review = (
+  /** @type {(inputs: Step_Running_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reviewing`
+    );
+  }
+);
+var system_channel_in_process = (
+  /** @type {(inputs: System_Channel_In_ProcessInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `In-process`
+    );
+  }
+);
+var system_channel_orca_sub = (
+  /** @type {(inputs: System_Channel_Orca_SubInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `orca subprocess`
+    );
+  }
+);
+var system_channel_spawns = (
+  /** @type {(inputs: System_Channel_SpawnsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.kind} (${i?.spawns} proc/call)`
+    );
+  }
+);
+var system_check_update = (
+  /** @type {(inputs: System_Check_UpdateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Check updates`
+    );
+  }
+);
+var system_checking_update = (
+  /** @type {(inputs: System_Checking_UpdateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Checking\u2026`
+    );
+  }
+);
+var system_cli_newer_badge = (
+  /** @type {(inputs: System_Cli_Newer_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI newer`
+    );
+  }
+);
+var system_cli_newer_text = (
+  /** @type {(inputs: System_Cli_Newer_TextInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `v${i?.cli} (newer than plugin v${i?.plugin})`
+    );
+  }
+);
+var system_cli_not_installed = (
+  /** @type {(inputs: System_Cli_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not installed`
+    );
+  }
+);
+var system_cli_outdated_badge = (
+  /** @type {(inputs: System_Cli_Outdated_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Outdated`
+    );
+  }
+);
+var system_cli_path_copied = (
+  /** @type {(inputs: System_Cli_Path_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI path copied`
+    );
+  }
+);
+var system_cli_path_copy_aria = (
+  /** @type {(inputs: System_Cli_Path_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy CLI path`
+    );
+  }
+);
+var system_cli_up_to_date_badge = (
+  /** @type {(inputs: System_Cli_Up_To_Date_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Up to date`
+    );
+  }
+);
+var system_conn_channel = (
+  /** @type {(inputs: System_Conn_ChannelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Channel`
+    );
+  }
+);
+var system_conn_host = (
+  /** @type {(inputs: System_Conn_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Host`
+    );
+  }
+);
+var system_conn_last_contact = (
+  /** @type {(inputs: System_Conn_Last_ContactInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Last sync`
+    );
+  }
+);
+var system_conn_last_contact_skeleton = (
+  /** @type {(inputs: System_Conn_Last_Contact_SkeletonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading last contact time`
+    );
+  }
+);
+var system_conn_latency = (
+  /** @type {(inputs: System_Conn_LatencyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Latency`
+    );
+  }
+);
+var system_conn_latency_local = (
+  /** @type {(inputs: System_Conn_Latency_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Local`
+    );
+  }
+);
+var system_conn_latency_reading = (
+  /** @type {(inputs: System_Conn_Latency_ReadingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading latency`
+    );
+  }
+);
+var system_conn_latency_stats = (
+  /** @type {(inputs: System_Conn_Latency_StatsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Last ${i?.last} \xB7 Med ${i?.med}`
+    );
+  }
+);
+var system_conn_offline = (
+  /** @type {(inputs: System_Conn_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Offline`
+    );
+  }
+);
+var system_conn_ok = (
+  /** @type {(inputs: System_Conn_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Healthy`
+    );
+  }
+);
+var system_conn_ping = (
+  /** @type {(inputs: System_Conn_PingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Ping`
+    );
+  }
+);
+var system_conn_ping_failed = (
+  /** @type {(inputs: System_Conn_Ping_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Ping failed`
+    );
+  }
+);
+var system_conn_ping_failed_detail = (
+  /** @type {(inputs: System_Conn_Ping_Failed_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Ping failed: ${i?.detail}`
+    );
+  }
+);
+var system_conn_pinging = (
+  /** @type {(inputs: System_Conn_PingingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Pinging\u2026`
+    );
+  }
+);
+var system_conn_stale_last = (
+  /** @type {(inputs: System_Conn_Stale_LastInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Not updated \xB7 last sync ${i?.clock}`
+    );
+  }
+);
+var system_conn_stale_never = (
+  /** @type {(inputs: System_Conn_Stale_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not updated \xB7 never connected`
+    );
+  }
+);
+var system_conn_title = (
+  /** @type {(inputs: System_Conn_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Connection`
+    );
+  }
+);
+var system_diag_clear_aria = (
+  /** @type {(inputs: System_Diag_Clear_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Clear logs`
+    );
+  }
+);
+var system_diag_clear_tip = (
+  /** @type {(inputs: System_Diag_Clear_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Clear current host logs`
+    );
+  }
+);
+var system_diag_copied = (
+  /** @type {(inputs: System_Diag_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Logs copied to clipboard`
+    );
+  }
+);
+var system_diag_desc = (
+  /** @type {(inputs: System_Diag_DescInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} entries${i?.warns} \xB7 newest first`
+    );
+  }
+);
+var system_diag_desc_empty = (
+  /** @type {(inputs: System_Diag_Desc_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No logs yet`
+    );
+  }
+);
+var system_diag_desc_warns = (
+  /** @type {(inputs: System_Diag_Desc_WarnsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 ${i?.count} warning(s)`
+    );
+  }
+);
+var system_diag_export_failed = (
+  /** @type {(inputs: System_Diag_Export_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to export logs`
+    );
+  }
+);
+var system_diag_export_failed_detail = (
+  /** @type {(inputs: System_Diag_Export_Failed_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Export failed: ${i?.detail}`
+    );
+  }
+);
+var system_diag_exported = (
+  /** @type {(inputs: System_Diag_ExportedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Logs exported to ${i?.path}`
+    );
+  }
+);
+var system_diag_exported_name = (
+  /** @type {(inputs: System_Diag_Exported_NameInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Logs exported (${i?.name})`
+    );
+  }
+);
+var system_diag_refresh_aria = (
+  /** @type {(inputs: System_Diag_Refresh_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Refresh logs`
+    );
+  }
+);
+var system_diag_title = (
+  /** @type {(inputs: System_Diag_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Diagnostics`
+    );
+  }
+);
+var system_env_desc_counts = (
+  /** @type {(inputs: System_Env_Desc_CountsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy paths \xB7 ${i?.count} models`
+    );
+  }
+);
+var system_env_desc_default = (
+  /** @type {(inputs: System_Env_Desc_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy paths & model catalog`
+    );
+  }
+);
+var system_env_global_copied = (
+  /** @type {(inputs: System_Env_Global_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global policy path copied`
+    );
+  }
+);
+var system_env_global_copy_aria = (
+  /** @type {(inputs: System_Env_Global_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy global policy path`
+    );
+  }
+);
+var system_env_global_empty = (
+  /** @type {(inputs: System_Env_Global_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Unset (built-in default)`
+    );
+  }
+);
+var system_env_global_label = (
+  /** @type {(inputs: System_Env_Global_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global policy`
+    );
+  }
+);
+var system_env_last_fetch = (
+  /** @type {(inputs: System_Env_Last_FetchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Last fetched`
+    );
+  }
+);
+var system_env_model_count = (
+  /** @type {(inputs: System_Env_Model_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count}`
+    );
+  }
+);
+var system_env_model_label = (
+  /** @type {(inputs: System_Env_Model_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Models`
+    );
+  }
+);
+var system_env_repo_copied = (
+  /** @type {(inputs: System_Env_Repo_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo policy path copied`
+    );
+  }
+);
+var system_env_repo_copy_aria = (
+  /** @type {(inputs: System_Env_Repo_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy repo policy path`
+    );
+  }
+);
+var system_env_repo_empty = (
+  /** @type {(inputs: System_Env_Repo_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No override`
+    );
+  }
+);
+var system_env_repo_label = (
+  /** @type {(inputs: System_Env_Repo_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo override`
+    );
+  }
+);
+var system_env_title = (
+  /** @type {(inputs: System_Env_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Environment`
+    );
+  }
+);
+var system_env_warnings_count = (
+  /** @type {(inputs: System_Env_Warnings_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count}`
+    );
+  }
+);
+var system_env_warnings_label = (
+  /** @type {(inputs: System_Env_Warnings_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Warnings`
+    );
+  }
+);
+var system_follow_workspace = (
+  /** @type {(inputs: System_Follow_WorkspaceInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Follow Orca active host`
+    );
+  }
+);
+var system_footer_cli_missing = (
+  /** @type {(inputs: System_Footer_Cli_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI missing`
+    );
+  }
+);
+var system_footer_install_tip = (
+  /** @type {(inputs: System_Footer_Install_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Install CLI v${i?.version}`
+    );
+  }
+);
+var system_footer_plugin_cli = (
+  /** @type {(inputs: System_Footer_Plugin_CliInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Plugin v${i?.plugin} \xB7 CLI v${i?.cli}`
+    );
+  }
+);
+var system_footer_upgrade_tip = (
+  /** @type {(inputs: System_Footer_Upgrade_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Upgrade CLI to v${i?.version}`
+    );
+  }
+);
+var system_install_cli = (
+  /** @type {(inputs: System_Install_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Install CLI`
+    );
+  }
+);
+var system_path_label = (
+  /** @type {(inputs: System_Path_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Path`
+    );
+  }
+);
+var system_plugin_label = (
+  /** @type {(inputs: System_Plugin_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plugin`
+    );
+  }
+);
+var system_reinstall_cli = (
+  /** @type {(inputs: System_Reinstall_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reinstall CLI`
+    );
+  }
+);
+var system_reinstalling = (
+  /** @type {(inputs: System_ReinstallingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reinstalling\u2026`
+    );
+  }
+);
+var system_upgrade_cmd_copied = (
+  /** @type {(inputs: System_Upgrade_Cmd_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Upgrade command copied`
+    );
+  }
+);
+var system_upgrade_cmd_copy_aria = (
+  /** @type {(inputs: System_Upgrade_Cmd_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Copy upgrade command`
+    );
+  }
+);
+var system_upgrade_to = (
+  /** @type {(inputs: System_Upgrade_ToInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Upgrade to v${i?.version}`
+    );
+  }
+);
+var system_version_title = (
+  /** @type {(inputs: System_Version_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Version`
+    );
+  }
+);
+var timeline_advisories_count = (
+  /** @type {(inputs: Timeline_Advisories_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} tip(s)`
+    );
+  }
+);
+var timeline_all_pass = (
+  /** @type {(inputs: Timeline_All_PassInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `All passed`
+    );
+  }
+);
+var timeline_brief_open = (
+  /** @type {(inputs: Timeline_Brief_OpenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 ${i?.state} \xB7 ${i?.open} left`
+    );
+  }
+);
+var timeline_brief_pass_fixed = (
+  /** @type {(inputs: Timeline_Brief_Pass_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Pass \xB7 ${i?.count} fixed`
+    );
+  }
+);
+var timeline_brief_running = (
+  /** @type {(inputs: Timeline_Brief_RunningInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 Running`
+    );
+  }
+);
+var timeline_brief_state = (
+  /** @type {(inputs: Timeline_Brief_StateInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 ${i?.state}`
+    );
+  }
+);
+var timeline_btn_open = (
+  /** @type {(inputs: Timeline_Btn_OpenInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Open terminal`
+    );
+  }
+);
+var timeline_btn_opening = (
+  /** @type {(inputs: Timeline_Btn_OpeningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Opening\u2026`
+    );
+  }
+);
+var timeline_btn_resume = (
+  /** @type {(inputs: Timeline_Btn_ResumeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Resume \xB7 restarts agent`
+    );
+  }
+);
+var timeline_btn_resuming = (
+  /** @type {(inputs: Timeline_Btn_ResumingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Resuming\u2026`
+    );
+  }
+);
+var timeline_count_blocked = (
+  /** @type {(inputs: Timeline_Count_BlockedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} blocked`
+    );
+  }
+);
+var timeline_count_human = (
+  /** @type {(inputs: Timeline_Count_HumanInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} human`
+    );
+  }
+);
+var timeline_count_passed = (
+  /** @type {(inputs: Timeline_Count_PassedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} passed`
+    );
+  }
+);
+var timeline_count_running = (
+  /** @type {(inputs: Timeline_Count_RunningInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} running`
+    );
+  }
+);
+var timeline_diff_branch = (
+  /** @type {(inputs: Timeline_Diff_BranchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `vs base`
+    );
+  }
+);
+var timeline_diff_clean = (
+  /** @type {(inputs: Timeline_Diff_CleanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Working tree clean`
+    );
+  }
+);
+var timeline_diff_files = (
+  /** @type {(inputs: Timeline_Diff_FilesInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.scope} \xB7 ${i?.files} file(s) \xB7`
+    );
+  }
+);
+var timeline_diff_label = (
+  /** @type {(inputs: Timeline_Diff_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Diff`
+    );
+  }
+);
+var timeline_diff_working = (
+  /** @type {(inputs: Timeline_Diff_WorkingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Uncommitted`
+    );
+  }
+);
+var timeline_dispute_prefix = (
+  /** @type {(inputs: Timeline_Dispute_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Dispute: ${i?.text}`
+    );
+  }
+);
+var timeline_empty_hint_plan = (
+  /** @type {(inputs: Timeline_Empty_Hint_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Before schema or protocol edits, run`
+    );
+  }
+);
+var timeline_empty_preview_human = (
+  /** @type {(inputs: Timeline_Empty_Preview_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Next push requires human review`
+    );
+  }
+);
+var timeline_empty_preview_label = (
+  /** @type {(inputs: Timeline_Empty_Preview_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Preview for current diff`
+    );
+  }
+);
+var timeline_empty_preview_review = (
+  /** @type {(inputs: Timeline_Empty_Preview_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Next push triggers code review`
+    );
+  }
+);
+var timeline_empty_preview_skip = (
+  /** @type {(inputs: Timeline_Empty_Preview_SkipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Next push skips code review`
+    );
+  }
+);
+var timeline_empty_title = (
+  /** @type {(inputs: Timeline_Empty_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No gate runs yet`
+    );
+  }
+);
+var timeline_finding_advisory = (
+  /** @type {(inputs: Timeline_Finding_AdvisoryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Note`
+    );
+  }
+);
+var timeline_finding_overruled = (
+  /** @type {(inputs: Timeline_Finding_OverruledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Overruled`
+    );
+  }
+);
+var timeline_finding_resolved_round = (
+  /** @type {(inputs: Timeline_Finding_Resolved_RoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Fixed R${i?.round}`
+    );
+  }
+);
+var timeline_finding_upheld = (
+  /** @type {(inputs: Timeline_Finding_UpheldInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Upheld`
+    );
+  }
+);
+var timeline_fixed_badge = (
+  /** @type {(inputs: Timeline_Fixed_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Fixed`
+    );
+  }
+);
+var timeline_fixed_heading = (
+  /** @type {(inputs: Timeline_Fixed_HeadingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Verified ${i?.count} fix(es) this round`
+    );
+  }
+);
+var timeline_host_empty = (
+  /** @type {(inputs: Timeline_Host_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No gate runs on this host yet.`
+    );
+  }
+);
+var timeline_host_subtitle = (
+  /** @type {(inputs: Timeline_Host_SubtitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.projects} project(s) \xB7 ${i?.worktrees} worktree(s)`
+    );
+  }
+);
+var timeline_inline_advisories = (
+  /** @type {(inputs: Timeline_Inline_AdvisoriesInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `No blockers \xB7 ${i?.count} tip(s)`
+    );
+  }
+);
+var timeline_inline_all_fixed = (
+  /** @type {(inputs: Timeline_Inline_All_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} fixed`
+    );
+  }
+);
+var timeline_inline_open = (
+  /** @type {(inputs: Timeline_Inline_OpenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.open} left`
+    );
+  }
+);
+var timeline_inline_open_fixed = (
+  /** @type {(inputs: Timeline_Inline_Open_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.open} left \xB7 ${i?.resolved} fixed`
+    );
+  }
+);
+var timeline_list_project_aria = (
+  /** @type {(inputs: Timeline_List_Project_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Project ${i?.name}`
+    );
+  }
+);
+var timeline_list_step_aria = (
+  /** @type {(inputs: Timeline_List_Step_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Step ${i?.label}`
+    );
+  }
+);
+var timeline_list_worktree_aria = (
+  /** @type {(inputs: Timeline_List_Worktree_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Worktree ${i?.name}`
+    );
+  }
+);
+var timeline_open_file_line_tip = (
+  /** @type {(inputs: Timeline_Open_File_Line_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Open ${i?.loc} (line ${i?.line}) in editor`
+    );
+  }
+);
+var timeline_open_file_tip = (
+  /** @type {(inputs: Timeline_Open_File_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Open ${i?.loc} in editor`
+    );
+  }
+);
+var timeline_pill_block = (
+  /** @type {(inputs: Timeline_Pill_BlockInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.short} Block`
+    );
+  }
+);
+var timeline_pill_block_count = (
+  /** @type {(inputs: Timeline_Pill_Block_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.short} ${i?.count} blk`
+    );
+  }
+);
+var timeline_project_empty = (
+  /** @type {(inputs: Timeline_Project_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No gate runs in this project yet.`
+    );
+  }
+);
+var timeline_project_subtitle = (
+  /** @type {(inputs: Timeline_Project_SubtitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} worktree(s) \xB7 today`
+    );
+  }
+);
+var timeline_rule_index = (
+  /** @type {(inputs: Timeline_Rule_IndexInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Rule #${i?.index}`
+    );
+  }
+);
+var timeline_ruling_prefix = (
+  /** @type {(inputs: Timeline_Ruling_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Ruling: ${i?.text}`
+    );
+  }
+);
+var timeline_sev_blocker = (
+  /** @type {(inputs: Timeline_Sev_BlockerInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `High`
+    );
+  }
+);
+var timeline_sev_major = (
+  /** @type {(inputs: Timeline_Sev_MajorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Med`
+    );
+  }
+);
+var timeline_sev_minor = (
+  /** @type {(inputs: Timeline_Sev_MinorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Low`
+    );
+  }
+);
+var timeline_skeleton_steps = (
+  /** @type {(inputs: Timeline_Skeleton_StepsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading pipeline steps`
+    );
+  }
+);
+var timeline_skeleton_title = (
+  /** @type {(inputs: Timeline_Skeleton_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Loading gate timeline`
+    );
+  }
+);
+var timeline_snippet_fixed = (
+  /** @type {(inputs: Timeline_Snippet_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} fixed`
+    );
+  }
+);
+var timeline_snippet_fixed_found = (
+  /** @type {(inputs: Timeline_Snippet_Fixed_FoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.resolved} fixed \xB7 ${i?.raised} found`
+    );
+  }
+);
+var timeline_snippet_found = (
+  /** @type {(inputs: Timeline_Snippet_FoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} found`
+    );
+  }
+);
+var timeline_stale_never = (
+  /** @type {(inputs: Timeline_Stale_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Host offline \xB7 no prior successful sync`
+    );
+  }
+);
+var timeline_stale_prior = (
+  /** @type {(inputs: Timeline_Stale_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Stale \xB7 last OK ${i?.clock}`
+    );
+  }
+);
+var timeline_totals_issues = (
+  /** @type {(inputs: Timeline_Totals_IssuesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Issues`
+    );
+  }
+);
+var timeline_totals_issues_clean = (
+  /** @type {(inputs: Timeline_Totals_Issues_CleanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Clean`
+    );
+  }
+);
+var timeline_totals_issues_fixed = (
+  /** @type {(inputs: Timeline_Totals_Issues_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} fixed`
+    );
+  }
+);
+var timeline_totals_issues_left = (
+  /** @type {(inputs: Timeline_Totals_Issues_LeftInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} left`
+    );
+  }
+);
+var timeline_totals_issues_left_sep = (
+  /** @type {(inputs: Timeline_Totals_Issues_Left_SepInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} left \xB7`
+    );
+  }
+);
+var timeline_totals_issues_tips = (
+  /** @type {(inputs: Timeline_Totals_Issues_TipsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\xB7 ${i?.count} tip(s)`
+    );
+  }
+);
+var timeline_totals_time = (
+  /** @type {(inputs: Timeline_Totals_TimeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Time`
+    );
+  }
+);
+var timeline_totals_tokens = (
+  /** @type {(inputs: Timeline_Totals_TokensInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Tokens`
+    );
+  }
+);
+var timeline_trigger_prefix = (
+  /** @type {(inputs: Timeline_Trigger_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Trigger: ${i?.text}`
+    );
+  }
+);
+var timeline_ungrouped = (
+  /** @type {(inputs: Timeline_UngroupedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Ungrouped`
+    );
+  }
+);
+var worker_cli_check_failed = (
+  /** @type {(inputs: Worker_Cli_Check_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Update check failed: ${i?.error}`
+    );
+  }
+);
+var worker_cli_check_missing = (
+  /** @type {(inputs: Worker_Cli_Check_MissingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Bundled CLI v${i?.plugin}; CLI not installed on this host`
+    );
+  }
+);
+var worker_cli_check_newer = (
+  /** @type {(inputs: Worker_Cli_Check_NewerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `New version v${i?.latest} available (plugin v${i?.plugin}); update the plugin in Orca Plugins UI then sync CLI`
+    );
+  }
+);
+var worker_cli_check_sync = (
+  /** @type {(inputs: Worker_Cli_Check_SyncInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Bundled CLI v${i?.plugin} available to sync (current v${i?.current})`
+    );
+  }
+);
+var worker_cli_check_up_to_date = (
+  /** @type {(inputs: Worker_Cli_Check_Up_To_DateInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Up to date (v${i?.version})`
+    );
+  }
+);
+var worker_cli_install_failed = (
+  /** @type {(inputs: Worker_Cli_Install_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Local CLI install failed`
+    );
+  }
+);
+var worker_cli_preserved = (
+  /** @type {(inputs: Worker_Cli_PreservedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Preserved existing non-plugin CLI (${i?.path})`
+    );
+  }
+);
+var worker_cli_ready = (
+  /** @type {(inputs: Worker_Cli_ReadyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Local CLI ready (${i?.path})`
+    );
+  }
+);
+var worker_codex_trust_disabled = (
+  /** @type {(inputs: Worker_Codex_Trust_DisabledInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex hook explicitly disabled (not auto-enabled): ${i?.key}`
+    );
+  }
+);
+var worker_codex_trust_granted = (
+  /** @type {(inputs: Worker_Codex_Trust_GrantedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex hooks auto-trusted${i?.path}`
+    );
+  }
+);
+var worker_codex_trust_persisted_only = (
+  /** @type {(inputs: Worker_Codex_Trust_Persisted_OnlyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `written but unconfirmed: ${i?.key}`
+    );
+  }
+);
+var worker_codex_trust_recheck_failed = (
+  /** @type {(inputs: Worker_Codex_Trust_Recheck_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `re-check failed`
+    );
+  }
+);
+var worker_codex_trust_skipped = (
+  /** @type {(inputs: Worker_Codex_Trust_SkippedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex auto-trust skipped (${i?.reason}); run /hooks in Codex to confirm trust`
+    );
+  }
+);
+var worker_codex_trust_unchanged = (
+  /** @type {(inputs: Worker_Codex_Trust_UnchangedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex hooks already trusted`
+    );
+  }
+);
+var worker_codex_trust_unconfirmed = (
+  /** @type {(inputs: Worker_Codex_Trust_UnconfirmedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex auto-trust unconfirmed (${i?.reason}); run /hooks in Codex to inspect`
+    );
+  }
+);
+var worker_codex_trust_unknown_reason = (
+  /** @type {(inputs: Worker_Codex_Trust_Unknown_ReasonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `unknown reason`
+    );
+  }
+);
+var worker_codex_trust_unresolved = (
+  /** @type {(inputs: Worker_Codex_Trust_UnresolvedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `unconfirmed: ${i?.key}`
+    );
+  }
+);
+var worker_config_empty = (
+  /** @type {(inputs: Worker_Config_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Config patch is empty.`
+    );
+  }
+);
+var worker_config_missing_repo = (
+  /** @type {(inputs: Worker_Config_Missing_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Select a repository worktree first.`
+    );
+  }
+);
+var worker_config_missing_repo_save = (
+  /** @type {(inputs: Worker_Config_Missing_Repo_SaveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Select a repository worktree before saving config.`
+    );
+  }
+);
+var worker_config_promote_empty = (
+  /** @type {(inputs: Worker_Config_Promote_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No fields specified to promote to global default.`
+    );
+  }
+);
+var worker_config_promote_failed = (
+  /** @type {(inputs: Worker_Config_Promote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to promote to global default`
+    );
+  }
+);
+var worker_config_save_failed = (
+  /** @type {(inputs: Worker_Config_Save_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to save policy`
+    );
+  }
+);
+var worker_config_saved_global = (
+  /** @type {(inputs: Worker_Config_Saved_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global default policy saved`
+    );
+  }
+);
+var worker_config_saved_local = (
+  /** @type {(inputs: Worker_Config_Saved_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy saved to .owlgate/policy.yaml`
+    );
+  }
+);
+var worker_config_saved_remote = (
+  /** @type {(inputs: Worker_Config_Saved_RemoteInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy saved on ${i?.envName}`
+    );
+  }
+);
+var worker_config_unset_empty = (
+  /** @type {(inputs: Worker_Config_Unset_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No fields specified to reset to global inheritance.`
+    );
+  }
+);
+var worker_config_unset_failed = (
+  /** @type {(inputs: Worker_Config_Unset_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to reset inheritance`
+    );
+  }
+);
+var worker_decision_accepted = (
+  /** @type {(inputs: Worker_Decision_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Accepted ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_accepted_opt = (
+  /** @type {(inputs: Worker_Decision_Accepted_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Accepted ${i?.caseId} (${i?.optionId})`
+    );
+  }
+);
+var worker_decision_already_accepted = (
+  /** @type {(inputs: Worker_Decision_Already_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision ${i?.caseId} is already accepted; no action needed`
+    );
+  }
+);
+var worker_decision_already_rolled_back = (
+  /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision ${i?.caseId} already rolled back; skipped duplicate action`
+    );
+  }
+);
+var worker_decision_manual_fallback = (
+  /** @type {(inputs: Worker_Decision_Manual_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Manual compensation required`
+    );
+  }
+);
+var worker_decision_manual_next = (
+  /** @type {(inputs: Worker_Decision_Manual_NextInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `; then run ${i?.cmd}`
+    );
+  }
+);
+var worker_decision_manual_rollback = (
+  /** @type {(inputs: Worker_Decision_Manual_RollbackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Manual rollback required${i?.reason}: ${i?.summary}${i?.next}`
+    );
+  }
+);
+var worker_decision_manual_summary_cmd = (
+  /** @type {(inputs: Worker_Decision_Manual_Summary_CmdInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}; command: ${i?.command}`
+    );
+  }
+);
+var worker_decision_missing_id = (
+  /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Missing decision caseId.`
+    );
+  }
+);
+var worker_decision_reason_base_sha_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Recorded base_sha (${i?.recorded}) does not match pre-decision baseline (${i?.baseline})`
+    );
+  }
+);
+var worker_decision_reason_branch_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Branch_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Current branch (${i?.current}) does not match decision branch (${i?.expected})`
+    );
+  }
+);
+var worker_decision_reason_missing_trailer = (
+  /** @type {(inputs: Worker_Decision_Reason_Missing_TrailerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `None of the ${i?.count} commit(s) in ${i?.baseSha7}..HEAD contain the attribution trailer (OwlGate-Decision: ${i?.caseId}); refusing to blindly revert the range`
+    );
+  }
+);
+var worker_decision_reason_no_direct_shell = (
+  /** @type {(inputs: Worker_Decision_Reason_No_Direct_ShellInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Model-generated commands or manual steps are never executed directly in a shell`
+    );
+  }
+);
+var worker_decision_reason_repo_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Repo_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Current repository (${i?.current}) does not match decision repository (${i?.expected})`
+    );
+  }
+);
+var worker_decision_reason_revert_conflict = (
+  /** @type {(inputs: Worker_Decision_Reason_Revert_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Automatic revert of attributed commit(s) (${i?.commits}) hit a conflict and was aborted: ${i?.detail}`
+    );
+  }
+);
+var worker_decision_reason_worktree_unverified = (
+  /** @type {(inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Unable to verify repository ownership for worktree ${i?.worktree}`
+    );
+  }
+);
+var worker_decision_rolled_back = (
+  /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Rolled back ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_rolled_back_commits = (
+  /** @type {(inputs: Worker_Decision_Rolled_Back_CommitsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Rolled back ${i?.caseId} (reverted commit(s): ${i?.commits})`
+    );
+  }
+);
+var worker_decision_updated = (
+  /** @type {(inputs: Worker_Decision_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision review updated`
+    );
+  }
+);
+var worker_guidance_install_agent = (
+  /** @type {(inputs: Worker_Guidance_Install_AgentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Installed auto-guidance hook for ${i?.agent}`
+    );
+  }
+);
+var worker_guidance_install_all = (
+  /** @type {(inputs: Worker_Guidance_Install_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Installed auto-guidance hooks`
+    );
+  }
+);
+var worker_guidance_invalid_action = (
+  /** @type {(inputs: Worker_Guidance_Invalid_ActionInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid guidance action`
+    );
+  }
+);
+var worker_guidance_read_failed = (
+  /** @type {(inputs: Worker_Guidance_Read_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to read local guidance status`
+    );
+  }
+);
+var worker_guidance_remote_failed = (
+  /** @type {(inputs: Worker_Guidance_Remote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to update remote guidance`
+    );
+  }
+);
+var worker_guidance_uninstall_agent = (
+  /** @type {(inputs: Worker_Guidance_Uninstall_AgentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Removed auto-guidance hook for ${i?.agent}`
+    );
+  }
+);
+var worker_guidance_uninstall_all = (
+  /** @type {(inputs: Worker_Guidance_Uninstall_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Removed auto-guidance hooks`
+    );
+  }
+);
+var worker_host_unreachable = (
+  /** @type {(inputs: Worker_Host_UnreachableInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Cannot reach host ${i?.envName}`
+    );
+  }
+);
+var worker_lease_no_slug = (
+  /** @type {(inputs: Worker_Lease_No_SlugInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Source repo lacks verifiable owner/repo identity; skipped remote sync`
+    );
+  }
+);
+var worker_lease_remote_ambiguous = (
+  /** @type {(inputs: Worker_Lease_Remote_AmbiguousInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Remote host ${i?.label} has multiple repos matching ${i?.slug}; skipped`
+    );
+  }
+);
+var worker_lease_remote_failed = (
+  /** @type {(inputs: Worker_Lease_Remote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to grant remote delegation lease`
+    );
+  }
+);
+var worker_lease_remote_missing_repo = (
+  /** @type {(inputs: Worker_Lease_Remote_Missing_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Remote host ${i?.label} has no verified repo matching ${i?.slug}; skipped`
+    );
+  }
+);
+var worker_lease_remote_unsupported = (
+  /** @type {(inputs: Worker_Lease_Remote_UnsupportedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Remote host ${i?.label} CLI${i?.version} does not support timed delegation leases; skipped. Upgrade CLI first.`
+    );
+  }
+);
+var worker_open_file_failed = (
+  /** @type {(inputs: Worker_Open_File_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to open file: ${i?.detail}`
+    );
+  }
+);
+var worker_open_file_invalid_path = (
+  /** @type {(inputs: Worker_Open_File_Invalid_PathInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid file path or outside worktree`
+    );
+  }
+);
+var worker_open_file_no_ws = (
+  /** @type {(inputs: Worker_Open_File_No_WsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Matching Orca workspace not found; open it in the left sidebar first`
+    );
+  }
+);
+var worker_open_file_unsupported = (
+  /** @type {(inputs: Worker_Open_File_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `This Orca host does not support opening files in editor`
+    );
+  }
+);
+var worker_pause_off = (
+  /** @type {(inputs: Worker_Pause_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Resumed Reviewer & Oracle dispatch`
+    );
+  }
+);
+var worker_pause_on = (
+  /** @type {(inputs: Worker_Pause_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Paused new Reviewer & Oracle dispatch`
+    );
+  }
+);
+var worker_quotas_read_failed = (
+  /** @type {(inputs: Worker_Quotas_Read_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to read local quotas`
+    );
+  }
+);
+var worker_remote_cli_install_failed = (
+  /** @type {(inputs: Worker_Remote_Cli_Install_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Install failed on ${i?.envName}: ${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_install_timeout = (
+  /** @type {(inputs: Worker_Remote_Cli_Install_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Install timed out on ${i?.envName}; check paired host connectivity and Node >= 24.`
+    );
+  }
+);
+var worker_remote_cli_installer_timeout = (
+  /** @type {(inputs: Worker_Remote_Cli_Installer_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Installer startup timed out on ${i?.envName}; verify Node >= 24 on paired host.`
+    );
+  }
+);
+var worker_remote_cli_no_handle = (
+  /** @type {(inputs: Worker_Remote_Cli_No_HandleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Host ${i?.envName} did not return a terminal handle.`
+    );
+  }
+);
+var worker_remote_cli_no_workspace = (
+  /** @type {(inputs: Worker_Remote_Cli_No_WorkspaceInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `No usable workspace found on ${i?.envName}.`
+    );
+  }
+);
+var worker_remote_cli_open_term_failed = (
+  /** @type {(inputs: Worker_Remote_Cli_Open_Term_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Unable to open terminal on ${i?.envName}: ${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_synced = (
+  /** @type {(inputs: Worker_Remote_Cli_SyncedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} CLI synced to bundled v${i?.version}.`
+    );
+  }
+);
+var worker_remote_cli_synced_preserved = (
+  /** @type {(inputs: Worker_Remote_Cli_Synced_PreservedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} CLI synced to bundled v${i?.version} (existing non-plugin shim preserved).`
+    );
+  }
+);
+var worker_remote_cli_transfer_failed = (
+  /** @type {(inputs: Worker_Remote_Cli_Transfer_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to transfer install package to ${i?.envName} (chunk ${i?.chunk}/${i?.total}): ${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_transfer_timeout = (
+  /** @type {(inputs: Worker_Remote_Cli_Transfer_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Package transfer timed out on ${i?.envName} (chunk ${i?.chunk}/${i?.total}); check paired host connectivity.`
+    );
+  }
+);
+var worker_remote_guidance_outdated = (
+  /** @type {(inputs: Worker_Remote_Guidance_OutdatedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Remote ${i?.envName} CLI is outdated; upgrade CLI below to use Agent Auto-Guidance.`
+    );
+  }
+);
+var worker_remote_jump_fallback = (
+  /** @type {(inputs: Worker_Remote_Jump_FallbackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `No active terminal found on remote host ${i?.envName}; click to open the remote project from the Orca sidebar.`
+    );
+  }
+);
+var worker_remote_jump_fallback_err = (
+  /** @type {(inputs: Worker_Remote_Jump_Fallback_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Unable to focus session on remote host ${i?.envName} (${i?.detail}); open the remote project from the Orca sidebar.`
+    );
+  }
+);
+var worker_remote_jump_focused = (
+  /** @type {(inputs: Worker_Remote_Jump_FocusedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Switched to matching workspace on ${i?.envName}.`
+    );
+  }
+);
+var worker_remote_jump_focused_resume_err = (
+  /** @type {(inputs: Worker_Remote_Jump_Focused_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Switched to matching workspace on ${i?.envName} (could not resume session directly: ${i?.detail}).`
+    );
+  }
+);
+var worker_remote_jump_running_focused = (
+  /** @type {(inputs: Worker_Remote_Jump_Running_FocusedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Session running; switched to matching workspace on ${i?.envName}.`
+    );
+  }
+);
+var worker_script_missing = (
+  /** @type {(inputs: Worker_Script_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom script path is not configured.`
+    );
+  }
+);
+var worker_session_missing = (
+  /** @type {(inputs: Worker_Session_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Session is no longer in Orca history`
+    );
+  }
+);
+var worker_session_open_err = (
+  /** @type {(inputs: Worker_Session_Open_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to focus running terminal: ${i?.detail}`
+    );
+  }
+);
+var worker_session_remote_err = (
+  /** @type {(inputs: Worker_Session_Remote_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to open remote workspace: ${i?.detail}`
+    );
+  }
+);
+var worker_session_remote_focused = (
+  /** @type {(inputs: Worker_Session_Remote_FocusedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Switched to remote workspace`
+    );
+  }
+);
+var worker_session_remote_focused_resume_err = (
+  /** @type {(inputs: Worker_Session_Remote_Focused_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Switched to remote workspace (could not resume session: ${i?.detail})`
+    );
+  }
+);
+var worker_session_remote_missing = (
+  /** @type {(inputs: Worker_Session_Remote_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Matching remote workspace not found; open the project in Orca first`
+    );
+  }
+);
+var worker_session_resume_err = (
+  /** @type {(inputs: Worker_Session_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to resume session: ${i?.detail}`
+    );
+  }
+);
+var worker_session_running_focused = (
+  /** @type {(inputs: Worker_Session_Running_FocusedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Session running; switched to its workspace`
+    );
+  }
+);
+var worker_session_running_unreachable = (
+  /** @type {(inputs: Worker_Session_Running_UnreachableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Session running, but no focusable terminal or workspace found`
+    );
+  }
+);
+var worker_session_ws_err = (
+  /** @type {(inputs: Worker_Session_Ws_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to open running workspace: ${i?.detail}`
+    );
+  }
+);
+var worker_target_conflict = (
+  /** @type {(inputs: Worker_Target_ConflictInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Policy target file changed; reloaded effective policy`
+    );
+  }
+);
+
+// src/apps/plugin/i18n/generated/messages/zh-CN.js
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var common_cancel2 = (
+  /** @type {(inputs: Common_CancelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u53D6\u6D88`
+    );
+  }
+);
+var common_close2 = (
+  /** @type {(inputs: Common_CloseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5173\u95ED`
+    );
+  }
+);
+var common_collapse2 = (
+  /** @type {(inputs: Common_CollapseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6536\u8D77`
+    );
+  }
+);
+var common_copy2 = (
+  /** @type {(inputs: Common_CopyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236`
+    );
+  }
+);
+var common_current2 = (
+  /** @type {(inputs: Common_CurrentInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D`
+    );
+  }
+);
+var common_default2 = (
+  /** @type {(inputs: Common_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9ED8\u8BA4`
+    );
+  }
+);
+var common_export2 = (
+  /** @type {(inputs: Common_ExportInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BFC\u51FA`
+    );
+  }
+);
+var common_install2 = (
+  /** @type {(inputs: Common_InstallInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5B89\u88C5`
+    );
+  }
+);
+var common_installing2 = (
+  /** @type {(inputs: Common_InstallingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5B89\u88C5\u4E2D\u2026`
+    );
+  }
+);
+var common_local2 = (
+  /** @type {(inputs: Common_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u5730`
+    );
+  }
+);
+var common_local_cli2 = (
+  /** @type {(inputs: Common_Local_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u673A CLI`
+    );
+  }
+);
+var common_none2 = (
+  /** @type {(inputs: Common_NoneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0`
+    );
+  }
+);
+var common_off2 = (
+  /** @type {(inputs: Common_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var common_offline2 = (
+  /** @type {(inputs: Common_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u79BB\u7EBF`
+    );
+  }
+);
+var common_on2 = (
+  /** @type {(inputs: Common_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5F00\u542F`
+    );
+  }
+);
+var common_operation_failed2 = (
+  /** @type {(inputs: Common_Operation_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u64CD\u4F5C\u5931\u8D25`
+    );
+  }
+);
+var common_paired_env2 = (
+  /** @type {(inputs: Common_Paired_EnvInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u914D\u5BF9\u73AF\u5883 ${i?.envName}`
+    );
+  }
+);
+var common_refresh2 = (
+  /** @type {(inputs: Common_RefreshInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0`
+    );
+  }
+);
+var common_remove2 = (
+  /** @type {(inputs: Common_RemoveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u79FB\u9664`
+    );
+  }
+);
+var common_repair2 = (
+  /** @type {(inputs: Common_RepairInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8865\u9F50`
+    );
+  }
+);
+var common_retry2 = (
+  /** @type {(inputs: Common_RetryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u91CD\u8BD5`
+    );
+  }
+);
+var common_save2 = (
+  /** @type {(inputs: Common_SaveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FDD\u5B58`
+    );
+  }
+);
+var common_settings2 = (
+  /** @type {(inputs: Common_SettingsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BBE\u7F6E`
+    );
+  }
+);
+var common_submitting2 = (
+  /** @type {(inputs: Common_SubmittingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63D0\u4EA4\u4E2D\u2026`
+    );
+  }
+);
+var common_syncing2 = (
+  /** @type {(inputs: Common_SyncingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u540C\u6B65\u4E2D\u2026`
+    );
+  }
+);
+var common_test2 = (
+  /** @type {(inputs: Common_TestInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u8BD5`
+    );
+  }
+);
+var common_testing2 = (
+  /** @type {(inputs: Common_TestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u8BD5\u4E2D\u2026`
+    );
+  }
+);
+var common_undo2 = (
+  /** @type {(inputs: Common_UndoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u64A4\u9500`
+    );
+  }
+);
+var common_unknown_time2 = (
+  /** @type {(inputs: Common_Unknown_TimeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u77E5\u65F6\u95F4`
+    );
+  }
+);
+var common_unsaved2 = (
+  /** @type {(inputs: Common_UnsavedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u4FDD\u5B58`
+    );
+  }
+);
+var common_upgrade2 = (
+  /** @type {(inputs: Common_UpgradeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5347\u7EA7`
+    );
+  }
+);
+var common_upgrading2 = (
+  /** @type {(inputs: Common_UpgradingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5347\u7EA7\u4E2D\u2026`
+    );
+  }
+);
+var delegation_accept2 = (
+  /** @type {(inputs: Delegation_AcceptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u786E\u8BA4\u91C7\u7EB3`
+    );
+  }
+);
+var delegation_accepted2 = (
+  /** @type {(inputs: Delegation_AcceptedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u786E\u8BA4\u91C7\u7EB3`
+    );
+  }
+);
+var delegation_allow_repo2 = (
+  /** @type {(inputs: Delegation_Allow_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5141\u8BB8\u672C\u4ED3\u5E93\u6258\u7BA1`
+    );
+  }
+);
+var delegation_comp_command_fallback2 = (
+  /** @type {(inputs: Delegation_Comp_Command_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9700\u624B\u52A8\u6267\u884C\u8865\u507F\u547D\u4EE4`
+    );
+  }
+);
+var delegation_comp_command_label2 = (
+  /** @type {(inputs: Delegation_Comp_Command_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5EFA\u8BAE\u8865\u507F\u547D\u4EE4\uFF08\u9700\u624B\u52A8\u6267\u884C\uFF09`
+    );
+  }
+);
+var delegation_comp_git_revert_detail2 = (
+  /** @type {(inputs: Delegation_Comp_Git_Revert_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u57FA\u51C6 ${i?.sha} \xB7 \u4EC5\u56DE\u6EDA\u672C\u51B3\u7B56\u63D0\u4EA4`
+    );
+  }
+);
+var delegation_comp_git_revert_label2 = (
+  /** @type {(inputs: Delegation_Comp_Git_Revert_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6309\u63D0\u4EA4\u5F52\u5C5E\u56DE\u6EDA`
+    );
+  }
+);
+var delegation_comp_manual_fallback2 = (
+  /** @type {(inputs: Delegation_Comp_Manual_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9700\u4EBA\u5DE5\u5BA1\u9605\u5E76\u56DE\u6EDA`
+    );
+  }
+);
+var delegation_comp_manual_label2 = (
+  /** @type {(inputs: Delegation_Comp_Manual_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EBA\u5DE5\u5904\u7406`
+    );
+  }
+);
+var delegation_copied_demo2 = (
+  /** @type {(inputs: Delegation_Copied_DemoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u590D\u5236 ${i?.fileName}`
+    );
+  }
+);
+var delegation_copy_code2 = (
+  /** @type {(inputs: Delegation_Copy_CodeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u4EE3\u7801`
+    );
+  }
+);
+var delegation_custom_script_label2 = (
+  /** @type {(inputs: Delegation_Custom_Script_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\uFF08\u53EF\u9009\uFF0C\u8986\u76D6\u9ED8\u8BA4\u65F6\u6BB5\uFF09`
+    );
+  }
+);
+var delegation_custom_script_path_aria2 = (
+  /** @type {(inputs: Delegation_Custom_Script_Path_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\u8DEF\u5F84`
+    );
+  }
+);
+var delegation_custom_tz_label2 = (
+  /** @type {(inputs: Delegation_Custom_Tz_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49 IANA \u65F6\u533A`
+    );
+  }
+);
+var delegation_custom_tz_option2 = (
+  /** @type {(inputs: Delegation_Custom_Tz_OptionInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5176\u4ED6 IANA \u65F6\u533A\u2026`
+    );
+  }
+);
+var delegation_custom_tz_placeholder2 = (
+  /** @type {(inputs: Delegation_Custom_Tz_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5982 Europe/Amsterdam`
+    );
+  }
+);
+var delegation_demo_hide2 = (
+  /** @type {(inputs: Delegation_Demo_HideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6536\u8D77\u793A\u4F8B`
+    );
+  }
+);
+var delegation_demo_hint_save2 = (
+  /** @type {(inputs: Delegation_Demo_Hint_SaveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5EFA\u8BAE\u4FDD\u5B58\u5230 ${i?.path} \u540E\u70B9\u300C\u586B\u5165\u8DEF\u5F84\u300D\u518D\u70B9\u300C\u6D4B\u8BD5\u300D\uFF1B\u82E5\u4FDD\u5B58\u5230\u5176\u4ED6\u76EE\u5F55\uFF0C\u8BF7\u6539\u4E3A\u5B9E\u9645\u8DEF\u5F84\u3002`
+    );
+  }
+);
+var delegation_demo_holiday_label2 = (
+  /** @type {(inputs: Delegation_Demo_Holiday_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E2D\u56FD\u8282\u5047\u65E5`
+    );
+  }
+);
+var delegation_demo_holiday_summary2 = (
+  /** @type {(inputs: Delegation_Demo_Holiday_SummaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6CD5\u5B9A\u8282\u5047\u65E5\u4E0E\u5468\u672B\u6258\u7BA1\uFF0C\u8C03\u4F11\u8865\u73ED\u4E0E\u5DE5\u4F5C\u65E5\u6309\u9ED8\u8BA4\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_demo_protocol2 = (
+  /** @type {(inputs: Delegation_Demo_ProtocolInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}\u3002\u652F\u6301 .mjs / .js / .py / .ps1 \u6216\u53EF\u6267\u884C\u811A\u672C\uFF0C2 \u79D2\u5185\u5411 stdout \u8F93\u51FA resting / online / default \u6216\u5355\u884C JSON\uFF08\u53EF\u8BFB OWLGATE_TIMEZONE\u3001OWLGATE_NOW_ISO\uFF09\u3002`
+    );
+  }
+);
+var delegation_demo_save_failed_copied2 = (
+  /** @type {(inputs: Delegation_Demo_Save_Failed_CopiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FDD\u5B58\u5931\u8D25\uFF0C\u5DF2\u590D\u5236 ${i?.fileName} \u5230\u526A\u8D34\u677F`
+    );
+  }
+);
+var delegation_demo_saved2 = (
+  /** @type {(inputs: Delegation_Demo_SavedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u4FDD\u5B58 ${i?.fileName}\uFF1B\u82E5\u4FDD\u5B58\u5230 ~/.config/owlgate/probes/\uFF0C\u53EF\u70B9\u300C\u586B\u5165\u8DEF\u5F84\u300D\u518D\u70B9\u300C\u6D4B\u8BD5\u300D`
+    );
+  }
+);
+var delegation_demo_show2 = (
+  /** @type {(inputs: Delegation_Demo_ShowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u67E5\u770B\u793A\u4F8B`
+    );
+  }
+);
+var delegation_demo_weekend_label2 = (
+  /** @type {(inputs: Delegation_Demo_Weekend_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6781\u7B80\u793A\u4F8B`
+    );
+  }
+);
+var delegation_demo_weekend_summary2 = (
+  /** @type {(inputs: Delegation_Demo_Weekend_SummaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5468\u672B\u5168\u5929\u6258\u7BA1\uFF0C\u5DE5\u4F5C\u65E5\u6309\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_drawer_close2 = (
+  /** @type {(inputs: Delegation_Drawer_CloseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5173\u95ED\u6258\u7BA1\u62BD\u5C49`
+    );
+  }
+);
+var delegation_drawer_hint2 = (
+  /** @type {(inputs: Delegation_Drawer_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5230\u671F\u81EA\u52A8\u5207\u56DE\u5728\u7EBF\uFF0CL2 \u7EA2\u7EBF\u6C38\u4E0D\u4EE3\u51B3`
+    );
+  }
+);
+var delegation_drawer_title2 = (
+  /** @type {(inputs: Delegation_Drawer_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6`
+    );
+  }
+);
+var delegation_err_invalid_tz2 = (
+  /** @type {(inputs: Delegation_Err_Invalid_TzInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65F6\u533A\u65E0\u6548\uFF1A${i?.tz}\uFF08\u8BF7\u4F7F\u7528 IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09`
+    );
+  }
+);
+var delegation_err_window_format2 = (
+  /** @type {(inputs: Delegation_Err_Window_FormatInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u683C\u5F0F\u5FC5\u987B\u4E3A HH:MM-HH:MM\uFF08\u5982 23:00-08:30\uFF09`
+    );
+  }
+);
+var delegation_err_window_range2 = (
+  /** @type {(inputs: Delegation_Err_Window_RangeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u7684\u5C0F\u65F6\u8303\u56F4\u662F 00-23\uFF0C\u5206\u949F\u8303\u56F4\u662F 00-59`
+    );
+  }
+);
+var delegation_err_window_same2 = (
+  /** @type {(inputs: Delegation_Err_Window_SameInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u7684\u8D77\u6B62\u65F6\u95F4\u4E0D\u80FD\u76F8\u540C`
+    );
+  }
+);
+var delegation_fill_path2 = (
+  /** @type {(inputs: Delegation_Fill_PathInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u586B\u5165\u8DEF\u5F84`
+    );
+  }
+);
+var delegation_footer_btn2 = (
+  /** @type {(inputs: Delegation_Footer_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1`
+    );
+  }
+);
+var delegation_footer_btn_tip2 = (
+  /** @type {(inputs: Delegation_Footer_Btn_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u5E26\u8FC7\u671F\u65F6\u95F4\u7684\u6258\u7BA1\u79DF\u7EA6`
+    );
+  }
+);
+var delegation_footer_go_online2 = (
+  /** @type {(inputs: Delegation_Footer_Go_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5207\u56DE\u5728\u7EBF`
+    );
+  }
+);
+var delegation_footer_go_online_tip2 = (
+  /** @type {(inputs: Delegation_Footer_Go_Online_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1\u4E2D\uFF0C\u70B9\u51FB\u5207\u56DE\u5728\u7EBF`
+    );
+  }
+);
+var delegation_footer_revoke2 = (
+  /** @type {(inputs: Delegation_Footer_RevokeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u64A4\u9500\u79DF\u7EA6`
+    );
+  }
+);
+var delegation_footer_revoke_tip2 = (
+  /** @type {(inputs: Delegation_Footer_Revoke_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1\u79DF\u7EA6\u751F\u6548\u4E2D\uFF0C\u70B9\u51FB\u64A4\u9500\u5E76\u5207\u56DE\u5728\u7EBF`
+    );
+  }
+);
+var delegation_footer_revoking2 = (
+  /** @type {(inputs: Delegation_Footer_RevokingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u64A4\u9500\u4E2D\u2026`
+    );
+  }
+);
+var delegation_grant_btn2 = (
+  /** @type {(inputs: Delegation_Grant_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u79DF\u7EA6`
+    );
+  }
+);
+var delegation_grant_failed2 = (
+  /** @type {(inputs: Delegation_Grant_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25`
+    );
+  }
+);
+var delegation_granted2 = (
+  /** @type {(inputs: Delegation_GrantedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6`
+    );
+  }
+);
+var delegation_granted_partial_title2 = (
+  /** @type {(inputs: Delegation_Granted_Partial_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u7B7E\u53D1\u79DF\u7EA6\uFF0C${i?.count} \u53F0\u8FDC\u7AEF\u4E3B\u673A\u5DF2\u8DF3\u8FC7`
+    );
+  }
+);
+var delegation_granted_with_skips2 = (
+  /** @type {(inputs: Delegation_Granted_With_SkipsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6\uFF08${i?.count} \u53F0\u8FDC\u7AEF\u4E3B\u673A\u5DF2\u8DF3\u8FC7\uFF1A${i?.hosts}\uFF09`
+    );
+  }
+);
+var delegation_granting2 = (
+  /** @type {(inputs: Delegation_GrantingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u4E2D\u2026`
+    );
+  }
+);
+var delegation_pending_count2 = (
+  /** @type {(inputs: Delegation_Pending_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u9879`
+    );
+  }
+);
+var delegation_pending_title2 = (
+  /** @type {(inputs: Delegation_Pending_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F85\u5BA1\u9605\u6258\u7BA1\u51B3\u7B56`
+    );
+  }
+);
+var delegation_quiet_window_label2 = (
+  /** @type {(inputs: Delegation_Quiet_Window_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_reason_disabled_in_repo2 = (
+  /** @type {(inputs: Delegation_Reason_Disabled_In_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF08delegation.enabled = false\uFF09\u3002`
+    );
+  }
+);
+var delegation_reason_lease_active2 = (
+  /** @type {(inputs: Delegation_Reason_Lease_ActiveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u547D\u4E2D\u751F\u6548\u4E2D\u7684\u6258\u7BA1\u79DF\u7EA6 ${i?.leaseId}\uFF08\u5269\u4F59\u989D\u5EA6 ${i?.remaining}/${i?.max}\uFF09\u3002`
+    );
+  }
+);
+var delegation_reason_lease_budget_exhausted2 = (
+  /** @type {(inputs: Delegation_Reason_Lease_Budget_ExhaustedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1\u79DF\u7EA6 ${i?.leaseId} \u51B3\u7B56\u989D\u5EA6\u5DF2\u7528\u5C3D\uFF08${i?.used}/${i?.max}\uFF09\u3002`
+    );
+  }
+);
+var delegation_reason_online_default2 = (
+  /** @type {(inputs: Delegation_Reason_Online_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u5728\u7EBF\uFF1BL1 \u51B3\u7B56\u9700\u4EBA\u5DE5\u786E\u8BA4\u3002`
+    );
+  }
+);
+var delegation_reason_paused2 = (
+  /** @type {(inputs: Delegation_Reason_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\u3002`
+    );
+  }
+);
+var delegation_reason_pep_blocked2 = (
+  /** @type {(inputs: Delegation_Reason_Pep_BlockedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `PEP \u62D2\u7EDD\u81EA\u52A8\u4EE3\u51B3\u3002`
+    );
+  }
+);
+var delegation_reason_pep_invalid_path2 = (
+  /** @type {(inputs: Delegation_Reason_Pep_Invalid_PathInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DEF\u5F84\u6821\u9A8C\u672A\u901A\u8FC7\uFF1A${i?.detail}`
+    );
+  }
+);
+var delegation_reason_pep_l2_risk2 = (
+  /** @type {(inputs: Delegation_Reason_Pep_L2_RiskInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u547D\u4E2D L2 \u7EA2\u7EBF\uFF08${i?.rules}\uFF09\uFF0C\u8F6C\u4EBA\u5DE5\u5904\u7406\u3002`
+    );
+  }
+);
+var delegation_reason_pep_outside_allowed_paths2 = (
+  /** @type {(inputs: Delegation_Reason_Pep_Outside_Allowed_PathsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6539\u52A8\u8DEF\u5F84\u8D85\u51FA delegation.allowed_paths \u8303\u56F4\uFF1A${i?.paths}`
+    );
+  }
+);
+var delegation_reason_quiet_window2 = (
+  /** @type {(inputs: Delegation_Reason_Quiet_WindowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF08${i?.start}-${i?.end} ${i?.timezone}\uFF09\u3002`
+    );
+  }
+);
+var delegation_reason_script_online2 = (
+  /** @type {(inputs: Delegation_Reason_Script_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u6A21\u5F0F\u3002`
+    );
+  }
+);
+var delegation_reason_script_online_detail2 = (
+  /** @type {(inputs: Delegation_Reason_Script_Online_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u6A21\u5F0F\uFF1A${i?.detail}`
+    );
+  }
+);
+var delegation_reason_script_resting2 = (
+  /** @type {(inputs: Delegation_Reason_Script_RestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u6258\u7BA1\u6A21\u5F0F\u3002`
+    );
+  }
+);
+var delegation_reason_script_resting_detail2 = (
+  /** @type {(inputs: Delegation_Reason_Script_Resting_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u6258\u7BA1\u6A21\u5F0F\uFF1A${i?.detail}`
+    );
+  }
+);
+var delegation_repo_hint2 = (
+  /** @type {(inputs: Delegation_Repo_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65F6\u6BB5\u4E0E\u811A\u672C\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E\uFF1B\u5173\u95ED\u540E\u672C\u4ED3\u5E93\u6240\u6709\u51B3\u7B56\u8F6C\u4EBA\u5DE5\u3002L2 \u7EA2\u7EBF\uFF08policy/l2-rules.yaml\uFF09\u6C38\u4E0D\u4EE3\u51B3\u3002`
+    );
+  }
+);
+var delegation_review_accept_ok2 = (
+  /** @type {(inputs: Delegation_Review_Accept_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u786E\u8BA4\u91C7\u7EB3\u8BE5\u51B3\u7B56`
+    );
+  }
+);
+var delegation_review_failed2 = (
+  /** @type {(inputs: Delegation_Review_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25`
+    );
+  }
+);
+var delegation_review_rollback_ok2 = (
+  /** @type {(inputs: Delegation_Review_Rollback_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u63A8\u7FFB\u5E76\u56DE\u6EDA\u8BE5\u51B3\u7B56`
+    );
+  }
+);
+var delegation_revoke_failed2 = (
+  /** @type {(inputs: Delegation_Revoke_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25`
+    );
+  }
+);
+var delegation_revoked2 = (
+  /** @type {(inputs: Delegation_RevokedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F`
+    );
+  }
+);
+var delegation_rollback2 = (
+  /** @type {(inputs: Delegation_RollbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63A8\u7FFB\u5E76\u56DE\u6EDA`
+    );
+  }
+);
+var delegation_rolled_back2 = (
+  /** @type {(inputs: Delegation_Rolled_BackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u63A8\u7FFB\u5E76\u56DE\u6EDA`
+    );
+  }
+);
+var delegation_save_file2 = (
+  /** @type {(inputs: Delegation_Save_FileInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FDD\u5B58\u6587\u4EF6`
+    );
+  }
+);
+var delegation_scope_global2 = (
+  /** @type {(inputs: Delegation_Scope_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4E3B\u673A\u5168\u90E8\u4ED3\u5E93`
+    );
+  }
+);
+var delegation_scope_repo2 = (
+  /** @type {(inputs: Delegation_Scope_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EC5\u5F53\u524D\u4ED3\u5E93`
+    );
+  }
+);
+var delegation_script_err2 = (
+  /** @type {(inputs: Delegation_Script_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u811A\u672C\u5F02\u5E38 \xB7 ${i?.detail}`
+    );
+  }
+);
+var delegation_script_err_fallback2 = (
+  /** @type {(inputs: Delegation_Script_Err_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u56DE\u9000\u9ED8\u8BA4\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_script_ok2 = (
+  /** @type {(inputs: Delegation_Script_OkInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u811A\u672C\u6B63\u5E38 \xB7 ${i?.state}`
+    );
+  }
+);
+var delegation_script_ok_reason2 = (
+  /** @type {(inputs: Delegation_Script_Ok_ReasonInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u811A\u672C\u6B63\u5E38 \xB7 ${i?.state}\uFF08${i?.reason}\uFF09`
+    );
+  }
+);
+var delegation_script_state_default2 = (
+  /** @type {(inputs: Delegation_Script_State_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u56DE\u9000\u9ED8\u8BA4\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_script_state_online2 = (
+  /** @type {(inputs: Delegation_Script_State_OnlineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u5728\u7EBF`
+    );
+  }
+);
+var delegation_script_state_resting2 = (
+  /** @type {(inputs: Delegation_Script_State_RestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u6258\u7BA1`
+    );
+  }
+);
+var delegation_script_test_failed2 = (
+  /** @type {(inputs: Delegation_Script_Test_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u811A\u672C\u68C0\u6D4B\u5931\u8D25`
+    );
+  }
+);
+var delegation_script_testing2 = (
+  /** @type {(inputs: Delegation_Script_TestingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6B63\u5728\u6D4B\u8BD5\u811A\u672C\u2026`
+    );
+  }
+);
+var delegation_script_unconfigured2 = (
+  /** @type {(inputs: Delegation_Script_UnconfiguredInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u914D\u7F6E\u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD`
+    );
+  }
+);
+var delegation_script_untested2 = (
+  /** @type {(inputs: Delegation_Script_UntestedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5C1A\u672A\u6D4B\u8BD5 \xB7 \u8FD4\u56DE online / resting / default`
+    );
+  }
+);
+var delegation_section_title2 = (
+  /** @type {(inputs: Delegation_Section_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1`
+    );
+  }
+);
+var delegation_summary_custom_script2 = (
+  /** @type {(inputs: Delegation_Summary_Custom_ScriptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u811A\u672C`
+    );
+  }
+);
+var delegation_summary_no_window2 = (
+  /** @type {(inputs: Delegation_Summary_No_WindowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u8BBE\u9ED8\u8BA4\u65F6\u6BB5`
+    );
+  }
+);
+var delegation_summary_repo_allowed_inherit2 = (
+  /** @type {(inputs: Delegation_Summary_Repo_Allowed_InheritInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5141\u8BB8 \xB7 \u7EE7\u627F\u5168\u5C40`
+    );
+  }
+);
+var delegation_summary_repo_allowed_window2 = (
+  /** @type {(inputs: Delegation_Summary_Repo_Allowed_WindowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5141\u8BB8 \xB7 ${i?.window}`
+    );
+  }
+);
+var delegation_summary_repo_disabled2 = (
+  /** @type {(inputs: Delegation_Summary_Repo_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u4ED3\u5E93\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var delegation_summary_temp_lease2 = (
+  /** @type {(inputs: Delegation_Summary_Temp_LeaseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E34\u65F6\u79DF\u7EA6\u751F\u6548\u4E2D`
+    );
+  }
+);
+var delegation_sync_remote2 = (
+  /** @type {(inputs: Delegation_Sync_RemoteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u540C\u65F6\u4E0B\u53D1\u5230\u5DF2\u8FDE\u63A5\u8FDC\u7AEF\u4E3B\u673A`
+    );
+  }
+);
+var delegation_ttl_2h2 = (
+  /** @type {(inputs: Delegation_Ttl_2hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `2 \u5C0F\u65F6`
+    );
+  }
+);
+var delegation_ttl_4h2 = (
+  /** @type {(inputs: Delegation_Ttl_4hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `4 \u5C0F\u65F6`
+    );
+  }
+);
+var delegation_ttl_8h2 = (
+  /** @type {(inputs: Delegation_Ttl_8hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `8 \u5C0F\u65F6`
+    );
+  }
+);
+var delegation_ttl_until_09002 = (
+  /** @type {(inputs: Delegation_Ttl_Until_0900Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81F3 09:00`
+    );
+  }
+);
+var delegation_tz_current2 = (
+  /** @type {(inputs: Delegation_Tz_CurrentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label}\uFF08\u5F53\u524D\uFF09`
+    );
+  }
+);
+var delegation_tz_label2 = (
+  /** @type {(inputs: Delegation_Tz_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65F6\u533A`
+    );
+  }
+);
+var delegation_tz_local2 = (
+  /** @type {(inputs: Delegation_Tz_LocalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label}\uFF08\u672C\u673A\uFF09`
+    );
+  }
+);
+var footer_pause_dispatch2 = (
+  /** @type {(inputs: Footer_Pause_DispatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6682\u505C\u6D3E\u53D1`
+    );
+  }
+);
+var footer_resume_dispatch2 = (
+  /** @type {(inputs: Footer_Resume_DispatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6062\u590D\u6D3E\u53D1`
+    );
+  }
+);
+var gate_notify_carry_forward_body2 = (
+  /** @type {(inputs: Gate_Notify_Carry_Forward_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${i?.caseId}\uFF08${i?.sha7}\uFF09\u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\u3002\u82E5\u8FDC\u7AEF\u542F\u7528\u4E86\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u53EF\u8FD0\u884C \`owlgate review\` \u7ACB\u5373\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`
+    );
+  }
+);
+var gate_notify_carry_forward_title2 = (
+  /** @type {(inputs: Gate_Notify_Carry_Forward_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u6CBF\u7528 ${i?.sha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55`
+    );
+  }
+);
+var gate_notify_delegation_conflict_blocking_title2 = (
+  /** @type {(inputs: Gate_Notify_Delegation_Conflict_Blocking_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u4ECD\u62E6\u622A\uFF09`
+    );
+  }
+);
+var gate_notify_delegation_conflict_enforcing_title2 = (
+  /** @type {(inputs: Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u6309\u5168\u5C40\u8FB9\u754C\u6267\u884C\uFF09`
+    );
+  }
+);
+var gate_notify_global_relaxed_body2 = (
+  /** @type {(inputs: Gate_Notify_Global_Relaxed_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u7B56\u7565 ${i?.path} \u5305\u542B\u653E\u5BBD\u9879\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_notify_global_relaxed_title2 = (
+  /** @type {(inputs: Gate_Notify_Global_Relaxed_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u5168\u5C40\u7B56\u7565\u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981`
+    );
+  }
+);
+var gate_notify_invalid_global_title2 = (
+  /** @type {(inputs: Gate_Notify_Invalid_Global_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u5168\u5C40\u7B56\u7565\u65E0\u6548\uFF08\u5DF2\u5FFD\u7565\u5168\u5C40\u5C42\uFF0C\u95E8\u7981\u4ECD\u751F\u6548\uFF09`
+    );
+  }
+);
+var gate_notify_invalid_layer_body2 = (
+  /** @type {(inputs: Gate_Notify_Invalid_Layer_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.error}\u3002\u8BF7\u4FEE\u590D ${i?.path} \u540E\u8FD0\u884C \`owlgate config show\` \u9A8C\u8BC1\u3002`
+    );
+  }
+);
+var gate_notify_invalid_policy_allow_body2 = (
+  /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.error}\u3002\u8BF7\u4FEE\u590D\u540E\u8FD0\u884C \`owlgate policy test\` \u9A8C\u8BC1\u3002`
+    );
+  }
+);
+var gate_notify_invalid_policy_allow_title2 = (
+  /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u5DF2\u653E\u884C\uFF09`
+    );
+  }
+);
+var gate_notify_invalid_primary_title2 = (
+  /** @type {(inputs: Gate_Notify_Invalid_Primary_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u4E3B\u4ED3\u5E93\u7B56\u7565\u65E0\u6548\uFF08\u5DF2\u5FFD\u7565\u4E3B\u4ED3\u5E93\u5C42\uFF0C\u95E8\u7981\u4ECD\u751F\u6548\uFF09`
+    );
+  }
+);
+var gate_notify_multi_layer_title2 = (
+  /** @type {(inputs: Gate_Notify_Multi_Layer_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u7B56\u7565\u544A\u8B66\uFF08\u591A\u5C42\uFF09`
+    );
+  }
+);
+var gate_notify_primary_relaxed_body2 = (
+  /** @type {(inputs: Gate_Notify_Primary_Relaxed_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7EE7\u627F\u7684\u4E3B\u4ED3\u5E93\u7B56\u7565 ${i?.path} \u5305\u542B\u653E\u5BBD\u9879\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_notify_primary_relaxed_title2 = (
+  /** @type {(inputs: Gate_Notify_Primary_Relaxed_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u4E3B\u4ED3\u5E93\u7B56\u7565\u653E\u5BBD\u4E86\u9ED8\u8BA4\u95E8\u7981`
+    );
+  }
+);
+var gate_notify_retired_enforce_body2 = (
+  /** @type {(inputs: Gate_Notify_Retired_Enforce_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u7B56\u7565\u6587\u4EF6 ${i?.path} \u4F7F\u7528\u4E86\u5DF2\u5E9F\u5F03\u952E \`enforce\`\uFF08\u5DF2\u62E6\u622A\uFF09\u3002\u8BF7\u5220\u9664\u8BE5\u884C\u540E\u91CD\u65B0\u5BA1\u67E5\uFF08\u6216\u4F7F\u7528 \`owlgate review --skip --reason "<reason>"\` \u5355\u6B21\u8DF3\u8FC7\uFF09\u3002`
+    );
+  }
+);
+var gate_notify_retired_key_title2 = (
+  /** @type {(inputs: Gate_Notify_Retired_Key_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u7B56\u7565\u5305\u542B\u5DF2\u5E9F\u5F03\u952E\uFF08\u5DF2\u62E6\u622A\uFF09`
+    );
+  }
+);
+var gate_notify_retired_reviewer_family_body2 = (
+  /** @type {(inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `owlgate\uFF1A\u7B56\u7565\u6587\u4EF6 ${i?.path} \u4F7F\u7528\u4E86\u5DF2\u5E9F\u5F03\u952E \`review.reviewer_family\`\uFF08\u5DF2\u62E6\u622A\uFF09\u3002\u8BF7\u8FC1\u79FB\u5230 \`cross_family.reviewer\` \u540E\u91CD\u65B0\u5BA1\u67E5\u3002`
+    );
+  }
+);
+var gate_policy_err_default_missing2 = (
+  /** @type {(inputs: Gate_Policy_Err_Default_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u627E\u5230\u5185\u7F6E\u9ED8\u8BA4\u7B56\u7565\uFF08\u9884\u671F\u8DEF\u5F84\uFF1Apolicy/default.yaml\uFF09\u3002`
+    );
+  }
+);
+var gate_policy_err_delegation_conflict2 = (
+  /** @type {(inputs: Gate_Policy_Err_Delegation_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u7B56\u7565 ${i?.path} \u4E0D\u5F97\u653E\u5BBD\u5168\u5C40\u6258\u7BA1\u8FB9\u754C\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_forbidden_repo_keys2 = (
+  /** @type {(inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u7B56\u7565 ${i?.path} \u65E0\u6548\uFF1A\u4E2A\u4EBA\u6258\u7BA1\u952E\uFF08${i?.keys}\uFF09\u4EC5\u53EF\u5728\u5168\u5C40\u7B56\u7565\u4E2D\u914D\u7F6E\u3002`
+    );
+  }
+);
+var gate_policy_err_invalid_config2 = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_invalid_timezone2 = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_TimezoneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A\u65E0\u6548\u7684 IANA \u65F6\u533A "${i?.timezone}"\u3002`
+    );
+  }
+);
+var gate_policy_err_io2 = (
+  /** @type {(inputs: Gate_Policy_Err_IoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u8BFB\u53D6\u7B56\u7565\u6587\u4EF6 ${i?.path}\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_l2_human_removed2 = (
+  /** @type {(inputs: Gate_Policy_Err_L2_Human_RemovedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u7B56\u7565 ${i?.path} \u4E0D\u5F97\u79FB\u9664 L2 \u4EBA\u5DE5\u5BA1\u6279\u89C4\u5219\uFF08INV-18\uFF09\u3002`
+    );
+  }
+);
+var gate_policy_err_merged_config2 = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5408\u5E76\u540E\u7684\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_merged_global2 = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_GlobalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5408\u5E76\u5168\u5C40\u7B56\u7565 ${i?.path} \u540E\u7684\u914D\u7F6E\u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_yaml2 = (
+  /** @type {(inputs: Gate_Policy_Err_YamlInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u6587\u4EF6 ${i?.path} \u7684 YAML \u8BED\u6CD5\u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_relax_cross_family2 = (
+  /** @type {(inputs: Gate_Relax_Cross_FamilyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1Across_family.${i?.role} \u7EA6\u675F\u5F31\u5316\uFF08${i?.prev} -> ${i?.next}\uFF09`
+    );
+  }
+);
+var gate_relax_delegation_enabled2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u5728\u5168\u5C40\u7981\u7528\u57FA\u7EBF\u4E0A\u91CD\u65B0\u5F00\u542F\u4E86 delegation.enabled`
+    );
+  }
+);
+var gate_relax_delegation_paths_broadened2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_BroadenedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1Adelegation.allowed_paths \u8303\u56F4\u8D85\u51FA\u4E86\u57FA\u7EBF\u9650\u5236`
+    );
+  }
+);
+var gate_relax_delegation_paths_removed2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_RemovedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u79FB\u9664\u6216\u6E05\u7A7A\u4E86 delegation.allowed_paths`
+    );
+  }
+);
+var gate_relax_l2_human2 = (
+  /** @type {(inputs: Gate_Relax_L2_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1AL2 \u4EBA\u5DE5\u5BA1\u6279\u89C4\u5219\u88AB\u79FB\u9664\u6216\u5F31\u5316`
+    );
+  }
+);
+var gate_relax_l2_rules2 = (
+  /** @type {(inputs: Gate_Relax_L2_RulesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1AL2 \u98CE\u9669\u89C4\u5219\u88AB\u79FB\u9664\u6216\u5F31\u5316`
+    );
+  }
+);
+var gate_relax_skip_rule2 = (
+  /** @type {(inputs: Gate_Relax_Skip_RuleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u65B0\u589E\u6216\u6269\u5927\u4E86 skip \u8DF3\u8FC7\u89C4\u5219`
+    );
+  }
+);
+var guidance_action_hint_disabled2 = (
+  /** @type {(inputs: Guidance_Action_Hint_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5982\u9700\u542F\u7528\uFF0C\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u542F\u7528 OwlGate \u94A9\u5B50`
+    );
+  }
+);
+var guidance_action_hint_install2 = (
+  /** @type {(inputs: Guidance_Action_Hint_InstallInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FD0\u884C owlgate guidance install --agent ${i?.id}`
+    );
+  }
+);
+var guidance_action_hint_needs_trust2 = (
+  /** @type {(inputs: Guidance_Action_Hint_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB OwlGate \u94A9\u5B50`
+    );
+  }
+);
+var guidance_action_hint_partial2 = (
+  /** @type {(inputs: Guidance_Action_Hint_PartialInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u70B9\u51FB\u300C\u8865\u9F50\u300D\u6216\u8FD0\u884C owlgate guidance install --agent ${i?.id}`
+    );
+  }
+);
+var guidance_action_hint_paused2 = (
+  /** @type {(inputs: Guidance_Action_Hint_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on`
+    );
+  }
+);
+var guidance_badge_active_ratio2 = (
+  /** @type {(inputs: Guidance_Badge_Active_RatioInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.active}/${i?.supported} \u5DF2\u751F\u6548`
+    );
+  }
+);
+var guidance_badge_loading2 = (
+  /** @type {(inputs: Guidance_Badge_LoadingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u4E2D\u2026`
+    );
+  }
+);
+var guidance_badge_not_installed2 = (
+  /** @type {(inputs: Guidance_Badge_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u5B89\u88C5`
+    );
+  }
+);
+var guidance_badge_off2 = (
+  /** @type {(inputs: Guidance_Badge_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var guidance_badge_unavailable2 = (
+  /** @type {(inputs: Guidance_Badge_UnavailableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u53EF\u7528`
+    );
+  }
+);
+var guidance_card_desc2 = (
+  /** @type {(inputs: Guidance_Card_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F1A\u8BDD\u5F00\u59CB\u65F6\u63D0\u9192\u5148\u5BA1\u65B9\u6848\u518D\u5BA1\u67E5\uFF0C\u4E0D\u62E6\u622A\u64CD\u4F5C`
+    );
+  }
+);
+var guidance_card_title2 = (
+  /** @type {(inputs: Guidance_Card_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Agent \u81EA\u52A8\u63D0\u9192`
+    );
+  }
+);
+var guidance_enable_switch2 = (
+  /** @type {(inputs: Guidance_Enable_SwitchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u542F\u7528\u81EA\u52A8\u63D0\u9192`
+    );
+  }
+);
+var guidance_install_all2 = (
+  /** @type {(inputs: Guidance_Install_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E00\u952E\u5B89\u88C5`
+    );
+  }
+);
+var guidance_load_failed2 = (
+  /** @type {(inputs: Guidance_Load_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6 Agent \u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25`
+    );
+  }
+);
+var guidance_loading_skeleton2 = (
+  /** @type {(inputs: Guidance_Loading_SkeletonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6 Agent \u81EA\u52A8\u63D0\u9192\u72B6\u6001`
+    );
+  }
+);
+var guidance_no_agents2 = (
+  /** @type {(inputs: Guidance_No_AgentsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4E3B\u673A\u672A\u68C0\u6D4B\u5230\u5DF2\u5B89\u88C5 Agent\u3002`
+    );
+  }
+);
+var guidance_off_ok2 = (
+  /** @type {(inputs: Guidance_Off_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED\u81EA\u52A8\u63D0\u9192`
+    );
+  }
+);
+var guidance_on_ok2 = (
+  /** @type {(inputs: Guidance_On_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5F00\u542F\u81EA\u52A8\u63D0\u9192`
+    );
+  }
+);
+var guidance_reason_active2 = (
+  /** @type {(inputs: Guidance_Reason_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09`
+    );
+  }
+);
+var guidance_reason_disabled2 = (
+  /** @type {(inputs: Guidance_Reason_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex \u4E2D OwlGate \u94A9\u5B50\u88AB\u663E\u5F0F\u7981\u7528\uFF08enabled = false\uFF09\uFF0C\u672A\u81EA\u52A8\u542F\u7528`
+    );
+  }
+);
+var guidance_reason_needs_trust2 = (
+  /** @type {(inputs: Guidance_Reason_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5199\u5165 Codex \u94A9\u5B50\uFF0C\u7B49\u5F85\u7528\u6237\u9996\u6B21\u786E\u8BA4\u4FE1\u4EFB`
+    );
+  }
+);
+var guidance_reason_not_installed2 = (
+  /** @type {(inputs: Guidance_Reason_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5C1A\u672A\u6302\u8F7D OwlGate \u81EA\u52A8\u63D0\u9192\u94A9\u5B50`
+    );
+  }
+);
+var guidance_reason_partial2 = (
+  /** @type {(inputs: Guidance_Reason_PartialInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6709 ${i?.installed}/${i?.total} \u4E2A\u914D\u7F6E\u6587\u4EF6\u6302\u8F7D\u94A9\u5B50\uFF0C\u90E8\u5206\u914D\u7F6E\u526F\u672C\u7F3A\u5931`
+    );
+  }
+);
+var guidance_reason_paused2 = (
+  /** @type {(inputs: Guidance_Reason_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var guidance_reason_unsupported2 = (
+  /** @type {(inputs: Guidance_Reason_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BE5 Agent \u6682\u4E0D\u652F\u6301\u81EA\u52A8\u63D0\u9192\uFF08\u53EF\u914D\u5408\u5168\u5C40 owlgate Skill \u4E0E\u63A8\u9001\u9632\u7EBF\u4F7F\u7528\uFF09`
+    );
+  }
+);
+var guidance_refresh_label2 = (
+  /** @type {(inputs: Guidance_Refresh_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0 Agent \u63D0\u9192\u72B6\u6001`
+    );
+  }
+);
+var guidance_remove_all2 = (
+  /** @type {(inputs: Guidance_Remove_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u90E8\u79FB\u9664`
+    );
+  }
+);
+var guidance_removing2 = (
+  /** @type {(inputs: Guidance_RemovingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u79FB\u9664\u4E2D\u2026`
+    );
+  }
+);
+var guidance_state_active2 = (
+  /** @type {(inputs: Guidance_State_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5B89\u88C5`
+    );
+  }
+);
+var guidance_state_disabled_by_user2 = (
+  /** @type {(inputs: Guidance_State_Disabled_By_UserInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u88AB\u7981\u7528`
+    );
+  }
+);
+var guidance_state_needs_trust2 = (
+  /** @type {(inputs: Guidance_State_Needs_TrustInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F85\u786E\u8BA4\u4FE1\u4EFB`
+    );
+  }
+);
+var guidance_state_not_installed2 = (
+  /** @type {(inputs: Guidance_State_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u5B89\u88C5`
+    );
+  }
+);
+var guidance_state_partial2 = (
+  /** @type {(inputs: Guidance_State_PartialInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u90E8\u5206\u751F\u6548`
+    );
+  }
+);
+var guidance_state_paused_by_switch2 = (
+  /** @type {(inputs: Guidance_State_Paused_By_SwitchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var guidance_state_unsupported2 = (
+  /** @type {(inputs: Guidance_State_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6682\u4E0D\u652F\u6301`
+    );
+  }
+);
+var guidance_update_failed2 = (
+  /** @type {(inputs: Guidance_Update_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u66F4\u65B0 Agent \u81EA\u52A8\u63D0\u9192\u5931\u8D25`
+    );
+  }
+);
+var guidance_updated2 = (
+  /** @type {(inputs: Guidance_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u66F4\u65B0 Agent \u81EA\u52A8\u63D0\u9192`
+    );
+  }
+);
+var header_host_offline2 = (
+  /** @type {(inputs: Header_Host_OfflineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.label}\uFF08\u79BB\u7EBF\uFF09`
+    );
+  }
+);
+var header_host_select_label2 = (
+  /** @type {(inputs: Header_Host_Select_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u670D\u52A1\u5668\u4E3B\u673A`
+    );
+  }
+);
+var header_refresh_tip2 = (
+  /** @type {(inputs: Header_Refresh_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0\u5F53\u524D\u4E3B\u673A\u72B6\u6001`
+    );
+  }
+);
+var header_settings_back_tip2 = (
+  /** @type {(inputs: Header_Settings_Back_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FD4\u56DE\u65F6\u95F4\u7EBF`
+    );
+  }
+);
+var header_settings_open_tip2 = (
+  /** @type {(inputs: Header_Settings_Open_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6253\u5F00\u8BBE\u7F6E`
+    );
+  }
+);
+var header_status_active2 = (
+  /** @type {(inputs: Header_Status_ActiveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FD0\u884C\u4E2D`
+    );
+  }
+);
+var header_status_connecting2 = (
+  /** @type {(inputs: Header_Status_ConnectingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDE\u63A5\u4E2D`
+    );
+  }
+);
+var header_status_delegated2 = (
+  /** @type {(inputs: Header_Status_DelegatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1\u4E2D`
+    );
+  }
+);
+var header_status_delegated_rem2 = (
+  /** @type {(inputs: Header_Status_Delegated_RemInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6258\u7BA1\u4E2D \xB7 \u5269 ${i?.rem}`
+    );
+  }
+);
+var header_status_disconnected2 = (
+  /** @type {(inputs: Header_Status_DisconnectedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u8FDE\u63A5`
+    );
+  }
+);
+var header_status_offline2 = (
+  /** @type {(inputs: Header_Status_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u79BB\u7EBF`
+    );
+  }
+);
+var header_status_paused2 = (
+  /** @type {(inputs: Header_Status_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6682\u505C`
+    );
+  }
+);
+var lang_auto2 = (
+  /** @type {(inputs: Lang_AutoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DDF\u968F Orca`
+    );
+  }
+);
+var lang_en2 = (
+  /** @type {(inputs: Lang_EnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `English`
+    );
+  }
+);
+var lang_label2 = (
+  /** @type {(inputs: Lang_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u754C\u9762\u8BED\u8A00`
+    );
+  }
+);
+var lang_zh_cn2 = (
+  /** @type {(inputs: Lang_Zh_CnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B80\u4F53\u4E2D\u6587`
+    );
+  }
+);
+var notice_badge_disabled2 = (
+  /** @type {(inputs: Notice_Badge_DisabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807`
+    );
+  }
+);
+var notice_badge_enabled2 = (
+  /** @type {(inputs: Notice_Badge_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5F00\u542F\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807`
+    );
+  }
+);
+var notice_badge_failed2 = (
+  /** @type {(inputs: Notice_Badge_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u5931\u8D25`
+    );
+  }
+);
+var notice_badge_style_updated2 = (
+  /** @type {(inputs: Notice_Badge_Style_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u6837\u5F0F`
+    );
+  }
+);
+var notice_cli_install_btn2 = (
+  /** @type {(inputs: Notice_Cli_Install_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E00\u952E\u5B89\u88C5 CLI`
+    );
+  }
+);
+var notice_cli_missing_text2 = (
+  /** @type {(inputs: Notice_Cli_Missing_TextInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5B89\u88C5\u540E\u5373\u53EF\u5728\u8BE5\u4E3B\u673A\u67E5\u770B\u8BB0\u5F55\u5E76\u4FDD\u5B58\u7B56\u7565\u3002`
+    );
+  }
+);
+var notice_cli_missing_title2 = (
+  /** @type {(inputs: Notice_Cli_Missing_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.host} \u5C1A\u672A\u5B89\u88C5 owlgate CLI`
+    );
+  }
+);
+var notice_cli_outdated_title2 = (
+  /** @type {(inputs: Notice_Cli_Outdated_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.host} CLI \u9700\u8981\u5347\u7EA7`
+    );
+  }
+);
+var notice_cli_reinstalled2 = (
+  /** @type {(inputs: Notice_Cli_ReinstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI \u5DF2\u91CD\u88C5`
+    );
+  }
+);
+var notice_cli_updated2 = (
+  /** @type {(inputs: Notice_Cli_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI \u5DF2\u66F4\u65B0`
+    );
+  }
+);
+var notice_conflict_overwrite2 = (
+  /** @type {(inputs: Notice_Conflict_OverwriteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7528\u6211\u7684\u4FEE\u6539\u8986\u76D6`
+    );
+  }
+);
+var notice_conflict_reloaded2 = (
+  /** @type {(inputs: Notice_Conflict_ReloadedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6`
+    );
+  }
+);
+var notice_conflict_up_to_date2 = (
+  /** @type {(inputs: Notice_Conflict_Up_To_DateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u914D\u7F6E\u5DF2\u4E0E\u6700\u65B0\u5185\u5BB9\u4E00\u81F4`
+    );
+  }
+);
+var notice_copy_failed2 = (
+  /** @type {(inputs: Notice_Copy_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u5931\u8D25\uFF1A${i?.detail}`
+    );
+  }
+);
+var notice_copy_no_clipboard2 = (
+  /** @type {(inputs: Notice_Copy_No_ClipboardInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u5931\u8D25\uFF1A\u5F53\u524D\u73AF\u5883\u65E0\u53EF\u7528\u526A\u8D34\u677F\u7A0B\u5E8F\u3002`
+    );
+  }
+);
+var notice_host_conn_error_title2 = (
+  /** @type {(inputs: Notice_Host_Conn_Error_TitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A ${i?.host} \u8FDE\u63A5\u5F02\u5E38`
+    );
+  }
+);
+var notice_host_switch_paused2 = (
+  /** @type {(inputs: Notice_Host_Switch_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u8BBE\u7F6E\u9875\u6709\u672A\u4FDD\u5B58\u4FEE\u6539\uFF0C\u5DF2\u6682\u505C\u81EA\u52A8\u5207\u6362\u4E3B\u673A\uFF1B\u8BF7\u5148\u4FDD\u5B58\u6216\u64A4\u9500`
+    );
+  }
+);
+var notice_jump_failed2 = (
+  /** @type {(inputs: Notice_Jump_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DF3\u8F6C\u4F1A\u8BDD\u5931\u8D25`
+    );
+  }
+);
+var notice_load_failed2 = (
+  /** @type {(inputs: Notice_Load_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u52A0\u8F7D OwlGate \u72B6\u6001\u5931\u8D25`
+    );
+  }
+);
+var notice_models_failed2 = (
+  /** @type {(inputs: Notice_Models_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25`
+    );
+  }
+);
+var notice_open_file_failed2 = (
+  /** @type {(inputs: Notice_Open_File_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6`
+    );
+  }
+);
+var notice_partial_save_failed2 = (
+  /** @type {(inputs: Notice_Partial_Save_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u90E8\u5206\u914D\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF08${i?.detail}\uFF09\uFF0C\u672A\u4FDD\u5B58\u7684\u6539\u52A8\u5DF2\u4FDD\u7559\u5728\u8349\u7A3F\u4E2D`
+    );
+  }
+);
+var notice_pause_failed2 = (
+  /** @type {(inputs: Notice_Pause_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25`
+    );
+  }
+);
+var notice_paused_off2 = (
+  /** @type {(inputs: Notice_Paused_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6062\u590D\u6D3E\u53D1`
+    );
+  }
+);
+var notice_paused_on2 = (
+  /** @type {(inputs: Notice_Paused_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6682\u505C\u6D3E\u53D1`
+    );
+  }
+);
+var notice_policy_error_title2 = (
+  /** @type {(inputs: Notice_Policy_Error_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E\u9519\u8BEF`
+    );
+  }
+);
+var notice_saved2 = (
+  /** @type {(inputs: Notice_SavedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u914D\u7F6E\u5DF2\u4FDD\u5B58`
+    );
+  }
+);
+var notice_saved_overwrite2 = (
+  /** @type {(inputs: Notice_Saved_OverwriteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u914D\u7F6E\u5DF2\u8986\u76D6\u4FDD\u5B58`
+    );
+  }
+);
+var notice_stale_lead_never2 = (
+  /** @type {(inputs: Notice_Stale_Lead_NeverInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA ${i?.clock} \u8D77\u8D85\u8FC7 1 \u5206\u949F\u5C1A\u672A\u8FDE\u63A5\u6210\u529F`
+    );
+  }
+);
+var notice_stale_lead_prior2 = (
+  /** @type {(inputs: Notice_Stale_Lead_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6570\u636E\u81EA ${i?.clock} \u8D77\u5DF2\u8D85\u8FC7 1 \u5206\u949F\u672A\u66F4\u65B0`
+    );
+  }
+);
+var notice_stale_reconnecting2 = (
+  /** @type {(inputs: Notice_Stale_ReconnectingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.lead}\uFF0C\u6B63\u5728\u8FDE\u63A5 ${i?.host}\u2026`
+    );
+  }
+);
+var notice_stale_title_never2 = (
+  /** @type {(inputs: Notice_Stale_Title_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F`
+    );
+  }
+);
+var notice_stale_title_prior2 = (
+  /** @type {(inputs: Notice_Stale_Title_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u66F4\u65B0 \xB7 \u6700\u540E\u6210\u529F ${i?.clock}`
+    );
+  }
+);
+var notice_stale_with_err2 = (
+  /** @type {(inputs: Notice_Stale_With_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.lead}\uFF1A${i?.err}`
+    );
+  }
+);
+var notice_update_check_done2 = (
+  /** @type {(inputs: Notice_Update_Check_DoneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u68C0\u67E5\u5B8C\u6210`
+    );
+  }
+);
+var notice_update_check_failed2 = (
+  /** @type {(inputs: Notice_Update_Check_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u68C0\u67E5\u66F4\u65B0\u5931\u8D25`
+    );
+  }
+);
+var policy_action_deep_effort2 = (
+  /** @type {(inputs: Policy_Action_Deep_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6DF1\u5EA6\u5BA1\u67E5 \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_action_fast_effort2 = (
+  /** @type {(inputs: Policy_Action_Fast_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5FEB\u901F\u5BA1\u67E5 \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_action_human2 = (
+  /** @type {(inputs: Policy_Action_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EBA\u5DE5\u786E\u8BA4`
+    );
+  }
+);
+var policy_action_no_model2 = (
+  /** @type {(inputs: Policy_Action_No_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u53EF\u7528\u6A21\u578B`
+    );
+  }
+);
+var policy_action_skip2 = (
+  /** @type {(inputs: Policy_Action_SkipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DF3\u8FC7\u5BA1\u67E5`
+    );
+  }
+);
+var policy_action_standard2 = (
+  /** @type {(inputs: Policy_Action_StandardInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6807\u51C6\u5BA1\u67E5`
+    );
+  }
+);
+var policy_action_standard_effort2 = (
+  /** @type {(inputs: Policy_Action_Standard_EffortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6807\u51C6\u5BA1\u67E5 \xB7 ${i?.effort}`
+    );
+  }
+);
+var policy_cond_and2 = (
+  /** @type {(inputs: Policy_Cond_AndInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E14`
+    );
+  }
+);
+var policy_cond_custom2 = (
+  /** @type {(inputs: Policy_Cond_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49\u6761\u4EF6`
+    );
+  }
+);
+var policy_cond_default2 = (
+  /** @type {(inputs: Policy_Cond_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5176\u4F59\u4EE3\u7801\u6539\u52A8\uFF08\u515C\u5E95\uFF09`
+    );
+  }
+);
+var policy_cond_docs_only2 = (
+  /** @type {(inputs: Policy_Cond_Docs_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EC5\u6539\u52A8\u6587\u6863\u6216\u53D8\u66F4\u8BB0\u5F55`
+    );
+  }
+);
+var policy_cond_event_arbitrate2 = (
+  /** @type {(inputs: Policy_Cond_Event_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E89\u8BAE\u4EF2\u88C1`
+    );
+  }
+);
+var policy_cond_event_decide2 = (
+  /** @type {(inputs: Policy_Cond_Event_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EE3\u7406\u51B3\u7B56`
+    );
+  }
+);
+var policy_cond_event_other2 = (
+  /** @type {(inputs: Policy_Cond_Event_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u89E6\u53D1\u4E8B\u4EF6\uFF1A${i?.event}`
+    );
+  }
+);
+var policy_cond_event_plan2 = (
+  /** @type {(inputs: Policy_Cond_Event_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u8BC4\u5BA1`
+    );
+  }
+);
+var policy_cond_event_review2 = (
+  /** @type {(inputs: Policy_Cond_Event_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EE3\u7801\u5BA1\u67E5`
+    );
+  }
+);
+var policy_cond_key_paths2 = (
+  /** @type {(inputs: Policy_Cond_Key_PathsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D89\u53CA\u5173\u952E\u8DEF\u5F84`
+    );
+  }
+);
+var policy_cond_lines_eq2 = (
+  /** @type {(inputs: Policy_Cond_Lines_EqInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B49\u4E8E`
+    );
+  }
+);
+var policy_cond_lines_gt2 = (
+  /** @type {(inputs: Policy_Cond_Lines_GtInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8D85\u8FC7`
+    );
+  }
+);
+var policy_cond_lines_gte2 = (
+  /** @type {(inputs: Policy_Cond_Lines_GteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u5C11\u4E8E`
+    );
+  }
+);
+var policy_cond_lines_lt2 = (
+  /** @type {(inputs: Policy_Cond_Lines_LtInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5C11\u4E8E`
+    );
+  }
+);
+var policy_cond_lines_lte2 = (
+  /** @type {(inputs: Policy_Cond_Lines_LteInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u8D85\u8FC7`
+    );
+  }
+);
+var policy_cond_lines_other2 = (
+  /** @type {(inputs: Policy_Cond_Lines_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6539\u52A8\u884C\u6570 ${i?.expr}`
+    );
+  }
+);
+var policy_cond_lines_spec2 = (
+  /** @type {(inputs: Policy_Cond_Lines_SpecInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5355\u6B21\u6539\u52A8${i?.op} ${i?.count} \u884C`
+    );
+  }
+);
+var policy_cond_model_hint2 = (
+  /** @type {(inputs: Policy_Cond_Model_HintInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6307\u5B9A\u6A21\u578B\uFF1A${i?.model}`
+    );
+  }
+);
+var policy_cond_paths_only2 = (
+  /** @type {(inputs: Policy_Cond_Paths_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EC5\u6539\u52A8\u6307\u5B9A\u8DEF\u5F84`
+    );
+  }
+);
+var policy_cond_risk_l02 = (
+  /** @type {(inputs: Policy_Cond_Risk_L0Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F4E\u98CE\u9669\u6539\u52A8\uFF08L0\uFF09`
+    );
+  }
+);
+var policy_cond_risk_l12 = (
+  /** @type {(inputs: Policy_Cond_Risk_L1Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E2D\u98CE\u9669\u6539\u52A8\uFF08L1\uFF09`
+    );
+  }
+);
+var policy_cond_risk_l22 = (
+  /** @type {(inputs: Policy_Cond_Risk_L2Inputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9AD8\u98CE\u9669\u6539\u52A8\uFF08L2 \u7EA2\u7EBF\uFF09`
+    );
+  }
+);
+var policy_cond_risk_other2 = (
+  /** @type {(inputs: Policy_Cond_Risk_OtherInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u98CE\u9669\u7B49\u7EA7 ${i?.risk}`
+    );
+  }
+);
+var policy_err_max_lt_arb2 = (
+  /** @type {(inputs: Policy_Err_Max_Lt_ArbInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F6E\u6570\u4E0A\u9650\u4E0D\u80FD\u5C0F\u4E8E\u81EA\u52A8\u4EF2\u88C1\u8F6E\u6570`
+    );
+  }
+);
+var policy_err_oracle_model2 = (
+  /** @type {(inputs: Policy_Err_Oracle_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6BCF\u4E2A Oracle \u5019\u9009\u90FD\u9700\u8981\u9009\u62E9\u6A21\u578B`
+    );
+  }
+);
+var policy_err_positive_int2 = (
+  /** @type {(inputs: Policy_Err_Positive_IntInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F6E\u6570\u548C Token \u9608\u503C\u5FC5\u987B\u662F\u6B63\u6574\u6570`
+    );
+  }
+);
+var policy_err_reviewer_model2 = (
+  /** @type {(inputs: Policy_Err_Reviewer_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6BCF\u4E2A Reviewer \u5019\u9009\u90FD\u9700\u8981\u9009\u62E9\u6A21\u578B`
+    );
+  }
+);
+var policy_family_any2 = (
+  /** @type {(inputs: Policy_Family_AnyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u9650\u5BB6\u65CF`
+    );
+  }
+);
+var policy_family_prefer2 = (
+  /** @type {(inputs: Policy_Family_PreferInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F18\u5148\u8DE8\u5BB6\u65CF`
+    );
+  }
+);
+var policy_family_require2 = (
+  /** @type {(inputs: Policy_Family_RequireInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5FC5\u987B\u8DE8\u5BB6\u65CF`
+    );
+  }
+);
+var policy_kind_alias2 = (
+  /** @type {(inputs: Policy_Kind_AliasInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DDF\u968F\u6700\u65B0`
+    );
+  }
+);
+var policy_kind_group2 = (
+  /** @type {(inputs: Policy_Kind_GroupInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DEF\u7531\u7EC4`
+    );
+  }
+);
+var quota_degraded_hint2 = (
+  /** @type {(inputs: Quota_Degraded_HintInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.window} ${i?.pct}%\uFF0C\u4F18\u5148\u8DF3\u8FC7`
+    );
+  }
+);
+var quota_exhausted_hint2 = (
+  /** @type {(inputs: Quota_Exhausted_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u989D\u5EA6\u5DF2\u8017\u5C3D`
+    );
+  }
+);
+var quota_line_5h2 = (
+  /** @type {(inputs: Quota_Line_5hInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `5 \u5C0F\u65F6\u5269 ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_line_monthly2 = (
+  /** @type {(inputs: Quota_Line_MonthlyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6708\u5269 ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_line_weekly2 = (
+  /** @type {(inputs: Quota_Line_WeeklyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5468\u5269 ${i?.pct}%${i?.tag}`
+    );
+  }
+);
+var quota_no_data2 = (
+  /** @type {(inputs: Quota_No_DataInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6682\u65E0\u989D\u5EA6\u6570\u636E\uFF08\u9ED8\u8BA4\u653E\u884C\uFF09`
+    );
+  }
+);
+var quota_opt_below2 = (
+  /** @type {(inputs: Quota_Opt_BelowInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.prefix} < ${i?.pct}%`
+    );
+  }
+);
+var quota_opt_unlimited2 = (
+  /** @type {(inputs: Quota_Opt_UnlimitedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.prefix} \u4E0D\u9650`
+    );
+  }
+);
+var quota_prefix_5h2 = (
+  /** @type {(inputs: Quota_Prefix_5hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `5 \u5C0F\u65F6`
+    );
+  }
+);
+var quota_prefix_weekly2 = (
+  /** @type {(inputs: Quota_Prefix_WeeklyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5468`
+    );
+  }
+);
+var quota_refresh_label2 = (
+  /** @type {(inputs: Quota_Refresh_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0\u989D\u5EA6`
+    );
+  }
+);
+var quota_refresh_tip2 = (
+  /** @type {(inputs: Quota_Refresh_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u91CD\u65B0\u8BFB\u53D6\u5404 Agent \u5269\u4F59\u989D\u5EA6`
+    );
+  }
+);
+var quota_section_desc2 = (
+  /** @type {(inputs: Quota_Section_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EFB\u4E00\u7A97\u53E3\u4F4E\u4E8E\u6240\u8BBE\u9608\u503C\u65F6\uFF0C\u8DF3\u8FC7\u8BE5 Agent`
+    );
+  }
+);
+var quota_section_title2 = (
+  /** @type {(inputs: Quota_Section_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u989D\u5EA6\u4FDD\u5E95`
+    );
+  }
+);
+var quota_select_5h_aria2 = (
+  /** @type {(inputs: Quota_Select_5h_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} 5 \u5C0F\u65F6\u989D\u5EA6\u9608\u503C`
+    );
+  }
+);
+var quota_select_weekly_aria2 = (
+  /** @type {(inputs: Quota_Select_Weekly_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} \u5468\u989D\u5EA6\u9608\u503C`
+    );
+  }
+);
+var quota_short_5h2 = (
+  /** @type {(inputs: Quota_Short_5hInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `5 \u5C0F\u65F6\u5269`
+    );
+  }
+);
+var quota_short_weekly2 = (
+  /** @type {(inputs: Quota_Short_WeeklyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5468\u5269`
+    );
+  }
+);
+var quota_skeleton_label2 = (
+  /** @type {(inputs: Quota_Skeleton_LabelInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6 ${i?.agent} \u989D\u5EA6`
+    );
+  }
+);
+var quota_summary_many2 = (
+  /** @type {(inputs: Quota_Summary_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u914D\u7F6E ${i?.count} \u4E2A Agent`
+    );
+  }
+);
+var quota_summary_unlimited2 = (
+  /** @type {(inputs: Quota_Summary_UnlimitedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u9650\u5236`
+    );
+  }
+);
+var quota_summary_weekly_short2 = (
+  /** @type {(inputs: Quota_Summary_Weekly_ShortInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5468<${i?.pct}%`
+    );
+  }
+);
+var quota_tag_below2 = (
+  /** @type {(inputs: Quota_Tag_BelowInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\uFF08\u4F4E\u4E8E\u9608\u503C\uFF09`
+    );
+  }
+);
+var quota_tag_exhausted2 = (
+  /** @type {(inputs: Quota_Tag_ExhaustedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\uFF08\u5DF2\u8017\u5C3D\uFF09`
+    );
+  }
+);
+var quota_unavailable2 = (
+  /** @type {(inputs: Quota_UnavailableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u989D\u5EA6\u6682\u4E0D\u53EF\u7528`
+    );
+  }
+);
+var scope_host2 = (
+  /** @type {(inputs: Scope_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u673A\u5668`
+    );
+  }
+);
+var scope_project2 = (
+  /** @type {(inputs: Scope_ProjectInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9879\u76EE`
+    );
+  }
+);
+var scope_worktree2 = (
+  /** @type {(inputs: Scope_WorktreeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `worktree`
+    );
+  }
+);
+var settings_add_candidate2 = (
+  /** @type {(inputs: Settings_Add_CandidateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6DFB\u52A0\u5019\u9009`
+    );
+  }
+);
+var settings_back_timeline2 = (
+  /** @type {(inputs: Settings_Back_TimelineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u2190 \u65F6\u95F4\u7EBF`
+    );
+  }
+);
+var settings_badge_desc_emoji2 = (
+  /** @type {(inputs: Settings_Badge_Desc_EmojiInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u4E2D \u{1F4A1} \xB7 \u5BA1\u6838\u4E2D \u{1F526} \xB7 \u4EF2\u88C1\u4E2D \u{1F9ED} \xB7 \u9700\u4EBA\u5DE5 \u2757\uFF08\u81EA\u52A8\u663E\u793A\u5728\u5DE5\u4F5C\u533A\u6807\u9898\u524D\uFF0C\u7ED3\u675F\u81EA\u52A8\u8FD8\u539F\uFF09`
+    );
+  }
+);
+var settings_badge_desc_minimal2 = (
+  /** @type {(inputs: Settings_Badge_Desc_MinimalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u4E2D \u25C7 \xB7 \u5BA1\u6838\u4E2D \u25CE \xB7 \u4EF2\u88C1\u4E2D \u25C8 \xB7 \u9700\u4EBA\u5DE5 \u2757\uFF08\u81EA\u52A8\u663E\u793A\u5728\u5DE5\u4F5C\u533A\u6807\u9898\u524D\uFF0C\u7ED3\u675F\u81EA\u52A8\u8FD8\u539F\uFF1B\u5F53\u524D\u4E3A CLI \u6781\u7B80\u7B26\u53F7\u6837\u5F0F\uFF09`
+    );
+  }
+);
+var settings_badge_desc_text2 = (
+  /** @type {(inputs: Settings_Badge_Desc_TextInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u4E2D [Plan] \xB7 \u5BA1\u6838\u4E2D [Rev] \xB7 \u4EF2\u88C1\u4E2D [Arb] \xB7 \u9700\u4EBA\u5DE5 [Human]\uFF08\u81EA\u52A8\u663E\u793A\u5728\u5DE5\u4F5C\u533A\u6807\u9898\u524D\uFF0C\u7ED3\u675F\u81EA\u52A8\u8FD8\u539F\uFF1B\u5F53\u524D\u4E3A CLI \u77ED\u6587\u5B57\u6837\u5F0F\uFF09`
+    );
+  }
+);
+var settings_badge_info_label2 = (
+  /** @type {(inputs: Settings_Badge_Info_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u8BF4\u660E`
+    );
+  }
+);
+var settings_badge_title2 = (
+  /** @type {(inputs: Settings_Badge_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807`
+    );
+  }
+);
+var settings_cand_current_cfg2 = (
+  /** @type {(inputs: Settings_Cand_Current_CfgInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u914D\u7F6E`
+    );
+  }
+);
+var settings_cand_delete_aria2 = (
+  /** @type {(inputs: Settings_Cand_Delete_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5220\u9664 ${i?.role} \u5019\u9009 ${i?.index}`
+    );
+  }
+);
+var settings_cand_delete_tip2 = (
+  /** @type {(inputs: Settings_Cand_Delete_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5220\u9664\u5019\u9009`
+    );
+  }
+);
+var settings_cand_effort2 = (
+  /** @type {(inputs: Settings_Cand_EffortInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u601D\u8003\u5F3A\u5EA6`
+    );
+  }
+);
+var settings_cand_family_aria2 = (
+  /** @type {(inputs: Settings_Cand_Family_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} \u8DE8\u5BB6\u65CF\u7B56\u7565`
+    );
+  }
+);
+var settings_cand_list_aria2 = (
+  /** @type {(inputs: Settings_Cand_List_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} \u5019\u9009 ${i?.index}`
+    );
+  }
+);
+var settings_cand_loading_models2 = (
+  /** @type {(inputs: Settings_Cand_Loading_ModelsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u6A21\u578B\u4E2D\u2026`
+    );
+  }
+);
+var settings_cand_model_id_aria2 = (
+  /** @type {(inputs: Settings_Cand_Model_Id_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} \u5019\u9009 ${i?.index} \u6A21\u578B ID`
+    );
+  }
+);
+var settings_cand_model_placeholder2 = (
+  /** @type {(inputs: Settings_Cand_Model_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F93\u5165\u6A21\u578B\u540D\u79F0\uFF08\u5982 gpt-6.2-astra\uFF09`
+    );
+  }
+);
+var settings_cand_move_down_aria2 = (
+  /** @type {(inputs: Settings_Cand_Move_Down_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0B\u79FB ${i?.role} \u5019\u9009 ${i?.index}`
+    );
+  }
+);
+var settings_cand_move_down_tip2 = (
+  /** @type {(inputs: Settings_Cand_Move_Down_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0B\u79FB\u4E00\u4F4D`
+    );
+  }
+);
+var settings_cand_move_up_aria2 = (
+  /** @type {(inputs: Settings_Cand_Move_Up_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0A\u79FB ${i?.role} \u5019\u9009 ${i?.index}`
+    );
+  }
+);
+var settings_cand_move_up_tip2 = (
+  /** @type {(inputs: Settings_Cand_Move_Up_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0A\u79FB\u4E00\u4F4D`
+    );
+  }
+);
+var settings_cand_no_match2 = (
+  /** @type {(inputs: Settings_Cand_No_MatchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u5339\u914D\u6A21\u578B`
+    );
+  }
+);
+var settings_cand_options_aria2 = (
+  /** @type {(inputs: Settings_Cand_Options_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} \u5019\u9009 ${i?.index} \u53EF\u9009\u6A21\u578B`
+    );
+  }
+);
+var settings_cand_pick_model2 = (
+  /** @type {(inputs: Settings_Cand_Pick_ModelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9009\u62E9\u6A21\u578B`
+    );
+  }
+);
+var settings_cand_picker_close_aria2 = (
+  /** @type {(inputs: Settings_Cand_Picker_Close_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6536\u8D77\u6A21\u578B\u9009\u62E9`
+    );
+  }
+);
+var settings_cand_primary2 = (
+  /** @type {(inputs: Settings_Cand_PrimaryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9996\u9009`
+    );
+  }
+);
+var settings_cand_refresh_models_aria2 = (
+  /** @type {(inputs: Settings_Cand_Refresh_Models_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0\u6A21\u578B\u76EE\u5F55`
+    );
+  }
+);
+var settings_cand_refresh_models_tip2 = (
+  /** @type {(inputs: Settings_Cand_Refresh_Models_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u91CD\u65B0\u8BFB\u53D6\u6A21\u578B\u76EE\u5F55`
+    );
+  }
+);
+var settings_cand_search_aria2 = (
+  /** @type {(inputs: Settings_Cand_Search_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.role} \u5019\u9009 ${i?.index} \u641C\u7D22\u6A21\u578B`
+    );
+  }
+);
+var settings_cand_search_placeholder2 = (
+  /** @type {(inputs: Settings_Cand_Search_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u641C\u7D22\u6240\u6709 Agent \u548C\u6A21\u578B\u2026`
+    );
+  }
+);
+var settings_cand_subtitle2 = (
+  /** @type {(inputs: Settings_Cand_SubtitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6309\u987A\u5E8F\u9009\u7B2C\u4E00\u4E2A\u53EF\u7528\u7684`
+    );
+  }
+);
+var settings_cand_unavail_catalog2 = (
+  /** @type {(inputs: Settings_Cand_Unavail_CatalogInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6A21\u578B\u76EE\u5F55\u6682\u4E0D\u53EF\u7528`
+    );
+  }
+);
+var settings_cand_unavail_host2 = (
+  /** @type {(inputs: Settings_Cand_Unavail_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4E3B\u673A\u672A\u5B89\u88C5`
+    );
+  }
+);
+var settings_clear_overrides2 = (
+  /** @type {(inputs: Settings_Clear_OverridesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6E05\u9664\u8986\u76D6`
+    );
+  }
+);
+var settings_discard_btn2 = (
+  /** @type {(inputs: Settings_Discard_BtnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u653E\u5F03\u4FEE\u6539`
+    );
+  }
+);
+var settings_discard_prompt2 = (
+  /** @type {(inputs: Settings_Discard_PromptInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u8303\u56F4\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u653E\u5F03\u4FEE\u6539\uFF1F`
+    );
+  }
+);
+var settings_editing_repo2 = (
+  /** @type {(inputs: Settings_Editing_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u7F16\u8F91\uFF1A${i?.name}`
+    );
+  }
+);
+var settings_global_default2 = (
+  /** @type {(inputs: Settings_Global_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u9ED8\u8BA4`
+    );
+  }
+);
+var settings_inherit_all2 = (
+  /** @type {(inputs: Settings_Inherit_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4ED3\u5E93\u5168\u90E8\u7EE7\u627F\u5168\u5C40\u9ED8\u8BA4`
+    );
+  }
+);
+var settings_inherit_default2 = (
+  /** @type {(inputs: Settings_Inherit_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7EE7\u627F\u9ED8\u8BA4`
+    );
+  }
+);
+var settings_inherit_global2 = (
+  /** @type {(inputs: Settings_Inherit_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7EE7\u627F\u5168\u5C40`
+    );
+  }
+);
+var settings_loading_policy2 = (
+  /** @type {(inputs: Settings_Loading_PolicyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u52A0\u8F7D\u7B56\u7565\u914D\u7F6E`
+    );
+  }
+);
+var settings_loading_title2 = (
+  /** @type {(inputs: Settings_Loading_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u52A0\u8F7D\u8BBE\u7F6E`
+    );
+  }
+);
+var settings_loop_arb_label2 = (
+  /** @type {(inputs: Settings_Loop_Arb_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u52A8\u4EF2\u88C1\uFF08\u8F6E\uFF09`
+    );
+  }
+);
+var settings_loop_desc2 = (
+  /** @type {(inputs: Settings_Loop_DescInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDE\u7EED\u62E6\u622A ${i?.arb} \u8F6E\u540E\u4EA4 Oracle \u4EF2\u88C1\uFF0C\u6700\u591A ${i?.max} \u8F6E\uFF1B\u6BCF ${i?.rotRounds} \u8F6E\u6216 ${i?.rotTokens} Token \u8F6E\u6362\u4F1A\u8BDD\u3002`
+    );
+  }
+);
+var settings_loop_max_label2 = (
+  /** @type {(inputs: Settings_Loop_Max_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F6E\u6570\u4E0A\u9650\uFF08\u8F6E\uFF09`
+    );
+  }
+);
+var settings_loop_rot_rounds_label2 = (
+  /** @type {(inputs: Settings_Loop_Rot_Rounds_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F6E\u6362\u95F4\u9694\uFF08\u8F6E\uFF09`
+    );
+  }
+);
+var settings_loop_rot_tokens_label2 = (
+  /** @type {(inputs: Settings_Loop_Rot_Tokens_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8F6E\u6362 Token`
+    );
+  }
+);
+var settings_loop_summary2 = (
+  /** @type {(inputs: Settings_Loop_SummaryInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.arb} \u8F6E\u4EF2\u88C1 \xB7 \u4E0A\u9650 ${i?.max} \u8F6E`
+    );
+  }
+);
+var settings_loop_title2 = (
+  /** @type {(inputs: Settings_Loop_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5FAA\u73AF\u4E0E\u8F6E\u6362`
+    );
+  }
+);
+var settings_no_models_warn2 = (
+  /** @type {(inputs: Settings_No_Models_WarnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u8BFB\u53D6\u5230\u53EF\u7528\u6A21\u578B\uFF0C\u8BE6\u60C5\u89C1\u300C\u4E3B\u673A\u4E0E\u7CFB\u7EDF\u300D\u4E2D\u7684\u6392\u67E5\u65E5\u5FD7\u3002`
+    );
+  }
+);
+var settings_oracle_desc2 = (
+  /** @type {(inputs: Settings_Oracle_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848 \xB7 \u51B3\u7B56 \xB7 \u4EF2\u88C1`
+    );
+  }
+);
+var settings_override_count2 = (
+  /** @type {(inputs: Settings_Override_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u4ED3\u5E93\u8986\u76D6 ${i?.count} \u9879\uFF0C\u5176\u4F59\u7EE7\u627F\u5168\u5C40`
+    );
+  }
+);
+var settings_override_repo2 = (
+  /** @type {(inputs: Settings_Override_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u8986\u76D6`
+    );
+  }
+);
+var settings_promoted_ok2 = (
+  /** @type {(inputs: Settings_Promoted_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6`
+    );
+  }
+);
+var settings_repo_label2 = (
+  /** @type {(inputs: Settings_Repo_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u4ED3\u5E93`
+    );
+  }
+);
+var settings_repo_named2 = (
+  /** @type {(inputs: Settings_Repo_NamedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u4ED3\u5E93 ${i?.name}`
+    );
+  }
+);
+var settings_repo_override_badge2 = (
+  /** @type {(inputs: Settings_Repo_Override_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u8986\u76D6 \u21BA`
+    );
+  }
+);
+var settings_repo_override_opt2 = (
+  /** @type {(inputs: Settings_Repo_Override_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.name}\uFF08\u6709\u8986\u76D6\uFF09`
+    );
+  }
+);
+var settings_repo_override_reset_dirty_tip2 = (
+  /** @type {(inputs: Settings_Repo_Override_Reset_Dirty_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BF7\u5148\u4FDD\u5B58\u6216\u64A4\u9500\u5F53\u524D\u4FEE\u6539`
+    );
+  }
+);
+var settings_repo_override_reset_tip2 = (
+  /** @type {(inputs: Settings_Repo_Override_Reset_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6062\u590D\u7EE7\u627F\u5168\u5C40\u9ED8\u8BA4`
+    );
+  }
+);
+var settings_reviewer_desc2 = (
+  /** @type {(inputs: Settings_Reviewer_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BA1\u67E5\u4EE3\u7801`
+    );
+  }
+);
+var settings_scope_label2 = (
+  /** @type {(inputs: Settings_Scope_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F5C\u7528\u4E8E`
+    );
+  }
+);
+var settings_switch_repo2 = (
+  /** @type {(inputs: Settings_Switch_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5207\u6362\u5230 ${i?.name}`
+    );
+  }
+);
+var settings_tab_policy2 = (
+  /** @type {(inputs: Settings_Tab_PolicyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565`
+    );
+  }
+);
+var settings_tab_policy_dirty2 = (
+  /** @type {(inputs: Settings_Tab_Policy_DirtyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565 \u2022`
+    );
+  }
+);
+var settings_tab_system2 = (
+  /** @type {(inputs: Settings_Tab_SystemInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A\u4E0E\u7CFB\u7EDF`
+    );
+  }
+);
+var settings_title2 = (
+  /** @type {(inputs: Settings_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BBE\u7F6E`
+    );
+  }
+);
+var settings_title_dirty2 = (
+  /** @type {(inputs: Settings_Title_DirtyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BBE\u7F6E \u2022`
+    );
+  }
+);
+var settings_unset_ok2 = (
+  /** @type {(inputs: Settings_Unset_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E`
+    );
+  }
+);
+var status_approve2 = (
+  /** @type {(inputs: Status_ApproveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6279\u51C6`
+    );
+  }
+);
+var status_block2 = (
+  /** @type {(inputs: Status_BlockInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u62E6\u622A`
+    );
+  }
+);
+var status_decided2 = (
+  /** @type {(inputs: Status_DecidedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u51B3\u7B56`
+    );
+  }
+);
+var status_decided_opt2 = (
+  /** @type {(inputs: Status_Decided_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9009 ${i?.option}`
+    );
+  }
+);
+var status_error2 = (
+  /** @type {(inputs: Status_ErrorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51FA\u9519`
+    );
+  }
+);
+var status_human2 = (
+  /** @type {(inputs: Status_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9700\u4EBA\u5DE5`
+    );
+  }
+);
+var status_idle2 = (
+  /** @type {(inputs: Status_IdleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u8BB0\u5F55`
+    );
+  }
+);
+var status_pass2 = (
+  /** @type {(inputs: Status_PassInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u653E\u884C`
+    );
+  }
+);
+var status_revise2 = (
+  /** @type {(inputs: Status_ReviseInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6253\u56DE`
+    );
+  }
+);
+var status_ruled2 = (
+  /** @type {(inputs: Status_RuledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u88C1\u51B3`
+    );
+  }
+);
+var status_running2 = (
+  /** @type {(inputs: Status_RunningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDB\u884C\u4E2D`
+    );
+  }
+);
+var status_skipped2 = (
+  /** @type {(inputs: Status_SkippedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DF3\u8FC7`
+    );
+  }
+);
+var status_tampered2 = (
+  /** @type {(inputs: Status_TamperedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u88AB\u7BE1\u6539`
+    );
+  }
+);
+var statusbar_delegated2 = (
+  /** @type {(inputs: Statusbar_DelegatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 \u6258\u7BA1\u4E2D`
+    );
+  }
+);
+var statusbar_disconnected2 = (
+  /** @type {(inputs: Statusbar_DisconnectedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 \u672A\u8FDE\u63A5`
+    );
+  }
+);
+var statusbar_human_many2 = (
+  /** @type {(inputs: Statusbar_Human_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.count} \u9700\u4EBA\u5DE5`
+    );
+  }
+);
+var statusbar_human_one2 = (
+  /** @type {(inputs: Statusbar_Human_OneInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 \u9700\u4EBA\u5DE5`
+    );
+  }
+);
+var statusbar_offline2 = (
+  /** @type {(inputs: Statusbar_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 \u5DF2\u79BB\u7EBF`
+    );
+  }
+);
+var statusbar_paused2 = (
+  /** @type {(inputs: Statusbar_PausedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 \u5DF2\u6682\u505C`
+    );
+  }
+);
+var statusbar_resting_pill2 = (
+  /** @type {(inputs: Statusbar_Resting_PillInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 \u6258\u7BA1`
+    );
+  }
+);
+var statusbar_resting_suffix2 = (
+  /** @type {(inputs: Statusbar_Resting_SuffixInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 \u4F11\u606F\u6258\u7BA1\u4E2D`
+    );
+  }
+);
+var statusbar_running_many2 = (
+  /** @type {(inputs: Statusbar_Running_ManyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.count} \u8FD0\u884C\u4E2D${i?.resting}`
+    );
+  }
+);
+var statusbar_running_more2 = (
+  /** @type {(inputs: Statusbar_Running_MoreInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\xB7 \u53E6\u6709 ${i?.count} \u4E2A\u8FD0\u884C\u4E2D`
+    );
+  }
+);
+var statusbar_running_one2 = (
+  /** @type {(inputs: Statusbar_Running_OneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.stage}${i?.resting}`
+    );
+  }
+);
+var statusbar_running_primary_plus2 = (
+  /** @type {(inputs: Statusbar_Running_Primary_PlusInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate \xB7 ${i?.stage} (+${i?.extra})${i?.resting}`
+    );
+  }
+);
+var statusbar_stage_arbitrate2 = (
+  /** @type {(inputs: Statusbar_Stage_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EF2\u88C1\u4E2D`
+    );
+  }
+);
+var statusbar_stage_decide2 = (
+  /** @type {(inputs: Statusbar_Stage_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56\u4E2D`
+    );
+  }
+);
+var statusbar_stage_plan2 = (
+  /** @type {(inputs: Statusbar_Stage_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u4E2D`
+    );
+  }
+);
+var statusbar_stage_plan_round2 = (
+  /** @type {(inputs: Statusbar_Stage_Plan_RoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u4E2D R${i?.round}`
+    );
+  }
+);
+var statusbar_stage_review2 = (
+  /** @type {(inputs: Statusbar_Stage_ReviewInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BA1\u6838\u4E2D R${i?.round}`
+    );
+  }
+);
+var statusbar_stage_running2 = (
+  /** @type {(inputs: Statusbar_Stage_RunningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDB\u884C\u4E2D`
+    );
+  }
+);
+var statusbar_tip_active2 = (
+  /** @type {(inputs: Statusbar_Tip_ActiveInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}\uFF09\uFF1A\u8FD0\u884C\u4E2D \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_cli_missing2 = (
+  /** @type {(inputs: Statusbar_Tip_Cli_MissingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}\uFF09\uFF1ACLI \u672A\u5B89\u88C5 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_default2 = (
+  /** @type {(inputs: Statusbar_Tip_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_delegated2 = (
+  /** @type {(inputs: Statusbar_Tip_DelegatedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}\uFF09\uFF1A\u4F11\u606F\u6258\u7BA1\u4E2D${i?.rem} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_delegated_rem2 = (
+  /** @type {(inputs: Statusbar_Tip_Delegated_RemInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\uFF08\u5269 ${i?.rem}\uFF09`
+    );
+  }
+);
+var statusbar_tip_human2 = (
+  /** @type {(inputs: Statusbar_Tip_HumanInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}${i?.resting}\uFF09\uFF1A${i?.count} \u4E2A\u5DE5\u4F5C\u533A\u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_offline2 = (
+  /** @type {(inputs: Statusbar_Tip_OfflineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_paused2 = (
+  /** @type {(inputs: Statusbar_Tip_PausedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_running_footer2 = (
+  /** @type {(inputs: Statusbar_Tip_Running_FooterInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var statusbar_tip_running_head2 = (
+  /** @type {(inputs: Statusbar_Tip_Running_HeadInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}${i?.resting}\uFF09\uFF1A${i?.count} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C`
+    );
+  }
+);
+var statusbar_tip_running_inline2 = (
+  /** @type {(inputs: Statusbar_Tip_Running_InlineInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `OwlGate\uFF08${i?.host}${i?.resting}\uFF09\uFF1A${i?.count} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    );
+  }
+);
+var step_arbitrate2 = (
+  /** @type {(inputs: Step_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EF2\u88C1`
+    );
+  }
+);
+var step_decide2 = (
+  /** @type {(inputs: Step_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56`
+    );
+  }
+);
+var step_plan2 = (
+  /** @type {(inputs: Step_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848`
+    );
+  }
+);
+var step_review2 = (
+  /** @type {(inputs: Step_ReviewInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BA1\u67E5 R${i?.round}`
+    );
+  }
+);
+var step_running_arbitrate2 = (
+  /** @type {(inputs: Step_Running_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EF2\u88C1\u4E2D`
+    );
+  }
+);
+var step_running_decide2 = (
+  /** @type {(inputs: Step_Running_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56\u4E2D`
+    );
+  }
+);
+var step_running_plan2 = (
+  /** @type {(inputs: Step_Running_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848\u8BC4\u5BA1\u4E2D`
+    );
+  }
+);
+var step_running_review2 = (
+  /** @type {(inputs: Step_Running_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BA1\u67E5\u8FD0\u884C\u4E2D`
+    );
+  }
+);
+var system_channel_in_process2 = (
+  /** @type {(inputs: System_Channel_In_ProcessInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDB\u7A0B\u5185\u8C03\u7528`
+    );
+  }
+);
+var system_channel_orca_sub2 = (
+  /** @type {(inputs: System_Channel_Orca_SubInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `orca \u5B50\u8FDB\u7A0B`
+    );
+  }
+);
+var system_channel_spawns2 = (
+  /** @type {(inputs: System_Channel_SpawnsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.kind}\uFF08${i?.spawns} \u8FDB\u7A0B/\u6B21\uFF09`
+    );
+  }
+);
+var system_check_update2 = (
+  /** @type {(inputs: System_Check_UpdateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u68C0\u67E5\u66F4\u65B0`
+    );
+  }
+);
+var system_checking_update2 = (
+  /** @type {(inputs: System_Checking_UpdateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u68C0\u67E5\u4E2D\u2026`
+    );
+  }
+);
+var system_cli_newer_badge2 = (
+  /** @type {(inputs: System_Cli_Newer_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI \u8F83\u65B0`
+    );
+  }
+);
+var system_cli_newer_text2 = (
+  /** @type {(inputs: System_Cli_Newer_TextInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `v${i?.cli}\uFF08\u9AD8\u4E8E\u63D2\u4EF6 v${i?.plugin}\uFF09`
+    );
+  }
+);
+var system_cli_not_installed2 = (
+  /** @type {(inputs: System_Cli_Not_InstalledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u5B89\u88C5`
+    );
+  }
+);
+var system_cli_outdated_badge2 = (
+  /** @type {(inputs: System_Cli_Outdated_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7248\u672C\u8FC7\u65E7`
+    );
+  }
+);
+var system_cli_path_copied2 = (
+  /** @type {(inputs: System_Cli_Path_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI \u8DEF\u5F84\u5DF2\u590D\u5236`
+    );
+  }
+);
+var system_cli_path_copy_aria2 = (
+  /** @type {(inputs: System_Cli_Path_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236 CLI \u8DEF\u5F84`
+    );
+  }
+);
+var system_cli_up_to_date_badge2 = (
+  /** @type {(inputs: System_Cli_Up_To_Date_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6700\u65B0`
+    );
+  }
+);
+var system_conn_channel2 = (
+  /** @type {(inputs: System_Conn_ChannelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u901A\u9053`
+    );
+  }
+);
+var system_conn_host2 = (
+  /** @type {(inputs: System_Conn_HostInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A`
+    );
+  }
+);
+var system_conn_last_contact2 = (
+  /** @type {(inputs: System_Conn_Last_ContactInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6700\u8FD1\u901A\u4FE1`
+    );
+  }
+);
+var system_conn_last_contact_skeleton2 = (
+  /** @type {(inputs: System_Conn_Last_Contact_SkeletonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u6700\u8FD1\u901A\u4FE1\u65F6\u95F4`
+    );
+  }
+);
+var system_conn_latency2 = (
+  /** @type {(inputs: System_Conn_LatencyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5EF6\u65F6`
+    );
+  }
+);
+var system_conn_latency_local2 = (
+  /** @type {(inputs: System_Conn_Latency_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u673A`
+    );
+  }
+);
+var system_conn_latency_reading2 = (
+  /** @type {(inputs: System_Conn_Latency_ReadingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u5EF6\u65F6`
+    );
+  }
+);
+var system_conn_latency_stats2 = (
+  /** @type {(inputs: System_Conn_Latency_StatsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6700\u8FD1 ${i?.last} \xB7 \u4E2D\u4F4D ${i?.med}`
+    );
+  }
+);
+var system_conn_offline2 = (
+  /** @type {(inputs: System_Conn_OfflineInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u79BB\u7EBF`
+    );
+  }
+);
+var system_conn_ok2 = (
+  /** @type {(inputs: System_Conn_OkInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6B63\u5E38`
+    );
+  }
+);
+var system_conn_ping2 = (
+  /** @type {(inputs: System_Conn_PingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u901F`
+    );
+  }
+);
+var system_conn_ping_failed2 = (
+  /** @type {(inputs: System_Conn_Ping_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u901F\u5931\u8D25`
+    );
+  }
+);
+var system_conn_ping_failed_detail2 = (
+  /** @type {(inputs: System_Conn_Ping_Failed_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u901F\u5931\u8D25\uFF1A${i?.detail}`
+    );
+  }
+);
+var system_conn_pinging2 = (
+  /** @type {(inputs: System_Conn_PingingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D4B\u901F\u4E2D\u2026`
+    );
+  }
+);
+var system_conn_stale_last2 = (
+  /** @type {(inputs: System_Conn_Stale_LastInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u66F4\u65B0 \xB7 \u6700\u540E\u540C\u6B65 ${i?.clock}`
+    );
+  }
+);
+var system_conn_stale_never2 = (
+  /** @type {(inputs: System_Conn_Stale_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F`
+    );
+  }
+);
+var system_conn_title2 = (
+  /** @type {(inputs: System_Conn_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDE\u63A5`
+    );
+  }
+);
+var system_diag_clear_aria2 = (
+  /** @type {(inputs: System_Diag_Clear_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6E05\u7A7A\u65E5\u5FD7`
+    );
+  }
+);
+var system_diag_clear_tip2 = (
+  /** @type {(inputs: System_Diag_Clear_TipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6E05\u7A7A\u5F53\u524D\u4E3B\u673A\u65E5\u5FD7`
+    );
+  }
+);
+var system_diag_copied2 = (
+  /** @type {(inputs: System_Diag_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E5\u5FD7\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F`
+    );
+  }
+);
+var system_diag_desc2 = (
+  /** @type {(inputs: System_Diag_DescInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u6761${i?.warns} \xB7 \u6700\u8FD1\u5728\u4E0A`
+    );
+  }
+);
+var system_diag_desc_empty2 = (
+  /** @type {(inputs: System_Diag_Desc_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6682\u65E0\u8BB0\u5F55`
+    );
+  }
+);
+var system_diag_desc_warns2 = (
+  /** @type {(inputs: System_Diag_Desc_WarnsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      ` \xB7 ${i?.count} \u6761\u8B66\u544A`
+    );
+  }
+);
+var system_diag_export_failed2 = (
+  /** @type {(inputs: System_Diag_Export_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BFC\u51FA\u65E5\u5FD7\u5931\u8D25`
+    );
+  }
+);
+var system_diag_export_failed_detail2 = (
+  /** @type {(inputs: System_Diag_Export_Failed_DetailInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BFC\u51FA\u5931\u8D25\uFF1A${i?.detail}`
+    );
+  }
+);
+var system_diag_exported2 = (
+  /** @type {(inputs: System_Diag_ExportedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E5\u5FD7\u5DF2\u5BFC\u51FA\u5230 ${i?.path}`
+    );
+  }
+);
+var system_diag_exported_name2 = (
+  /** @type {(inputs: System_Diag_Exported_NameInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5BFC\u51FA\u65E5\u5FD7\uFF08${i?.name}\uFF09`
+    );
+  }
+);
+var system_diag_refresh_aria2 = (
+  /** @type {(inputs: System_Diag_Refresh_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5237\u65B0\u65E5\u5FD7`
+    );
+  }
+);
+var system_diag_title2 = (
+  /** @type {(inputs: System_Diag_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6392\u67E5\u65E5\u5FD7`
+    );
+  }
+);
+var system_env_desc_counts2 = (
+  /** @type {(inputs: System_Env_Desc_CountsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u8DEF\u5F84 \xB7 ${i?.count} \u4E2A\u6A21\u578B`
+    );
+  }
+);
+var system_env_desc_default2 = (
+  /** @type {(inputs: System_Env_Desc_DefaultInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u8DEF\u5F84\u4E0E\u6A21\u578B\u76EE\u5F55`
+    );
+  }
+);
+var system_env_global_copied2 = (
+  /** @type {(inputs: System_Env_Global_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u7B56\u7565\u8DEF\u5F84\u5DF2\u590D\u5236`
+    );
+  }
+);
+var system_env_global_copy_aria2 = (
+  /** @type {(inputs: System_Env_Global_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u5168\u5C40\u7B56\u7565\u8DEF\u5F84`
+    );
+  }
+);
+var system_env_global_empty2 = (
+  /** @type {(inputs: System_Env_Global_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u914D\u7F6E\uFF08\u5185\u7F6E\u9ED8\u8BA4\uFF09`
+    );
+  }
+);
+var system_env_global_label2 = (
+  /** @type {(inputs: System_Env_Global_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u7B56\u7565`
+    );
+  }
+);
+var system_env_last_fetch2 = (
+  /** @type {(inputs: System_Env_Last_FetchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0A\u6B21\u8BFB\u53D6`
+    );
+  }
+);
+var system_env_model_count2 = (
+  /** @type {(inputs: System_Env_Model_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u4E2A`
+    );
+  }
+);
+var system_env_model_label2 = (
+  /** @type {(inputs: System_Env_Model_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6A21\u578B\u6570\u91CF`
+    );
+  }
+);
+var system_env_repo_copied2 = (
+  /** @type {(inputs: System_Env_Repo_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u7B56\u7565\u8DEF\u5F84\u5DF2\u590D\u5236`
+    );
+  }
+);
+var system_env_repo_copy_aria2 = (
+  /** @type {(inputs: System_Env_Repo_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u4ED3\u5E93\u7B56\u7565\u8DEF\u5F84`
+    );
+  }
+);
+var system_env_repo_empty2 = (
+  /** @type {(inputs: System_Env_Repo_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u8986\u76D6`
+    );
+  }
+);
+var system_env_repo_label2 = (
+  /** @type {(inputs: System_Env_Repo_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u8986\u76D6`
+    );
+  }
+);
+var system_env_title2 = (
+  /** @type {(inputs: System_Env_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u73AF\u5883\u8BE6\u60C5`
+    );
+  }
+);
+var system_env_warnings_count2 = (
+  /** @type {(inputs: System_Env_Warnings_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u6761`
+    );
+  }
+);
+var system_env_warnings_label2 = (
+  /** @type {(inputs: System_Env_Warnings_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u544A\u8B66`
+    );
+  }
+);
+var system_follow_workspace2 = (
+  /** @type {(inputs: System_Follow_WorkspaceInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DDF\u968F Orca \u81EA\u52A8\u5207\u4E3B\u673A`
+    );
+  }
+);
+var system_footer_cli_missing2 = (
+  /** @type {(inputs: System_Footer_Cli_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `CLI \u672A\u88C5`
+    );
+  }
+);
+var system_footer_install_tip2 = (
+  /** @type {(inputs: System_Footer_Install_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5B89\u88C5 CLI v${i?.version}`
+    );
+  }
+);
+var system_footer_plugin_cli2 = (
+  /** @type {(inputs: System_Footer_Plugin_CliInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63D2\u4EF6 v${i?.plugin} \xB7 CLI v${i?.cli}`
+    );
+  }
+);
+var system_footer_upgrade_tip2 = (
+  /** @type {(inputs: System_Footer_Upgrade_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5347\u7EA7 CLI \u81F3 v${i?.version}`
+    );
+  }
+);
+var system_install_cli2 = (
+  /** @type {(inputs: System_Install_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5B89\u88C5 CLI`
+    );
+  }
+);
+var system_path_label2 = (
+  /** @type {(inputs: System_Path_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DEF\u5F84`
+    );
+  }
+);
+var system_plugin_label2 = (
+  /** @type {(inputs: System_Plugin_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63D2\u4EF6`
+    );
+  }
+);
+var system_reinstall_cli2 = (
+  /** @type {(inputs: System_Reinstall_CliInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u91CD\u88C5 CLI`
+    );
+  }
+);
+var system_reinstalling2 = (
+  /** @type {(inputs: System_ReinstallingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u91CD\u88C5\u4E2D\u2026`
+    );
+  }
+);
+var system_upgrade_cmd_copied2 = (
+  /** @type {(inputs: System_Upgrade_Cmd_CopiedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5347\u7EA7\u547D\u4EE4\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F`
+    );
+  }
+);
+var system_upgrade_cmd_copy_aria2 = (
+  /** @type {(inputs: System_Upgrade_Cmd_Copy_AriaInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u5236\u5347\u7EA7\u547D\u4EE4`
+    );
+  }
+);
+var system_upgrade_to2 = (
+  /** @type {(inputs: System_Upgrade_ToInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5347\u7EA7\u81F3 v${i?.version}`
+    );
+  }
+);
+var system_version_title2 = (
+  /** @type {(inputs: System_Version_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7248\u672C`
+    );
+  }
+);
+var timeline_advisories_count2 = (
+  /** @type {(inputs: Timeline_Advisories_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u6761\u5EFA\u8BAE`
+    );
+  }
+);
+var timeline_all_pass2 = (
+  /** @type {(inputs: Timeline_All_PassInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u90E8\u653E\u884C`
+    );
+  }
+);
+var timeline_brief_open2 = (
+  /** @type {(inputs: Timeline_Brief_OpenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 ${i?.state} \xB7 ${i?.open} \u5F85\u4FEE`
+    );
+  }
+);
+var timeline_brief_pass_fixed2 = (
+  /** @type {(inputs: Timeline_Brief_Pass_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u653E\u884C \xB7 ${i?.count} \u963B\u65AD\u5168\u4FEE`
+    );
+  }
+);
+var timeline_brief_running2 = (
+  /** @type {(inputs: Timeline_Brief_RunningInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 \u8FDB\u884C\u4E2D`
+    );
+  }
+);
+var timeline_brief_state2 = (
+  /** @type {(inputs: Timeline_Brief_StateInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.step} \xB7 ${i?.state}`
+    );
+  }
+);
+var timeline_btn_open2 = (
+  /** @type {(inputs: Timeline_Btn_OpenInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6253\u5F00\u7EC8\u7AEF`
+    );
+  }
+);
+var timeline_btn_opening2 = (
+  /** @type {(inputs: Timeline_Btn_OpeningInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6B63\u5728\u6253\u5F00\u2026`
+    );
+  }
+);
+var timeline_btn_resume2 = (
+  /** @type {(inputs: Timeline_Btn_ResumeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6062\u590D\u4F1A\u8BDD \xB7 \u4F1A\u91CD\u542F agent`
+    );
+  }
+);
+var timeline_btn_resuming2 = (
+  /** @type {(inputs: Timeline_Btn_ResumingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6B63\u5728\u6062\u590D\u2026`
+    );
+  }
+);
+var timeline_count_blocked2 = (
+  /** @type {(inputs: Timeline_Count_BlockedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u62E6\u622A`
+    );
+  }
+);
+var timeline_count_human2 = (
+  /** @type {(inputs: Timeline_Count_HumanInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u9700\u4EBA\u5DE5`
+    );
+  }
+);
+var timeline_count_passed2 = (
+  /** @type {(inputs: Timeline_Count_PassedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u5DF2\u653E\u884C`
+    );
+  }
+);
+var timeline_count_running2 = (
+  /** @type {(inputs: Timeline_Count_RunningInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u8FDB\u884C\u4E2D`
+    );
+  }
+);
+var timeline_diff_branch2 = (
+  /** @type {(inputs: Timeline_Diff_BranchInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u76F8\u5BF9\u4E3B\u5E72`
+    );
+  }
+);
+var timeline_diff_clean2 = (
+  /** @type {(inputs: Timeline_Diff_CleanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DE5\u4F5C\u533A\u5E72\u51C0`
+    );
+  }
+);
+var timeline_diff_files2 = (
+  /** @type {(inputs: Timeline_Diff_FilesInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.scope} \xB7 ${i?.files} \u4E2A\u6587\u4EF6 \xB7`
+    );
+  }
+);
+var timeline_diff_label2 = (
+  /** @type {(inputs: Timeline_Diff_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6539\u52A8`
+    );
+  }
+);
+var timeline_diff_working2 = (
+  /** @type {(inputs: Timeline_Diff_WorkingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u63D0\u4EA4`
+    );
+  }
+);
+var timeline_dispute_prefix2 = (
+  /** @type {(inputs: Timeline_Dispute_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E89\u8BAE\uFF1A${i?.text}`
+    );
+  }
+);
+var timeline_empty_hint_plan2 = (
+  /** @type {(inputs: Timeline_Empty_Hint_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6539\u534F\u8BAE\u6216\u8868\u7ED3\u6784\u524D\uFF0C\u5148\u8DD1`
+    );
+  }
+);
+var timeline_empty_preview_human2 = (
+  /** @type {(inputs: Timeline_Empty_Preview_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0B\u6B21 push \u9700\u4EBA\u5DE5\u786E\u8BA4`
+    );
+  }
+);
+var timeline_empty_preview_label2 = (
+  /** @type {(inputs: Timeline_Empty_Preview_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6309\u5F53\u524D\u6539\u52A8\u9884\u6F14`
+    );
+  }
+);
+var timeline_empty_preview_review2 = (
+  /** @type {(inputs: Timeline_Empty_Preview_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u5BA1\u67E5`
+    );
+  }
+);
+var timeline_empty_preview_skip2 = (
+  /** @type {(inputs: Timeline_Empty_Preview_SkipInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0B\u6B21 push \u4F1A\u8DF3\u8FC7\u5BA1\u67E5`
+    );
+  }
+);
+var timeline_empty_title2 = (
+  /** @type {(inputs: Timeline_Empty_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55`
+    );
+  }
+);
+var timeline_finding_advisory2 = (
+  /** @type {(inputs: Timeline_Finding_AdvisoryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u53C2\u8003`
+    );
+  }
+);
+var timeline_finding_overruled2 = (
+  /** @type {(inputs: Timeline_Finding_OverruledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u9A73\u56DE`
+    );
+  }
+);
+var timeline_finding_resolved_round2 = (
+  /** @type {(inputs: Timeline_Finding_Resolved_RoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `R${i?.round} \u5DF2\u4FEE`
+    );
+  }
+);
+var timeline_finding_upheld2 = (
+  /** @type {(inputs: Timeline_Finding_UpheldInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7EF4\u6301`
+    );
+  }
+);
+var timeline_fixed_badge2 = (
+  /** @type {(inputs: Timeline_Fixed_BadgeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u4FEE`
+    );
+  }
+);
+var timeline_fixed_heading2 = (
+  /** @type {(inputs: Timeline_Fixed_HeadingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u8F6E\u786E\u8BA4\u4FEE\u590D ${i?.count} \u9879`
+    );
+  }
+);
+var timeline_host_empty2 = (
+  /** @type {(inputs: Timeline_Host_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BE5\u4E3B\u673A\u6682\u65E0\u95E8\u7981\u8BB0\u5F55\u3002`
+    );
+  }
+);
+var timeline_host_subtitle2 = (
+  /** @type {(inputs: Timeline_Host_SubtitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.projects} \u4E2A\u9879\u76EE \xB7 ${i?.worktrees} \u4E2A worktree`
+    );
+  }
+);
+var timeline_inline_advisories2 = (
+  /** @type {(inputs: Timeline_Inline_AdvisoriesInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u963B\u65AD \xB7 ${i?.count} \u5EFA\u8BAE`
+    );
+  }
+);
+var timeline_inline_all_fixed2 = (
+  /** @type {(inputs: Timeline_Inline_All_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u963B\u65AD\u5168\u4FEE`
+    );
+  }
+);
+var timeline_inline_open2 = (
+  /** @type {(inputs: Timeline_Inline_OpenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5269 ${i?.open} \u963B\u65AD`
+    );
+  }
+);
+var timeline_inline_open_fixed2 = (
+  /** @type {(inputs: Timeline_Inline_Open_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5269 ${i?.open} \u963B\u65AD \xB7 \u4FEE ${i?.resolved}`
+    );
+  }
+);
+var timeline_list_project_aria2 = (
+  /** @type {(inputs: Timeline_List_Project_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9879\u76EE ${i?.name}`
+    );
+  }
+);
+var timeline_list_step_aria2 = (
+  /** @type {(inputs: Timeline_List_Step_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6B65\u9AA4 ${i?.label}`
+    );
+  }
+);
+var timeline_list_worktree_aria2 = (
+  /** @type {(inputs: Timeline_List_Worktree_AriaInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DE5\u4F5C\u533A ${i?.name}`
+    );
+  }
+);
+var timeline_open_file_line_tip2 = (
+  /** @type {(inputs: Timeline_Open_File_Line_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 ${i?.loc}\uFF08\u7B2C ${i?.line} \u884C\uFF09`
+    );
+  }
+);
+var timeline_open_file_tip2 = (
+  /** @type {(inputs: Timeline_Open_File_TipInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 ${i?.loc}`
+    );
+  }
+);
+var timeline_pill_block2 = (
+  /** @type {(inputs: Timeline_Pill_BlockInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.short} \u62E6\u622A`
+    );
+  }
+);
+var timeline_pill_block_count2 = (
+  /** @type {(inputs: Timeline_Pill_Block_CountInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.short} \u62E6 ${i?.count}`
+    );
+  }
+);
+var timeline_project_empty2 = (
+  /** @type {(inputs: Timeline_Project_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BE5\u9879\u76EE\u6682\u65E0 worktree \u95E8\u7981\u8BB0\u5F55\u3002`
+    );
+  }
+);
+var timeline_project_subtitle2 = (
+  /** @type {(inputs: Timeline_Project_SubtitleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.count} \u4E2A worktree \xB7 \u4ECA\u5929`
+    );
+  }
+);
+var timeline_rule_index2 = (
+  /** @type {(inputs: Timeline_Rule_IndexInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u89C4\u5219 #${i?.index}`
+    );
+  }
+);
+var timeline_ruling_prefix2 = (
+  /** @type {(inputs: Timeline_Ruling_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u88C1\u51B3\uFF1A${i?.text}`
+    );
+  }
+);
+var timeline_sev_blocker2 = (
+  /** @type {(inputs: Timeline_Sev_BlockerInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9AD8`
+    );
+  }
+);
+var timeline_sev_major2 = (
+  /** @type {(inputs: Timeline_Sev_MajorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E2D`
+    );
+  }
+);
+var timeline_sev_minor2 = (
+  /** @type {(inputs: Timeline_Sev_MinorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F4E`
+    );
+  }
+);
+var timeline_skeleton_steps2 = (
+  /** @type {(inputs: Timeline_Skeleton_StepsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u52A0\u8F7D\u6D41\u6C34\u7EBF\u6B65\u9AA4`
+    );
+  }
+);
+var timeline_skeleton_title2 = (
+  /** @type {(inputs: Timeline_Skeleton_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u52A0\u8F7D\u95E8\u7981\u65F6\u95F4\u7EBF`
+    );
+  }
+);
+var timeline_snippet_fixed2 = (
+  /** @type {(inputs: Timeline_Snippet_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FEE ${i?.count}`
+    );
+  }
+);
+var timeline_snippet_fixed_found2 = (
+  /** @type {(inputs: Timeline_Snippet_Fixed_FoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FEE ${i?.resolved} \xB7 \u53D1\u73B0 ${i?.raised}`
+    );
+  }
+);
+var timeline_snippet_found2 = (
+  /** @type {(inputs: Timeline_Snippet_FoundInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u53D1\u73B0 ${i?.count}`
+    );
+  }
+);
+var timeline_stale_never2 = (
+  /** @type {(inputs: Timeline_Stale_NeverInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A\u79BB\u7EBF \xB7 \u6682\u65E0\u5386\u53F2\u6210\u529F\u8BB0\u5F55`
+    );
+  }
+);
+var timeline_stale_prior2 = (
+  /** @type {(inputs: Timeline_Stale_PriorInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6570\u636E\u5DF2\u8FC7\u671F \xB7 \u6700\u540E\u6210\u529F ${i?.clock}`
+    );
+  }
+);
+var timeline_totals_issues2 = (
+  /** @type {(inputs: Timeline_Totals_IssuesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95EE\u9898`
+    );
+  }
+);
+var timeline_totals_issues_clean2 = (
+  /** @type {(inputs: Timeline_Totals_Issues_CleanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u963B\u65AD`
+    );
+  }
+);
+var timeline_totals_issues_fixed2 = (
+  /** @type {(inputs: Timeline_Totals_Issues_FixedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FEE ${i?.count}`
+    );
+  }
+);
+var timeline_totals_issues_left2 = (
+  /** @type {(inputs: Timeline_Totals_Issues_LeftInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5269 ${i?.count}`
+    );
+  }
+);
+var timeline_totals_issues_left_sep2 = (
+  /** @type {(inputs: Timeline_Totals_Issues_Left_SepInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5269 ${i?.count} \xB7`
+    );
+  }
+);
+var timeline_totals_issues_tips2 = (
+  /** @type {(inputs: Timeline_Totals_Issues_TipsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\xB7 ${i?.count} \u5EFA\u8BAE`
+    );
+  }
+);
+var timeline_totals_time2 = (
+  /** @type {(inputs: Timeline_Totals_TimeInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8017\u65F6`
+    );
+  }
+);
+var timeline_totals_tokens2 = (
+  /** @type {(inputs: Timeline_Totals_TokensInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6D88\u8017`
+    );
+  }
+);
+var timeline_trigger_prefix2 = (
+  /** @type {(inputs: Timeline_Trigger_PrefixInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u89E6\u53D1\uFF1A${i?.text}`
+    );
+  }
+);
+var timeline_ungrouped2 = (
+  /** @type {(inputs: Timeline_UngroupedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u5206\u7EC4`
+    );
+  }
+);
+var worker_cli_check_failed2 = (
+  /** @type {(inputs: Worker_Cli_Check_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${i?.error}`
+    );
+  }
+);
+var worker_cli_check_missing2 = (
+  /** @type {(inputs: Worker_Cli_Check_MissingInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u63D2\u4EF6\u5185\u7F6E CLI v${i?.plugin}\uFF0C\u5F53\u524D\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 CLI`
+    );
+  }
+);
+var worker_cli_check_newer2 = (
+  /** @type {(inputs: Worker_Cli_Check_NewerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u53D1\u73B0\u65B0\u7248\u672C v${i?.latest}\uFF08\u5F53\u524D\u63D2\u4EF6 v${i?.plugin}\uFF09\uFF0C\u8BF7\u5728 Orca \u63D2\u4EF6\u7BA1\u7406\u4E2D\u66F4\u65B0\u63D2\u4EF6\u540E\u540C\u6B65 CLI`
+    );
+  }
+);
+var worker_cli_check_sync2 = (
+  /** @type {(inputs: Worker_Cli_Check_SyncInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u53D1\u73B0\u53EF\u540C\u6B65\u7684\u5185\u7F6E CLI v${i?.plugin}\uFF08\u5F53\u524D v${i?.current}\uFF09`
+    );
+  }
+);
+var worker_cli_check_up_to_date2 = (
+  /** @type {(inputs: Worker_Cli_Check_Up_To_DateInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C\uFF08v${i?.version}\uFF09`
+    );
+  }
+);
+var worker_cli_install_failed2 = (
+  /** @type {(inputs: Worker_Cli_Install_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u673A CLI \u5B89\u88C5\u5931\u8D25`
+    );
+  }
+);
+var worker_cli_preserved2 = (
+  /** @type {(inputs: Worker_Cli_PreservedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 CLI\uFF08${i?.path}\uFF09\uFF0C\u672A\u8986\u76D6`
+    );
+  }
+);
+var worker_cli_ready2 = (
+  /** @type {(inputs: Worker_Cli_ReadyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u673A CLI \u5DF2\u5C31\u7EEA\uFF08${i?.path}\uFF09`
+    );
+  }
+);
+var worker_codex_trust_disabled2 = (
+  /** @type {(inputs: Worker_Codex_Trust_DisabledInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex \u94A9\u5B50\u5DF2\u88AB\u624B\u52A8\u7981\u7528\uFF08\u672A\u81EA\u52A8\u542F\u7528\uFF09\uFF1A${i?.key}`
+    );
+  }
+);
+var worker_codex_trust_granted2 = (
+  /** @type {(inputs: Worker_Codex_Trust_GrantedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex \u94A9\u5B50\u5DF2\u81EA\u52A8\u4FE1\u4EFB${i?.path}`
+    );
+  }
+);
+var worker_codex_trust_persisted_only2 = (
+  /** @type {(inputs: Worker_Codex_Trust_Persisted_OnlyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5199\u5165\u4F46\u672A\u786E\u8BA4\uFF1A${i?.key}`
+    );
+  }
+);
+var worker_codex_trust_recheck_failed2 = (
+  /** @type {(inputs: Worker_Codex_Trust_Recheck_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u590D\u68C0\u672A\u901A\u8FC7`
+    );
+  }
+);
+var worker_codex_trust_skipped2 = (
+  /** @type {(inputs: Worker_Codex_Trust_SkippedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u8DF3\u8FC7 Codex \u81EA\u52A8\u4FE1\u4EFB\uFF08${i?.reason}\uFF09\uFF1B\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u786E\u8BA4\u4FE1\u4EFB`
+    );
+  }
+);
+var worker_codex_trust_unchanged2 = (
+  /** @type {(inputs: Worker_Codex_Trust_UnchangedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex \u94A9\u5B50\u5DF2\u5904\u4E8E\u4FE1\u4EFB\u72B6\u6001`
+    );
+  }
+);
+var worker_codex_trust_unconfirmed2 = (
+  /** @type {(inputs: Worker_Codex_Trust_UnconfirmedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Codex \u81EA\u52A8\u4FE1\u4EFB\u672A\u786E\u8BA4\uFF08${i?.reason}\uFF09\uFF1B\u8BF7\u5728 Codex \u4E2D\u8FD0\u884C /hooks \u68C0\u67E5`
+    );
+  }
+);
+var worker_codex_trust_unknown_reason2 = (
+  /** @type {(inputs: Worker_Codex_Trust_Unknown_ReasonInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u539F\u56E0\u672A\u77E5`
+    );
+  }
+);
+var worker_codex_trust_unresolved2 = (
+  /** @type {(inputs: Worker_Codex_Trust_UnresolvedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u786E\u8BA4\uFF1A${i?.key}`
+    );
+  }
+);
+var worker_config_empty2 = (
+  /** @type {(inputs: Worker_Config_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002`
+    );
+  }
+);
+var worker_config_missing_repo2 = (
+  /** @type {(inputs: Worker_Config_Missing_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002`
+    );
+  }
+);
+var worker_config_missing_repo_save2 = (
+  /** @type {(inputs: Worker_Config_Missing_Repo_SaveInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u518D\u4FDD\u5B58\u914D\u7F6E\u3002`
+    );
+  }
+);
+var worker_config_promote_empty2 = (
+  /** @type {(inputs: Worker_Config_Promote_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u6307\u5B9A\u8981\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u7684\u5B57\u6BB5\u3002`
+    );
+  }
+);
+var worker_config_promote_failed2 = (
+  /** @type {(inputs: Worker_Config_Promote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25`
+    );
+  }
+);
+var worker_config_save_failed2 = (
+  /** @type {(inputs: Worker_Config_Save_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4FDD\u5B58\u7B56\u7565\u5931\u8D25`
+    );
+  }
+);
+var worker_config_saved_global2 = (
+  /** @type {(inputs: Worker_Config_Saved_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58`
+    );
+  }
+);
+var worker_config_saved_local2 = (
+  /** @type {(inputs: Worker_Config_Saved_LocalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml`
+    );
+  }
+);
+var worker_config_saved_remote2 = (
+  /** @type {(inputs: Worker_Config_Saved_RemoteInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`
+    );
+  }
+);
+var worker_config_unset_empty2 = (
+  /** @type {(inputs: Worker_Config_Unset_EmptyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u6307\u5B9A\u8981\u6062\u590D\u7EE7\u627F\u7684\u5B57\u6BB5\u3002`
+    );
+  }
+);
+var worker_config_unset_failed2 = (
+  /** @type {(inputs: Worker_Config_Unset_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6062\u590D\u7EE7\u627F\u5931\u8D25`
+    );
+  }
+);
+var worker_decision_accepted2 = (
+  /** @type {(inputs: Worker_Decision_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u91C7\u7EB3 ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_accepted_opt2 = (
+  /** @type {(inputs: Worker_Decision_Accepted_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u91C7\u7EB3 ${i?.caseId}\uFF08${i?.optionId}\uFF09`
+    );
+  }
+);
+var worker_decision_already_accepted2 = (
+  /** @type {(inputs: Worker_Decision_Already_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56 ${i?.caseId} \u5DF2\u91C7\u7EB3\uFF0C\u65E0\u9700\u91CD\u590D\u64CD\u4F5C`
+    );
+  }
+);
+var worker_decision_already_rolled_back2 = (
+  /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56 ${i?.caseId} \u5DF2\u56DE\u6EDA\uFF0C\u8DF3\u8FC7\u91CD\u590D\u6267\u884C`
+    );
+  }
+);
+var worker_decision_manual_fallback2 = (
+  /** @type {(inputs: Worker_Decision_Manual_FallbackInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9700\u8981\u4EBA\u5DE5\u8865\u507F`
+    );
+  }
+);
+var worker_decision_manual_next2 = (
+  /** @type {(inputs: Worker_Decision_Manual_NextInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\uFF1B\u5B8C\u6210\u540E\u6267\u884C ${i?.cmd}`
+    );
+  }
+);
+var worker_decision_manual_rollback2 = (
+  /** @type {(inputs: Worker_Decision_Manual_RollbackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u9700\u4EBA\u5DE5\u6267\u884C\u56DE\u6EDA${i?.reason}\uFF1A${i?.summary}${i?.next}`
+    );
+  }
+);
+var worker_decision_manual_summary_cmd2 = (
+  /** @type {(inputs: Worker_Decision_Manual_Summary_CmdInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}\uFF1B\u547D\u4EE4\uFF1A${i?.command}`
+    );
+  }
+);
+var worker_decision_missing_id2 = (
+  /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7F3A\u5C11\u51B3\u7B56 caseId\u3002`
+    );
+  }
+);
+var worker_decision_reason_base_sha_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BB0\u5F55\u7684 base_sha\uFF08${i?.recorded}\uFF09\u4E0E\u51B3\u7B56\u524D\u57FA\u7EBF\uFF08${i?.baseline}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_branch_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Branch_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u5206\u652F\uFF08${i?.current}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u7684\u5206\u652F\uFF08${i?.expected}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_missing_trailer2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Missing_TrailerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.baseSha7}..HEAD \u533A\u95F4\u5185\u7684 ${i?.count} \u4E2A\u63D0\u4EA4\u5747\u7F3A\u5C11\u5F52\u56E0\u6807\u8BB0\uFF08OwlGate-Decision: ${i?.caseId}\uFF09\uFF0C\u5DF2\u62D2\u7EDD\u76F2\u76EE\u56DE\u6EDA`
+    );
+  }
+);
+var worker_decision_reason_no_direct_shell2 = (
+  /** @type {(inputs: Worker_Decision_Reason_No_Direct_ShellInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u4F1A\u5728 Shell \u4E2D\u76F4\u63A5\u6267\u884C\u6A21\u578B\u751F\u6210\u7684\u547D\u4EE4\u6216\u4EBA\u5DE5\u6B65\u9AA4`
+    );
+  }
+);
+var worker_decision_reason_repo_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Repo_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4ED3\u5E93\uFF08${i?.current}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u7684\u4ED3\u5E93\uFF08${i?.expected}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_revert_conflict2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Revert_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u52A8\u56DE\u6EDA\u5F52\u56E0\u63D0\u4EA4\uFF08${i?.commits}\uFF09\u65F6\u53D1\u751F\u51B2\u7A81\u5E76\u5DF2\u4E2D\u6B62\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_decision_reason_worktree_unverified2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6821\u9A8C\u5DE5\u4F5C\u533A ${i?.worktree} \u7684\u4ED3\u5E93\u5F52\u5C5E`
+    );
+  }
+);
+var worker_decision_rolled_back2 = (
+  /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_rolled_back_commits2 = (
+  /** @type {(inputs: Worker_Decision_Rolled_Back_CommitsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${i?.caseId}\uFF08\u5DF2\u56DE\u6EDA\u63D0\u4EA4\uFF1A${i?.commits}\uFF09`
+    );
+  }
+);
+var worker_decision_updated2 = (
+  /** @type {(inputs: Worker_Decision_UpdatedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u66F4\u65B0\u51B3\u7B56\u5BA1\u9605\u72B6\u6001`
+    );
+  }
+);
+var worker_guidance_install_agent2 = (
+  /** @type {(inputs: Worker_Guidance_Install_AgentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u4E3A ${i?.agent} \u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50`
+    );
+  }
+);
+var worker_guidance_install_all2 = (
+  /** @type {(inputs: Worker_Guidance_Install_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50`
+    );
+  }
+);
+var worker_guidance_invalid_action2 = (
+  /** @type {(inputs: Worker_Guidance_Invalid_ActionInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6548\u7684\u81EA\u52A8\u63D0\u9192\u64CD\u4F5C`
+    );
+  }
+);
+var worker_guidance_read_failed2 = (
+  /** @type {(inputs: Worker_Guidance_Read_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25`
+    );
+  }
+);
+var worker_guidance_remote_failed2 = (
+  /** @type {(inputs: Worker_Guidance_Remote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u5931\u8D25`
+    );
+  }
+);
+var worker_guidance_uninstall_agent2 = (
+  /** @type {(inputs: Worker_Guidance_Uninstall_AgentInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u79FB\u9664 ${i?.agent} \u81EA\u52A8\u63D0\u9192\u94A9\u5B50`
+    );
+  }
+);
+var worker_guidance_uninstall_all2 = (
+  /** @type {(inputs: Worker_Guidance_Uninstall_AllInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u79FB\u9664\u81EA\u52A8\u63D0\u9192\u94A9\u5B50`
+    );
+  }
+);
+var worker_host_unreachable2 = (
+  /** @type {(inputs: Worker_Host_UnreachableInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A ${i?.envName}`
+    );
+  }
+);
+var worker_lease_no_slug2 = (
+  /** @type {(inputs: Worker_Lease_No_SlugInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6E90\u4ED3\u5E93\u7F3A\u5C11\u53EF\u9A8C\u8BC1\u7684 owner/repo \u8EAB\u4EFD\uFF0C\u5DF2\u8DF3\u8FC7\u8FDC\u7AEF\u540C\u6B65\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09`
+    );
+  }
+);
+var worker_lease_remote_ambiguous2 = (
+  /** @type {(inputs: Worker_Lease_Remote_AmbiguousInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u4E3B\u673A ${i?.label} \u5B58\u5728\u591A\u4E2A\u5339\u914D\u4ED3\u5E93 ${i?.slug}\uFF0C\u65E0\u6CD5\u552F\u4E00\u8BC6\u522B\uFF0C\u5DF2\u8DF3\u8FC7`
+    );
+  }
+);
+var worker_lease_remote_failed2 = (
+  /** @type {(inputs: Worker_Lease_Remote_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B7E\u53D1\u8FDC\u7AEF\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25`
+    );
+  }
+);
+var worker_lease_remote_missing_repo2 = (
+  /** @type {(inputs: Worker_Lease_Remote_Missing_RepoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u4E3B\u673A ${i?.label} \u672A\u9A8C\u8BC1\u5230\u5339\u914D\u4ED3\u5E93 ${i?.slug}\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09`
+    );
+  }
+);
+var worker_lease_remote_unsupported2 = (
+  /** @type {(inputs: Worker_Lease_Remote_UnsupportedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u4E3B\u673A ${i?.label} CLI \u7248\u672C${i?.version}\u4E0D\u652F\u6301\u5E26\u8FC7\u671F\u65F6\u95F4\u7684\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5DF2\u8DF3\u8FC7\uFF1B\u8BF7\u5148\u5347\u7EA7\u8BE5\u4E3B\u673A CLI\u3002`
+    );
+  }
+);
+var worker_open_file_failed2 = (
+  /** @type {(inputs: Worker_Open_File_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_open_file_invalid_path2 = (
+  /** @type {(inputs: Worker_Open_File_Invalid_PathInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6587\u4EF6\u8DEF\u5F84\u65E0\u6548\u6216\u8D85\u51FA\u5DE5\u4F5C\u533A\u8303\u56F4`
+    );
+  }
+);
+var worker_open_file_no_ws2 = (
+  /** @type {(inputs: Worker_Open_File_No_WsInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u627E\u5230\u5BF9\u5E94\u7684 Orca \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728\u5DE6\u4FA7\u6253\u5F00\u8BE5\u5DE5\u4F5C\u533A`
+    );
+  }
+);
+var worker_open_file_unsupported2 = (
+  /** @type {(inputs: Worker_Open_File_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D Orca \u73AF\u5883\u4E0D\u652F\u6301\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u6587\u4EF6`
+    );
+  }
+);
+var worker_pause_off2 = (
+  /** @type {(inputs: Worker_Pause_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1`
+    );
+  }
+);
+var worker_pause_on2 = (
+  /** @type {(inputs: Worker_Pause_OnInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1`
+    );
+  }
+);
+var worker_quotas_read_failed2 = (
+  /** @type {(inputs: Worker_Quotas_Read_FailedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BFB\u53D6\u672C\u673A\u914D\u989D\u5931\u8D25`
+    );
+  }
+);
+var worker_remote_cli_install_failed2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Install_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} \u5B89\u88C5\u5931\u8D25\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_install_timeout2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Install_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u4E0E Node >= 24\u3002`
+    );
+  }
+);
+var worker_remote_cli_installer_timeout2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Installer_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} \u5B89\u88C5\u5668\u542F\u52A8\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A Node >= 24\u3002`
+    );
+  }
+);
+var worker_remote_cli_no_handle2 = (
+  /** @type {(inputs: Worker_Remote_Cli_No_HandleInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A ${i?.envName} \u672A\u8FD4\u56DE\u7EC8\u7AEF\u53E5\u67C4\u3002`
+    );
+  }
+);
+var worker_remote_cli_no_workspace2 = (
+  /** @type {(inputs: Worker_Remote_Cli_No_WorkspaceInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E3B\u673A ${i?.envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u3002`
+    );
+  }
+);
+var worker_remote_cli_open_term_failed2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Open_Term_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u5728 ${i?.envName} \u6253\u5F00\u7EC8\u7AEF\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_synced2 = (
+  /** @type {(inputs: Worker_Remote_Cli_SyncedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} CLI \u5DF2\u540C\u6B65\u4E3A\u63D2\u4EF6\u5185\u7F6E\u7248\u672C v${i?.version}\u3002`
+    );
+  }
+);
+var worker_remote_cli_synced_preserved2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Synced_PreservedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} CLI \u5DF2\u540C\u6B65\u4E3A\u63D2\u4EF6\u5185\u7F6E\u7248\u672C v${i?.version}\uFF08\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 shim\uFF09\u3002`
+    );
+  }
+);
+var worker_remote_cli_transfer_failed2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Transfer_FailedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5411 ${i?.envName} \u4F20\u8F93\u5B89\u88C5\u5305\u5931\u8D25\uFF08\u7B2C ${i?.chunk}/${i?.total} \u6BB5\uFF09\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_remote_cli_transfer_timeout2 = (
+  /** @type {(inputs: Worker_Remote_Cli_Transfer_TimeoutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.envName} \u5B89\u88C5\u5305\u4F20\u8F93\u8D85\u65F6\uFF08\u7B2C ${i?.chunk}/${i?.total} \u6BB5\uFF09\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`
+    );
+  }
+);
+var worker_remote_guidance_outdated2 = (
+  /** @type {(inputs: Worker_Remote_Guidance_OutdatedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF ${i?.envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u4F7F\u7528 Agent \u81EA\u52A8\u63D0\u9192\u3002`
+    );
+  }
+);
+var worker_remote_jump_fallback2 = (
+  /** @type {(inputs: Worker_Remote_Jump_FallbackInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u4E3B\u673A ${i?.envName} \u672A\u627E\u5230\u5BF9\u5E94\u6D3B\u8DC3\u7EC8\u7AEF\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u70B9\u51FB\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE\u3002`
+    );
+  }
+);
+var worker_remote_jump_fallback_err2 = (
+  /** @type {(inputs: Worker_Remote_Jump_Fallback_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8FDC\u7AEF\u4E3B\u673A ${i?.envName} \u65E0\u6CD5\u81EA\u52A8\u805A\u7126\u4F1A\u8BDD\uFF08${i?.detail}\uFF09\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE\u3002`
+    );
+  }
+);
+var worker_remote_jump_focused2 = (
+  /** @type {(inputs: Worker_Remote_Jump_FocusedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5207\u6362\u5230 ${i?.envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\u3002`
+    );
+  }
+);
+var worker_remote_jump_focused_resume_err2 = (
+  /** @type {(inputs: Worker_Remote_Jump_Focused_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5207\u6362\u5230 ${i?.envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${i?.detail}\uFF09\u3002`
+    );
+  }
+);
+var worker_remote_jump_running_focused2 = (
+  /** @type {(inputs: Worker_Remote_Jump_Running_FocusedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230 ${i?.envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\u3002`
+    );
+  }
+);
+var worker_script_missing2 = (
+  /** @type {(inputs: Worker_Script_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u914D\u7F6E\u81EA\u5B9A\u4E49\u811A\u672C\u8DEF\u5F84\u3002`
+    );
+  }
+);
+var worker_session_missing2 = (
+  /** @type {(inputs: Worker_Session_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F1A\u8BDD\u5DF2\u4E0D\u5728 Orca \u5386\u53F2\u4E2D`
+    );
+  }
+);
+var worker_session_open_err2 = (
+  /** @type {(inputs: Worker_Session_Open_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u805A\u7126\u8FD0\u884C\u4E2D\u7684\u7EC8\u7AEF\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_session_remote_err2 = (
+  /** @type {(inputs: Worker_Session_Remote_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6253\u5F00\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_session_remote_focused2 = (
+  /** @type {(inputs: Worker_Session_Remote_FocusedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5207\u6362\u5230\u8FDC\u7AEF\u5DE5\u4F5C\u533A`
+    );
+  }
+);
+var worker_session_remote_focused_resume_err2 = (
+  /** @type {(inputs: Worker_Session_Remote_Focused_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5207\u6362\u5230\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${i?.detail}\uFF09`
+    );
+  }
+);
+var worker_session_remote_missing2 = (
+  /** @type {(inputs: Worker_Session_Remote_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u627E\u5230\u5BF9\u5E94\u7684\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE`
+    );
+  }
+);
+var worker_session_resume_err2 = (
+  /** @type {(inputs: Worker_Session_Resume_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6062\u590D\u4F1A\u8BDD\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_session_running_focused2 = (
+  /** @type {(inputs: Worker_Session_Running_FocusedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230\u5BF9\u5E94\u5DE5\u4F5C\u533A`
+    );
+  }
+);
+var worker_session_running_unreachable2 = (
+  /** @type {(inputs: Worker_Session_Running_UnreachableInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u4F46\u672A\u627E\u5230\u53EF\u805A\u7126\u7684\u7EC8\u7AEF\u6216\u5DE5\u4F5C\u533A`
+    );
+  }
+);
+var worker_session_ws_err2 = (
+  /** @type {(inputs: Worker_Session_Ws_ErrInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6253\u5F00\u8FD0\u884C\u4E2D\u7684\u5DE5\u4F5C\u533A\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_target_conflict2 = (
+  /** @type {(inputs: Worker_Target_ConflictInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565`
+    );
+  }
+);
+
+// src/apps/plugin/i18n/generated/messages/_index.js
+var common_cancel3 = (
+  /** @type {((inputs?: Common_CancelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_CancelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_cancel2(inputs);
+    return common_cancel(inputs);
+  })
+);
+var common_close3 = (
+  /** @type {((inputs?: Common_CloseInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_CloseInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_close2(inputs);
+    return common_close(inputs);
+  })
+);
+var common_collapse3 = (
+  /** @type {((inputs?: Common_CollapseInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_CollapseInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_collapse2(inputs);
+    return common_collapse(inputs);
+  })
+);
+var common_copy3 = (
+  /** @type {((inputs?: Common_CopyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_CopyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_copy2(inputs);
+    return common_copy(inputs);
+  })
+);
+var common_current3 = (
+  /** @type {((inputs?: Common_CurrentInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_CurrentInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_current2(inputs);
+    return common_current(inputs);
+  })
+);
+var common_default3 = (
+  /** @type {((inputs?: Common_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_default2(inputs);
+    return common_default(inputs);
+  })
+);
+var common_export3 = (
+  /** @type {((inputs?: Common_ExportInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_ExportInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_export2(inputs);
+    return common_export(inputs);
+  })
+);
+var common_install3 = (
+  /** @type {((inputs?: Common_InstallInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_InstallInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_install2(inputs);
+    return common_install(inputs);
+  })
+);
+var common_installing3 = (
+  /** @type {((inputs?: Common_InstallingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_InstallingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_installing2(inputs);
+    return common_installing(inputs);
+  })
+);
+var common_local3 = (
+  /** @type {((inputs?: Common_LocalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_LocalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_local2(inputs);
+    return common_local(inputs);
+  })
+);
+var common_local_cli3 = (
+  /** @type {((inputs?: Common_Local_CliInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_Local_CliInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_local_cli2(inputs);
+    return common_local_cli(inputs);
+  })
+);
+var common_none3 = (
+  /** @type {((inputs?: Common_NoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_NoneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_none2(inputs);
+    return common_none(inputs);
+  })
+);
+var common_off3 = (
+  /** @type {((inputs?: Common_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_OffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_off2(inputs);
+    return common_off(inputs);
+  })
+);
+var common_offline3 = (
+  /** @type {((inputs?: Common_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_offline2(inputs);
+    return common_offline(inputs);
+  })
+);
+var common_on3 = (
+  /** @type {((inputs?: Common_OnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_OnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_on2(inputs);
+    return common_on(inputs);
+  })
+);
+var common_operation_failed3 = (
+  /** @type {((inputs?: Common_Operation_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_Operation_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_operation_failed2(inputs);
+    return common_operation_failed(inputs);
+  })
+);
+var common_paired_env3 = (
+  /** @type {((inputs: Common_Paired_EnvInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_Paired_EnvInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_paired_env2(inputs);
+    return common_paired_env(inputs);
+  })
+);
+var common_refresh3 = (
+  /** @type {((inputs?: Common_RefreshInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_RefreshInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_refresh2(inputs);
+    return common_refresh(inputs);
+  })
+);
+var common_remove3 = (
+  /** @type {((inputs?: Common_RemoveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_RemoveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_remove2(inputs);
+    return common_remove(inputs);
+  })
+);
+var common_repair3 = (
+  /** @type {((inputs?: Common_RepairInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_RepairInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_repair2(inputs);
+    return common_repair(inputs);
+  })
+);
+var common_retry3 = (
+  /** @type {((inputs?: Common_RetryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_RetryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_retry2(inputs);
+    return common_retry(inputs);
+  })
+);
+var common_save3 = (
+  /** @type {((inputs?: Common_SaveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_SaveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_save2(inputs);
+    return common_save(inputs);
+  })
+);
+var common_settings3 = (
+  /** @type {((inputs?: Common_SettingsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_SettingsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_settings2(inputs);
+    return common_settings(inputs);
+  })
+);
+var common_submitting3 = (
+  /** @type {((inputs?: Common_SubmittingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_SubmittingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_submitting2(inputs);
+    return common_submitting(inputs);
+  })
+);
+var common_syncing3 = (
+  /** @type {((inputs?: Common_SyncingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_SyncingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_syncing2(inputs);
+    return common_syncing(inputs);
+  })
+);
+var common_test3 = (
+  /** @type {((inputs?: Common_TestInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_TestInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_test2(inputs);
+    return common_test(inputs);
+  })
+);
+var common_testing3 = (
+  /** @type {((inputs?: Common_TestingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_TestingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_testing2(inputs);
+    return common_testing(inputs);
+  })
+);
+var common_undo3 = (
+  /** @type {((inputs?: Common_UndoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_UndoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_undo2(inputs);
+    return common_undo(inputs);
+  })
+);
+var common_unknown_time3 = (
+  /** @type {((inputs?: Common_Unknown_TimeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_Unknown_TimeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_unknown_time2(inputs);
+    return common_unknown_time(inputs);
+  })
+);
+var common_unsaved3 = (
+  /** @type {((inputs?: Common_UnsavedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_UnsavedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_unsaved2(inputs);
+    return common_unsaved(inputs);
+  })
+);
+var common_upgrade3 = (
+  /** @type {((inputs?: Common_UpgradeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_UpgradeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_upgrade2(inputs);
+    return common_upgrade(inputs);
+  })
+);
+var common_upgrading3 = (
+  /** @type {((inputs?: Common_UpgradingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Common_UpgradingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return common_upgrading2(inputs);
+    return common_upgrading(inputs);
+  })
+);
+var delegation_accept3 = (
+  /** @type {((inputs?: Delegation_AcceptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_AcceptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_accept2(inputs);
+    return delegation_accept(inputs);
+  })
+);
+var delegation_accepted3 = (
+  /** @type {((inputs?: Delegation_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_accepted2(inputs);
+    return delegation_accepted(inputs);
+  })
+);
+var delegation_allow_repo3 = (
+  /** @type {((inputs?: Delegation_Allow_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Allow_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_allow_repo2(inputs);
+    return delegation_allow_repo(inputs);
+  })
+);
+var delegation_comp_command_fallback3 = (
+  /** @type {((inputs?: Delegation_Comp_Command_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Command_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_command_fallback2(inputs);
+    return delegation_comp_command_fallback(inputs);
+  })
+);
+var delegation_comp_command_label3 = (
+  /** @type {((inputs?: Delegation_Comp_Command_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Command_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_command_label2(inputs);
+    return delegation_comp_command_label(inputs);
+  })
+);
+var delegation_comp_git_revert_detail3 = (
+  /** @type {((inputs: Delegation_Comp_Git_Revert_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Git_Revert_DetailInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_git_revert_detail2(inputs);
+    return delegation_comp_git_revert_detail(inputs);
+  })
+);
+var delegation_comp_git_revert_label3 = (
+  /** @type {((inputs?: Delegation_Comp_Git_Revert_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Git_Revert_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_git_revert_label2(inputs);
+    return delegation_comp_git_revert_label(inputs);
+  })
+);
+var delegation_comp_manual_fallback3 = (
+  /** @type {((inputs?: Delegation_Comp_Manual_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Manual_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_manual_fallback2(inputs);
+    return delegation_comp_manual_fallback(inputs);
+  })
+);
+var delegation_comp_manual_label3 = (
+  /** @type {((inputs?: Delegation_Comp_Manual_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Comp_Manual_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_comp_manual_label2(inputs);
+    return delegation_comp_manual_label(inputs);
+  })
+);
+var delegation_copied_demo3 = (
+  /** @type {((inputs: Delegation_Copied_DemoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Copied_DemoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_copied_demo2(inputs);
+    return delegation_copied_demo(inputs);
+  })
+);
+var delegation_copy_code3 = (
+  /** @type {((inputs?: Delegation_Copy_CodeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Copy_CodeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_copy_code2(inputs);
+    return delegation_copy_code(inputs);
+  })
+);
+var delegation_custom_script_label3 = (
+  /** @type {((inputs?: Delegation_Custom_Script_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Custom_Script_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_custom_script_label2(inputs);
+    return delegation_custom_script_label(inputs);
+  })
+);
+var delegation_custom_script_path_aria3 = (
+  /** @type {((inputs?: Delegation_Custom_Script_Path_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Custom_Script_Path_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_custom_script_path_aria2(inputs);
+    return delegation_custom_script_path_aria(inputs);
+  })
+);
+var delegation_custom_tz_label3 = (
+  /** @type {((inputs?: Delegation_Custom_Tz_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Custom_Tz_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_custom_tz_label2(inputs);
+    return delegation_custom_tz_label(inputs);
+  })
+);
+var delegation_custom_tz_option3 = (
+  /** @type {((inputs?: Delegation_Custom_Tz_OptionInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Custom_Tz_OptionInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_custom_tz_option2(inputs);
+    return delegation_custom_tz_option(inputs);
+  })
+);
+var delegation_custom_tz_placeholder3 = (
+  /** @type {((inputs?: Delegation_Custom_Tz_PlaceholderInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Custom_Tz_PlaceholderInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_custom_tz_placeholder2(inputs);
+    return delegation_custom_tz_placeholder(inputs);
+  })
+);
+var delegation_demo_hide3 = (
+  /** @type {((inputs?: Delegation_Demo_HideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_HideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_hide2(inputs);
+    return delegation_demo_hide(inputs);
+  })
+);
+var delegation_demo_hint_save3 = (
+  /** @type {((inputs: Delegation_Demo_Hint_SaveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Hint_SaveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_hint_save2(inputs);
+    return delegation_demo_hint_save(inputs);
+  })
+);
+var delegation_demo_holiday_label3 = (
+  /** @type {((inputs?: Delegation_Demo_Holiday_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Holiday_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_holiday_label2(inputs);
+    return delegation_demo_holiday_label(inputs);
+  })
+);
+var delegation_demo_holiday_summary3 = (
+  /** @type {((inputs?: Delegation_Demo_Holiday_SummaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Holiday_SummaryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_holiday_summary2(inputs);
+    return delegation_demo_holiday_summary(inputs);
+  })
+);
+var delegation_demo_protocol3 = (
+  /** @type {((inputs: Delegation_Demo_ProtocolInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_ProtocolInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_protocol2(inputs);
+    return delegation_demo_protocol(inputs);
+  })
+);
+var delegation_demo_save_failed_copied3 = (
+  /** @type {((inputs: Delegation_Demo_Save_Failed_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Save_Failed_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_save_failed_copied2(inputs);
+    return delegation_demo_save_failed_copied(inputs);
+  })
+);
+var delegation_demo_saved3 = (
+  /** @type {((inputs: Delegation_Demo_SavedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_SavedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_saved2(inputs);
+    return delegation_demo_saved(inputs);
+  })
+);
+var delegation_demo_show3 = (
+  /** @type {((inputs?: Delegation_Demo_ShowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_ShowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_show2(inputs);
+    return delegation_demo_show(inputs);
+  })
+);
+var delegation_demo_weekend_label3 = (
+  /** @type {((inputs?: Delegation_Demo_Weekend_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Weekend_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_weekend_label2(inputs);
+    return delegation_demo_weekend_label(inputs);
+  })
+);
+var delegation_demo_weekend_summary3 = (
+  /** @type {((inputs?: Delegation_Demo_Weekend_SummaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Demo_Weekend_SummaryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_demo_weekend_summary2(inputs);
+    return delegation_demo_weekend_summary(inputs);
+  })
+);
+var delegation_drawer_close3 = (
+  /** @type {((inputs?: Delegation_Drawer_CloseInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Drawer_CloseInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_drawer_close2(inputs);
+    return delegation_drawer_close(inputs);
+  })
+);
+var delegation_drawer_hint3 = (
+  /** @type {((inputs?: Delegation_Drawer_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Drawer_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_drawer_hint2(inputs);
+    return delegation_drawer_hint(inputs);
+  })
+);
+var delegation_drawer_title3 = (
+  /** @type {((inputs?: Delegation_Drawer_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Drawer_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_drawer_title2(inputs);
+    return delegation_drawer_title(inputs);
+  })
+);
+var delegation_err_invalid_tz3 = (
+  /** @type {((inputs: Delegation_Err_Invalid_TzInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Err_Invalid_TzInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_err_invalid_tz2(inputs);
+    return delegation_err_invalid_tz(inputs);
+  })
+);
+var delegation_err_window_format3 = (
+  /** @type {((inputs?: Delegation_Err_Window_FormatInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Err_Window_FormatInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_err_window_format2(inputs);
+    return delegation_err_window_format(inputs);
+  })
+);
+var delegation_err_window_range3 = (
+  /** @type {((inputs?: Delegation_Err_Window_RangeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Err_Window_RangeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_err_window_range2(inputs);
+    return delegation_err_window_range(inputs);
+  })
+);
+var delegation_err_window_same3 = (
+  /** @type {((inputs?: Delegation_Err_Window_SameInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Err_Window_SameInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_err_window_same2(inputs);
+    return delegation_err_window_same(inputs);
+  })
+);
+var delegation_fill_path3 = (
+  /** @type {((inputs?: Delegation_Fill_PathInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Fill_PathInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_fill_path2(inputs);
+    return delegation_fill_path(inputs);
+  })
+);
+var delegation_footer_btn3 = (
+  /** @type {((inputs?: Delegation_Footer_BtnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_BtnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_btn2(inputs);
+    return delegation_footer_btn(inputs);
+  })
+);
+var delegation_footer_btn_tip3 = (
+  /** @type {((inputs?: Delegation_Footer_Btn_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_Btn_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_btn_tip2(inputs);
+    return delegation_footer_btn_tip(inputs);
+  })
+);
+var delegation_footer_go_online3 = (
+  /** @type {((inputs?: Delegation_Footer_Go_OnlineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_Go_OnlineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_go_online2(inputs);
+    return delegation_footer_go_online(inputs);
+  })
+);
+var delegation_footer_go_online_tip3 = (
+  /** @type {((inputs?: Delegation_Footer_Go_Online_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_Go_Online_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_go_online_tip2(inputs);
+    return delegation_footer_go_online_tip(inputs);
+  })
+);
+var delegation_footer_revoke3 = (
+  /** @type {((inputs?: Delegation_Footer_RevokeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_RevokeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_revoke2(inputs);
+    return delegation_footer_revoke(inputs);
+  })
+);
+var delegation_footer_revoke_tip3 = (
+  /** @type {((inputs?: Delegation_Footer_Revoke_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_Revoke_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_revoke_tip2(inputs);
+    return delegation_footer_revoke_tip(inputs);
+  })
+);
+var delegation_footer_revoking3 = (
+  /** @type {((inputs?: Delegation_Footer_RevokingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Footer_RevokingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_footer_revoking2(inputs);
+    return delegation_footer_revoking(inputs);
+  })
+);
+var delegation_grant_btn3 = (
+  /** @type {((inputs?: Delegation_Grant_BtnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Grant_BtnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_grant_btn2(inputs);
+    return delegation_grant_btn(inputs);
+  })
+);
+var delegation_grant_failed3 = (
+  /** @type {((inputs?: Delegation_Grant_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Grant_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_grant_failed2(inputs);
+    return delegation_grant_failed(inputs);
+  })
+);
+var delegation_granted3 = (
+  /** @type {((inputs?: Delegation_GrantedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_GrantedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_granted2(inputs);
+    return delegation_granted(inputs);
+  })
+);
+var delegation_granted_partial_title3 = (
+  /** @type {((inputs: Delegation_Granted_Partial_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Granted_Partial_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_granted_partial_title2(inputs);
+    return delegation_granted_partial_title(inputs);
+  })
+);
+var delegation_granted_with_skips3 = (
+  /** @type {((inputs: Delegation_Granted_With_SkipsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Granted_With_SkipsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_granted_with_skips2(inputs);
+    return delegation_granted_with_skips(inputs);
+  })
+);
+var delegation_granting3 = (
+  /** @type {((inputs?: Delegation_GrantingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_GrantingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_granting2(inputs);
+    return delegation_granting(inputs);
+  })
+);
+var delegation_pending_count3 = (
+  /** @type {((inputs: Delegation_Pending_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Pending_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_pending_count2(inputs);
+    return delegation_pending_count(inputs);
+  })
+);
+var delegation_pending_title3 = (
+  /** @type {((inputs?: Delegation_Pending_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Pending_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_pending_title2(inputs);
+    return delegation_pending_title(inputs);
+  })
+);
+var delegation_quiet_window_label3 = (
+  /** @type {((inputs?: Delegation_Quiet_Window_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Quiet_Window_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_quiet_window_label2(inputs);
+    return delegation_quiet_window_label(inputs);
+  })
+);
+var delegation_reason_disabled_in_repo3 = (
+  /** @type {((inputs?: Delegation_Reason_Disabled_In_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Disabled_In_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_disabled_in_repo2(inputs);
+    return delegation_reason_disabled_in_repo(inputs);
+  })
+);
+var delegation_reason_lease_active3 = (
+  /** @type {((inputs: Delegation_Reason_Lease_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Lease_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_lease_active2(inputs);
+    return delegation_reason_lease_active(inputs);
+  })
+);
+var delegation_reason_lease_budget_exhausted3 = (
+  /** @type {((inputs: Delegation_Reason_Lease_Budget_ExhaustedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Lease_Budget_ExhaustedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_lease_budget_exhausted2(inputs);
+    return delegation_reason_lease_budget_exhausted(inputs);
+  })
+);
+var delegation_reason_online_default3 = (
+  /** @type {((inputs?: Delegation_Reason_Online_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Online_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_online_default2(inputs);
+    return delegation_reason_online_default(inputs);
+  })
+);
+var delegation_reason_paused3 = (
+  /** @type {((inputs?: Delegation_Reason_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_paused2(inputs);
+    return delegation_reason_paused(inputs);
+  })
+);
+var delegation_reason_pep_blocked3 = (
+  /** @type {((inputs?: Delegation_Reason_Pep_BlockedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Pep_BlockedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_pep_blocked2(inputs);
+    return delegation_reason_pep_blocked(inputs);
+  })
+);
+var delegation_reason_pep_invalid_path3 = (
+  /** @type {((inputs: Delegation_Reason_Pep_Invalid_PathInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Pep_Invalid_PathInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_pep_invalid_path2(inputs);
+    return delegation_reason_pep_invalid_path(inputs);
+  })
+);
+var delegation_reason_pep_l2_risk3 = (
+  /** @type {((inputs: Delegation_Reason_Pep_L2_RiskInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Pep_L2_RiskInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_pep_l2_risk2(inputs);
+    return delegation_reason_pep_l2_risk(inputs);
+  })
+);
+var delegation_reason_pep_outside_allowed_paths3 = (
+  /** @type {((inputs: Delegation_Reason_Pep_Outside_Allowed_PathsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Pep_Outside_Allowed_PathsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_pep_outside_allowed_paths2(inputs);
+    return delegation_reason_pep_outside_allowed_paths(inputs);
+  })
+);
+var delegation_reason_quiet_window3 = (
+  /** @type {((inputs: Delegation_Reason_Quiet_WindowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Quiet_WindowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_quiet_window2(inputs);
+    return delegation_reason_quiet_window(inputs);
+  })
+);
+var delegation_reason_script_online3 = (
+  /** @type {((inputs?: Delegation_Reason_Script_OnlineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Script_OnlineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_script_online2(inputs);
+    return delegation_reason_script_online(inputs);
+  })
+);
+var delegation_reason_script_online_detail3 = (
+  /** @type {((inputs: Delegation_Reason_Script_Online_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Script_Online_DetailInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_script_online_detail2(inputs);
+    return delegation_reason_script_online_detail(inputs);
+  })
+);
+var delegation_reason_script_resting3 = (
+  /** @type {((inputs?: Delegation_Reason_Script_RestingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Script_RestingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_script_resting2(inputs);
+    return delegation_reason_script_resting(inputs);
+  })
+);
+var delegation_reason_script_resting_detail3 = (
+  /** @type {((inputs: Delegation_Reason_Script_Resting_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Reason_Script_Resting_DetailInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_reason_script_resting_detail2(inputs);
+    return delegation_reason_script_resting_detail(inputs);
+  })
+);
+var delegation_repo_hint3 = (
+  /** @type {((inputs?: Delegation_Repo_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Repo_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_repo_hint2(inputs);
+    return delegation_repo_hint(inputs);
+  })
+);
+var delegation_review_accept_ok3 = (
+  /** @type {((inputs?: Delegation_Review_Accept_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Review_Accept_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_review_accept_ok2(inputs);
+    return delegation_review_accept_ok(inputs);
+  })
+);
+var delegation_review_failed3 = (
+  /** @type {((inputs?: Delegation_Review_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Review_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_review_failed2(inputs);
+    return delegation_review_failed(inputs);
+  })
+);
+var delegation_review_rollback_ok3 = (
+  /** @type {((inputs?: Delegation_Review_Rollback_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Review_Rollback_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_review_rollback_ok2(inputs);
+    return delegation_review_rollback_ok(inputs);
+  })
+);
+var delegation_revoke_failed3 = (
+  /** @type {((inputs?: Delegation_Revoke_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Revoke_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_revoke_failed2(inputs);
+    return delegation_revoke_failed(inputs);
+  })
+);
+var delegation_revoked3 = (
+  /** @type {((inputs?: Delegation_RevokedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_RevokedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_revoked2(inputs);
+    return delegation_revoked(inputs);
+  })
+);
+var delegation_rollback3 = (
+  /** @type {((inputs?: Delegation_RollbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_RollbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_rollback2(inputs);
+    return delegation_rollback(inputs);
+  })
+);
+var delegation_rolled_back3 = (
+  /** @type {((inputs?: Delegation_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_rolled_back2(inputs);
+    return delegation_rolled_back(inputs);
+  })
+);
+var delegation_save_file3 = (
+  /** @type {((inputs?: Delegation_Save_FileInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Save_FileInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_save_file2(inputs);
+    return delegation_save_file(inputs);
+  })
+);
+var delegation_scope_global3 = (
+  /** @type {((inputs?: Delegation_Scope_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Scope_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_scope_global2(inputs);
+    return delegation_scope_global(inputs);
+  })
+);
+var delegation_scope_repo3 = (
+  /** @type {((inputs?: Delegation_Scope_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Scope_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_scope_repo2(inputs);
+    return delegation_scope_repo(inputs);
+  })
+);
+var delegation_script_err3 = (
+  /** @type {((inputs: Delegation_Script_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_err2(inputs);
+    return delegation_script_err(inputs);
+  })
+);
+var delegation_script_err_fallback3 = (
+  /** @type {((inputs?: Delegation_Script_Err_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_Err_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_err_fallback2(inputs);
+    return delegation_script_err_fallback(inputs);
+  })
+);
+var delegation_script_ok3 = (
+  /** @type {((inputs: Delegation_Script_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_ok2(inputs);
+    return delegation_script_ok(inputs);
+  })
+);
+var delegation_script_ok_reason3 = (
+  /** @type {((inputs: Delegation_Script_Ok_ReasonInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_Ok_ReasonInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_ok_reason2(inputs);
+    return delegation_script_ok_reason(inputs);
+  })
+);
+var delegation_script_state_default3 = (
+  /** @type {((inputs?: Delegation_Script_State_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_State_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_state_default2(inputs);
+    return delegation_script_state_default(inputs);
+  })
+);
+var delegation_script_state_online3 = (
+  /** @type {((inputs?: Delegation_Script_State_OnlineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_State_OnlineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_state_online2(inputs);
+    return delegation_script_state_online(inputs);
+  })
+);
+var delegation_script_state_resting3 = (
+  /** @type {((inputs?: Delegation_Script_State_RestingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_State_RestingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_state_resting2(inputs);
+    return delegation_script_state_resting(inputs);
+  })
+);
+var delegation_script_test_failed3 = (
+  /** @type {((inputs?: Delegation_Script_Test_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_Test_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_test_failed2(inputs);
+    return delegation_script_test_failed(inputs);
+  })
+);
+var delegation_script_testing3 = (
+  /** @type {((inputs?: Delegation_Script_TestingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_TestingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_testing2(inputs);
+    return delegation_script_testing(inputs);
+  })
+);
+var delegation_script_unconfigured3 = (
+  /** @type {((inputs?: Delegation_Script_UnconfiguredInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_UnconfiguredInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_unconfigured2(inputs);
+    return delegation_script_unconfigured(inputs);
+  })
+);
+var delegation_script_untested3 = (
+  /** @type {((inputs?: Delegation_Script_UntestedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Script_UntestedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_script_untested2(inputs);
+    return delegation_script_untested(inputs);
+  })
+);
+var delegation_section_title3 = (
+  /** @type {((inputs?: Delegation_Section_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Section_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_section_title2(inputs);
+    return delegation_section_title(inputs);
+  })
+);
+var delegation_summary_custom_script3 = (
+  /** @type {((inputs?: Delegation_Summary_Custom_ScriptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_Custom_ScriptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_custom_script2(inputs);
+    return delegation_summary_custom_script(inputs);
+  })
+);
+var delegation_summary_no_window3 = (
+  /** @type {((inputs?: Delegation_Summary_No_WindowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_No_WindowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_no_window2(inputs);
+    return delegation_summary_no_window(inputs);
+  })
+);
+var delegation_summary_repo_allowed_inherit3 = (
+  /** @type {((inputs?: Delegation_Summary_Repo_Allowed_InheritInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_Repo_Allowed_InheritInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_repo_allowed_inherit2(inputs);
+    return delegation_summary_repo_allowed_inherit(inputs);
+  })
+);
+var delegation_summary_repo_allowed_window3 = (
+  /** @type {((inputs: Delegation_Summary_Repo_Allowed_WindowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_Repo_Allowed_WindowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_repo_allowed_window2(inputs);
+    return delegation_summary_repo_allowed_window(inputs);
+  })
+);
+var delegation_summary_repo_disabled3 = (
+  /** @type {((inputs?: Delegation_Summary_Repo_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_Repo_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_repo_disabled2(inputs);
+    return delegation_summary_repo_disabled(inputs);
+  })
+);
+var delegation_summary_temp_lease3 = (
+  /** @type {((inputs?: Delegation_Summary_Temp_LeaseInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Summary_Temp_LeaseInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_summary_temp_lease2(inputs);
+    return delegation_summary_temp_lease(inputs);
+  })
+);
+var delegation_sync_remote3 = (
+  /** @type {((inputs?: Delegation_Sync_RemoteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Sync_RemoteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_sync_remote2(inputs);
+    return delegation_sync_remote(inputs);
+  })
+);
+var delegation_ttl_2h3 = (
+  /** @type {((inputs?: Delegation_Ttl_2hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Ttl_2hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_ttl_2h2(inputs);
+    return delegation_ttl_2h(inputs);
+  })
+);
+var delegation_ttl_4h3 = (
+  /** @type {((inputs?: Delegation_Ttl_4hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Ttl_4hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_ttl_4h2(inputs);
+    return delegation_ttl_4h(inputs);
+  })
+);
+var delegation_ttl_8h3 = (
+  /** @type {((inputs?: Delegation_Ttl_8hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Ttl_8hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_ttl_8h2(inputs);
+    return delegation_ttl_8h(inputs);
+  })
+);
+var delegation_ttl_until_09003 = (
+  /** @type {((inputs?: Delegation_Ttl_Until_0900Inputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Ttl_Until_0900Inputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_ttl_until_09002(inputs);
+    return delegation_ttl_until_0900(inputs);
+  })
+);
+var delegation_tz_current3 = (
+  /** @type {((inputs: Delegation_Tz_CurrentInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Tz_CurrentInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_tz_current2(inputs);
+    return delegation_tz_current(inputs);
+  })
+);
+var delegation_tz_label3 = (
+  /** @type {((inputs?: Delegation_Tz_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Tz_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_tz_label2(inputs);
+    return delegation_tz_label(inputs);
+  })
+);
+var delegation_tz_local3 = (
+  /** @type {((inputs: Delegation_Tz_LocalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Delegation_Tz_LocalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return delegation_tz_local2(inputs);
+    return delegation_tz_local(inputs);
+  })
+);
+var footer_pause_dispatch3 = (
+  /** @type {((inputs?: Footer_Pause_DispatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Footer_Pause_DispatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return footer_pause_dispatch2(inputs);
+    return footer_pause_dispatch(inputs);
+  })
+);
+var footer_resume_dispatch3 = (
+  /** @type {((inputs?: Footer_Resume_DispatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Footer_Resume_DispatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return footer_resume_dispatch2(inputs);
+    return footer_resume_dispatch(inputs);
+  })
+);
+var gate_notify_carry_forward_body3 = (
+  /** @type {((inputs: Gate_Notify_Carry_Forward_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Carry_Forward_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_carry_forward_body2(inputs);
+    return gate_notify_carry_forward_body(inputs);
+  })
+);
+var gate_notify_carry_forward_title3 = (
+  /** @type {((inputs: Gate_Notify_Carry_Forward_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Carry_Forward_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_carry_forward_title2(inputs);
+    return gate_notify_carry_forward_title(inputs);
+  })
+);
+var gate_notify_delegation_conflict_blocking_title3 = (
+  /** @type {((inputs?: Gate_Notify_Delegation_Conflict_Blocking_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Delegation_Conflict_Blocking_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_delegation_conflict_blocking_title2(inputs);
+    return gate_notify_delegation_conflict_blocking_title(inputs);
+  })
+);
+var gate_notify_delegation_conflict_enforcing_title3 = (
+  /** @type {((inputs?: Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_delegation_conflict_enforcing_title2(inputs);
+    return gate_notify_delegation_conflict_enforcing_title(inputs);
+  })
+);
+var gate_notify_global_relaxed_body3 = (
+  /** @type {((inputs: Gate_Notify_Global_Relaxed_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Global_Relaxed_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_global_relaxed_body2(inputs);
+    return gate_notify_global_relaxed_body(inputs);
+  })
+);
+var gate_notify_global_relaxed_title3 = (
+  /** @type {((inputs?: Gate_Notify_Global_Relaxed_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Global_Relaxed_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_global_relaxed_title2(inputs);
+    return gate_notify_global_relaxed_title(inputs);
+  })
+);
+var gate_notify_invalid_global_title3 = (
+  /** @type {((inputs?: Gate_Notify_Invalid_Global_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Invalid_Global_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_invalid_global_title2(inputs);
+    return gate_notify_invalid_global_title(inputs);
+  })
+);
+var gate_notify_invalid_layer_body3 = (
+  /** @type {((inputs: Gate_Notify_Invalid_Layer_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Invalid_Layer_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_invalid_layer_body2(inputs);
+    return gate_notify_invalid_layer_body(inputs);
+  })
+);
+var gate_notify_invalid_policy_allow_body3 = (
+  /** @type {((inputs: Gate_Notify_Invalid_Policy_Allow_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Invalid_Policy_Allow_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_invalid_policy_allow_body2(inputs);
+    return gate_notify_invalid_policy_allow_body(inputs);
+  })
+);
+var gate_notify_invalid_policy_allow_title3 = (
+  /** @type {((inputs?: Gate_Notify_Invalid_Policy_Allow_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Invalid_Policy_Allow_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_invalid_policy_allow_title2(inputs);
+    return gate_notify_invalid_policy_allow_title(inputs);
+  })
+);
+var gate_notify_invalid_primary_title3 = (
+  /** @type {((inputs?: Gate_Notify_Invalid_Primary_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Invalid_Primary_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_invalid_primary_title2(inputs);
+    return gate_notify_invalid_primary_title(inputs);
+  })
+);
+var gate_notify_multi_layer_title3 = (
+  /** @type {((inputs?: Gate_Notify_Multi_Layer_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Multi_Layer_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_multi_layer_title2(inputs);
+    return gate_notify_multi_layer_title(inputs);
+  })
+);
+var gate_notify_primary_relaxed_body3 = (
+  /** @type {((inputs: Gate_Notify_Primary_Relaxed_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Primary_Relaxed_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_primary_relaxed_body2(inputs);
+    return gate_notify_primary_relaxed_body(inputs);
+  })
+);
+var gate_notify_primary_relaxed_title3 = (
+  /** @type {((inputs?: Gate_Notify_Primary_Relaxed_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Primary_Relaxed_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_primary_relaxed_title2(inputs);
+    return gate_notify_primary_relaxed_title(inputs);
+  })
+);
+var gate_notify_retired_enforce_body3 = (
+  /** @type {((inputs: Gate_Notify_Retired_Enforce_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Retired_Enforce_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_retired_enforce_body2(inputs);
+    return gate_notify_retired_enforce_body(inputs);
+  })
+);
+var gate_notify_retired_key_title3 = (
+  /** @type {((inputs?: Gate_Notify_Retired_Key_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Retired_Key_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_retired_key_title2(inputs);
+    return gate_notify_retired_key_title(inputs);
+  })
+);
+var gate_notify_retired_reviewer_family_body3 = (
+  /** @type {((inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Notify_Retired_Reviewer_Family_BodyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_notify_retired_reviewer_family_body2(inputs);
+    return gate_notify_retired_reviewer_family_body(inputs);
+  })
+);
+var gate_policy_err_default_missing3 = (
+  /** @type {((inputs?: Gate_Policy_Err_Default_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Default_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_default_missing2(inputs);
+    return gate_policy_err_default_missing(inputs);
+  })
+);
+var gate_policy_err_delegation_conflict3 = (
+  /** @type {((inputs: Gate_Policy_Err_Delegation_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Delegation_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_delegation_conflict2(inputs);
+    return gate_policy_err_delegation_conflict(inputs);
+  })
+);
+var gate_policy_err_forbidden_repo_keys3 = (
+  /** @type {((inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Forbidden_Repo_KeysInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_forbidden_repo_keys2(inputs);
+    return gate_policy_err_forbidden_repo_keys(inputs);
+  })
+);
+var gate_policy_err_invalid_config3 = (
+  /** @type {((inputs: Gate_Policy_Err_Invalid_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_invalid_config2(inputs);
+    return gate_policy_err_invalid_config(inputs);
+  })
+);
+var gate_policy_err_invalid_timezone3 = (
+  /** @type {((inputs: Gate_Policy_Err_Invalid_TimezoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_TimezoneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_invalid_timezone2(inputs);
+    return gate_policy_err_invalid_timezone(inputs);
+  })
+);
+var gate_policy_err_io3 = (
+  /** @type {((inputs: Gate_Policy_Err_IoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_IoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_io2(inputs);
+    return gate_policy_err_io(inputs);
+  })
+);
+var gate_policy_err_l2_human_removed3 = (
+  /** @type {((inputs: Gate_Policy_Err_L2_Human_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_L2_Human_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_l2_human_removed2(inputs);
+    return gate_policy_err_l2_human_removed(inputs);
+  })
+);
+var gate_policy_err_merged_config3 = (
+  /** @type {((inputs: Gate_Policy_Err_Merged_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_merged_config2(inputs);
+    return gate_policy_err_merged_config(inputs);
+  })
+);
+var gate_policy_err_merged_global3 = (
+  /** @type {((inputs: Gate_Policy_Err_Merged_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_merged_global2(inputs);
+    return gate_policy_err_merged_global(inputs);
+  })
+);
+var gate_policy_err_yaml3 = (
+  /** @type {((inputs: Gate_Policy_Err_YamlInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_YamlInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_yaml2(inputs);
+    return gate_policy_err_yaml(inputs);
+  })
+);
+var gate_relax_cross_family3 = (
+  /** @type {((inputs: Gate_Relax_Cross_FamilyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Cross_FamilyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_cross_family2(inputs);
+    return gate_relax_cross_family(inputs);
+  })
+);
+var gate_relax_delegation_enabled3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_EnabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_EnabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_enabled2(inputs);
+    return gate_relax_delegation_enabled(inputs);
+  })
+);
+var gate_relax_delegation_paths_broadened3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_Paths_BroadenedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_BroadenedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_paths_broadened2(inputs);
+    return gate_relax_delegation_paths_broadened(inputs);
+  })
+);
+var gate_relax_delegation_paths_removed3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_Paths_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_paths_removed2(inputs);
+    return gate_relax_delegation_paths_removed(inputs);
+  })
+);
+var gate_relax_l2_human3 = (
+  /** @type {((inputs?: Gate_Relax_L2_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_l2_human2(inputs);
+    return gate_relax_l2_human(inputs);
+  })
+);
+var gate_relax_l2_rules3 = (
+  /** @type {((inputs?: Gate_Relax_L2_RulesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_RulesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_l2_rules2(inputs);
+    return gate_relax_l2_rules(inputs);
+  })
+);
+var gate_relax_skip_rule3 = (
+  /** @type {((inputs?: Gate_Relax_Skip_RuleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Skip_RuleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_skip_rule2(inputs);
+    return gate_relax_skip_rule(inputs);
+  })
+);
+var guidance_action_hint_disabled3 = (
+  /** @type {((inputs?: Guidance_Action_Hint_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Action_Hint_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_action_hint_disabled2(inputs);
+    return guidance_action_hint_disabled(inputs);
+  })
+);
+var guidance_action_hint_install3 = (
+  /** @type {((inputs: Guidance_Action_Hint_InstallInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Action_Hint_InstallInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_action_hint_install2(inputs);
+    return guidance_action_hint_install(inputs);
+  })
+);
+var guidance_action_hint_needs_trust3 = (
+  /** @type {((inputs?: Guidance_Action_Hint_Needs_TrustInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Action_Hint_Needs_TrustInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_action_hint_needs_trust2(inputs);
+    return guidance_action_hint_needs_trust(inputs);
+  })
+);
+var guidance_action_hint_partial3 = (
+  /** @type {((inputs: Guidance_Action_Hint_PartialInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Action_Hint_PartialInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_action_hint_partial2(inputs);
+    return guidance_action_hint_partial(inputs);
+  })
+);
+var guidance_action_hint_paused3 = (
+  /** @type {((inputs?: Guidance_Action_Hint_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Action_Hint_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_action_hint_paused2(inputs);
+    return guidance_action_hint_paused(inputs);
+  })
+);
+var guidance_badge_active_ratio3 = (
+  /** @type {((inputs: Guidance_Badge_Active_RatioInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Badge_Active_RatioInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_badge_active_ratio2(inputs);
+    return guidance_badge_active_ratio(inputs);
+  })
+);
+var guidance_badge_loading3 = (
+  /** @type {((inputs?: Guidance_Badge_LoadingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Badge_LoadingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_badge_loading2(inputs);
+    return guidance_badge_loading(inputs);
+  })
+);
+var guidance_badge_not_installed3 = (
+  /** @type {((inputs?: Guidance_Badge_Not_InstalledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Badge_Not_InstalledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_badge_not_installed2(inputs);
+    return guidance_badge_not_installed(inputs);
+  })
+);
+var guidance_badge_off3 = (
+  /** @type {((inputs?: Guidance_Badge_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Badge_OffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_badge_off2(inputs);
+    return guidance_badge_off(inputs);
+  })
+);
+var guidance_badge_unavailable3 = (
+  /** @type {((inputs?: Guidance_Badge_UnavailableInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Badge_UnavailableInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_badge_unavailable2(inputs);
+    return guidance_badge_unavailable(inputs);
+  })
+);
+var guidance_card_desc3 = (
+  /** @type {((inputs?: Guidance_Card_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Card_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_card_desc2(inputs);
+    return guidance_card_desc(inputs);
+  })
+);
+var guidance_card_title3 = (
+  /** @type {((inputs?: Guidance_Card_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Card_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_card_title2(inputs);
+    return guidance_card_title(inputs);
+  })
+);
+var guidance_enable_switch3 = (
+  /** @type {((inputs?: Guidance_Enable_SwitchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Enable_SwitchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_enable_switch2(inputs);
+    return guidance_enable_switch(inputs);
+  })
+);
+var guidance_install_all3 = (
+  /** @type {((inputs?: Guidance_Install_AllInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Install_AllInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_install_all2(inputs);
+    return guidance_install_all(inputs);
+  })
+);
+var guidance_load_failed3 = (
+  /** @type {((inputs?: Guidance_Load_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Load_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_load_failed2(inputs);
+    return guidance_load_failed(inputs);
+  })
+);
+var guidance_loading_skeleton3 = (
+  /** @type {((inputs?: Guidance_Loading_SkeletonInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Loading_SkeletonInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_loading_skeleton2(inputs);
+    return guidance_loading_skeleton(inputs);
+  })
+);
+var guidance_no_agents3 = (
+  /** @type {((inputs?: Guidance_No_AgentsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_No_AgentsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_no_agents2(inputs);
+    return guidance_no_agents(inputs);
+  })
+);
+var guidance_off_ok3 = (
+  /** @type {((inputs?: Guidance_Off_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Off_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_off_ok2(inputs);
+    return guidance_off_ok(inputs);
+  })
+);
+var guidance_on_ok3 = (
+  /** @type {((inputs?: Guidance_On_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_On_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_on_ok2(inputs);
+    return guidance_on_ok(inputs);
+  })
+);
+var guidance_reason_active3 = (
+  /** @type {((inputs?: Guidance_Reason_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_active2(inputs);
+    return guidance_reason_active(inputs);
+  })
+);
+var guidance_reason_disabled3 = (
+  /** @type {((inputs?: Guidance_Reason_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_disabled2(inputs);
+    return guidance_reason_disabled(inputs);
+  })
+);
+var guidance_reason_needs_trust3 = (
+  /** @type {((inputs?: Guidance_Reason_Needs_TrustInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_Needs_TrustInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_needs_trust2(inputs);
+    return guidance_reason_needs_trust(inputs);
+  })
+);
+var guidance_reason_not_installed3 = (
+  /** @type {((inputs?: Guidance_Reason_Not_InstalledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_Not_InstalledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_not_installed2(inputs);
+    return guidance_reason_not_installed(inputs);
+  })
+);
+var guidance_reason_partial3 = (
+  /** @type {((inputs: Guidance_Reason_PartialInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_PartialInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_partial2(inputs);
+    return guidance_reason_partial(inputs);
+  })
+);
+var guidance_reason_paused3 = (
+  /** @type {((inputs?: Guidance_Reason_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_paused2(inputs);
+    return guidance_reason_paused(inputs);
+  })
+);
+var guidance_reason_unsupported3 = (
+  /** @type {((inputs?: Guidance_Reason_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Reason_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_reason_unsupported2(inputs);
+    return guidance_reason_unsupported(inputs);
+  })
+);
+var guidance_refresh_label3 = (
+  /** @type {((inputs?: Guidance_Refresh_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Refresh_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_refresh_label2(inputs);
+    return guidance_refresh_label(inputs);
+  })
+);
+var guidance_remove_all3 = (
+  /** @type {((inputs?: Guidance_Remove_AllInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Remove_AllInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_remove_all2(inputs);
+    return guidance_remove_all(inputs);
+  })
+);
+var guidance_removing3 = (
+  /** @type {((inputs?: Guidance_RemovingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_RemovingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_removing2(inputs);
+    return guidance_removing(inputs);
+  })
+);
+var guidance_state_active3 = (
+  /** @type {((inputs?: Guidance_State_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_active2(inputs);
+    return guidance_state_active(inputs);
+  })
+);
+var guidance_state_disabled_by_user3 = (
+  /** @type {((inputs?: Guidance_State_Disabled_By_UserInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_Disabled_By_UserInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_disabled_by_user2(inputs);
+    return guidance_state_disabled_by_user(inputs);
+  })
+);
+var guidance_state_needs_trust3 = (
+  /** @type {((inputs?: Guidance_State_Needs_TrustInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_Needs_TrustInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_needs_trust2(inputs);
+    return guidance_state_needs_trust(inputs);
+  })
+);
+var guidance_state_not_installed3 = (
+  /** @type {((inputs?: Guidance_State_Not_InstalledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_Not_InstalledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_not_installed2(inputs);
+    return guidance_state_not_installed(inputs);
+  })
+);
+var guidance_state_partial3 = (
+  /** @type {((inputs?: Guidance_State_PartialInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_PartialInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_partial2(inputs);
+    return guidance_state_partial(inputs);
+  })
+);
+var guidance_state_paused_by_switch3 = (
+  /** @type {((inputs?: Guidance_State_Paused_By_SwitchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_Paused_By_SwitchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_paused_by_switch2(inputs);
+    return guidance_state_paused_by_switch(inputs);
+  })
+);
+var guidance_state_unsupported3 = (
+  /** @type {((inputs?: Guidance_State_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_State_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_state_unsupported2(inputs);
+    return guidance_state_unsupported(inputs);
+  })
+);
+var guidance_update_failed3 = (
+  /** @type {((inputs?: Guidance_Update_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_Update_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_update_failed2(inputs);
+    return guidance_update_failed(inputs);
+  })
+);
+var guidance_updated3 = (
+  /** @type {((inputs?: Guidance_UpdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Guidance_UpdatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return guidance_updated2(inputs);
+    return guidance_updated(inputs);
+  })
+);
+var header_host_offline3 = (
+  /** @type {((inputs: Header_Host_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Host_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_host_offline2(inputs);
+    return header_host_offline(inputs);
+  })
+);
+var header_host_select_label3 = (
+  /** @type {((inputs?: Header_Host_Select_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Host_Select_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_host_select_label2(inputs);
+    return header_host_select_label(inputs);
+  })
+);
+var header_refresh_tip3 = (
+  /** @type {((inputs?: Header_Refresh_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Refresh_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_refresh_tip2(inputs);
+    return header_refresh_tip(inputs);
+  })
+);
+var header_settings_back_tip3 = (
+  /** @type {((inputs?: Header_Settings_Back_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Settings_Back_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_settings_back_tip2(inputs);
+    return header_settings_back_tip(inputs);
+  })
+);
+var header_settings_open_tip3 = (
+  /** @type {((inputs?: Header_Settings_Open_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Settings_Open_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_settings_open_tip2(inputs);
+    return header_settings_open_tip(inputs);
+  })
+);
+var header_status_active3 = (
+  /** @type {((inputs?: Header_Status_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_active2(inputs);
+    return header_status_active(inputs);
+  })
+);
+var header_status_connecting3 = (
+  /** @type {((inputs?: Header_Status_ConnectingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_ConnectingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_connecting2(inputs);
+    return header_status_connecting(inputs);
+  })
+);
+var header_status_delegated3 = (
+  /** @type {((inputs?: Header_Status_DelegatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_DelegatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_delegated2(inputs);
+    return header_status_delegated(inputs);
+  })
+);
+var header_status_delegated_rem3 = (
+  /** @type {((inputs: Header_Status_Delegated_RemInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_Delegated_RemInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_delegated_rem2(inputs);
+    return header_status_delegated_rem(inputs);
+  })
+);
+var header_status_disconnected3 = (
+  /** @type {((inputs?: Header_Status_DisconnectedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_DisconnectedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_disconnected2(inputs);
+    return header_status_disconnected(inputs);
+  })
+);
+var header_status_offline3 = (
+  /** @type {((inputs?: Header_Status_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_offline2(inputs);
+    return header_status_offline(inputs);
+  })
+);
+var header_status_paused3 = (
+  /** @type {((inputs?: Header_Status_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Header_Status_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return header_status_paused2(inputs);
+    return header_status_paused(inputs);
+  })
+);
+var lang_auto3 = (
+  /** @type {((inputs?: Lang_AutoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Lang_AutoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return lang_auto2(inputs);
+    return lang_auto(inputs);
+  })
+);
+var lang_en3 = (
+  /** @type {((inputs?: Lang_EnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Lang_EnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return lang_en2(inputs);
+    return lang_en(inputs);
+  })
+);
+var lang_label3 = (
+  /** @type {((inputs?: Lang_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Lang_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return lang_label2(inputs);
+    return lang_label(inputs);
+  })
+);
+var lang_zh_cn3 = (
+  /** @type {((inputs?: Lang_Zh_CnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Lang_Zh_CnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return lang_zh_cn2(inputs);
+    return lang_zh_cn(inputs);
+  })
+);
+var notice_badge_disabled3 = (
+  /** @type {((inputs?: Notice_Badge_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Badge_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_badge_disabled2(inputs);
+    return notice_badge_disabled(inputs);
+  })
+);
+var notice_badge_enabled3 = (
+  /** @type {((inputs?: Notice_Badge_EnabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Badge_EnabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_badge_enabled2(inputs);
+    return notice_badge_enabled(inputs);
+  })
+);
+var notice_badge_failed3 = (
+  /** @type {((inputs?: Notice_Badge_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Badge_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_badge_failed2(inputs);
+    return notice_badge_failed(inputs);
+  })
+);
+var notice_badge_style_updated3 = (
+  /** @type {((inputs?: Notice_Badge_Style_UpdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Badge_Style_UpdatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_badge_style_updated2(inputs);
+    return notice_badge_style_updated(inputs);
+  })
+);
+var notice_cli_install_btn3 = (
+  /** @type {((inputs?: Notice_Cli_Install_BtnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_Install_BtnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_install_btn2(inputs);
+    return notice_cli_install_btn(inputs);
+  })
+);
+var notice_cli_missing_text3 = (
+  /** @type {((inputs?: Notice_Cli_Missing_TextInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_Missing_TextInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_missing_text2(inputs);
+    return notice_cli_missing_text(inputs);
+  })
+);
+var notice_cli_missing_title3 = (
+  /** @type {((inputs: Notice_Cli_Missing_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_Missing_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_missing_title2(inputs);
+    return notice_cli_missing_title(inputs);
+  })
+);
+var notice_cli_outdated_title3 = (
+  /** @type {((inputs: Notice_Cli_Outdated_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_Outdated_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_outdated_title2(inputs);
+    return notice_cli_outdated_title(inputs);
+  })
+);
+var notice_cli_reinstalled3 = (
+  /** @type {((inputs?: Notice_Cli_ReinstalledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_ReinstalledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_reinstalled2(inputs);
+    return notice_cli_reinstalled(inputs);
+  })
+);
+var notice_cli_updated3 = (
+  /** @type {((inputs?: Notice_Cli_UpdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Cli_UpdatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_cli_updated2(inputs);
+    return notice_cli_updated(inputs);
+  })
+);
+var notice_conflict_overwrite3 = (
+  /** @type {((inputs?: Notice_Conflict_OverwriteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Conflict_OverwriteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_conflict_overwrite2(inputs);
+    return notice_conflict_overwrite(inputs);
+  })
+);
+var notice_conflict_reloaded3 = (
+  /** @type {((inputs?: Notice_Conflict_ReloadedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Conflict_ReloadedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_conflict_reloaded2(inputs);
+    return notice_conflict_reloaded(inputs);
+  })
+);
+var notice_conflict_up_to_date3 = (
+  /** @type {((inputs?: Notice_Conflict_Up_To_DateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Conflict_Up_To_DateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_conflict_up_to_date2(inputs);
+    return notice_conflict_up_to_date(inputs);
+  })
+);
+var notice_copy_failed3 = (
+  /** @type {((inputs: Notice_Copy_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Copy_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_copy_failed2(inputs);
+    return notice_copy_failed(inputs);
+  })
+);
+var notice_copy_no_clipboard3 = (
+  /** @type {((inputs?: Notice_Copy_No_ClipboardInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Copy_No_ClipboardInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_copy_no_clipboard2(inputs);
+    return notice_copy_no_clipboard(inputs);
+  })
+);
+var notice_host_conn_error_title3 = (
+  /** @type {((inputs: Notice_Host_Conn_Error_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Host_Conn_Error_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_host_conn_error_title2(inputs);
+    return notice_host_conn_error_title(inputs);
+  })
+);
+var notice_host_switch_paused3 = (
+  /** @type {((inputs?: Notice_Host_Switch_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Host_Switch_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_host_switch_paused2(inputs);
+    return notice_host_switch_paused(inputs);
+  })
+);
+var notice_jump_failed3 = (
+  /** @type {((inputs?: Notice_Jump_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Jump_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_jump_failed2(inputs);
+    return notice_jump_failed(inputs);
+  })
+);
+var notice_load_failed3 = (
+  /** @type {((inputs?: Notice_Load_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Load_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_load_failed2(inputs);
+    return notice_load_failed(inputs);
+  })
+);
+var notice_models_failed3 = (
+  /** @type {((inputs?: Notice_Models_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Models_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_models_failed2(inputs);
+    return notice_models_failed(inputs);
+  })
+);
+var notice_open_file_failed3 = (
+  /** @type {((inputs?: Notice_Open_File_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Open_File_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_open_file_failed2(inputs);
+    return notice_open_file_failed(inputs);
+  })
+);
+var notice_partial_save_failed3 = (
+  /** @type {((inputs: Notice_Partial_Save_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Partial_Save_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_partial_save_failed2(inputs);
+    return notice_partial_save_failed(inputs);
+  })
+);
+var notice_pause_failed3 = (
+  /** @type {((inputs?: Notice_Pause_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Pause_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_pause_failed2(inputs);
+    return notice_pause_failed(inputs);
+  })
+);
+var notice_paused_off3 = (
+  /** @type {((inputs?: Notice_Paused_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Paused_OffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_paused_off2(inputs);
+    return notice_paused_off(inputs);
+  })
+);
+var notice_paused_on3 = (
+  /** @type {((inputs?: Notice_Paused_OnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Paused_OnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_paused_on2(inputs);
+    return notice_paused_on(inputs);
+  })
+);
+var notice_policy_error_title3 = (
+  /** @type {((inputs?: Notice_Policy_Error_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Policy_Error_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_policy_error_title2(inputs);
+    return notice_policy_error_title(inputs);
+  })
+);
+var notice_saved3 = (
+  /** @type {((inputs?: Notice_SavedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_SavedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_saved2(inputs);
+    return notice_saved(inputs);
+  })
+);
+var notice_saved_overwrite3 = (
+  /** @type {((inputs?: Notice_Saved_OverwriteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Saved_OverwriteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_saved_overwrite2(inputs);
+    return notice_saved_overwrite(inputs);
+  })
+);
+var notice_stale_lead_never3 = (
+  /** @type {((inputs: Notice_Stale_Lead_NeverInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_Lead_NeverInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_lead_never2(inputs);
+    return notice_stale_lead_never(inputs);
+  })
+);
+var notice_stale_lead_prior3 = (
+  /** @type {((inputs: Notice_Stale_Lead_PriorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_Lead_PriorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_lead_prior2(inputs);
+    return notice_stale_lead_prior(inputs);
+  })
+);
+var notice_stale_reconnecting3 = (
+  /** @type {((inputs: Notice_Stale_ReconnectingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_ReconnectingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_reconnecting2(inputs);
+    return notice_stale_reconnecting(inputs);
+  })
+);
+var notice_stale_title_never3 = (
+  /** @type {((inputs?: Notice_Stale_Title_NeverInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_Title_NeverInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_title_never2(inputs);
+    return notice_stale_title_never(inputs);
+  })
+);
+var notice_stale_title_prior3 = (
+  /** @type {((inputs: Notice_Stale_Title_PriorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_Title_PriorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_title_prior2(inputs);
+    return notice_stale_title_prior(inputs);
+  })
+);
+var notice_stale_with_err3 = (
+  /** @type {((inputs: Notice_Stale_With_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Stale_With_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_stale_with_err2(inputs);
+    return notice_stale_with_err(inputs);
+  })
+);
+var notice_update_check_done3 = (
+  /** @type {((inputs?: Notice_Update_Check_DoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Update_Check_DoneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_update_check_done2(inputs);
+    return notice_update_check_done(inputs);
+  })
+);
+var notice_update_check_failed3 = (
+  /** @type {((inputs?: Notice_Update_Check_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Notice_Update_Check_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return notice_update_check_failed2(inputs);
+    return notice_update_check_failed(inputs);
+  })
+);
+var policy_action_deep_effort3 = (
+  /** @type {((inputs: Policy_Action_Deep_EffortInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_Deep_EffortInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_deep_effort2(inputs);
+    return policy_action_deep_effort(inputs);
+  })
+);
+var policy_action_fast_effort3 = (
+  /** @type {((inputs: Policy_Action_Fast_EffortInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_Fast_EffortInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_fast_effort2(inputs);
+    return policy_action_fast_effort(inputs);
+  })
+);
+var policy_action_human3 = (
+  /** @type {((inputs?: Policy_Action_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_human2(inputs);
+    return policy_action_human(inputs);
+  })
+);
+var policy_action_no_model3 = (
+  /** @type {((inputs?: Policy_Action_No_ModelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_No_ModelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_no_model2(inputs);
+    return policy_action_no_model(inputs);
+  })
+);
+var policy_action_skip3 = (
+  /** @type {((inputs?: Policy_Action_SkipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_SkipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_skip2(inputs);
+    return policy_action_skip(inputs);
+  })
+);
+var policy_action_standard3 = (
+  /** @type {((inputs?: Policy_Action_StandardInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_StandardInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_standard2(inputs);
+    return policy_action_standard(inputs);
+  })
+);
+var policy_action_standard_effort3 = (
+  /** @type {((inputs: Policy_Action_Standard_EffortInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Action_Standard_EffortInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_action_standard_effort2(inputs);
+    return policy_action_standard_effort(inputs);
+  })
+);
+var policy_cond_and3 = (
+  /** @type {((inputs?: Policy_Cond_AndInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_AndInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_and2(inputs);
+    return policy_cond_and(inputs);
+  })
+);
+var policy_cond_custom3 = (
+  /** @type {((inputs?: Policy_Cond_CustomInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_CustomInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_custom2(inputs);
+    return policy_cond_custom(inputs);
+  })
+);
+var policy_cond_default3 = (
+  /** @type {((inputs?: Policy_Cond_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_default2(inputs);
+    return policy_cond_default(inputs);
+  })
+);
+var policy_cond_docs_only3 = (
+  /** @type {((inputs?: Policy_Cond_Docs_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Docs_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_docs_only2(inputs);
+    return policy_cond_docs_only(inputs);
+  })
+);
+var policy_cond_event_arbitrate3 = (
+  /** @type {((inputs?: Policy_Cond_Event_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Event_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_event_arbitrate2(inputs);
+    return policy_cond_event_arbitrate(inputs);
+  })
+);
+var policy_cond_event_decide3 = (
+  /** @type {((inputs?: Policy_Cond_Event_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Event_DecideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_event_decide2(inputs);
+    return policy_cond_event_decide(inputs);
+  })
+);
+var policy_cond_event_other3 = (
+  /** @type {((inputs: Policy_Cond_Event_OtherInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Event_OtherInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_event_other2(inputs);
+    return policy_cond_event_other(inputs);
+  })
+);
+var policy_cond_event_plan3 = (
+  /** @type {((inputs?: Policy_Cond_Event_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Event_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_event_plan2(inputs);
+    return policy_cond_event_plan(inputs);
+  })
+);
+var policy_cond_event_review3 = (
+  /** @type {((inputs?: Policy_Cond_Event_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Event_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_event_review2(inputs);
+    return policy_cond_event_review(inputs);
+  })
+);
+var policy_cond_key_paths3 = (
+  /** @type {((inputs?: Policy_Cond_Key_PathsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Key_PathsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_key_paths2(inputs);
+    return policy_cond_key_paths(inputs);
+  })
+);
+var policy_cond_lines_eq3 = (
+  /** @type {((inputs?: Policy_Cond_Lines_EqInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_EqInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_eq2(inputs);
+    return policy_cond_lines_eq(inputs);
+  })
+);
+var policy_cond_lines_gt3 = (
+  /** @type {((inputs?: Policy_Cond_Lines_GtInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_GtInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_gt2(inputs);
+    return policy_cond_lines_gt(inputs);
+  })
+);
+var policy_cond_lines_gte3 = (
+  /** @type {((inputs?: Policy_Cond_Lines_GteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_GteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_gte2(inputs);
+    return policy_cond_lines_gte(inputs);
+  })
+);
+var policy_cond_lines_lt3 = (
+  /** @type {((inputs?: Policy_Cond_Lines_LtInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_LtInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_lt2(inputs);
+    return policy_cond_lines_lt(inputs);
+  })
+);
+var policy_cond_lines_lte3 = (
+  /** @type {((inputs?: Policy_Cond_Lines_LteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_LteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_lte2(inputs);
+    return policy_cond_lines_lte(inputs);
+  })
+);
+var policy_cond_lines_other3 = (
+  /** @type {((inputs: Policy_Cond_Lines_OtherInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_OtherInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_other2(inputs);
+    return policy_cond_lines_other(inputs);
+  })
+);
+var policy_cond_lines_spec3 = (
+  /** @type {((inputs: Policy_Cond_Lines_SpecInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Lines_SpecInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_lines_spec2(inputs);
+    return policy_cond_lines_spec(inputs);
+  })
+);
+var policy_cond_model_hint3 = (
+  /** @type {((inputs: Policy_Cond_Model_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Model_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_model_hint2(inputs);
+    return policy_cond_model_hint(inputs);
+  })
+);
+var policy_cond_paths_only3 = (
+  /** @type {((inputs?: Policy_Cond_Paths_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Paths_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_paths_only2(inputs);
+    return policy_cond_paths_only(inputs);
+  })
+);
+var policy_cond_risk_l03 = (
+  /** @type {((inputs?: Policy_Cond_Risk_L0Inputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Risk_L0Inputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_risk_l02(inputs);
+    return policy_cond_risk_l0(inputs);
+  })
+);
+var policy_cond_risk_l13 = (
+  /** @type {((inputs?: Policy_Cond_Risk_L1Inputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Risk_L1Inputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_risk_l12(inputs);
+    return policy_cond_risk_l1(inputs);
+  })
+);
+var policy_cond_risk_l23 = (
+  /** @type {((inputs?: Policy_Cond_Risk_L2Inputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Risk_L2Inputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_risk_l22(inputs);
+    return policy_cond_risk_l2(inputs);
+  })
+);
+var policy_cond_risk_other3 = (
+  /** @type {((inputs: Policy_Cond_Risk_OtherInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Cond_Risk_OtherInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_cond_risk_other2(inputs);
+    return policy_cond_risk_other(inputs);
+  })
+);
+var policy_err_max_lt_arb3 = (
+  /** @type {((inputs?: Policy_Err_Max_Lt_ArbInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Err_Max_Lt_ArbInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_err_max_lt_arb2(inputs);
+    return policy_err_max_lt_arb(inputs);
+  })
+);
+var policy_err_oracle_model3 = (
+  /** @type {((inputs?: Policy_Err_Oracle_ModelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Err_Oracle_ModelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_err_oracle_model2(inputs);
+    return policy_err_oracle_model(inputs);
+  })
+);
+var policy_err_positive_int3 = (
+  /** @type {((inputs?: Policy_Err_Positive_IntInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Err_Positive_IntInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_err_positive_int2(inputs);
+    return policy_err_positive_int(inputs);
+  })
+);
+var policy_err_reviewer_model3 = (
+  /** @type {((inputs?: Policy_Err_Reviewer_ModelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Err_Reviewer_ModelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_err_reviewer_model2(inputs);
+    return policy_err_reviewer_model(inputs);
+  })
+);
+var policy_family_any3 = (
+  /** @type {((inputs?: Policy_Family_AnyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Family_AnyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_family_any2(inputs);
+    return policy_family_any(inputs);
+  })
+);
+var policy_family_prefer3 = (
+  /** @type {((inputs?: Policy_Family_PreferInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Family_PreferInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_family_prefer2(inputs);
+    return policy_family_prefer(inputs);
+  })
+);
+var policy_family_require3 = (
+  /** @type {((inputs?: Policy_Family_RequireInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Family_RequireInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_family_require2(inputs);
+    return policy_family_require(inputs);
+  })
+);
+var policy_kind_alias3 = (
+  /** @type {((inputs?: Policy_Kind_AliasInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Kind_AliasInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_kind_alias2(inputs);
+    return policy_kind_alias(inputs);
+  })
+);
+var policy_kind_group3 = (
+  /** @type {((inputs?: Policy_Kind_GroupInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Policy_Kind_GroupInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return policy_kind_group2(inputs);
+    return policy_kind_group(inputs);
+  })
+);
+var quota_degraded_hint3 = (
+  /** @type {((inputs: Quota_Degraded_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Degraded_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_degraded_hint2(inputs);
+    return quota_degraded_hint(inputs);
+  })
+);
+var quota_exhausted_hint3 = (
+  /** @type {((inputs?: Quota_Exhausted_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Exhausted_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_exhausted_hint2(inputs);
+    return quota_exhausted_hint(inputs);
+  })
+);
+var quota_line_5h3 = (
+  /** @type {((inputs: Quota_Line_5hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Line_5hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_line_5h2(inputs);
+    return quota_line_5h(inputs);
+  })
+);
+var quota_line_monthly3 = (
+  /** @type {((inputs: Quota_Line_MonthlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Line_MonthlyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_line_monthly2(inputs);
+    return quota_line_monthly(inputs);
+  })
+);
+var quota_line_weekly3 = (
+  /** @type {((inputs: Quota_Line_WeeklyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Line_WeeklyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_line_weekly2(inputs);
+    return quota_line_weekly(inputs);
+  })
+);
+var quota_no_data3 = (
+  /** @type {((inputs?: Quota_No_DataInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_No_DataInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_no_data2(inputs);
+    return quota_no_data(inputs);
+  })
+);
+var quota_opt_below3 = (
+  /** @type {((inputs: Quota_Opt_BelowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Opt_BelowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_opt_below2(inputs);
+    return quota_opt_below(inputs);
+  })
+);
+var quota_opt_unlimited3 = (
+  /** @type {((inputs: Quota_Opt_UnlimitedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Opt_UnlimitedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_opt_unlimited2(inputs);
+    return quota_opt_unlimited(inputs);
+  })
+);
+var quota_prefix_5h3 = (
+  /** @type {((inputs?: Quota_Prefix_5hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Prefix_5hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_prefix_5h2(inputs);
+    return quota_prefix_5h(inputs);
+  })
+);
+var quota_prefix_weekly3 = (
+  /** @type {((inputs?: Quota_Prefix_WeeklyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Prefix_WeeklyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_prefix_weekly2(inputs);
+    return quota_prefix_weekly(inputs);
+  })
+);
+var quota_refresh_label3 = (
+  /** @type {((inputs?: Quota_Refresh_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Refresh_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_refresh_label2(inputs);
+    return quota_refresh_label(inputs);
+  })
+);
+var quota_refresh_tip3 = (
+  /** @type {((inputs?: Quota_Refresh_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Refresh_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_refresh_tip2(inputs);
+    return quota_refresh_tip(inputs);
+  })
+);
+var quota_section_desc3 = (
+  /** @type {((inputs?: Quota_Section_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Section_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_section_desc2(inputs);
+    return quota_section_desc(inputs);
+  })
+);
+var quota_section_title3 = (
+  /** @type {((inputs?: Quota_Section_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Section_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_section_title2(inputs);
+    return quota_section_title(inputs);
+  })
+);
+var quota_select_5h_aria3 = (
+  /** @type {((inputs: Quota_Select_5h_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Select_5h_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_select_5h_aria2(inputs);
+    return quota_select_5h_aria(inputs);
+  })
+);
+var quota_select_weekly_aria3 = (
+  /** @type {((inputs: Quota_Select_Weekly_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Select_Weekly_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_select_weekly_aria2(inputs);
+    return quota_select_weekly_aria(inputs);
+  })
+);
+var quota_short_5h3 = (
+  /** @type {((inputs?: Quota_Short_5hInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Short_5hInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_short_5h2(inputs);
+    return quota_short_5h(inputs);
+  })
+);
+var quota_short_weekly3 = (
+  /** @type {((inputs?: Quota_Short_WeeklyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Short_WeeklyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_short_weekly2(inputs);
+    return quota_short_weekly(inputs);
+  })
+);
+var quota_skeleton_label3 = (
+  /** @type {((inputs: Quota_Skeleton_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Skeleton_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_skeleton_label2(inputs);
+    return quota_skeleton_label(inputs);
+  })
+);
+var quota_summary_many3 = (
+  /** @type {((inputs: Quota_Summary_ManyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Summary_ManyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_summary_many2(inputs);
+    return quota_summary_many(inputs);
+  })
+);
+var quota_summary_unlimited3 = (
+  /** @type {((inputs?: Quota_Summary_UnlimitedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Summary_UnlimitedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_summary_unlimited2(inputs);
+    return quota_summary_unlimited(inputs);
+  })
+);
+var quota_summary_weekly_short3 = (
+  /** @type {((inputs: Quota_Summary_Weekly_ShortInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Summary_Weekly_ShortInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_summary_weekly_short2(inputs);
+    return quota_summary_weekly_short(inputs);
+  })
+);
+var quota_tag_below3 = (
+  /** @type {((inputs?: Quota_Tag_BelowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Tag_BelowInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_tag_below2(inputs);
+    return quota_tag_below(inputs);
+  })
+);
+var quota_tag_exhausted3 = (
+  /** @type {((inputs?: Quota_Tag_ExhaustedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Tag_ExhaustedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_tag_exhausted2(inputs);
+    return quota_tag_exhausted(inputs);
+  })
+);
+var quota_unavailable3 = (
+  /** @type {((inputs?: Quota_UnavailableInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_UnavailableInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_unavailable2(inputs);
+    return quota_unavailable(inputs);
+  })
+);
+var scope_host3 = (
+  /** @type {((inputs?: Scope_HostInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Scope_HostInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return scope_host2(inputs);
+    return scope_host(inputs);
+  })
+);
+var scope_project3 = (
+  /** @type {((inputs?: Scope_ProjectInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Scope_ProjectInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return scope_project2(inputs);
+    return scope_project(inputs);
+  })
+);
+var scope_worktree3 = (
+  /** @type {((inputs?: Scope_WorktreeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Scope_WorktreeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return scope_worktree2(inputs);
+    return scope_worktree(inputs);
+  })
+);
+var settings_add_candidate3 = (
+  /** @type {((inputs?: Settings_Add_CandidateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Add_CandidateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_add_candidate2(inputs);
+    return settings_add_candidate(inputs);
+  })
+);
+var settings_back_timeline3 = (
+  /** @type {((inputs?: Settings_Back_TimelineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Back_TimelineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_back_timeline2(inputs);
+    return settings_back_timeline(inputs);
+  })
+);
+var settings_badge_desc_emoji3 = (
+  /** @type {((inputs?: Settings_Badge_Desc_EmojiInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Badge_Desc_EmojiInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_badge_desc_emoji2(inputs);
+    return settings_badge_desc_emoji(inputs);
+  })
+);
+var settings_badge_desc_minimal3 = (
+  /** @type {((inputs?: Settings_Badge_Desc_MinimalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Badge_Desc_MinimalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_badge_desc_minimal2(inputs);
+    return settings_badge_desc_minimal(inputs);
+  })
+);
+var settings_badge_desc_text3 = (
+  /** @type {((inputs?: Settings_Badge_Desc_TextInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Badge_Desc_TextInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_badge_desc_text2(inputs);
+    return settings_badge_desc_text(inputs);
+  })
+);
+var settings_badge_info_label3 = (
+  /** @type {((inputs?: Settings_Badge_Info_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Badge_Info_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_badge_info_label2(inputs);
+    return settings_badge_info_label(inputs);
+  })
+);
+var settings_badge_title3 = (
+  /** @type {((inputs?: Settings_Badge_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Badge_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_badge_title2(inputs);
+    return settings_badge_title(inputs);
+  })
+);
+var settings_cand_current_cfg3 = (
+  /** @type {((inputs?: Settings_Cand_Current_CfgInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Current_CfgInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_current_cfg2(inputs);
+    return settings_cand_current_cfg(inputs);
+  })
+);
+var settings_cand_delete_aria3 = (
+  /** @type {((inputs: Settings_Cand_Delete_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Delete_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_delete_aria2(inputs);
+    return settings_cand_delete_aria(inputs);
+  })
+);
+var settings_cand_delete_tip3 = (
+  /** @type {((inputs?: Settings_Cand_Delete_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Delete_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_delete_tip2(inputs);
+    return settings_cand_delete_tip(inputs);
+  })
+);
+var settings_cand_effort3 = (
+  /** @type {((inputs?: Settings_Cand_EffortInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_EffortInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_effort2(inputs);
+    return settings_cand_effort(inputs);
+  })
+);
+var settings_cand_family_aria3 = (
+  /** @type {((inputs: Settings_Cand_Family_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Family_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_family_aria2(inputs);
+    return settings_cand_family_aria(inputs);
+  })
+);
+var settings_cand_list_aria3 = (
+  /** @type {((inputs: Settings_Cand_List_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_List_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_list_aria2(inputs);
+    return settings_cand_list_aria(inputs);
+  })
+);
+var settings_cand_loading_models3 = (
+  /** @type {((inputs?: Settings_Cand_Loading_ModelsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Loading_ModelsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_loading_models2(inputs);
+    return settings_cand_loading_models(inputs);
+  })
+);
+var settings_cand_model_id_aria3 = (
+  /** @type {((inputs: Settings_Cand_Model_Id_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Model_Id_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_model_id_aria2(inputs);
+    return settings_cand_model_id_aria(inputs);
+  })
+);
+var settings_cand_model_placeholder3 = (
+  /** @type {((inputs?: Settings_Cand_Model_PlaceholderInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Model_PlaceholderInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_model_placeholder2(inputs);
+    return settings_cand_model_placeholder(inputs);
+  })
+);
+var settings_cand_move_down_aria3 = (
+  /** @type {((inputs: Settings_Cand_Move_Down_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Move_Down_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_move_down_aria2(inputs);
+    return settings_cand_move_down_aria(inputs);
+  })
+);
+var settings_cand_move_down_tip3 = (
+  /** @type {((inputs?: Settings_Cand_Move_Down_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Move_Down_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_move_down_tip2(inputs);
+    return settings_cand_move_down_tip(inputs);
+  })
+);
+var settings_cand_move_up_aria3 = (
+  /** @type {((inputs: Settings_Cand_Move_Up_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Move_Up_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_move_up_aria2(inputs);
+    return settings_cand_move_up_aria(inputs);
+  })
+);
+var settings_cand_move_up_tip3 = (
+  /** @type {((inputs?: Settings_Cand_Move_Up_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Move_Up_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_move_up_tip2(inputs);
+    return settings_cand_move_up_tip(inputs);
+  })
+);
+var settings_cand_no_match3 = (
+  /** @type {((inputs?: Settings_Cand_No_MatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_No_MatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_no_match2(inputs);
+    return settings_cand_no_match(inputs);
+  })
+);
+var settings_cand_options_aria3 = (
+  /** @type {((inputs: Settings_Cand_Options_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Options_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_options_aria2(inputs);
+    return settings_cand_options_aria(inputs);
+  })
+);
+var settings_cand_pick_model3 = (
+  /** @type {((inputs?: Settings_Cand_Pick_ModelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Pick_ModelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_pick_model2(inputs);
+    return settings_cand_pick_model(inputs);
+  })
+);
+var settings_cand_picker_close_aria3 = (
+  /** @type {((inputs?: Settings_Cand_Picker_Close_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Picker_Close_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_picker_close_aria2(inputs);
+    return settings_cand_picker_close_aria(inputs);
+  })
+);
+var settings_cand_primary3 = (
+  /** @type {((inputs?: Settings_Cand_PrimaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_PrimaryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_primary2(inputs);
+    return settings_cand_primary(inputs);
+  })
+);
+var settings_cand_refresh_models_aria3 = (
+  /** @type {((inputs?: Settings_Cand_Refresh_Models_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Refresh_Models_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_refresh_models_aria2(inputs);
+    return settings_cand_refresh_models_aria(inputs);
+  })
+);
+var settings_cand_refresh_models_tip3 = (
+  /** @type {((inputs?: Settings_Cand_Refresh_Models_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Refresh_Models_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_refresh_models_tip2(inputs);
+    return settings_cand_refresh_models_tip(inputs);
+  })
+);
+var settings_cand_search_aria3 = (
+  /** @type {((inputs: Settings_Cand_Search_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Search_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_search_aria2(inputs);
+    return settings_cand_search_aria(inputs);
+  })
+);
+var settings_cand_search_placeholder3 = (
+  /** @type {((inputs?: Settings_Cand_Search_PlaceholderInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Search_PlaceholderInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_search_placeholder2(inputs);
+    return settings_cand_search_placeholder(inputs);
+  })
+);
+var settings_cand_subtitle3 = (
+  /** @type {((inputs?: Settings_Cand_SubtitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_SubtitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_subtitle2(inputs);
+    return settings_cand_subtitle(inputs);
+  })
+);
+var settings_cand_unavail_catalog3 = (
+  /** @type {((inputs?: Settings_Cand_Unavail_CatalogInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_CatalogInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_unavail_catalog2(inputs);
+    return settings_cand_unavail_catalog(inputs);
+  })
+);
+var settings_cand_unavail_host3 = (
+  /** @type {((inputs?: Settings_Cand_Unavail_HostInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_HostInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_unavail_host2(inputs);
+    return settings_cand_unavail_host(inputs);
+  })
+);
+var settings_clear_overrides3 = (
+  /** @type {((inputs?: Settings_Clear_OverridesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Clear_OverridesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_clear_overrides2(inputs);
+    return settings_clear_overrides(inputs);
+  })
+);
+var settings_discard_btn3 = (
+  /** @type {((inputs?: Settings_Discard_BtnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Discard_BtnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_discard_btn2(inputs);
+    return settings_discard_btn(inputs);
+  })
+);
+var settings_discard_prompt3 = (
+  /** @type {((inputs?: Settings_Discard_PromptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Discard_PromptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_discard_prompt2(inputs);
+    return settings_discard_prompt(inputs);
+  })
+);
+var settings_editing_repo3 = (
+  /** @type {((inputs: Settings_Editing_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Editing_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_editing_repo2(inputs);
+    return settings_editing_repo(inputs);
+  })
+);
+var settings_global_default3 = (
+  /** @type {((inputs?: Settings_Global_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Global_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_global_default2(inputs);
+    return settings_global_default(inputs);
+  })
+);
+var settings_inherit_all3 = (
+  /** @type {((inputs?: Settings_Inherit_AllInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Inherit_AllInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_inherit_all2(inputs);
+    return settings_inherit_all(inputs);
+  })
+);
+var settings_inherit_default3 = (
+  /** @type {((inputs?: Settings_Inherit_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Inherit_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_inherit_default2(inputs);
+    return settings_inherit_default(inputs);
+  })
+);
+var settings_inherit_global3 = (
+  /** @type {((inputs?: Settings_Inherit_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Inherit_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_inherit_global2(inputs);
+    return settings_inherit_global(inputs);
+  })
+);
+var settings_loading_policy3 = (
+  /** @type {((inputs?: Settings_Loading_PolicyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loading_PolicyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loading_policy2(inputs);
+    return settings_loading_policy(inputs);
+  })
+);
+var settings_loading_title3 = (
+  /** @type {((inputs?: Settings_Loading_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loading_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loading_title2(inputs);
+    return settings_loading_title(inputs);
+  })
+);
+var settings_loop_arb_label3 = (
+  /** @type {((inputs?: Settings_Loop_Arb_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_Arb_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_arb_label2(inputs);
+    return settings_loop_arb_label(inputs);
+  })
+);
+var settings_loop_desc3 = (
+  /** @type {((inputs: Settings_Loop_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_desc2(inputs);
+    return settings_loop_desc(inputs);
+  })
+);
+var settings_loop_max_label3 = (
+  /** @type {((inputs?: Settings_Loop_Max_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_Max_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_max_label2(inputs);
+    return settings_loop_max_label(inputs);
+  })
+);
+var settings_loop_rot_rounds_label3 = (
+  /** @type {((inputs?: Settings_Loop_Rot_Rounds_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_Rot_Rounds_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_rot_rounds_label2(inputs);
+    return settings_loop_rot_rounds_label(inputs);
+  })
+);
+var settings_loop_rot_tokens_label3 = (
+  /** @type {((inputs?: Settings_Loop_Rot_Tokens_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_Rot_Tokens_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_rot_tokens_label2(inputs);
+    return settings_loop_rot_tokens_label(inputs);
+  })
+);
+var settings_loop_summary3 = (
+  /** @type {((inputs: Settings_Loop_SummaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_SummaryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_summary2(inputs);
+    return settings_loop_summary(inputs);
+  })
+);
+var settings_loop_title3 = (
+  /** @type {((inputs?: Settings_Loop_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Loop_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_loop_title2(inputs);
+    return settings_loop_title(inputs);
+  })
+);
+var settings_no_models_warn3 = (
+  /** @type {((inputs?: Settings_No_Models_WarnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_No_Models_WarnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_no_models_warn2(inputs);
+    return settings_no_models_warn(inputs);
+  })
+);
+var settings_oracle_desc3 = (
+  /** @type {((inputs?: Settings_Oracle_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Oracle_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_oracle_desc2(inputs);
+    return settings_oracle_desc(inputs);
+  })
+);
+var settings_override_count3 = (
+  /** @type {((inputs: Settings_Override_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Override_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_override_count2(inputs);
+    return settings_override_count(inputs);
+  })
+);
+var settings_override_repo3 = (
+  /** @type {((inputs?: Settings_Override_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Override_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_override_repo2(inputs);
+    return settings_override_repo(inputs);
+  })
+);
+var settings_promoted_ok3 = (
+  /** @type {((inputs?: Settings_Promoted_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Promoted_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_promoted_ok2(inputs);
+    return settings_promoted_ok(inputs);
+  })
+);
+var settings_repo_label3 = (
+  /** @type {((inputs?: Settings_Repo_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_label2(inputs);
+    return settings_repo_label(inputs);
+  })
+);
+var settings_repo_named3 = (
+  /** @type {((inputs: Settings_Repo_NamedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_NamedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_named2(inputs);
+    return settings_repo_named(inputs);
+  })
+);
+var settings_repo_override_badge3 = (
+  /** @type {((inputs?: Settings_Repo_Override_BadgeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_Override_BadgeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_override_badge2(inputs);
+    return settings_repo_override_badge(inputs);
+  })
+);
+var settings_repo_override_opt3 = (
+  /** @type {((inputs: Settings_Repo_Override_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_Override_OptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_override_opt2(inputs);
+    return settings_repo_override_opt(inputs);
+  })
+);
+var settings_repo_override_reset_dirty_tip3 = (
+  /** @type {((inputs?: Settings_Repo_Override_Reset_Dirty_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_Override_Reset_Dirty_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_override_reset_dirty_tip2(inputs);
+    return settings_repo_override_reset_dirty_tip(inputs);
+  })
+);
+var settings_repo_override_reset_tip3 = (
+  /** @type {((inputs?: Settings_Repo_Override_Reset_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Repo_Override_Reset_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_repo_override_reset_tip2(inputs);
+    return settings_repo_override_reset_tip(inputs);
+  })
+);
+var settings_reviewer_desc3 = (
+  /** @type {((inputs?: Settings_Reviewer_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Reviewer_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_reviewer_desc2(inputs);
+    return settings_reviewer_desc(inputs);
+  })
+);
+var settings_scope_label3 = (
+  /** @type {((inputs?: Settings_Scope_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Scope_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_scope_label2(inputs);
+    return settings_scope_label(inputs);
+  })
+);
+var settings_switch_repo3 = (
+  /** @type {((inputs: Settings_Switch_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Switch_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_switch_repo2(inputs);
+    return settings_switch_repo(inputs);
+  })
+);
+var settings_tab_policy3 = (
+  /** @type {((inputs?: Settings_Tab_PolicyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Tab_PolicyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_tab_policy2(inputs);
+    return settings_tab_policy(inputs);
+  })
+);
+var settings_tab_policy_dirty3 = (
+  /** @type {((inputs?: Settings_Tab_Policy_DirtyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Tab_Policy_DirtyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_tab_policy_dirty2(inputs);
+    return settings_tab_policy_dirty(inputs);
+  })
+);
+var settings_tab_system3 = (
+  /** @type {((inputs?: Settings_Tab_SystemInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Tab_SystemInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_tab_system2(inputs);
+    return settings_tab_system(inputs);
+  })
+);
+var settings_title3 = (
+  /** @type {((inputs?: Settings_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_title2(inputs);
+    return settings_title(inputs);
+  })
+);
+var settings_title_dirty3 = (
+  /** @type {((inputs?: Settings_Title_DirtyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Title_DirtyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_title_dirty2(inputs);
+    return settings_title_dirty(inputs);
+  })
+);
+var settings_unset_ok3 = (
+  /** @type {((inputs?: Settings_Unset_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Unset_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_unset_ok2(inputs);
+    return settings_unset_ok(inputs);
+  })
+);
+var status_approve3 = (
+  /** @type {((inputs?: Status_ApproveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_ApproveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_approve2(inputs);
+    return status_approve(inputs);
+  })
+);
+var status_block3 = (
+  /** @type {((inputs?: Status_BlockInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_BlockInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_block2(inputs);
+    return status_block(inputs);
+  })
+);
+var status_decided3 = (
+  /** @type {((inputs?: Status_DecidedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_DecidedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_decided2(inputs);
+    return status_decided(inputs);
+  })
+);
+var status_decided_opt3 = (
+  /** @type {((inputs: Status_Decided_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_Decided_OptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_decided_opt2(inputs);
+    return status_decided_opt(inputs);
+  })
+);
+var status_error3 = (
+  /** @type {((inputs?: Status_ErrorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_ErrorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_error2(inputs);
+    return status_error(inputs);
+  })
+);
+var status_human3 = (
+  /** @type {((inputs?: Status_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_human2(inputs);
+    return status_human(inputs);
+  })
+);
+var status_idle3 = (
+  /** @type {((inputs?: Status_IdleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_IdleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_idle2(inputs);
+    return status_idle(inputs);
+  })
+);
+var status_pass3 = (
+  /** @type {((inputs?: Status_PassInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_PassInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_pass2(inputs);
+    return status_pass(inputs);
+  })
+);
+var status_revise3 = (
+  /** @type {((inputs?: Status_ReviseInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_ReviseInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_revise2(inputs);
+    return status_revise(inputs);
+  })
+);
+var status_ruled3 = (
+  /** @type {((inputs?: Status_RuledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_RuledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_ruled2(inputs);
+    return status_ruled(inputs);
+  })
+);
+var status_running3 = (
+  /** @type {((inputs?: Status_RunningInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_RunningInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_running2(inputs);
+    return status_running(inputs);
+  })
+);
+var status_skipped3 = (
+  /** @type {((inputs?: Status_SkippedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_SkippedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_skipped2(inputs);
+    return status_skipped(inputs);
+  })
+);
+var status_tampered3 = (
+  /** @type {((inputs?: Status_TamperedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Status_TamperedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return status_tampered2(inputs);
+    return status_tampered(inputs);
+  })
+);
+var statusbar_delegated3 = (
+  /** @type {((inputs?: Statusbar_DelegatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_DelegatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_delegated2(inputs);
+    return statusbar_delegated(inputs);
+  })
+);
+var statusbar_disconnected3 = (
+  /** @type {((inputs?: Statusbar_DisconnectedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_DisconnectedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_disconnected2(inputs);
+    return statusbar_disconnected(inputs);
+  })
+);
+var statusbar_human_many3 = (
+  /** @type {((inputs: Statusbar_Human_ManyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Human_ManyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_human_many2(inputs);
+    return statusbar_human_many(inputs);
+  })
+);
+var statusbar_human_one3 = (
+  /** @type {((inputs?: Statusbar_Human_OneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Human_OneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_human_one2(inputs);
+    return statusbar_human_one(inputs);
+  })
+);
+var statusbar_offline3 = (
+  /** @type {((inputs?: Statusbar_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_offline2(inputs);
+    return statusbar_offline(inputs);
+  })
+);
+var statusbar_paused3 = (
+  /** @type {((inputs?: Statusbar_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_paused2(inputs);
+    return statusbar_paused(inputs);
+  })
+);
+var statusbar_resting_pill3 = (
+  /** @type {((inputs?: Statusbar_Resting_PillInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Resting_PillInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_resting_pill2(inputs);
+    return statusbar_resting_pill(inputs);
+  })
+);
+var statusbar_resting_suffix3 = (
+  /** @type {((inputs?: Statusbar_Resting_SuffixInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Resting_SuffixInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_resting_suffix2(inputs);
+    return statusbar_resting_suffix(inputs);
+  })
+);
+var statusbar_running_many3 = (
+  /** @type {((inputs: Statusbar_Running_ManyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Running_ManyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_running_many2(inputs);
+    return statusbar_running_many(inputs);
+  })
+);
+var statusbar_running_more3 = (
+  /** @type {((inputs: Statusbar_Running_MoreInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Running_MoreInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_running_more2(inputs);
+    return statusbar_running_more(inputs);
+  })
+);
+var statusbar_running_one3 = (
+  /** @type {((inputs: Statusbar_Running_OneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Running_OneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_running_one2(inputs);
+    return statusbar_running_one(inputs);
+  })
+);
+var statusbar_running_primary_plus3 = (
+  /** @type {((inputs: Statusbar_Running_Primary_PlusInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Running_Primary_PlusInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_running_primary_plus2(inputs);
+    return statusbar_running_primary_plus(inputs);
+  })
+);
+var statusbar_stage_arbitrate3 = (
+  /** @type {((inputs?: Statusbar_Stage_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_arbitrate2(inputs);
+    return statusbar_stage_arbitrate(inputs);
+  })
+);
+var statusbar_stage_decide3 = (
+  /** @type {((inputs?: Statusbar_Stage_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_DecideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_decide2(inputs);
+    return statusbar_stage_decide(inputs);
+  })
+);
+var statusbar_stage_plan3 = (
+  /** @type {((inputs?: Statusbar_Stage_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_plan2(inputs);
+    return statusbar_stage_plan(inputs);
+  })
+);
+var statusbar_stage_plan_round3 = (
+  /** @type {((inputs: Statusbar_Stage_Plan_RoundInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_Plan_RoundInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_plan_round2(inputs);
+    return statusbar_stage_plan_round(inputs);
+  })
+);
+var statusbar_stage_review3 = (
+  /** @type {((inputs: Statusbar_Stage_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_review2(inputs);
+    return statusbar_stage_review(inputs);
+  })
+);
+var statusbar_stage_running3 = (
+  /** @type {((inputs?: Statusbar_Stage_RunningInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Stage_RunningInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_stage_running2(inputs);
+    return statusbar_stage_running(inputs);
+  })
+);
+var statusbar_tip_active3 = (
+  /** @type {((inputs: Statusbar_Tip_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_active2(inputs);
+    return statusbar_tip_active(inputs);
+  })
+);
+var statusbar_tip_cli_missing3 = (
+  /** @type {((inputs: Statusbar_Tip_Cli_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_Cli_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_cli_missing2(inputs);
+    return statusbar_tip_cli_missing(inputs);
+  })
+);
+var statusbar_tip_default3 = (
+  /** @type {((inputs?: Statusbar_Tip_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_default2(inputs);
+    return statusbar_tip_default(inputs);
+  })
+);
+var statusbar_tip_delegated3 = (
+  /** @type {((inputs: Statusbar_Tip_DelegatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_DelegatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_delegated2(inputs);
+    return statusbar_tip_delegated(inputs);
+  })
+);
+var statusbar_tip_delegated_rem3 = (
+  /** @type {((inputs: Statusbar_Tip_Delegated_RemInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_Delegated_RemInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_delegated_rem2(inputs);
+    return statusbar_tip_delegated_rem(inputs);
+  })
+);
+var statusbar_tip_human3 = (
+  /** @type {((inputs: Statusbar_Tip_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_human2(inputs);
+    return statusbar_tip_human(inputs);
+  })
+);
+var statusbar_tip_offline3 = (
+  /** @type {((inputs: Statusbar_Tip_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_offline2(inputs);
+    return statusbar_tip_offline(inputs);
+  })
+);
+var statusbar_tip_paused3 = (
+  /** @type {((inputs: Statusbar_Tip_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_PausedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_paused2(inputs);
+    return statusbar_tip_paused(inputs);
+  })
+);
+var statusbar_tip_running_footer3 = (
+  /** @type {((inputs?: Statusbar_Tip_Running_FooterInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_Running_FooterInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_running_footer2(inputs);
+    return statusbar_tip_running_footer(inputs);
+  })
+);
+var statusbar_tip_running_head3 = (
+  /** @type {((inputs: Statusbar_Tip_Running_HeadInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_Running_HeadInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_running_head2(inputs);
+    return statusbar_tip_running_head(inputs);
+  })
+);
+var statusbar_tip_running_inline3 = (
+  /** @type {((inputs: Statusbar_Tip_Running_InlineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Statusbar_Tip_Running_InlineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return statusbar_tip_running_inline2(inputs);
+    return statusbar_tip_running_inline(inputs);
+  })
+);
+var step_arbitrate3 = (
+  /** @type {((inputs?: Step_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_arbitrate2(inputs);
+    return step_arbitrate(inputs);
+  })
+);
+var step_decide3 = (
+  /** @type {((inputs?: Step_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_DecideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_decide2(inputs);
+    return step_decide(inputs);
+  })
+);
+var step_plan3 = (
+  /** @type {((inputs?: Step_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_plan2(inputs);
+    return step_plan(inputs);
+  })
+);
+var step_review3 = (
+  /** @type {((inputs: Step_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_review2(inputs);
+    return step_review(inputs);
+  })
+);
+var step_running_arbitrate3 = (
+  /** @type {((inputs?: Step_Running_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_Running_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_running_arbitrate2(inputs);
+    return step_running_arbitrate(inputs);
+  })
+);
+var step_running_decide3 = (
+  /** @type {((inputs?: Step_Running_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_Running_DecideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_running_decide2(inputs);
+    return step_running_decide(inputs);
+  })
+);
+var step_running_plan3 = (
+  /** @type {((inputs?: Step_Running_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_Running_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_running_plan2(inputs);
+    return step_running_plan(inputs);
+  })
+);
+var step_running_review3 = (
+  /** @type {((inputs?: Step_Running_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Step_Running_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return step_running_review2(inputs);
+    return step_running_review(inputs);
+  })
+);
+var system_channel_in_process3 = (
+  /** @type {((inputs?: System_Channel_In_ProcessInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Channel_In_ProcessInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_channel_in_process2(inputs);
+    return system_channel_in_process(inputs);
+  })
+);
+var system_channel_orca_sub3 = (
+  /** @type {((inputs?: System_Channel_Orca_SubInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Channel_Orca_SubInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_channel_orca_sub2(inputs);
+    return system_channel_orca_sub(inputs);
+  })
+);
+var system_channel_spawns3 = (
+  /** @type {((inputs: System_Channel_SpawnsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Channel_SpawnsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_channel_spawns2(inputs);
+    return system_channel_spawns(inputs);
+  })
+);
+var system_check_update3 = (
+  /** @type {((inputs?: System_Check_UpdateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Check_UpdateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_check_update2(inputs);
+    return system_check_update(inputs);
+  })
+);
+var system_checking_update3 = (
+  /** @type {((inputs?: System_Checking_UpdateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Checking_UpdateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_checking_update2(inputs);
+    return system_checking_update(inputs);
+  })
+);
+var system_cli_newer_badge3 = (
+  /** @type {((inputs?: System_Cli_Newer_BadgeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Newer_BadgeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_newer_badge2(inputs);
+    return system_cli_newer_badge(inputs);
+  })
+);
+var system_cli_newer_text3 = (
+  /** @type {((inputs: System_Cli_Newer_TextInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Newer_TextInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_newer_text2(inputs);
+    return system_cli_newer_text(inputs);
+  })
+);
+var system_cli_not_installed3 = (
+  /** @type {((inputs?: System_Cli_Not_InstalledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Not_InstalledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_not_installed2(inputs);
+    return system_cli_not_installed(inputs);
+  })
+);
+var system_cli_outdated_badge3 = (
+  /** @type {((inputs?: System_Cli_Outdated_BadgeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Outdated_BadgeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_outdated_badge2(inputs);
+    return system_cli_outdated_badge(inputs);
+  })
+);
+var system_cli_path_copied3 = (
+  /** @type {((inputs?: System_Cli_Path_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Path_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_path_copied2(inputs);
+    return system_cli_path_copied(inputs);
+  })
+);
+var system_cli_path_copy_aria3 = (
+  /** @type {((inputs?: System_Cli_Path_Copy_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Path_Copy_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_path_copy_aria2(inputs);
+    return system_cli_path_copy_aria(inputs);
+  })
+);
+var system_cli_up_to_date_badge3 = (
+  /** @type {((inputs?: System_Cli_Up_To_Date_BadgeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Cli_Up_To_Date_BadgeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_cli_up_to_date_badge2(inputs);
+    return system_cli_up_to_date_badge(inputs);
+  })
+);
+var system_conn_channel3 = (
+  /** @type {((inputs?: System_Conn_ChannelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_ChannelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_channel2(inputs);
+    return system_conn_channel(inputs);
+  })
+);
+var system_conn_host3 = (
+  /** @type {((inputs?: System_Conn_HostInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_HostInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_host2(inputs);
+    return system_conn_host(inputs);
+  })
+);
+var system_conn_last_contact3 = (
+  /** @type {((inputs?: System_Conn_Last_ContactInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Last_ContactInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_last_contact2(inputs);
+    return system_conn_last_contact(inputs);
+  })
+);
+var system_conn_last_contact_skeleton3 = (
+  /** @type {((inputs?: System_Conn_Last_Contact_SkeletonInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Last_Contact_SkeletonInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_last_contact_skeleton2(inputs);
+    return system_conn_last_contact_skeleton(inputs);
+  })
+);
+var system_conn_latency3 = (
+  /** @type {((inputs?: System_Conn_LatencyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_LatencyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_latency2(inputs);
+    return system_conn_latency(inputs);
+  })
+);
+var system_conn_latency_local3 = (
+  /** @type {((inputs?: System_Conn_Latency_LocalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Latency_LocalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_latency_local2(inputs);
+    return system_conn_latency_local(inputs);
+  })
+);
+var system_conn_latency_reading3 = (
+  /** @type {((inputs?: System_Conn_Latency_ReadingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Latency_ReadingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_latency_reading2(inputs);
+    return system_conn_latency_reading(inputs);
+  })
+);
+var system_conn_latency_stats3 = (
+  /** @type {((inputs: System_Conn_Latency_StatsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Latency_StatsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_latency_stats2(inputs);
+    return system_conn_latency_stats(inputs);
+  })
+);
+var system_conn_offline3 = (
+  /** @type {((inputs?: System_Conn_OfflineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_OfflineInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_offline2(inputs);
+    return system_conn_offline(inputs);
+  })
+);
+var system_conn_ok3 = (
+  /** @type {((inputs?: System_Conn_OkInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_OkInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_ok2(inputs);
+    return system_conn_ok(inputs);
+  })
+);
+var system_conn_ping3 = (
+  /** @type {((inputs?: System_Conn_PingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_PingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_ping2(inputs);
+    return system_conn_ping(inputs);
+  })
+);
+var system_conn_ping_failed3 = (
+  /** @type {((inputs?: System_Conn_Ping_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Ping_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_ping_failed2(inputs);
+    return system_conn_ping_failed(inputs);
+  })
+);
+var system_conn_ping_failed_detail3 = (
+  /** @type {((inputs: System_Conn_Ping_Failed_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Ping_Failed_DetailInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_ping_failed_detail2(inputs);
+    return system_conn_ping_failed_detail(inputs);
+  })
+);
+var system_conn_pinging3 = (
+  /** @type {((inputs?: System_Conn_PingingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_PingingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_pinging2(inputs);
+    return system_conn_pinging(inputs);
+  })
+);
+var system_conn_stale_last3 = (
+  /** @type {((inputs: System_Conn_Stale_LastInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Stale_LastInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_stale_last2(inputs);
+    return system_conn_stale_last(inputs);
+  })
+);
+var system_conn_stale_never3 = (
+  /** @type {((inputs?: System_Conn_Stale_NeverInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_Stale_NeverInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_stale_never2(inputs);
+    return system_conn_stale_never(inputs);
+  })
+);
+var system_conn_title3 = (
+  /** @type {((inputs?: System_Conn_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Conn_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_conn_title2(inputs);
+    return system_conn_title(inputs);
+  })
+);
+var system_diag_clear_aria3 = (
+  /** @type {((inputs?: System_Diag_Clear_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Clear_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_clear_aria2(inputs);
+    return system_diag_clear_aria(inputs);
+  })
+);
+var system_diag_clear_tip3 = (
+  /** @type {((inputs?: System_Diag_Clear_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Clear_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_clear_tip2(inputs);
+    return system_diag_clear_tip(inputs);
+  })
+);
+var system_diag_copied3 = (
+  /** @type {((inputs?: System_Diag_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_copied2(inputs);
+    return system_diag_copied(inputs);
+  })
+);
+var system_diag_desc3 = (
+  /** @type {((inputs: System_Diag_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_desc2(inputs);
+    return system_diag_desc(inputs);
+  })
+);
+var system_diag_desc_empty3 = (
+  /** @type {((inputs?: System_Diag_Desc_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Desc_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_desc_empty2(inputs);
+    return system_diag_desc_empty(inputs);
+  })
+);
+var system_diag_desc_warns3 = (
+  /** @type {((inputs: System_Diag_Desc_WarnsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Desc_WarnsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_desc_warns2(inputs);
+    return system_diag_desc_warns(inputs);
+  })
+);
+var system_diag_export_failed3 = (
+  /** @type {((inputs?: System_Diag_Export_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Export_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_export_failed2(inputs);
+    return system_diag_export_failed(inputs);
+  })
+);
+var system_diag_export_failed_detail3 = (
+  /** @type {((inputs: System_Diag_Export_Failed_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Export_Failed_DetailInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_export_failed_detail2(inputs);
+    return system_diag_export_failed_detail(inputs);
+  })
+);
+var system_diag_exported3 = (
+  /** @type {((inputs: System_Diag_ExportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_ExportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_exported2(inputs);
+    return system_diag_exported(inputs);
+  })
+);
+var system_diag_exported_name3 = (
+  /** @type {((inputs: System_Diag_Exported_NameInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Exported_NameInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_exported_name2(inputs);
+    return system_diag_exported_name(inputs);
+  })
+);
+var system_diag_refresh_aria3 = (
+  /** @type {((inputs?: System_Diag_Refresh_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_Refresh_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_refresh_aria2(inputs);
+    return system_diag_refresh_aria(inputs);
+  })
+);
+var system_diag_title3 = (
+  /** @type {((inputs?: System_Diag_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Diag_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_diag_title2(inputs);
+    return system_diag_title(inputs);
+  })
+);
+var system_env_desc_counts3 = (
+  /** @type {((inputs: System_Env_Desc_CountsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Desc_CountsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_desc_counts2(inputs);
+    return system_env_desc_counts(inputs);
+  })
+);
+var system_env_desc_default3 = (
+  /** @type {((inputs?: System_Env_Desc_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Desc_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_desc_default2(inputs);
+    return system_env_desc_default(inputs);
+  })
+);
+var system_env_global_copied3 = (
+  /** @type {((inputs?: System_Env_Global_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Global_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_global_copied2(inputs);
+    return system_env_global_copied(inputs);
+  })
+);
+var system_env_global_copy_aria3 = (
+  /** @type {((inputs?: System_Env_Global_Copy_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Global_Copy_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_global_copy_aria2(inputs);
+    return system_env_global_copy_aria(inputs);
+  })
+);
+var system_env_global_empty3 = (
+  /** @type {((inputs?: System_Env_Global_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Global_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_global_empty2(inputs);
+    return system_env_global_empty(inputs);
+  })
+);
+var system_env_global_label3 = (
+  /** @type {((inputs?: System_Env_Global_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Global_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_global_label2(inputs);
+    return system_env_global_label(inputs);
+  })
+);
+var system_env_last_fetch3 = (
+  /** @type {((inputs?: System_Env_Last_FetchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Last_FetchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_last_fetch2(inputs);
+    return system_env_last_fetch(inputs);
+  })
+);
+var system_env_model_count3 = (
+  /** @type {((inputs: System_Env_Model_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Model_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_model_count2(inputs);
+    return system_env_model_count(inputs);
+  })
+);
+var system_env_model_label3 = (
+  /** @type {((inputs?: System_Env_Model_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Model_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_model_label2(inputs);
+    return system_env_model_label(inputs);
+  })
+);
+var system_env_repo_copied3 = (
+  /** @type {((inputs?: System_Env_Repo_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Repo_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_repo_copied2(inputs);
+    return system_env_repo_copied(inputs);
+  })
+);
+var system_env_repo_copy_aria3 = (
+  /** @type {((inputs?: System_Env_Repo_Copy_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Repo_Copy_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_repo_copy_aria2(inputs);
+    return system_env_repo_copy_aria(inputs);
+  })
+);
+var system_env_repo_empty3 = (
+  /** @type {((inputs?: System_Env_Repo_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Repo_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_repo_empty2(inputs);
+    return system_env_repo_empty(inputs);
+  })
+);
+var system_env_repo_label3 = (
+  /** @type {((inputs?: System_Env_Repo_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Repo_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_repo_label2(inputs);
+    return system_env_repo_label(inputs);
+  })
+);
+var system_env_title3 = (
+  /** @type {((inputs?: System_Env_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_title2(inputs);
+    return system_env_title(inputs);
+  })
+);
+var system_env_warnings_count3 = (
+  /** @type {((inputs: System_Env_Warnings_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Warnings_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_warnings_count2(inputs);
+    return system_env_warnings_count(inputs);
+  })
+);
+var system_env_warnings_label3 = (
+  /** @type {((inputs?: System_Env_Warnings_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Env_Warnings_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_env_warnings_label2(inputs);
+    return system_env_warnings_label(inputs);
+  })
+);
+var system_follow_workspace3 = (
+  /** @type {((inputs?: System_Follow_WorkspaceInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Follow_WorkspaceInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_follow_workspace2(inputs);
+    return system_follow_workspace(inputs);
+  })
+);
+var system_footer_cli_missing3 = (
+  /** @type {((inputs?: System_Footer_Cli_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Footer_Cli_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_footer_cli_missing2(inputs);
+    return system_footer_cli_missing(inputs);
+  })
+);
+var system_footer_install_tip3 = (
+  /** @type {((inputs: System_Footer_Install_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Footer_Install_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_footer_install_tip2(inputs);
+    return system_footer_install_tip(inputs);
+  })
+);
+var system_footer_plugin_cli3 = (
+  /** @type {((inputs: System_Footer_Plugin_CliInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Footer_Plugin_CliInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_footer_plugin_cli2(inputs);
+    return system_footer_plugin_cli(inputs);
+  })
+);
+var system_footer_upgrade_tip3 = (
+  /** @type {((inputs: System_Footer_Upgrade_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Footer_Upgrade_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_footer_upgrade_tip2(inputs);
+    return system_footer_upgrade_tip(inputs);
+  })
+);
+var system_install_cli3 = (
+  /** @type {((inputs?: System_Install_CliInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Install_CliInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_install_cli2(inputs);
+    return system_install_cli(inputs);
+  })
+);
+var system_path_label3 = (
+  /** @type {((inputs?: System_Path_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Path_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_path_label2(inputs);
+    return system_path_label(inputs);
+  })
+);
+var system_plugin_label3 = (
+  /** @type {((inputs?: System_Plugin_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Plugin_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_plugin_label2(inputs);
+    return system_plugin_label(inputs);
+  })
+);
+var system_reinstall_cli3 = (
+  /** @type {((inputs?: System_Reinstall_CliInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Reinstall_CliInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_reinstall_cli2(inputs);
+    return system_reinstall_cli(inputs);
+  })
+);
+var system_reinstalling3 = (
+  /** @type {((inputs?: System_ReinstallingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_ReinstallingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_reinstalling2(inputs);
+    return system_reinstalling(inputs);
+  })
+);
+var system_upgrade_cmd_copied3 = (
+  /** @type {((inputs?: System_Upgrade_Cmd_CopiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Upgrade_Cmd_CopiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_upgrade_cmd_copied2(inputs);
+    return system_upgrade_cmd_copied(inputs);
+  })
+);
+var system_upgrade_cmd_copy_aria3 = (
+  /** @type {((inputs?: System_Upgrade_Cmd_Copy_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Upgrade_Cmd_Copy_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_upgrade_cmd_copy_aria2(inputs);
+    return system_upgrade_cmd_copy_aria(inputs);
+  })
+);
+var system_upgrade_to3 = (
+  /** @type {((inputs: System_Upgrade_ToInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Upgrade_ToInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_upgrade_to2(inputs);
+    return system_upgrade_to(inputs);
+  })
+);
+var system_version_title3 = (
+  /** @type {((inputs?: System_Version_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<System_Version_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return system_version_title2(inputs);
+    return system_version_title(inputs);
+  })
+);
+var timeline_advisories_count3 = (
+  /** @type {((inputs: Timeline_Advisories_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Advisories_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_advisories_count2(inputs);
+    return timeline_advisories_count(inputs);
+  })
+);
+var timeline_all_pass3 = (
+  /** @type {((inputs?: Timeline_All_PassInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_All_PassInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_all_pass2(inputs);
+    return timeline_all_pass(inputs);
+  })
+);
+var timeline_brief_open3 = (
+  /** @type {((inputs: Timeline_Brief_OpenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Brief_OpenInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_brief_open2(inputs);
+    return timeline_brief_open(inputs);
+  })
+);
+var timeline_brief_pass_fixed3 = (
+  /** @type {((inputs: Timeline_Brief_Pass_FixedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Brief_Pass_FixedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_brief_pass_fixed2(inputs);
+    return timeline_brief_pass_fixed(inputs);
+  })
+);
+var timeline_brief_running3 = (
+  /** @type {((inputs: Timeline_Brief_RunningInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Brief_RunningInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_brief_running2(inputs);
+    return timeline_brief_running(inputs);
+  })
+);
+var timeline_brief_state3 = (
+  /** @type {((inputs: Timeline_Brief_StateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Brief_StateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_brief_state2(inputs);
+    return timeline_brief_state(inputs);
+  })
+);
+var timeline_btn_open3 = (
+  /** @type {((inputs?: Timeline_Btn_OpenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Btn_OpenInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_btn_open2(inputs);
+    return timeline_btn_open(inputs);
+  })
+);
+var timeline_btn_opening3 = (
+  /** @type {((inputs?: Timeline_Btn_OpeningInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Btn_OpeningInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_btn_opening2(inputs);
+    return timeline_btn_opening(inputs);
+  })
+);
+var timeline_btn_resume3 = (
+  /** @type {((inputs?: Timeline_Btn_ResumeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Btn_ResumeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_btn_resume2(inputs);
+    return timeline_btn_resume(inputs);
+  })
+);
+var timeline_btn_resuming3 = (
+  /** @type {((inputs?: Timeline_Btn_ResumingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Btn_ResumingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_btn_resuming2(inputs);
+    return timeline_btn_resuming(inputs);
+  })
+);
+var timeline_count_blocked3 = (
+  /** @type {((inputs: Timeline_Count_BlockedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Count_BlockedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_count_blocked2(inputs);
+    return timeline_count_blocked(inputs);
+  })
+);
+var timeline_count_human3 = (
+  /** @type {((inputs: Timeline_Count_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Count_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_count_human2(inputs);
+    return timeline_count_human(inputs);
+  })
+);
+var timeline_count_passed3 = (
+  /** @type {((inputs: Timeline_Count_PassedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Count_PassedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_count_passed2(inputs);
+    return timeline_count_passed(inputs);
+  })
+);
+var timeline_count_running3 = (
+  /** @type {((inputs: Timeline_Count_RunningInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Count_RunningInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_count_running2(inputs);
+    return timeline_count_running(inputs);
+  })
+);
+var timeline_diff_branch3 = (
+  /** @type {((inputs?: Timeline_Diff_BranchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Diff_BranchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_diff_branch2(inputs);
+    return timeline_diff_branch(inputs);
+  })
+);
+var timeline_diff_clean3 = (
+  /** @type {((inputs?: Timeline_Diff_CleanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Diff_CleanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_diff_clean2(inputs);
+    return timeline_diff_clean(inputs);
+  })
+);
+var timeline_diff_files3 = (
+  /** @type {((inputs: Timeline_Diff_FilesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Diff_FilesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_diff_files2(inputs);
+    return timeline_diff_files(inputs);
+  })
+);
+var timeline_diff_label3 = (
+  /** @type {((inputs?: Timeline_Diff_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Diff_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_diff_label2(inputs);
+    return timeline_diff_label(inputs);
+  })
+);
+var timeline_diff_working3 = (
+  /** @type {((inputs?: Timeline_Diff_WorkingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Diff_WorkingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_diff_working2(inputs);
+    return timeline_diff_working(inputs);
+  })
+);
+var timeline_dispute_prefix3 = (
+  /** @type {((inputs: Timeline_Dispute_PrefixInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Dispute_PrefixInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_dispute_prefix2(inputs);
+    return timeline_dispute_prefix(inputs);
+  })
+);
+var timeline_empty_hint_plan3 = (
+  /** @type {((inputs?: Timeline_Empty_Hint_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_Hint_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_hint_plan2(inputs);
+    return timeline_empty_hint_plan(inputs);
+  })
+);
+var timeline_empty_preview_human3 = (
+  /** @type {((inputs?: Timeline_Empty_Preview_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_Preview_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_preview_human2(inputs);
+    return timeline_empty_preview_human(inputs);
+  })
+);
+var timeline_empty_preview_label3 = (
+  /** @type {((inputs?: Timeline_Empty_Preview_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_Preview_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_preview_label2(inputs);
+    return timeline_empty_preview_label(inputs);
+  })
+);
+var timeline_empty_preview_review3 = (
+  /** @type {((inputs?: Timeline_Empty_Preview_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_Preview_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_preview_review2(inputs);
+    return timeline_empty_preview_review(inputs);
+  })
+);
+var timeline_empty_preview_skip3 = (
+  /** @type {((inputs?: Timeline_Empty_Preview_SkipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_Preview_SkipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_preview_skip2(inputs);
+    return timeline_empty_preview_skip(inputs);
+  })
+);
+var timeline_empty_title3 = (
+  /** @type {((inputs?: Timeline_Empty_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Empty_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_empty_title2(inputs);
+    return timeline_empty_title(inputs);
+  })
+);
+var timeline_finding_advisory3 = (
+  /** @type {((inputs?: Timeline_Finding_AdvisoryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Finding_AdvisoryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_finding_advisory2(inputs);
+    return timeline_finding_advisory(inputs);
+  })
+);
+var timeline_finding_overruled3 = (
+  /** @type {((inputs?: Timeline_Finding_OverruledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Finding_OverruledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_finding_overruled2(inputs);
+    return timeline_finding_overruled(inputs);
+  })
+);
+var timeline_finding_resolved_round3 = (
+  /** @type {((inputs: Timeline_Finding_Resolved_RoundInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Finding_Resolved_RoundInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_finding_resolved_round2(inputs);
+    return timeline_finding_resolved_round(inputs);
+  })
+);
+var timeline_finding_upheld3 = (
+  /** @type {((inputs?: Timeline_Finding_UpheldInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Finding_UpheldInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_finding_upheld2(inputs);
+    return timeline_finding_upheld(inputs);
+  })
+);
+var timeline_fixed_badge3 = (
+  /** @type {((inputs?: Timeline_Fixed_BadgeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Fixed_BadgeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_fixed_badge2(inputs);
+    return timeline_fixed_badge(inputs);
+  })
+);
+var timeline_fixed_heading3 = (
+  /** @type {((inputs: Timeline_Fixed_HeadingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Fixed_HeadingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_fixed_heading2(inputs);
+    return timeline_fixed_heading(inputs);
+  })
+);
+var timeline_host_empty3 = (
+  /** @type {((inputs?: Timeline_Host_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Host_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_host_empty2(inputs);
+    return timeline_host_empty(inputs);
+  })
+);
+var timeline_host_subtitle3 = (
+  /** @type {((inputs: Timeline_Host_SubtitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Host_SubtitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_host_subtitle2(inputs);
+    return timeline_host_subtitle(inputs);
+  })
+);
+var timeline_inline_advisories3 = (
+  /** @type {((inputs: Timeline_Inline_AdvisoriesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Inline_AdvisoriesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_inline_advisories2(inputs);
+    return timeline_inline_advisories(inputs);
+  })
+);
+var timeline_inline_all_fixed3 = (
+  /** @type {((inputs: Timeline_Inline_All_FixedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Inline_All_FixedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_inline_all_fixed2(inputs);
+    return timeline_inline_all_fixed(inputs);
+  })
+);
+var timeline_inline_open3 = (
+  /** @type {((inputs: Timeline_Inline_OpenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Inline_OpenInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_inline_open2(inputs);
+    return timeline_inline_open(inputs);
+  })
+);
+var timeline_inline_open_fixed3 = (
+  /** @type {((inputs: Timeline_Inline_Open_FixedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Inline_Open_FixedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_inline_open_fixed2(inputs);
+    return timeline_inline_open_fixed(inputs);
+  })
+);
+var timeline_list_project_aria3 = (
+  /** @type {((inputs: Timeline_List_Project_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_List_Project_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_list_project_aria2(inputs);
+    return timeline_list_project_aria(inputs);
+  })
+);
+var timeline_list_step_aria3 = (
+  /** @type {((inputs: Timeline_List_Step_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_List_Step_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_list_step_aria2(inputs);
+    return timeline_list_step_aria(inputs);
+  })
+);
+var timeline_list_worktree_aria3 = (
+  /** @type {((inputs: Timeline_List_Worktree_AriaInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_List_Worktree_AriaInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_list_worktree_aria2(inputs);
+    return timeline_list_worktree_aria(inputs);
+  })
+);
+var timeline_open_file_line_tip3 = (
+  /** @type {((inputs: Timeline_Open_File_Line_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Open_File_Line_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_open_file_line_tip2(inputs);
+    return timeline_open_file_line_tip(inputs);
+  })
+);
+var timeline_open_file_tip3 = (
+  /** @type {((inputs: Timeline_Open_File_TipInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Open_File_TipInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_open_file_tip2(inputs);
+    return timeline_open_file_tip(inputs);
+  })
+);
+var timeline_pill_block3 = (
+  /** @type {((inputs: Timeline_Pill_BlockInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Pill_BlockInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_pill_block2(inputs);
+    return timeline_pill_block(inputs);
+  })
+);
+var timeline_pill_block_count3 = (
+  /** @type {((inputs: Timeline_Pill_Block_CountInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Pill_Block_CountInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_pill_block_count2(inputs);
+    return timeline_pill_block_count(inputs);
+  })
+);
+var timeline_project_empty3 = (
+  /** @type {((inputs?: Timeline_Project_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Project_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_project_empty2(inputs);
+    return timeline_project_empty(inputs);
+  })
+);
+var timeline_project_subtitle3 = (
+  /** @type {((inputs: Timeline_Project_SubtitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Project_SubtitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_project_subtitle2(inputs);
+    return timeline_project_subtitle(inputs);
+  })
+);
+var timeline_rule_index3 = (
+  /** @type {((inputs: Timeline_Rule_IndexInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Rule_IndexInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_rule_index2(inputs);
+    return timeline_rule_index(inputs);
+  })
+);
+var timeline_ruling_prefix3 = (
+  /** @type {((inputs: Timeline_Ruling_PrefixInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Ruling_PrefixInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_ruling_prefix2(inputs);
+    return timeline_ruling_prefix(inputs);
+  })
+);
+var timeline_sev_blocker3 = (
+  /** @type {((inputs?: Timeline_Sev_BlockerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Sev_BlockerInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_sev_blocker2(inputs);
+    return timeline_sev_blocker(inputs);
+  })
+);
+var timeline_sev_major3 = (
+  /** @type {((inputs?: Timeline_Sev_MajorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Sev_MajorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_sev_major2(inputs);
+    return timeline_sev_major(inputs);
+  })
+);
+var timeline_sev_minor3 = (
+  /** @type {((inputs?: Timeline_Sev_MinorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Sev_MinorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_sev_minor2(inputs);
+    return timeline_sev_minor(inputs);
+  })
+);
+var timeline_skeleton_steps3 = (
+  /** @type {((inputs?: Timeline_Skeleton_StepsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Skeleton_StepsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_skeleton_steps2(inputs);
+    return timeline_skeleton_steps(inputs);
+  })
+);
+var timeline_skeleton_title3 = (
+  /** @type {((inputs?: Timeline_Skeleton_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Skeleton_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_skeleton_title2(inputs);
+    return timeline_skeleton_title(inputs);
+  })
+);
+var timeline_snippet_fixed3 = (
+  /** @type {((inputs: Timeline_Snippet_FixedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Snippet_FixedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_snippet_fixed2(inputs);
+    return timeline_snippet_fixed(inputs);
+  })
+);
+var timeline_snippet_fixed_found3 = (
+  /** @type {((inputs: Timeline_Snippet_Fixed_FoundInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Snippet_Fixed_FoundInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_snippet_fixed_found2(inputs);
+    return timeline_snippet_fixed_found(inputs);
+  })
+);
+var timeline_snippet_found3 = (
+  /** @type {((inputs: Timeline_Snippet_FoundInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Snippet_FoundInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_snippet_found2(inputs);
+    return timeline_snippet_found(inputs);
+  })
+);
+var timeline_stale_never3 = (
+  /** @type {((inputs?: Timeline_Stale_NeverInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Stale_NeverInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_stale_never2(inputs);
+    return timeline_stale_never(inputs);
+  })
+);
+var timeline_stale_prior3 = (
+  /** @type {((inputs: Timeline_Stale_PriorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Stale_PriorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_stale_prior2(inputs);
+    return timeline_stale_prior(inputs);
+  })
+);
+var timeline_totals_issues3 = (
+  /** @type {((inputs?: Timeline_Totals_IssuesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_IssuesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues2(inputs);
+    return timeline_totals_issues(inputs);
+  })
+);
+var timeline_totals_issues_clean3 = (
+  /** @type {((inputs?: Timeline_Totals_Issues_CleanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_Issues_CleanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues_clean2(inputs);
+    return timeline_totals_issues_clean(inputs);
+  })
+);
+var timeline_totals_issues_fixed3 = (
+  /** @type {((inputs: Timeline_Totals_Issues_FixedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_Issues_FixedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues_fixed2(inputs);
+    return timeline_totals_issues_fixed(inputs);
+  })
+);
+var timeline_totals_issues_left3 = (
+  /** @type {((inputs: Timeline_Totals_Issues_LeftInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_Issues_LeftInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues_left2(inputs);
+    return timeline_totals_issues_left(inputs);
+  })
+);
+var timeline_totals_issues_left_sep3 = (
+  /** @type {((inputs: Timeline_Totals_Issues_Left_SepInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_Issues_Left_SepInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues_left_sep2(inputs);
+    return timeline_totals_issues_left_sep(inputs);
+  })
+);
+var timeline_totals_issues_tips3 = (
+  /** @type {((inputs: Timeline_Totals_Issues_TipsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_Issues_TipsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_issues_tips2(inputs);
+    return timeline_totals_issues_tips(inputs);
+  })
+);
+var timeline_totals_time3 = (
+  /** @type {((inputs?: Timeline_Totals_TimeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_TimeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_time2(inputs);
+    return timeline_totals_time(inputs);
+  })
+);
+var timeline_totals_tokens3 = (
+  /** @type {((inputs?: Timeline_Totals_TokensInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Totals_TokensInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_totals_tokens2(inputs);
+    return timeline_totals_tokens(inputs);
+  })
+);
+var timeline_trigger_prefix3 = (
+  /** @type {((inputs: Timeline_Trigger_PrefixInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_Trigger_PrefixInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_trigger_prefix2(inputs);
+    return timeline_trigger_prefix(inputs);
+  })
+);
+var timeline_ungrouped3 = (
+  /** @type {((inputs?: Timeline_UngroupedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Timeline_UngroupedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return timeline_ungrouped2(inputs);
+    return timeline_ungrouped(inputs);
+  })
+);
+var worker_cli_check_failed3 = (
+  /** @type {((inputs: Worker_Cli_Check_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Check_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_check_failed2(inputs);
+    return worker_cli_check_failed(inputs);
+  })
+);
+var worker_cli_check_missing3 = (
+  /** @type {((inputs: Worker_Cli_Check_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Check_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_check_missing2(inputs);
+    return worker_cli_check_missing(inputs);
+  })
+);
+var worker_cli_check_newer3 = (
+  /** @type {((inputs: Worker_Cli_Check_NewerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Check_NewerInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_check_newer2(inputs);
+    return worker_cli_check_newer(inputs);
+  })
+);
+var worker_cli_check_sync3 = (
+  /** @type {((inputs: Worker_Cli_Check_SyncInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Check_SyncInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_check_sync2(inputs);
+    return worker_cli_check_sync(inputs);
+  })
+);
+var worker_cli_check_up_to_date3 = (
+  /** @type {((inputs: Worker_Cli_Check_Up_To_DateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Check_Up_To_DateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_check_up_to_date2(inputs);
+    return worker_cli_check_up_to_date(inputs);
+  })
+);
+var worker_cli_install_failed3 = (
+  /** @type {((inputs?: Worker_Cli_Install_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_Install_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_install_failed2(inputs);
+    return worker_cli_install_failed(inputs);
+  })
+);
+var worker_cli_preserved3 = (
+  /** @type {((inputs: Worker_Cli_PreservedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_PreservedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_preserved2(inputs);
+    return worker_cli_preserved(inputs);
+  })
+);
+var worker_cli_ready3 = (
+  /** @type {((inputs: Worker_Cli_ReadyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Cli_ReadyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_cli_ready2(inputs);
+    return worker_cli_ready(inputs);
+  })
+);
+var worker_codex_trust_disabled3 = (
+  /** @type {((inputs: Worker_Codex_Trust_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_disabled2(inputs);
+    return worker_codex_trust_disabled(inputs);
+  })
+);
+var worker_codex_trust_granted3 = (
+  /** @type {((inputs: Worker_Codex_Trust_GrantedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_GrantedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_granted2(inputs);
+    return worker_codex_trust_granted(inputs);
+  })
+);
+var worker_codex_trust_persisted_only3 = (
+  /** @type {((inputs: Worker_Codex_Trust_Persisted_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_Persisted_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_persisted_only2(inputs);
+    return worker_codex_trust_persisted_only(inputs);
+  })
+);
+var worker_codex_trust_recheck_failed3 = (
+  /** @type {((inputs?: Worker_Codex_Trust_Recheck_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_Recheck_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_recheck_failed2(inputs);
+    return worker_codex_trust_recheck_failed(inputs);
+  })
+);
+var worker_codex_trust_skipped3 = (
+  /** @type {((inputs: Worker_Codex_Trust_SkippedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_SkippedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_skipped2(inputs);
+    return worker_codex_trust_skipped(inputs);
+  })
+);
+var worker_codex_trust_unchanged3 = (
+  /** @type {((inputs?: Worker_Codex_Trust_UnchangedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_UnchangedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_unchanged2(inputs);
+    return worker_codex_trust_unchanged(inputs);
+  })
+);
+var worker_codex_trust_unconfirmed3 = (
+  /** @type {((inputs: Worker_Codex_Trust_UnconfirmedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_UnconfirmedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_unconfirmed2(inputs);
+    return worker_codex_trust_unconfirmed(inputs);
+  })
+);
+var worker_codex_trust_unknown_reason3 = (
+  /** @type {((inputs?: Worker_Codex_Trust_Unknown_ReasonInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_Unknown_ReasonInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_unknown_reason2(inputs);
+    return worker_codex_trust_unknown_reason(inputs);
+  })
+);
+var worker_codex_trust_unresolved3 = (
+  /** @type {((inputs: Worker_Codex_Trust_UnresolvedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Codex_Trust_UnresolvedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_codex_trust_unresolved2(inputs);
+    return worker_codex_trust_unresolved(inputs);
+  })
+);
+var worker_config_empty3 = (
+  /** @type {((inputs?: Worker_Config_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_empty2(inputs);
+    return worker_config_empty(inputs);
+  })
+);
+var worker_config_missing_repo3 = (
+  /** @type {((inputs?: Worker_Config_Missing_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Missing_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_missing_repo2(inputs);
+    return worker_config_missing_repo(inputs);
+  })
+);
+var worker_config_missing_repo_save3 = (
+  /** @type {((inputs?: Worker_Config_Missing_Repo_SaveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Missing_Repo_SaveInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_missing_repo_save2(inputs);
+    return worker_config_missing_repo_save(inputs);
+  })
+);
+var worker_config_promote_empty3 = (
+  /** @type {((inputs?: Worker_Config_Promote_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Promote_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_promote_empty2(inputs);
+    return worker_config_promote_empty(inputs);
+  })
+);
+var worker_config_promote_failed3 = (
+  /** @type {((inputs?: Worker_Config_Promote_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Promote_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_promote_failed2(inputs);
+    return worker_config_promote_failed(inputs);
+  })
+);
+var worker_config_save_failed3 = (
+  /** @type {((inputs?: Worker_Config_Save_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Save_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_save_failed2(inputs);
+    return worker_config_save_failed(inputs);
+  })
+);
+var worker_config_saved_global3 = (
+  /** @type {((inputs?: Worker_Config_Saved_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Saved_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_saved_global2(inputs);
+    return worker_config_saved_global(inputs);
+  })
+);
+var worker_config_saved_local3 = (
+  /** @type {((inputs?: Worker_Config_Saved_LocalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Saved_LocalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_saved_local2(inputs);
+    return worker_config_saved_local(inputs);
+  })
+);
+var worker_config_saved_remote3 = (
+  /** @type {((inputs: Worker_Config_Saved_RemoteInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Saved_RemoteInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_saved_remote2(inputs);
+    return worker_config_saved_remote(inputs);
+  })
+);
+var worker_config_unset_empty3 = (
+  /** @type {((inputs?: Worker_Config_Unset_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Unset_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_unset_empty2(inputs);
+    return worker_config_unset_empty(inputs);
+  })
+);
+var worker_config_unset_failed3 = (
+  /** @type {((inputs?: Worker_Config_Unset_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Config_Unset_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_config_unset_failed2(inputs);
+    return worker_config_unset_failed(inputs);
+  })
+);
+var worker_decision_accepted3 = (
+  /** @type {((inputs: Worker_Decision_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_accepted2(inputs);
+    return worker_decision_accepted(inputs);
+  })
+);
+var worker_decision_accepted_opt3 = (
+  /** @type {((inputs: Worker_Decision_Accepted_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Accepted_OptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_accepted_opt2(inputs);
+    return worker_decision_accepted_opt(inputs);
+  })
+);
+var worker_decision_already_accepted3 = (
+  /** @type {((inputs: Worker_Decision_Already_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Already_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_already_accepted2(inputs);
+    return worker_decision_already_accepted(inputs);
+  })
+);
+var worker_decision_already_rolled_back3 = (
+  /** @type {((inputs: Worker_Decision_Already_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Already_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_already_rolled_back2(inputs);
+    return worker_decision_already_rolled_back(inputs);
+  })
+);
+var worker_decision_manual_fallback3 = (
+  /** @type {((inputs?: Worker_Decision_Manual_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_manual_fallback2(inputs);
+    return worker_decision_manual_fallback(inputs);
+  })
+);
+var worker_decision_manual_next3 = (
+  /** @type {((inputs: Worker_Decision_Manual_NextInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_NextInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_manual_next2(inputs);
+    return worker_decision_manual_next(inputs);
+  })
+);
+var worker_decision_manual_rollback3 = (
+  /** @type {((inputs: Worker_Decision_Manual_RollbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_RollbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_manual_rollback2(inputs);
+    return worker_decision_manual_rollback(inputs);
+  })
+);
+var worker_decision_manual_summary_cmd3 = (
+  /** @type {((inputs: Worker_Decision_Manual_Summary_CmdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_Summary_CmdInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_manual_summary_cmd2(inputs);
+    return worker_decision_manual_summary_cmd(inputs);
+  })
+);
+var worker_decision_missing_id3 = (
+  /** @type {((inputs?: Worker_Decision_Missing_IdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Missing_IdInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_missing_id2(inputs);
+    return worker_decision_missing_id(inputs);
+  })
+);
+var worker_decision_reason_base_sha_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Base_Sha_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_base_sha_mismatch2(inputs);
+    return worker_decision_reason_base_sha_mismatch(inputs);
+  })
+);
+var worker_decision_reason_branch_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Branch_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Branch_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_branch_mismatch2(inputs);
+    return worker_decision_reason_branch_mismatch(inputs);
+  })
+);
+var worker_decision_reason_missing_trailer3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Missing_TrailerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Missing_TrailerInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_missing_trailer2(inputs);
+    return worker_decision_reason_missing_trailer(inputs);
+  })
+);
+var worker_decision_reason_no_direct_shell3 = (
+  /** @type {((inputs?: Worker_Decision_Reason_No_Direct_ShellInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_No_Direct_ShellInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_no_direct_shell2(inputs);
+    return worker_decision_reason_no_direct_shell(inputs);
+  })
+);
+var worker_decision_reason_repo_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Repo_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Repo_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_repo_mismatch2(inputs);
+    return worker_decision_reason_repo_mismatch(inputs);
+  })
+);
+var worker_decision_reason_revert_conflict3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Revert_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Revert_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_revert_conflict2(inputs);
+    return worker_decision_reason_revert_conflict(inputs);
+  })
+);
+var worker_decision_reason_worktree_unverified3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Worktree_UnverifiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_worktree_unverified2(inputs);
+    return worker_decision_reason_worktree_unverified(inputs);
+  })
+);
+var worker_decision_rolled_back3 = (
+  /** @type {((inputs: Worker_Decision_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_rolled_back2(inputs);
+    return worker_decision_rolled_back(inputs);
+  })
+);
+var worker_decision_rolled_back_commits3 = (
+  /** @type {((inputs: Worker_Decision_Rolled_Back_CommitsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Rolled_Back_CommitsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_rolled_back_commits2(inputs);
+    return worker_decision_rolled_back_commits(inputs);
+  })
+);
+var worker_decision_updated3 = (
+  /** @type {((inputs?: Worker_Decision_UpdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_UpdatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_updated2(inputs);
+    return worker_decision_updated(inputs);
+  })
+);
+var worker_guidance_install_agent3 = (
+  /** @type {((inputs: Worker_Guidance_Install_AgentInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Install_AgentInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_install_agent2(inputs);
+    return worker_guidance_install_agent(inputs);
+  })
+);
+var worker_guidance_install_all3 = (
+  /** @type {((inputs?: Worker_Guidance_Install_AllInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Install_AllInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_install_all2(inputs);
+    return worker_guidance_install_all(inputs);
+  })
+);
+var worker_guidance_invalid_action3 = (
+  /** @type {((inputs?: Worker_Guidance_Invalid_ActionInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Invalid_ActionInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_invalid_action2(inputs);
+    return worker_guidance_invalid_action(inputs);
+  })
+);
+var worker_guidance_read_failed3 = (
+  /** @type {((inputs?: Worker_Guidance_Read_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Read_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_read_failed2(inputs);
+    return worker_guidance_read_failed(inputs);
+  })
+);
+var worker_guidance_remote_failed3 = (
+  /** @type {((inputs?: Worker_Guidance_Remote_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Remote_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_remote_failed2(inputs);
+    return worker_guidance_remote_failed(inputs);
+  })
+);
+var worker_guidance_uninstall_agent3 = (
+  /** @type {((inputs: Worker_Guidance_Uninstall_AgentInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Uninstall_AgentInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_uninstall_agent2(inputs);
+    return worker_guidance_uninstall_agent(inputs);
+  })
+);
+var worker_guidance_uninstall_all3 = (
+  /** @type {((inputs?: Worker_Guidance_Uninstall_AllInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Guidance_Uninstall_AllInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_guidance_uninstall_all2(inputs);
+    return worker_guidance_uninstall_all(inputs);
+  })
+);
+var worker_host_unreachable3 = (
+  /** @type {((inputs: Worker_Host_UnreachableInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Host_UnreachableInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_host_unreachable2(inputs);
+    return worker_host_unreachable(inputs);
+  })
+);
+var worker_lease_no_slug3 = (
+  /** @type {((inputs?: Worker_Lease_No_SlugInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Lease_No_SlugInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_lease_no_slug2(inputs);
+    return worker_lease_no_slug(inputs);
+  })
+);
+var worker_lease_remote_ambiguous3 = (
+  /** @type {((inputs: Worker_Lease_Remote_AmbiguousInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Lease_Remote_AmbiguousInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_lease_remote_ambiguous2(inputs);
+    return worker_lease_remote_ambiguous(inputs);
+  })
+);
+var worker_lease_remote_failed3 = (
+  /** @type {((inputs?: Worker_Lease_Remote_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Lease_Remote_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_lease_remote_failed2(inputs);
+    return worker_lease_remote_failed(inputs);
+  })
+);
+var worker_lease_remote_missing_repo3 = (
+  /** @type {((inputs: Worker_Lease_Remote_Missing_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Lease_Remote_Missing_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_lease_remote_missing_repo2(inputs);
+    return worker_lease_remote_missing_repo(inputs);
+  })
+);
+var worker_lease_remote_unsupported3 = (
+  /** @type {((inputs: Worker_Lease_Remote_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Lease_Remote_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_lease_remote_unsupported2(inputs);
+    return worker_lease_remote_unsupported(inputs);
+  })
+);
+var worker_open_file_failed3 = (
+  /** @type {((inputs: Worker_Open_File_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Open_File_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_open_file_failed2(inputs);
+    return worker_open_file_failed(inputs);
+  })
+);
+var worker_open_file_invalid_path3 = (
+  /** @type {((inputs?: Worker_Open_File_Invalid_PathInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Open_File_Invalid_PathInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_open_file_invalid_path2(inputs);
+    return worker_open_file_invalid_path(inputs);
+  })
+);
+var worker_open_file_no_ws3 = (
+  /** @type {((inputs?: Worker_Open_File_No_WsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Open_File_No_WsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_open_file_no_ws2(inputs);
+    return worker_open_file_no_ws(inputs);
+  })
+);
+var worker_open_file_unsupported3 = (
+  /** @type {((inputs?: Worker_Open_File_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Open_File_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_open_file_unsupported2(inputs);
+    return worker_open_file_unsupported(inputs);
+  })
+);
+var worker_pause_off3 = (
+  /** @type {((inputs?: Worker_Pause_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Pause_OffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_pause_off2(inputs);
+    return worker_pause_off(inputs);
+  })
+);
+var worker_pause_on3 = (
+  /** @type {((inputs?: Worker_Pause_OnInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Pause_OnInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_pause_on2(inputs);
+    return worker_pause_on(inputs);
+  })
+);
+var worker_quotas_read_failed3 = (
+  /** @type {((inputs?: Worker_Quotas_Read_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Quotas_Read_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_quotas_read_failed2(inputs);
+    return worker_quotas_read_failed(inputs);
+  })
+);
+var worker_remote_cli_install_failed3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Install_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Install_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_install_failed2(inputs);
+    return worker_remote_cli_install_failed(inputs);
+  })
+);
+var worker_remote_cli_install_timeout3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Install_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Install_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_install_timeout2(inputs);
+    return worker_remote_cli_install_timeout(inputs);
+  })
+);
+var worker_remote_cli_installer_timeout3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Installer_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Installer_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_installer_timeout2(inputs);
+    return worker_remote_cli_installer_timeout(inputs);
+  })
+);
+var worker_remote_cli_no_handle3 = (
+  /** @type {((inputs: Worker_Remote_Cli_No_HandleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_No_HandleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_no_handle2(inputs);
+    return worker_remote_cli_no_handle(inputs);
+  })
+);
+var worker_remote_cli_no_workspace3 = (
+  /** @type {((inputs: Worker_Remote_Cli_No_WorkspaceInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_No_WorkspaceInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_no_workspace2(inputs);
+    return worker_remote_cli_no_workspace(inputs);
+  })
+);
+var worker_remote_cli_open_term_failed3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Open_Term_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Open_Term_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_open_term_failed2(inputs);
+    return worker_remote_cli_open_term_failed(inputs);
+  })
+);
+var worker_remote_cli_synced3 = (
+  /** @type {((inputs: Worker_Remote_Cli_SyncedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_SyncedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_synced2(inputs);
+    return worker_remote_cli_synced(inputs);
+  })
+);
+var worker_remote_cli_synced_preserved3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Synced_PreservedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Synced_PreservedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_synced_preserved2(inputs);
+    return worker_remote_cli_synced_preserved(inputs);
+  })
+);
+var worker_remote_cli_transfer_failed3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Transfer_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Transfer_FailedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_transfer_failed2(inputs);
+    return worker_remote_cli_transfer_failed(inputs);
+  })
+);
+var worker_remote_cli_transfer_timeout3 = (
+  /** @type {((inputs: Worker_Remote_Cli_Transfer_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Cli_Transfer_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_cli_transfer_timeout2(inputs);
+    return worker_remote_cli_transfer_timeout(inputs);
+  })
+);
+var worker_remote_guidance_outdated3 = (
+  /** @type {((inputs: Worker_Remote_Guidance_OutdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Guidance_OutdatedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_guidance_outdated2(inputs);
+    return worker_remote_guidance_outdated(inputs);
+  })
+);
+var worker_remote_jump_fallback3 = (
+  /** @type {((inputs: Worker_Remote_Jump_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Jump_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_jump_fallback2(inputs);
+    return worker_remote_jump_fallback(inputs);
+  })
+);
+var worker_remote_jump_fallback_err3 = (
+  /** @type {((inputs: Worker_Remote_Jump_Fallback_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Jump_Fallback_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_jump_fallback_err2(inputs);
+    return worker_remote_jump_fallback_err(inputs);
+  })
+);
+var worker_remote_jump_focused3 = (
+  /** @type {((inputs: Worker_Remote_Jump_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Jump_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_jump_focused2(inputs);
+    return worker_remote_jump_focused(inputs);
+  })
+);
+var worker_remote_jump_focused_resume_err3 = (
+  /** @type {((inputs: Worker_Remote_Jump_Focused_Resume_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Jump_Focused_Resume_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_jump_focused_resume_err2(inputs);
+    return worker_remote_jump_focused_resume_err(inputs);
+  })
+);
+var worker_remote_jump_running_focused3 = (
+  /** @type {((inputs: Worker_Remote_Jump_Running_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Remote_Jump_Running_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_remote_jump_running_focused2(inputs);
+    return worker_remote_jump_running_focused(inputs);
+  })
+);
+var worker_script_missing3 = (
+  /** @type {((inputs?: Worker_Script_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Script_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_script_missing2(inputs);
+    return worker_script_missing(inputs);
+  })
+);
+var worker_session_missing3 = (
+  /** @type {((inputs?: Worker_Session_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_missing2(inputs);
+    return worker_session_missing(inputs);
+  })
+);
+var worker_session_open_err3 = (
+  /** @type {((inputs: Worker_Session_Open_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Open_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_open_err2(inputs);
+    return worker_session_open_err(inputs);
+  })
+);
+var worker_session_remote_err3 = (
+  /** @type {((inputs: Worker_Session_Remote_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Remote_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_remote_err2(inputs);
+    return worker_session_remote_err(inputs);
+  })
+);
+var worker_session_remote_focused3 = (
+  /** @type {((inputs?: Worker_Session_Remote_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Remote_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_remote_focused2(inputs);
+    return worker_session_remote_focused(inputs);
+  })
+);
+var worker_session_remote_focused_resume_err3 = (
+  /** @type {((inputs: Worker_Session_Remote_Focused_Resume_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Remote_Focused_Resume_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_remote_focused_resume_err2(inputs);
+    return worker_session_remote_focused_resume_err(inputs);
+  })
+);
+var worker_session_remote_missing3 = (
+  /** @type {((inputs?: Worker_Session_Remote_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Remote_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_remote_missing2(inputs);
+    return worker_session_remote_missing(inputs);
+  })
+);
+var worker_session_resume_err3 = (
+  /** @type {((inputs: Worker_Session_Resume_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Resume_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_resume_err2(inputs);
+    return worker_session_resume_err(inputs);
+  })
+);
+var worker_session_running_focused3 = (
+  /** @type {((inputs?: Worker_Session_Running_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Running_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_running_focused2(inputs);
+    return worker_session_running_focused(inputs);
+  })
+);
+var worker_session_running_unreachable3 = (
+  /** @type {((inputs?: Worker_Session_Running_UnreachableInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Running_UnreachableInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_running_unreachable2(inputs);
+    return worker_session_running_unreachable(inputs);
+  })
+);
+var worker_session_ws_err3 = (
+  /** @type {((inputs: Worker_Session_Ws_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Session_Ws_ErrInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_session_ws_err2(inputs);
+    return worker_session_ws_err(inputs);
+  })
+);
+var worker_target_conflict3 = (
+  /** @type {((inputs?: Worker_Target_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Target_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_target_conflict2(inputs);
+    return worker_target_conflict(inputs);
+  })
+);
+
+// src/apps/plugin/i18n/index.ts
+var DEFAULT_LOCALE = "en";
+function isSupportedLocale(value) {
+  return value === "en" || value === "zh-CN";
+}
+function isLocalePreference(value) {
+  return value === "auto" || isSupportedLocale(value);
+}
+function normalizeLocale(raw) {
+  const trimmed = typeof raw === "string" ? raw.trim().toLowerCase().replace(/_/g, "-") : "";
+  if (!trimmed) return DEFAULT_LOCALE;
+  if (trimmed === "zh" || trimmed.startsWith("zh-")) return "zh-CN";
+  return "en";
+}
+function resolveLocale(preference, hostLocale) {
+  if (isSupportedLocale(preference)) return preference;
+  return normalizeLocale(hostLocale);
+}
+function detectRuntimeLocale() {
+  const proc = globalThis.process;
+  const envLocale = proc?.env?.["LC_ALL"] ?? proc?.env?.["LC_MESSAGES"] ?? proc?.env?.["LANG"];
+  if (envLocale && envLocale.trim() && envLocale.trim().toUpperCase() !== "C" && envLocale.trim().toUpperCase() !== "POSIX") {
+    return normalizeLocale(envLocale);
+  }
+  try {
+    const intlLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (intlLocale) return normalizeLocale(intlLocale);
+  } catch {
+  }
+  return DEFAULT_LOCALE;
+}
+function formatLocalHostLabel(hostId, label, locale = DEFAULT_LOCALE) {
+  const localWord = index_exports.common_local({}, { locale });
+  if (hostId !== "local") return (label ?? hostId.replace(/^env:/, "")).trim() || hostId;
+  const raw = (label ?? "").trim();
+  if (!raw || raw === "\u672C\u5730" || raw === "Local") return localWord;
+  const match = /^(?:本地|Local)\s*[（(](.+)[）)]$/.exec(raw);
+  return match?.[1] ? `${localWord} (${match[1].trim()})` : raw;
+}
 
 // src/apps/plugin/worktree-path.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18530,14 +37794,15 @@ function supportsHostApiMinor(api, minMinor) {
   if (!api) return true;
   return api.major > 1 || api.major === 1 && api.minor >= minMinor;
 }
-function formatRunningStageLabel(step) {
-  if (!step) return "\u8FDB\u884C\u4E2D";
+function formatRunningStageLabel(step, locale) {
+  const o = { locale };
+  if (!step) return { label: index_exports.statusbar_stage_running({}, o), concrete: false };
   const round = Math.max(1, Math.floor(step.round || 1));
-  if (step.kind === "plan") return round > 1 ? `\u65B9\u6848\u4E2D R${round}` : "\u65B9\u6848\u4E2D";
-  if (step.role === "reviewer" || step.kind === "review") return `\u5BA1\u6838\u4E2D R${round}`;
-  if (step.kind === "decide") return "\u51B3\u7B56\u4E2D";
-  if (step.kind === "arbitrate") return "\u4EF2\u88C1\u4E2D";
-  return "\u8FDB\u884C\u4E2D";
+  if (step.kind === "plan") return { label: round > 1 ? index_exports.statusbar_stage_plan_round({ round }, o) : index_exports.statusbar_stage_plan({}, o), concrete: true };
+  if (step.role === "reviewer" || step.kind === "review") return { label: index_exports.statusbar_stage_review({ round }, o), concrete: true };
+  if (step.kind === "decide") return { label: index_exports.statusbar_stage_decide({}, o), concrete: true };
+  if (step.kind === "arbitrate") return { label: index_exports.statusbar_stage_arbitrate({}, o), concrete: true };
+  return { label: index_exports.statusbar_stage_running({}, o), concrete: false };
 }
 function formatCompactElapsed(ms) {
   if (ms === null || !Number.isFinite(ms) || ms < 0) return "";
@@ -18554,34 +37819,35 @@ function worktreeShortName(worktreePath) {
   const parts = clean.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? worktreePath;
 }
-function deriveStatusBarUpdate(snap, activeWorktreePath) {
+function deriveStatusBarUpdate(snap, activeWorktreePath, locale = DEFAULT_LOCALE) {
+  const o = { locale };
   const base = { id: "owlgate", icon: "gauge" };
   if (!snap) {
     return {
       ...base,
       text: "OwlGate",
       tone: "neutral",
-      tooltip: "OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"
+      tooltip: index_exports.statusbar_tip_default({}, o)
     };
   }
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
-  const hostLabel = currentHost?.label ?? (snap.hostId === "local" ? "\u672C\u5730" : snap.hostId.replace(/^env:/, ""));
-  const restingSuffix = snap.presence === "resting" ? " \xB7 \u4F11\u606F\u6258\u7BA1\u4E2D" : "";
+  const hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
+  const restingSuffix = snap.presence === "resting" ? index_exports.statusbar_resting_suffix({}, o) : "";
   if (snap.cliMissing) {
     return {
       ...base,
-      text: "OwlGate \xB7 \u672A\u8FDE\u63A5",
+      text: index_exports.statusbar_disconnected({}, o),
       tone: "danger",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1ACLI \u672A\u5B89\u88C5 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: index_exports.statusbar_tip_cli_missing({ host: hostLabel }, o)
     };
   }
   const isOffline = Boolean(snap.dataStale || currentHost?.stale);
   if (isOffline) {
     return {
       ...base,
-      text: "OwlGate \xB7 \u5DF2\u79BB\u7EBF",
+      text: index_exports.statusbar_offline({}, o),
       tone: "warning",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: index_exports.statusbar_tip_offline({ host: hostLabel }, o)
     };
   }
   let humanCount = 0;
@@ -18593,9 +37859,9 @@ function deriveStatusBarUpdate(snap, activeWorktreePath) {
   if (humanCount > 0) {
     return {
       ...base,
-      text: humanCount > 1 ? `OwlGate \xB7 ${humanCount} \u9700\u4EBA\u5DE5` : "OwlGate \xB7 \u9700\u4EBA\u5DE5",
+      text: humanCount > 1 ? index_exports.statusbar_human_many({ count: humanCount }, o) : index_exports.statusbar_human_one({}, o),
       tone: "danger",
-      tooltip: `OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${humanCount} \u4E2A\u5DE5\u4F5C\u533A\u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: index_exports.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o)
     };
   }
   const runningCount = runningPipelines.length;
@@ -18605,19 +37871,19 @@ function deriveStatusBarUpdate(snap, activeWorktreePath) {
     const ordered = matchedActive ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)] : runningPipelines;
     const primary = ordered[0];
     const primaryStep = primary.steps?.find((s) => s.verdict === "running");
-    const stageLabel = formatRunningStageLabel(primaryStep);
-    const hasConcreteStage = stageLabel !== "\u8FDB\u884C\u4E2D";
-    const restingPill = snap.presence === "resting" ? " \xB7 \u6258\u7BA1" : "";
-    const text = runningCount === 1 ? `OwlGate \xB7 ${stageLabel}${restingPill}` : matchedActive && hasConcreteStage ? `OwlGate \xB7 ${stageLabel} (+${runningCount - 1})${restingPill}` : `OwlGate \xB7 ${runningCount} ${hasConcreteStage ? "\u8FD0\u884C\u4E2D" : "\u8FDB\u884C\u4E2D"}${restingPill}`;
+    const primaryStage = formatRunningStageLabel(primaryStep, locale);
+    const hasConcreteStage = primaryStage.concrete;
+    const restingPill = snap.presence === "resting" ? index_exports.statusbar_resting_pill({}, o) : "";
+    const text = runningCount === 1 ? index_exports.statusbar_running_one({ stage: primaryStage.label, resting: restingPill }, o) : matchedActive && hasConcreteStage ? index_exports.statusbar_running_primary_plus({ stage: primaryStage.label, extra: runningCount - 1, resting: restingPill }, o) : index_exports.statusbar_running_many({ count: runningCount, resting: restingPill }, o);
     const details = ordered.slice(0, 4).map((p) => {
       const st = p.steps?.find((s) => s.verdict === "running");
-      const label = formatRunningStageLabel(st);
+      const stage = formatRunningStageLabel(st, locale);
       const elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
       const name = worktreeShortName(p.worktreePath || p.branch || p.repo);
-      return `\xB7 ${name} \xB7 ${label}${elapsed ? ` \xB7 ${elapsed}` : ""}`;
+      return `\xB7 ${name} \xB7 ${stage.label}${elapsed ? ` \xB7 ${elapsed}` : ""}`;
     });
-    const more = ordered.length > 4 ? [`\xB7 \u53E6\u6709 ${ordered.length - 4} \u4E2A\u8FD0\u884C\u4E2D`] : [];
-    const tooltip = hasConcreteStage ? [`OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C`, ...details, ...more, "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"].join("\n") : `OwlGate\uFF08${hostLabel}${restingSuffix}\uFF09\uFF1A${runningCount} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`;
+    const more = ordered.length > 4 ? [index_exports.statusbar_running_more({ count: ordered.length - 4 }, o)] : [];
+    const tooltip = hasConcreteStage ? [index_exports.statusbar_tip_running_head({ host: hostLabel, resting: restingSuffix, count: runningCount }, o), ...details, ...more, index_exports.statusbar_tip_running_footer({}, o)].join("\n") : index_exports.statusbar_tip_running_inline({ host: hostLabel, resting: restingSuffix, count: runningCount }, o);
     return {
       ...base,
       text,
@@ -18628,27 +37894,28 @@ function deriveStatusBarUpdate(snap, activeWorktreePath) {
   if (snap.paused) {
     return {
       ...base,
-      text: "OwlGate \xB7 \u5DF2\u6682\u505C",
+      text: index_exports.statusbar_paused({}, o),
       tone: "warning",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: index_exports.statusbar_tip_paused({ host: hostLabel }, o)
     };
   }
   const isResting = snap.delegation?.supported ? snap.delegation.presence === "resting" : snap.presence === "resting";
   if (isResting) {
     const remMs = snap.delegation?.remainingLeaseMs ?? null;
-    const remText = remMs && remMs > 0 ? `\uFF08\u5269 ${remMs >= 36e5 ? `${Math.floor(remMs / 36e5)}h${Math.floor(remMs % 36e5 / 6e4)}m` : `${Math.max(1, Math.ceil(remMs / 6e4))}m`}\uFF09` : "";
+    const remStr = remMs && remMs > 0 ? remMs >= 36e5 ? `${Math.floor(remMs / 36e5)}h${Math.floor(remMs % 36e5 / 6e4)}m` : `${Math.max(1, Math.ceil(remMs / 6e4))}m` : "";
+    const remText = remStr ? index_exports.statusbar_tip_delegated_rem({ rem: remStr }, o) : "";
     return {
       ...base,
-      text: "OwlGate \xB7 \u6258\u7BA1\u4E2D",
+      text: index_exports.statusbar_delegated({}, o),
       tone: "neutral",
-      tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u4F11\u606F\u6258\u7BA1\u4E2D${remText} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+      tooltip: index_exports.statusbar_tip_delegated({ host: hostLabel, rem: remText }, o)
     };
   }
   return {
     ...base,
     text: "OwlGate",
     tone: "neutral",
-    tooltip: `OwlGate\uFF08${hostLabel}\uFF09\uFF1A\u8FD0\u884C\u4E2D \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F`
+    tooltip: index_exports.statusbar_tip_active({ host: hostLabel }, o)
   };
 }
 function parsePosixPath(normalized) {
@@ -18724,9 +37991,9 @@ function parseHostKey(raw) {
   }
   return { kind: "local", raw: "local" };
 }
-function hostKeyLabel(raw) {
+function hostKeyLabel(raw, locale = DEFAULT_LOCALE) {
   const parsed = parseHostKey(raw);
-  return parsed.kind === "local" ? "\u672C\u5730" : parsed.envName;
+  return parsed.kind === "local" ? index_exports.common_local({}, { locale }) : parsed.envName;
 }
 
 // src/apps/plugin/hook.ts
@@ -18817,27 +38084,53 @@ function findCleanSyncPassedCase(input) {
 // src/apps/shared/review-gate.ts
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 var EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] };
-var denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} \u8FD8\u6CA1\u6709\u901A\u8FC7 Reviewer\u3002\u8FD0\u884C \`owlgate review\` \u5BA1\u67E5\uFF1B\u5982\u9700\u8DF3\u8FC7\uFF0C\u8FD0\u884C \`owlgate review --skip --reason "<\u539F\u56E0>"\`\u3002`;
+var denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`;
 var retiredKeyDenyMsg = (policyPath, key) => {
   const p = policyPath ?? ".owlgate/policy.yaml";
-  return key === "enforce" ? `owlgate: \u7B56\u7565\u6587\u4EF6 ${p} \u4F7F\u7528\u4E86\u5DF2\u79FB\u9664\u7684\u914D\u7F6E\u952E \`enforce\`\uFF0C\u5DF2\u62E6\u622A\u3002\u8BF7\u624B\u52A8\u5220\u9664\u8BE5\u884C\u540E\u91CD\u65B0\u5BA1\u67E5\uFF08\u5355\u6B21\u8DF3\u8FC7\u8BF7\u8FD0\u884C \`owlgate review --skip --reason "<\u539F\u56E0>"\`\uFF09\u3002` : `owlgate: \u7B56\u7565\u6587\u4EF6 ${p} \u4F7F\u7528\u4E86\u5DF2\u79FB\u9664\u7684\u914D\u7F6E\u952E \`review.reviewer_family\`\uFF0C\u5DF2\u62E6\u622A\u3002\u8BF7\u8FC1\u79FB\u4E3A \`cross_family.reviewer\` \u540E\u91CD\u65B0\u5BA1\u67E5\u3002`;
+  return key === "enforce" ? `owlgate: Policy file ${p} uses retired key \`enforce\` (blocked). Remove that line and re-run review (or skip once with \`owlgate review --skip --reason "<reason>"\`).` : `owlgate: Policy file ${p} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`;
 };
 function buildGlobalNotice(p) {
-  const titles = [], bodies = [];
-  const push = (t, b) => {
+  const titles = [], bodies = [], items = [];
+  const push = (t, b, item) => {
     titles.push(t);
     bodies.push(b);
+    items.push(item);
   };
-  if (p.globalWarning) push(p.globalWarning.notifyTitle, p.globalWarning.notifyBody);
-  if (p.inheritedRepoWarning) push(p.inheritedRepoWarning.notifyTitle, p.inheritedRepoWarning.notifyBody);
+  if (p.globalWarning) {
+    push(p.globalWarning.notifyTitle, p.globalWarning.notifyBody, {
+      kind: "invalid_layer",
+      layer: "global",
+      path: p.globalWarning.path,
+      error: p.globalWarning.detail ?? p.globalWarning.notifyBody
+    });
+  }
+  if (p.inheritedRepoWarning) {
+    push(p.inheritedRepoWarning.notifyTitle, p.inheritedRepoWarning.notifyBody, {
+      kind: "invalid_layer",
+      layer: "primary_repo",
+      path: p.inheritedRepoWarning.path,
+      error: p.inheritedRepoWarning.detail ?? p.inheritedRepoWarning.notifyBody
+    });
+  }
   if (p.globalRelaxations.length > 0) {
-    const gp = p.layers.global ?? "\u5168\u5C40 policy.yaml";
-    push("owlgate: \u5168\u5C40\u7B56\u7565\u5DF2\u653E\u5BBD\u9ED8\u8BA4\u95E8\u7981", `\u5168\u5C40\u7B56\u7565 ${gp} \u5305\u542B\u653E\u5BBD\u9879\uFF1A${p.globalRelaxations.join("\uFF1B")}`);
+    const gp = p.layers.global ?? "global policy.yaml";
+    push("owlgate: Global policy relaxed default gates", `Global policy ${gp} includes relaxations: ${p.globalRelaxations.join("; ")}`, {
+      kind: "relaxed_layer",
+      layer: "global",
+      path: gp,
+      relaxations: p.globalRelaxations
+    });
   }
   if (p.inheritedRepoRelaxations?.length) {
-    push("owlgate: \u4E3B\u4ED3\u7B56\u7565\u5DF2\u653E\u5BBD\u9ED8\u8BA4\u95E8\u7981", `\u7EE7\u627F\u7684\u4E3B\u4ED3\u7B56\u7565 ${p.layers.repo ?? "\u4E3B\u4ED3 .owlgate/policy.yaml"} \u5305\u542B\u653E\u5BBD\u9879\uFF1A${p.inheritedRepoRelaxations.join("\uFF1B")}`);
+    const rp = p.layers.repo ?? "primary .owlgate/policy.yaml";
+    push("owlgate: Primary repo policy relaxed default gates", `Inherited primary repo policy ${rp} includes relaxations: ${p.inheritedRepoRelaxations.join("; ")}`, {
+      kind: "relaxed_layer",
+      layer: "primary_repo",
+      path: rp,
+      relaxations: p.inheritedRepoRelaxations
+    });
   }
-  return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0] : "owlgate: \u7B56\u7565\u544A\u8B66\uFF08\u591A\u5C42\u751F\u6548\uFF09", notifyBody: bodies.join("\n") };
+  return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0] : "owlgate: Policy warnings (multi-layer)", notifyBody: bodies.join("\n"), notifyItems: items };
 }
 function mergeL2Monotonic(baseline, extra) {
   const dedupe = (base, add, keyFn) => {
@@ -18906,18 +38199,47 @@ function evaluateLocalReviewGate(input) {
         const retiredKey = findRetiredPolicyKeyIssue(refPol.issues ?? []);
         if (retiredKey) {
           const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
-          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
+          return {
+            decision: "deny",
+            reason: "policy_config_error",
+            headSha,
+            denyMessage: msg,
+            notifyTitle: "owlgate: Policy contains retired key (blocked)",
+            notifyBody: msg,
+            notifyItems: [{ kind: "retired_key", path: refPol.path ?? ".owlgate/policy.yaml", key: retiredKey }],
+            elapsedMs: elapsed()
+          };
         }
         if (isDelegationRelaxationOnlyError(refPol.issues ?? [])) {
           const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
           if (fallback.passThrough) {
-            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u7EE7\u7EED\u62E6\u622A\u5BA1\u67E5\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+            return {
+              decision: "deny",
+              reason: "unreviewed_head",
+              headSha,
+              denyMessage: denyMsg(headSha),
+              notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)",
+              notifyBody: refPol.error,
+              notifyItems: [{ kind: "delegation_conflict", blocking: true, error: refPol.error }],
+              elapsedMs: elapsed()
+            };
           }
           hookPol = fallback;
           forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = { notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u6309\u5168\u5C40\u4E25\u683C\u8FB9\u754C\u7EE7\u7EED\u62E6\u622A\uFF09", notifyBody: refPol.error };
+          delegationConflictNotice = {
+            notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)",
+            notifyBody: refPol.error,
+            notifyItems: [{ kind: "delegation_conflict", blocking: false, error: refPol.error }]
+          };
         } else {
-          return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: \u7B56\u7565\u914D\u7F6E\u65E0\u6548\uFF08\u653E\u884C\uFF09", notifyBody: refPol.error, elapsedMs: elapsed() };
+          return {
+            decision: "allow",
+            reason: "policy_config_error",
+            notifyTitle: "owlgate: Invalid policy config (allowed through)",
+            notifyBody: refPol.error,
+            notifyItems: [{ kind: "invalid_policy_allow", error: refPol.error, includeTestHint: false }],
+            elapsedMs: elapsed()
+          };
         }
       } else {
         hookPol = refPol.hook;
@@ -18931,18 +38253,47 @@ function evaluateLocalReviewGate(input) {
         const retiredKey = findRetiredPolicyKeyIssue(res.issues);
         if (retiredKey) {
           const msg = retiredKeyDenyMsg(res.path, retiredKey);
-          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: \u7B56\u7565\u542B\u5DF2\u79FB\u9664\u914D\u7F6E\u952E\uFF08\u5DF2\u62E6\u622A\uFF09", notifyBody: msg, elapsedMs: elapsed() };
+          return {
+            decision: "deny",
+            reason: "policy_config_error",
+            headSha,
+            denyMessage: msg,
+            notifyTitle: "owlgate: Policy contains retired key (blocked)",
+            notifyBody: msg,
+            notifyItems: [{ kind: "retired_key", path: res.path ?? ".owlgate/policy.yaml", key: retiredKey }],
+            elapsedMs: elapsed()
+          };
         }
         if (isDelegationRelaxationOnlyError(res.issues)) {
           const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
           if (fallback.passThrough) {
-            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u7EE7\u7EED\u62E6\u622A\u5BA1\u67E5\uFF09", notifyBody: res.notifyBody, elapsedMs: elapsed() };
+            return {
+              decision: "deny",
+              reason: "unreviewed_head",
+              headSha,
+              denyMessage: denyMsg(headSha),
+              notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)",
+              notifyBody: res.notifyBody,
+              notifyItems: [{ kind: "delegation_conflict", blocking: true, error: res.errorDetail ?? res.notifyBody }],
+              elapsedMs: elapsed()
+            };
           }
           hookPol = fallback;
           forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = { notifyTitle: "owlgate: \u4ED3\u5E93\u6258\u7BA1\u8986\u76D6\u4E0E\u5168\u5C40\u7B56\u7565\u51B2\u7A81\uFF08\u5DF2\u6309\u5168\u5C40\u4E25\u683C\u8FB9\u754C\u7EE7\u7EED\u62E6\u622A\uFF09", notifyBody: res.notifyBody };
+          delegationConflictNotice = {
+            notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)",
+            notifyBody: res.notifyBody,
+            notifyItems: [{ kind: "delegation_conflict", blocking: false, error: res.errorDetail ?? res.notifyBody }]
+          };
         } else {
-          return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
+          return {
+            decision: "allow",
+            reason: "policy_config_error",
+            notifyTitle: res.notifyTitle,
+            notifyBody: res.notifyBody,
+            notifyItems: [{ kind: "invalid_policy_allow", error: res.errorDetail ?? res.notifyBody, includeTestHint: Boolean(res.errorDetail) }],
+            elapsedMs: elapsed()
+          };
         }
       } else {
         hookPol = res;
@@ -18953,8 +38304,12 @@ function evaluateLocalReviewGate(input) {
     }
     const effectivePolicy = hookPol.policy;
     const baseGlobalNotice = buildGlobalNotice(hookPol);
-    const globalNotice = delegationConflictNotice ? baseGlobalNotice ? { notifyTitle: "owlgate: \u7B56\u7565\u544A\u8B66\uFF08\u591A\u5C42\u751F\u6548\uFF09", notifyBody: `${delegationConflictNotice.notifyBody}
-${baseGlobalNotice.notifyBody}` } : delegationConflictNotice : baseGlobalNotice;
+    const globalNotice = delegationConflictNotice ? baseGlobalNotice ? {
+      notifyTitle: "owlgate: Policy warnings (multi-layer)",
+      notifyBody: `${delegationConflictNotice.notifyBody}
+${baseGlobalNotice.notifyBody}`,
+      notifyItems: [...delegationConflictNotice.notifyItems, ...baseGlobalNotice.notifyItems]
+    } : delegationConflictNotice : baseGlobalNotice;
     const allow = (reason, extra = {}) => ({ decision: "allow", reason, headSha, ...globalNotice ?? {}, ...extra, elapsedMs: elapsed() });
     const st0 = openStore();
     if (st0) {
@@ -19056,13 +38411,15 @@ ${baseGlobalNotice.notifyBody}` } : delegationConflictNotice : baseGlobalNotice;
           });
           if (carry?.passedCase.lastReviewedSha) {
             const sha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
-            const body = `owlgate: \u5F53\u524D\u5206\u652F\u6E90\u7801\u8865\u4E01\u4E0E\u5DF2\u901A\u8FC7\u5BA1\u67E5 ${carry.passedCase.caseId} (${sha7}) \u4E00\u81F4\uFF0C\u5DF2\u653E\u884C\uFF1B\u5982\u8FDC\u7AEF\u5F00\u542F\u5FC5\u9700\u68C0\u67E5\uFF0C\u63A8\u9001\u540E\u8FD0\u884C \`owlgate review\` \u5373\u53EF\u79D2\u7EA7\u540C\u6B65 owlgate/review \u72B6\u6001\u3002`;
+            const body = `owlgate: Branch source patch matches passed review ${carry.passedCase.caseId} (${sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`;
+            const carryItem = { kind: "clean_sync_carry_forward", caseId: carry.passedCase.caseId, sha7 };
             return allow("clean_sync_carry_forward", {
               carriedForwardFrom: carry.passedCase.caseId,
               carriedForwardFromSha: carry.passedCase.lastReviewedSha,
-              notifyTitle: `owlgate: \u6CBF\u7528 ${sha7} \u7684\u5BA1\u67E5\u901A\u8FC7\u8BB0\u5F55`,
+              notifyTitle: `owlgate: Carried forward review pass from ${sha7}`,
               notifyBody: globalNotice ? `${body}
-${globalNotice.notifyBody}` : body
+${globalNotice.notifyBody}` : body,
+              notifyItems: globalNotice ? [carryItem, ...globalNotice.notifyItems] : [carryItem]
             });
           }
         }
@@ -19080,9 +38437,162 @@ ${globalNotice.notifyBody}` : body
 var BLOCKED_FALLBACK_PATTERNS = [
   {
     re: /\bgit\s+push\b[^\n]*(--force|-f\b|--force-with-lease)[^\n]*\b(main|master)\b/i,
-    reason: "owlgate: \u7981\u6B62 Agent \u5F3A\u63A8\u9ED8\u8BA4\u5206\u652F\uFF08main/master\uFF09\uFF0C\u5C5E\u4E8E L2 \u7EA2\u7EBF\u4FDD\u62A4\u3002\u5982\u786E\u9700\u6267\u884C\uFF0C\u8BF7\u7531\u4F60\u672C\u4EBA\u5728\u81EA\u5DF1\u7684\u7EC8\u7AEF\u4E2D\u76F4\u63A5\u8FD0\u884C\u3002"
+    reason: "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed."
   }
 ];
+var POLICY_TEST_HINT_SUFFIX = ". Fix it and run `owlgate policy test` to verify.";
+function formatPolicyRelaxation(raw, locale) {
+  const trimmed = raw.trim();
+  const o = { locale };
+  switch (trimmed) {
+    case "gate-relaxation: L2 rules removed or weakened":
+      return index_exports.gate_relax_l2_rules({}, o);
+    case "gate-relaxation: L2 human escalation rule removed or weakened":
+      return index_exports.gate_relax_l2_human({}, o);
+    case "gate-relaxation: skip rule added or broadened":
+      return index_exports.gate_relax_skip_rule({}, o);
+    case "gate-relaxation: delegation.enabled re-enabled over disabled baseline":
+      return index_exports.gate_relax_delegation_enabled({}, o);
+    case "gate-relaxation: delegation.allowed_paths removed or emptied":
+      return index_exports.gate_relax_delegation_paths_removed({}, o);
+    case "gate-relaxation: delegation.allowed_paths broadened beyond baseline":
+      return index_exports.gate_relax_delegation_paths_broadened({}, o);
+  }
+  const cfMatch = /^gate-relaxation: cross_family\.(reviewer|oracle) weakened \(([^)]+) -> ([^)]+)\)$/.exec(trimmed);
+  if (cfMatch) return index_exports.gate_relax_cross_family({ role: cfMatch[1], prev: cfMatch[2], next: cfMatch[3] }, o);
+  return trimmed;
+}
+function formatRelaxationList(items, locale) {
+  return items.map((item) => formatPolicyRelaxation(item, locale)).join(locale === "zh-CN" ? "\uFF1B" : "; ");
+}
+function formatPolicyLoadError(raw, locale) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const o = { locale };
+  const hasTestHint = trimmed.endsWith(POLICY_TEST_HINT_SUFFIX);
+  const core = hasTestHint ? trimmed.slice(0, -POLICY_TEST_HINT_SUFFIX.length).trim() : trimmed;
+  let translated = core;
+  let matched = false;
+  const delMatch = /^Repo policy (.+?) cannot relax global delegation boundary: ([\s\S]+)$/.exec(core);
+  if (delMatch) {
+    const detail = formatRelaxationList(delMatch[2].split(/\s*;\s*/).filter(Boolean), locale);
+    translated = index_exports.gate_policy_err_delegation_conflict({ path: delMatch[1], detail }, o);
+    matched = true;
+  }
+  if (!matched) {
+    const l2Match = /^Global policy (.+?) cannot remove the L2 human escalation rule \(INV-18\)\.?$/.exec(core);
+    if (l2Match) {
+      translated = index_exports.gate_policy_err_l2_human_removed({ path: l2Match[1] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const forbiddenMatch = /^Invalid repo policy (.+?): personal delegation keys \(([^)]+)\) must be configured in global policy only\.?$/.exec(core);
+    if (forbiddenMatch) {
+      translated = index_exports.gate_policy_err_forbidden_repo_keys({ path: forbiddenMatch[1], keys: forbiddenMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const tzMatch = /^Invalid policy config in (.+?): invalid IANA timezone "([^"]+)"\.?$/.exec(core);
+    if (tzMatch) {
+      translated = index_exports.gate_policy_err_invalid_timezone({ path: tzMatch[1], timezone: tzMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched && /^Built-in default policy not found \(expected policy\/default\.yaml\)\.?$/.test(core)) {
+    translated = index_exports.gate_policy_err_default_missing({}, o);
+    matched = true;
+  }
+  if (!matched) {
+    const yamlMatch = /^Invalid YAML syntax in (.+?): ([\s\S]+)$/.exec(core);
+    if (yamlMatch) {
+      translated = index_exports.gate_policy_err_yaml({ path: yamlMatch[1], detail: yamlMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const ioMatch = /^Failed to read policy file (.+?): ([\s\S]+)$/.exec(core);
+    if (ioMatch) {
+      translated = index_exports.gate_policy_err_io({ path: ioMatch[1], detail: ioMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const mergedGlobalMatch = /^Invalid merged policy after global layer (.+?): ([\s\S]+)$/.exec(core);
+    if (mergedGlobalMatch) {
+      translated = index_exports.gate_policy_err_merged_global({ path: mergedGlobalMatch[1], detail: mergedGlobalMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const mergedCfgMatch = /^Invalid merged policy config in (.+?): ([\s\S]+)$/.exec(core);
+    if (mergedCfgMatch) {
+      translated = index_exports.gate_policy_err_merged_config({ path: mergedCfgMatch[1], detail: mergedCfgMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const invalidCfgMatch = /^Invalid policy config in (.+?): ([\s\S]+)$/.exec(core);
+    if (invalidCfgMatch) {
+      translated = index_exports.gate_policy_err_invalid_config({ path: invalidCfgMatch[1], detail: invalidCfgMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (hasTestHint) {
+    return index_exports.gate_notify_invalid_policy_allow_body({ error: translated.replace(/[.。]+$/, "") }, o);
+  }
+  return translated;
+}
+function formatGateNoticeItem(item, locale) {
+  const o = { locale };
+  switch (item.kind) {
+    case "invalid_layer": {
+      const errText2 = formatPolicyLoadError(item.error, locale).replace(/[.。]+$/, "");
+      return {
+        title: item.layer === "global" ? index_exports.gate_notify_invalid_global_title({}, o) : index_exports.gate_notify_invalid_primary_title({}, o),
+        body: index_exports.gate_notify_invalid_layer_body({ error: errText2, path: item.path }, o)
+      };
+    }
+    case "relaxed_layer": {
+      const detail = formatRelaxationList(item.relaxations, locale);
+      return item.layer === "global" ? { title: index_exports.gate_notify_global_relaxed_title({}, o), body: index_exports.gate_notify_global_relaxed_body({ path: item.path, detail }, o) } : { title: index_exports.gate_notify_primary_relaxed_title({}, o), body: index_exports.gate_notify_primary_relaxed_body({ path: item.path, detail }, o) };
+    }
+    case "retired_key":
+      return {
+        title: index_exports.gate_notify_retired_key_title({}, o),
+        body: item.key === "enforce" ? index_exports.gate_notify_retired_enforce_body({ path: item.path }, o) : index_exports.gate_notify_retired_reviewer_family_body({ path: item.path }, o)
+      };
+    case "delegation_conflict":
+      return {
+        title: item.blocking ? index_exports.gate_notify_delegation_conflict_blocking_title({}, o) : index_exports.gate_notify_delegation_conflict_enforcing_title({}, o),
+        body: formatPolicyLoadError(item.error, locale)
+      };
+    case "invalid_policy_allow": {
+      const hasEmbeddedHint = item.error.trim().endsWith(POLICY_TEST_HINT_SUFFIX);
+      const errText2 = formatPolicyLoadError(item.error, locale);
+      return {
+        title: index_exports.gate_notify_invalid_policy_allow_title({}, o),
+        body: item.includeTestHint && !hasEmbeddedHint ? index_exports.gate_notify_invalid_policy_allow_body({ error: errText2.replace(/[.。]+$/, "") }, o) : errText2
+      };
+    }
+    case "clean_sync_carry_forward":
+      return {
+        title: index_exports.gate_notify_carry_forward_title({ sha7: item.sha7 }, o),
+        body: index_exports.gate_notify_carry_forward_body({ caseId: item.caseId, sha7: item.sha7 }, o)
+      };
+  }
+}
+function formatGateNotification(gate, locale = DEFAULT_LOCALE) {
+  const items = gate.notifyItems;
+  if (items && items.length > 0) {
+    const rendered = items.map((item) => formatGateNoticeItem(item, locale));
+    const title = items[0].kind === "clean_sync_carry_forward" || rendered.length === 1 ? rendered[0].title : index_exports.gate_notify_multi_layer_title({}, { locale });
+    return { title, body: rendered.map((r) => r.body).join("\n") };
+  }
+  if (gate.notifyTitle && gate.notifyBody) return { title: gate.notifyTitle, body: gate.notifyBody };
+  return null;
+}
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
   const cwd = event.input?.["cwd"];
@@ -19109,7 +38619,8 @@ function evaluateToolBeforeHook(event, options) {
         event: matched.event,
         ...options?.v1DbPath ? { v1DbPath: options.v1DbPath } : {}
       });
-      if (gate.notifyTitle && gate.notifyBody) options?.onNotify?.(gate.notifyTitle, gate.notifyBody);
+      const localized = formatGateNotification(gate, options?.locale ?? DEFAULT_LOCALE);
+      if (localized) options?.onNotify?.(localized.title, localized.body);
       return gate.decision === "deny" && gate.denyMessage ? { deny: gate.denyMessage } : void 0;
     }
     const hit = BLOCKED_FALLBACK_PATTERNS.find((r) => r.re.test(cmdText));
@@ -19266,7 +38777,7 @@ async function fetchLatestReleaseTag(fetcher = fetch) {
       }
       if (!res.ok) return { ok: false, error: `GitHub HTTP ${res.status}` };
       const rows = await res.json();
-      if (!Array.isArray(rows)) return { ok: false, error: "GitHub \u8FD4\u56DE\u683C\u5F0F\u65E0\u6548" };
+      if (!Array.isArray(rows)) return { ok: false, error: "Invalid GitHub response format." };
       for (const row of rows) {
         if (!row || typeof row !== "object") continue;
         const { name, ref } = row;
@@ -19276,8 +38787,8 @@ async function fetchLatestReleaseTag(fetcher = fetch) {
       nextUrl = parseNextLinkHeader(res.headers?.get?.("link") ?? null);
       if (Date.now() >= deadline) break;
     }
-    if (nextUrl) return { ok: false, error: "\u7248\u672C\u6807\u7B7E\u5206\u9875\u672A\u8BFB\u5B8C\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5" };
-    if (validTags.length === 0) return { ok: false, error: "\u672A\u627E\u5230\u53EF\u7528\u7248\u672C\u6807\u7B7E" };
+    if (nextUrl) return { ok: false, error: "Version tag pagination did not complete; retry later." };
+    if (validTags.length === 0) return { ok: false, error: "No usable version tags found." };
     validTags.sort((x, y) => compareSemver(y, x));
     return { ok: true, tag: validTags[0] };
   } catch (err) {
@@ -19320,7 +38831,7 @@ function inspectExistingShim(shimPath, isWin) {
 }
 function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
-  if (!entry) return { installedPath: null, created: false, error: "\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u5165\u53E3\u6587\u4EF6\u3002" };
+  if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry file not found in plugin." };
   try {
     const isWin = platform === "win32";
     mkdirSync6(localShimDir(homeDir, platform), { recursive: true });
@@ -19467,7 +38978,7 @@ function extractExecErrorDetail(err) {
   }
   const first = s(e.stderr).split(/\r?\n/).find((l) => l.trim().length > 0);
   if (first) return sanitizeExecMessage(first);
-  if (isExecTimeoutError(e)) return `\u547D\u4EE4\u6267\u884C\u8D85\u65F6 (${e.signal ?? (typeof e.code === "string" ? e.code : "timeout")})`;
+  if (isExecTimeoutError(e)) return `Command timed out (${e.signal ?? (typeof e.code === "string" ? e.code : "timeout")})`;
   return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
@@ -19518,7 +39029,7 @@ function parseOrcaHostListJson(rawJson) {
   const parsed = JSON.parse(rawJson);
   const out = [];
   for (const row of parsed?.result?.hosts ?? []) {
-    if (row.kind === "local") out.push({ hostId: "local", label: row.machineName ? `\u672C\u5730 (${row.machineName})` : "\u672C\u5730", kind: "local", ...row.platform ? { platform: row.platform } : {} });
+    if (row.kind === "local") out.push({ hostId: "local", label: row.machineName ? `Local (${row.machineName})` : "Local", kind: "local", ...row.platform ? { platform: row.platform } : {} });
     else if (row.kind === "environment" && row.name) {
       out.push({
         hostId: `${PAIRED_ENV_PREFIX}${row.name}`,
@@ -20275,7 +39786,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
         startEpoch,
         isReadOnly: true,
         enqueue: true,
-        abortMsg: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u63A2\u6D4B\u6A21\u578B\u3002"
+        abortMsg: "Plugin unloaded; model discovery cancelled."
       });
       if (probed) {
         if (!probed.hostRun.ok && !probed.hostRun.fallback && isSyncAborted(startEpoch)) return { models: [] };
@@ -20550,19 +40061,19 @@ function extractChunkedManifest(rawLines, opts = {}) {
 function extractChunkSlice(rawLines, opts = {}) {
   const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
   const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "\u8FDC\u7AEF\u5206\u9875\u4E34\u65F6\u6587\u4EF6\u5DF2\u4E22\u5931\uFF0C\u65E0\u6CD5\u8BFB\u53D6\u5206\u7247\u3002" };
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "Remote paginated temp file was lost; cannot read chunk." };
   let endIdx = -1;
   for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i].trim())) {
     endIdx = i;
     break;
   }
-  if (endIdx < 0) return { ok: false, error: "\u672A\u6536\u5230\u8FDC\u7AEF\u5206\u7247\u7ED3\u675F\u6807\u8BB0\u3002" };
+  if (endIdx < 0) return { ok: false, error: "Remote chunk end marker not received." };
   let startIdx = -1;
   for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i].trim() === sliceMarker) {
     startIdx = i;
     break;
   }
-  if (startIdx < 0) return { ok: false, error: "\u672A\u6536\u5230\u8FDC\u7AEF\u5206\u7247\u8D77\u59CB\u6807\u8BB0\u3002" };
+  if (startIdx < 0) return { ok: false, error: "Remote chunk start marker not received." };
   return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
 }
 function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
@@ -20578,7 +40089,7 @@ function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
   return {
     ok: false,
     ...truncated ? { truncated: true } : {},
-    error: truncated ? `\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u65E0\u6CD5\u5B8C\u6574\u89E3\u6790 JSON\uFF08exit=${exitCode}\uFF09\u3002` : encoding === "gzb64" ? `\u8FDC\u7AEF CLI \u538B\u7F29\u8F93\u51FA\u89E3\u538B\u6216\u89E3\u6790\u5931\u8D25\uFF08exit=${exitCode}\uFF09\u3002` : `\u8FDC\u7AEF CLI Base64 \u8F93\u51FA\u672A\u5305\u542B\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002`
+    error: truncated ? `Remote output exceeded the 2000-line cap and was truncated; unable to parse full JSON (exit=${exitCode}).` : encoding === "gzb64" ? `Failed to decompress or parse remote CLI compressed output (exit=${exitCode}).` : `Remote CLI Base64 output did not contain valid JSON (exit=${exitCode}).`
   };
 }
 function extractMarkedCliJson(rawLines, opts = {}) {
@@ -20593,8 +40104,8 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     `@@OG-BEGIN-B64${suffix}`,
     `@@OG-BEGIN${suffix}`
   ];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "\u8FDC\u7AEF\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 owlgate CLI\u3002" };
-  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "\u8FDC\u7AEF\u540C\u6B65\u811A\u672C\u5DF2\u5931\u6548\uFF0C\u9700\u91CD\u5EFA\u7EC8\u7AEF\u3002" };
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "owlgate CLI is not installed on the remote host." };
+  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "Remote sync script expired; terminal must be recreated." };
   let [endIdx, exitCode] = [-1, 0];
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const m = endRe.exec(lines[i].trim());
@@ -20606,7 +40117,7 @@ function extractMarkedCliJson(rawLines, opts = {}) {
   }
   if (endIdx < 0) {
     const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
-    return { ok: false, ...notFound ? { cliMissing: true } : {}, error: notFound ? "\u8FDC\u7AEF\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 owlgate CLI\u3002" : "\u672A\u6536\u5230\u8FDC\u7AEF CLI \u7ED3\u675F\u6807\u8BB0\u3002" };
+    return { ok: false, ...notFound ? { cliMissing: true } : {}, error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
   }
   let beginIdx = -1;
   let mode = "plain";
@@ -20619,7 +40130,7 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     }
   }
   if (beginIdx < 0) {
-    return { ok: false, ...opts.truncated ? { truncated: true } : {}, error: opts.truncated ? "\u8FDC\u7AEF\u8F93\u51FA\u8D85\u8FC7 2000 \u884C\u4E0A\u9650\u88AB\u622A\u65AD\uFF0C\u8D77\u59CB\u6807\u8BB0\u4E22\u5931\uFF0C\u65E0\u6CD5\u89E3\u6790 JSON\u3002" : "\u672A\u6536\u5230\u8FDC\u7AEF CLI \u8D77\u59CB\u6807\u8BB0\uFF08\u8F93\u51FA\u53EF\u80FD\u5DF2\u88AB\u622A\u65AD\uFF09\u3002" };
+    return { ok: false, ...opts.truncated ? { truncated: true } : {}, error: opts.truncated ? "Remote output exceeded the 2000-line cap and lost the start marker; unable to parse JSON." : "Remote CLI start marker not received (output may have been truncated)." };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
   if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
@@ -20627,7 +40138,7 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     const jsonText = tryExtractJsonObject(cand);
     if (jsonText) return { ok: true, jsonText, exitCode };
   }
-  return { ok: false, error: `\u8FDC\u7AEF CLI \u672A\u8FD4\u56DE\u6709\u6548 JSON\uFF08exit=${exitCode}\uFF09\u3002` };
+  return { ok: false, error: `Remote CLI did not return valid JSON (exit=${exitCode}).` };
 }
 var parseTerminalCursor = (v) => {
   if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
@@ -20735,7 +40246,7 @@ async function pollSubprocessTerminal(opts) {
     if (hasCursors) opts.state.cursor = nextCur;
     if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
     if (term?.status === "exited" && !term?.limited && (latestCur === null || opts.state.cursor === latestCur)) {
-      throw new Error("\u8FDC\u7AEF\u540C\u6B65\u7EC8\u7AEF\u5DF2\u9000\u51FA");
+      throw new Error("Remote sync terminal exited");
     }
     if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
@@ -20809,8 +40320,8 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6e3));
     };
     return {
-      abortBeforeCreateMsg: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF\u3002`,
-      abortAfterCreateMsg: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u5173\u95ED ${envName} \u7EC8\u7AEF\u3002`,
+      abortBeforeCreateMsg: `Plugin unloaded; cancelled opening terminal on ${envName}.`,
+      abortAfterCreateMsg: `Plugin unloaded; closed terminal on ${envName}.`,
       getCached: () => {
         const c = opts.reuse ? envSyncTerminals.get(envName) : void 0;
         return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null;
@@ -20849,7 +40360,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           envSyncTerminals.delete(envName);
           if (sendAttempted && !isConfirmedHandleGoneError(err)) {
             closeHandle(h);
-            return { status: "fail", fallback: false, error: `\u5411 ${envName} \u590D\u7528\u7EC8\u7AEF\u53D1\u9001\u547D\u4EE4\u5931\u8D25: ${extractExecErrorDetail(err)}` };
+            return { status: "fail", fallback: false, error: `Failed to send command to reused terminal on ${envName}: ${extractExecErrorDetail(err)}` };
           }
           pollState.cursor = 0;
           return { status: "retry" };
@@ -20863,13 +40374,13 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           if (!handle) {
             envWorktreeCache.delete(envName);
             envProjectSetupsCache.delete(envName);
-            return { ok: false, fallback: false, error: `\u4E3B\u673A ${envName} \u672A\u8FD4\u56DE\u7EC8\u7AEF\u53E5\u67C4\u3002` };
+            return { ok: false, fallback: false, error: `Host ${envName} did not return a terminal handle.` };
           }
           return { ok: true, id: handle, reusable: Boolean(opts.reuse) };
         } catch (err) {
           envWorktreeCache.delete(envName);
           envProjectSetupsCache.delete(envName);
-          return { ok: false, fallback: false, error: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${extractExecErrorDetail(err)}` };
+          return { ok: false, fallback: false, error: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` };
         } finally {
           ctx.setStageMs(Date.now() - tCreate);
         }
@@ -20890,7 +40401,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
             pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs,
             checkAborted: () => {
-              if (ctx.isAborted()) throw new Error("\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002");
+              if (ctx.isAborted()) throw new Error("Plugin unloaded; remote read aborted.");
             },
             onRead: (ms) => {
               ctx.addSpawn();
@@ -20951,7 +40462,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         if (isCachedReuse) hostApiSyncTerminals.delete(envName);
         closeTerm(tid);
         if (sent && typeof sent === "object" && sent.accepted === false || opts.isReadOnly) return { status: "retry" };
-        return { status: "fail", fallback: false, error: "Host API terminal.sendText \u8FD4\u56DE\u5F02\u5E38\u72B6\u6001\uFF0C\u4E3A\u907F\u514D\u5199\u64CD\u4F5C\u91CD\u590D\u6267\u884C\u5DF2\u4E2D\u6B62\u3002" };
+        return { status: "fail", fallback: false, error: "Host API terminal.sendText returned an unexpected state; aborted to avoid duplicating write operations." };
       } catch (err) {
         ctx.addStageMs(Date.now() - tSend);
         invalidateHostApiWorkspaceCache();
@@ -20966,7 +40477,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
           return { status: "retry" };
         }
         if (isCachedReuse && opts.isReadOnly) return { status: "retry" };
-        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText \u5931\u8D25: ${extractExecErrorDetail(err)}` };
+        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText failed: ${extractExecErrorDetail(err)}` };
       }
     };
     const createHostTerminal = async (params) => {
@@ -20987,19 +40498,19 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         ctx.addStageMs(Date.now() - tCreate);
         if (!tid) {
           invalidateHostApiWorkspaceCache();
-          return { ok: false, fallback: opts.isReadOnly, error: "Host API terminal.create \u672A\u8FD4\u56DE terminalId" };
+          return { ok: false, fallback: opts.isReadOnly, error: "Host API terminal.create did not return terminalId." };
         }
         return { ok: true, terminalId: tid };
       } catch (err) {
         ctx.addStageMs(Date.now() - tCreate);
         createTimedOut = err instanceof Error && err.message.includes("timed out");
         invalidateHostApiWorkspaceCache();
-        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), error: `Host API terminal.create \u5931\u8D25: ${extractExecErrorDetail(err)}` };
+        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), error: `Host API terminal.create failed: ${extractExecErrorDetail(err)}` };
       }
     };
     return {
-      abortBeforeCreateMsg: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u6253\u5F00\u8FDC\u7AEF\u7EC8\u7AEF\u3002",
-      abortAfterCreateMsg: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u5173\u95ED\u8FDC\u7AEF\u7EC8\u7AEF\u3002",
+      abortBeforeCreateMsg: "Plugin unloaded; cancelled opening remote terminal.",
+      abortAfterCreateMsg: "Plugin unloaded; closed remote terminal.",
       checkAvailable: () => !hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null,
       getCached: () => {
         const c = opts.reuse ? hostApiSyncTerminals.get(envName) : void 0;
@@ -21017,7 +40528,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
           if (!created.ok) return created;
           if (ctx.isAborted()) {
             if (inFlightHostApiTerminals.has(created.terminalId)) closeTerm(created.terminalId);
-            return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u5173\u95ED\u8FDC\u7AEF\u7EC8\u7AEF\u3002" };
+            return { ok: false, fallback: false, error: "Plugin unloaded; closed remote terminal." };
           }
           const sent = await attemptSendText(created.terminalId, false);
           if (sent.status === "ok") return { ok: true, id: created.terminalId, reusable: true };
@@ -21033,7 +40544,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         let consecutiveReadTimeouts = 0;
         let lastLines = [], lastTruncated = false;
         while (true) {
-          if (ctx.isAborted()) return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002" };
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const tRead = Date.now();
@@ -21055,7 +40566,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
               pollAttempt += 1;
               continue;
             }
-            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read \u5931\u8D25: ${extractExecErrorDetail(err)}` };
+            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read failed: ${extractExecErrorDetail(err)}` };
           }
           consecutiveReadTimeouts = 0;
           ctx.addRead(Date.now() - tRead);
@@ -21063,7 +40574,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
           lastTruncated = Boolean(res?.truncated);
           const done = opts.isDone(lastLines);
           if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
-          if (ctx.isAborted()) return { ok: false, fallback: false, error: "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u5DF2\u4E2D\u6B62\u8FDC\u7AEF\u8BFB\u53D6\u3002" };
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           if (opts.pollIntervalMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           await sleep(Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs));
           pollAttempt += 1;
@@ -21089,7 +40600,7 @@ async function fetchChunkedRemotePayload(manifest, isWindows, runStep) {
     const cleanNonce = randomBytes3(4).toString("hex");
     await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {
     });
-    return { ok: false, error: `\u8FDC\u7AEF\u8F93\u51FA\u8FC7\u5927\uFF08${manifest.totalChars} \u5B57\u7B26\uFF0C\u8D85\u51FA ${CHUNK_MAX_SLICES} \u5206\u7247\u4E0A\u9650\uFF09\u3002` };
+    return { ok: false, error: `Remote output too large (${manifest.totalChars} chars, exceeds ${CHUNK_MAX_SLICES} chunk limit).` };
   }
   const parts = [];
   let cleaned = false;
@@ -21113,7 +40624,7 @@ async function fetchChunkedRemotePayload(manifest, isWindows, runStep) {
   }
   const combined = parts.join("");
   if (combined.length !== manifest.totalChars) {
-    return { ok: false, error: `\u8FDC\u7AEF\u5206\u9875\u8F93\u51FA\u957F\u5EA6\u4E0D\u4E00\u81F4\uFF08\u9884\u671F ${manifest.totalChars}\uFF0C\u5B9E\u9645 ${combined.length}\uFF09\u3002` };
+    return { ok: false, error: `Remote paginated output length mismatch (expected ${manifest.totalChars}, got ${combined.length}).` };
   }
   return decodeEncodedCliJson(combined, manifest.encoding, manifest.exitCode, false);
 }
@@ -21121,7 +40632,7 @@ async function runMarkedHostApiCommand(opts) {
   const runSingleHostStep = async (rawCmd, nonce) => {
     const hostCmd = opts.wt.isWindows ? wrapWindowsHostApiCommand(rawCmd) : rawCmd;
     if (!hostCmd) return null;
-    const run = () => opts.enqueue && isSyncAborted(opts.startEpoch) ? Promise.resolve({ ok: false, fallback: false, error: opts.abortMsg ?? "\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u8FDC\u7AEF\u547D\u4EE4\u3002", metrics: { mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 } }) : runPairedTerminalViaHostApi(opts.hostApi, opts.envName, opts.wt, "[owlgate \xB7 sync]", hostCmd, {
+    const run = () => opts.enqueue && isSyncAborted(opts.startEpoch) ? Promise.resolve({ ok: false, fallback: false, error: opts.abortMsg ?? "Plugin unloaded; remote command cancelled.", metrics: { mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 } }) : runPairedTerminalViaHostApi(opts.hostApi, opts.envName, opts.wt, "[owlgate \xB7 sync]", hostCmd, {
       timeoutMs: opts.timeoutMs,
       ...opts.createTimeoutMs !== void 0 ? { createTimeoutMs: opts.createTimeoutMs } : {},
       pollIntervalMs: opts.pollIntervalMs,
@@ -21141,7 +40652,7 @@ async function runMarkedHostApiCommand(opts) {
     if (manifest) {
       const extracted = await fetchChunkedRemotePayload(manifest, opts.wt.isWindows, async (sliceRawCmd, sliceNonce) => {
         const sRun = await runSingleHostStep(sliceRawCmd, sliceNonce);
-        if (!sRun) return { ok: false, error: "\u8FDC\u7AEF\u5206\u7247\u8BFB\u53D6\u547D\u4EE4\u8D85\u51FA\u957F\u5EA6\u4E0A\u9650\u3002" };
+        if (!sRun) return { ok: false, error: "Remote chunk read command exceeded length limit." };
         return sRun.ok ? { ok: true, lines: sRun.lines } : { ok: false, error: sRun.error };
       });
       return { hostRun, extracted };
@@ -21166,19 +40677,19 @@ function finalizeRemoteCliOutput(extracted, report) {
   }
   const checked = validateCliOutput2(JSON.parse(extracted.jsonText));
   if (!checked.ok) {
-    report(false, "\u8FDC\u7AEF JSON \u672A\u901A\u8FC7 schema \u6821\u9A8C\u3002");
-    return { ok: false, output: null, error: "\u8FDC\u7AEF JSON \u672A\u901A\u8FC7 schema \u6821\u9A8C\u3002" };
+    report(false, "Remote JSON failed schema validation.");
+    return { ok: false, output: null, error: "Remote JSON failed schema validation." };
   }
-  const errMsg3 = checked.value.ok ? void 0 : checked.value.error?.message ?? "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25";
+  const errMsg3 = checked.value.ok ? void 0 : checked.value.error?.message ?? "Remote command failed.";
   report(checked.value.ok, errMsg3);
   return { ok: checked.value.ok, output: checked.value, ...errMsg3 ? { error: errMsg3 } : {} };
 }
 async function runCliOnPairedEnv(envName, args, opts = {}) {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
-  if (syncTransportDeactivated) return { ok: false, output: null, error: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6267\u884C\u8FDC\u7AEF\u547D\u4EE4\u3002` };
+  if (syncTransportDeactivated) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
   const priority = opts.priority ?? classifyRemoteCommandPriority(args);
   return enqueueEnvCommand(envName, async () => {
-    if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u6267\u884C\u8FDC\u7AEF\u547D\u4EE4\u3002` };
+    if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
     if (opts.hostApi) {
       const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 1e4, { runtimeId: opts.runtimeId ?? null });
@@ -21215,7 +40726,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
     const wtSpawns = cachedWt?.selector && (curStamp === null || cachedWt.stamp === curStamp) ? 0 : 1;
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     if (!wt) {
-      const error = `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u6216\u672A\u8FDE\u901A\u3002`;
+      const error = `No usable workspace found or host unreachable on ${envName}.`;
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
@@ -21265,8 +40776,8 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       ...error ? { error } : {}
     });
     if (!run.ok || !extracted) {
-      report(false, !run.ok ? run.error : "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25");
-      return { ok: false, output: null, error: !run.ok ? run.error : "\u8FDC\u7AEF\u547D\u4EE4\u6267\u884C\u5931\u8D25" };
+      report(false, !run.ok ? run.error : "Remote command failed.");
+      return { ok: false, output: null, error: !run.ok ? run.error : "Remote command failed." };
     }
     return finalizeRemoteCliOutput(extracted, report);
   }, priority);
@@ -21318,7 +40829,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
     for (const rel of list) {
       const abs = join12(pluginRoot, ...rel.split("/"));
       if (!existsSync15(abs)) {
-        if (req) return { ok: false, error: `\u672A\u627E\u5230\u63D2\u4EF6\u5185\u7F6E\u7684 CLI \u6587\u4EF6\uFF1A${rel}` };
+        if (req) return { ok: false, error: `Bundled CLI file not found in plugin: ${rel}` };
         continue;
       }
       files[rel] = readFileSync10(abs, "utf8");
@@ -21356,9 +40867,10 @@ function buildCliInstallCommand(isWindows, expectedSha256) {
   ].join("\n");
 }
 async function installCliOnPairedEnv(envName, opts = {}) {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const packed = packBundledCliPayload(opts.pluginRoot);
   if (!packed.ok) return { ok: false, message: packed.error };
-  const [{ payload }, deadline, startEpoch, abortMsg] = [packed, Date.now() + (opts.timeoutMs ?? 9e4), syncTerminalEpoch, `\u63D2\u4EF6\u5DF2\u5378\u8F7D\uFF0C\u53D6\u6D88\u5728 ${envName} \u5B89\u88C5 CLI\u3002`];
+  const [{ payload }, deadline, startEpoch, abortMsg] = [packed, Date.now() + (opts.timeoutMs ?? 9e4), syncTerminalEpoch, `Plugin unloaded; cancelled CLI installation on ${envName}.`];
   if (syncTransportDeactivated) return { ok: false, message: abortMsg };
   return enqueueEnvCommand(envName, async () => {
     const assertActive = () => {
@@ -21368,19 +40880,19 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     const [orcaBin, wt] = [opts.orcaBin ?? resolveOrcaCliBin(), await resolvePairedEnvWorktreeAsync(opts.orcaBin ?? resolveOrcaCliBin(), envName)];
     const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     if (isSyncAborted(startEpoch)) return { ok: false, message: abortMsg };
-    if (!wt) return { ok: false, message: `\u4E3B\u673A ${envName} \u4E0A\u672A\u627E\u5230\u53EF\u7528\u5DE5\u4F5C\u533A\u3002` };
+    if (!wt) return { ok: false, message: index_exports.worker_remote_cli_no_workspace({ envName }, o) };
     let handle = "";
     try {
       const createBudget = deadline - Date.now();
-      if (createBudget <= 0) return { ok: false, message: `${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002` };
+      if (createBudget <= 0) return { ok: false, message: index_exports.worker_remote_cli_install_timeout({ envName }, o) };
       handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: "[owlgate \xB7 install]", command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12e3, createBudget), runJson: runOrcaJsonAsync });
     } catch (err) {
       envWorktreeCache.delete(envName);
-      return { ok: false, message: `\u65E0\u6CD5\u5728 ${envName} \u6253\u5F00\u7EC8\u7AEF: ${extractExecErrorDetail(err)}` };
+      return { ok: false, message: index_exports.worker_remote_cli_open_term_failed({ envName, detail: extractExecErrorDetail(err) }, o) };
     }
     if (!handle) {
       envWorktreeCache.delete(envName);
-      return { ok: false, message: `\u4E3B\u673A ${envName} \u672A\u8FD4\u56DE\u7EC8\u7AEF\u53E5\u67C4\u3002` };
+      return { ok: false, message: index_exports.worker_remote_cli_no_handle({ envName }, o) };
     }
     const accumulated = [];
     const pollState = { cursor: null, rewound: false };
@@ -21402,32 +40914,32 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       assertActive();
       const { done: ready } = await pollFor((t) => t === INSTALL_READY_MARKER || INSTALL_ERR_RE.test(t), Math.min(deadline, Date.now() + 2e4));
       const earlyErr = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      if (earlyErr) return { ok: false, message: `${envName} \u5B89\u88C5\u5931\u8D25\uFF1A${earlyErr.trim()}` };
-      if (!ready) return { ok: false, message: `${envName} \u5B89\u88C5\u5668\u542F\u52A8\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A Node >= 24\u3002` };
+      if (earlyErr) return { ok: false, message: index_exports.worker_remote_cli_install_failed({ envName, detail: earlyErr.trim() }, o) };
+      if (!ready) return { ok: false, message: index_exports.worker_remote_cli_installer_timeout({ envName }, o) };
       const framedPayload = `${PAYLOAD_BEGIN_MARKER}${payload.base64}${PAYLOAD_END_MARKER}`;
       const totalChunks = Math.ceil(framedPayload.length / chunkSize);
       for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
         assertActive();
-        const [remainingMs, timeoutErr] = [deadline - Date.now(), `${envName} \u5B89\u88C5\u5305\u4F20\u8F93\u8D85\u65F6\uFF08\u7B2C ${chunkIdx}/${totalChunks} \u6BB5\uFF09\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`];
-        if (remainingMs <= 0) throw new Error(timeoutErr);
+        const [remainingMs, timeoutErr] = [deadline - Date.now(), index_exports.worker_remote_cli_transfer_timeout({ envName, chunk: String(chunkIdx), total: String(totalChunks) }, o)];
+        if (remainingMs <= 0) return { ok: false, message: timeoutErr };
         let sent;
         try {
           sent = await runOrcaJsonAsync(orcaBin, subTermArgs("send", envName, handle, "--text", framedPayload.slice(i, i + chunkSize)), Math.min(25e3, remainingMs));
         } catch (err) {
-          if (isExecTimeoutError(err) || Date.now() >= deadline) throw new Error(timeoutErr);
-          throw new Error(`\u5411 ${envName} \u4F20\u8F93\u5B89\u88C5\u5305\u5931\u8D25\uFF08\u7B2C ${chunkIdx}/${totalChunks} \u6BB5\uFF09\uFF1A${extractExecErrorDetail(err)}`);
+          if (isExecTimeoutError(err) || Date.now() >= deadline) return { ok: false, message: timeoutErr };
+          return { ok: false, message: index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(err) }, o) };
         }
-        if (sent?.["ok"] === false) throw new Error(`\u5411 ${envName} \u4F20\u8F93\u5B89\u88C5\u5305\u5931\u8D25\uFF08\u7B2C ${chunkIdx}/${totalChunks} \u6BB5\uFF09\uFF1A${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`);
-        if (Date.now() >= deadline) throw new Error(`${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u3002`);
+        if (sent?.["ok"] === false) return { ok: false, message: index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(sent["error"] ?? "terminal send failed") }, o) };
+        if (Date.now() >= deadline) return { ok: false, message: index_exports.worker_remote_cli_install_timeout({ envName }, o) };
       }
       await pollFor((t) => INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t), deadline);
       const okLine = accumulated.map((l) => cleanTerminalLine(l).trim()).find((l) => INSTALL_OK_RE.test(l));
       if (okLine) {
         closeSyncTerminalForEnv(envName);
-        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? `${envName} CLI \u5DF2\u540C\u6B65\u4E3A\u63D2\u4EF6\u5185\u7F6E\u7248\u672C v${payload.version}\uFF08\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 shim\uFF09` : `${envName} CLI \u5DF2\u540C\u6B65\u4E3A\u63D2\u4EF6\u5185\u7F6E\u7248\u672C v${payload.version}` };
+        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? index_exports.worker_remote_cli_synced_preserved({ envName, version: payload.version }, o) : index_exports.worker_remote_cli_synced({ envName, version: payload.version }, o) };
       }
       const errLine = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      return { ok: false, message: errLine ? `${envName} \u5B89\u88C5\u5931\u8D25\uFF1A${errLine.trim()}` : `${envName} \u5B89\u88C5\u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u914D\u5BF9\u4E3B\u673A\u8FDE\u901A\u6027\u4E0E Node >= 24\u3002` };
+      return { ok: false, message: errLine ? index_exports.worker_remote_cli_install_failed({ envName, detail: errLine.trim() }, o) : index_exports.worker_remote_cli_install_timeout({ envName }, o) };
     } catch (err) {
       return { ok: false, message: extractExecErrorDetail(err) };
     } finally {
@@ -21454,6 +40966,7 @@ function normJumpPath(p) {
   return /^[A-Za-z]:(\/|$)/.test(s) ? s.toLowerCase() : s;
 }
 async function jumpPairedEnvViaCli(envName, req, opts = {}) {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const [orcaBin, runJson, wtPath] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, req.worktreePath.trim()];
   const [targetNorm, targetAgent, targetSession, isOpenOnly] = [normJumpPath(wtPath), (req.agent ?? "").trim().toLowerCase(), (req.sessionId ?? "").trim(), req.allowResume === false || req.running === true];
   const isExplicitResume = req.running === false && req.allowResume === true;
@@ -21510,7 +41023,11 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
       const act = await runJson(orcaBin, ["worktree", "activate", "--environment", envName, "--worktree", `path:${wtPath}`], 8e3);
       const hw = act?.["result"]?.hostWindow;
       if (act?.["ok"] === true && hw && hw !== "none") {
-        return { ok: true, mode: "workspace_focused", message: isOpenOnly ? `\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A` : resumeError ? `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${resumeError}\uFF09` : `\u5DF2\u5207\u6362\u5230 ${envName} \u5BF9\u5E94\u5DE5\u4F5C\u533A` };
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly ? index_exports.worker_remote_jump_running_focused({ envName }, o) : resumeError ? index_exports.worker_remote_jump_focused_resume_err({ envName, detail: resumeError }, o) : index_exports.worker_remote_jump_focused({ envName }, o)
+        };
       }
     } catch {
     }
@@ -21518,7 +41035,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
   return {
     ok: false,
     mode: "workspace_fallback",
-    message: resumeError ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u65E0\u6CD5\u81EA\u52A8\u805A\u7126\u4F1A\u8BDD\uFF08${resumeError}\uFF09\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE` : `\u8FDC\u7AEF\u4E3B\u673A ${envName} \u672A\u627E\u5230\u5BF9\u5E94\u6D3B\u8DC3\u7EC8\u7AEF\uFF0C\u8BF7\u5728 Orca \u5DE6\u4FA7\u70B9\u51FB\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE`
+    message: resumeError ? index_exports.worker_remote_jump_fallback_err({ envName, detail: resumeError }, o) : index_exports.worker_remote_jump_fallback({ envName }, o)
   };
 }
 
@@ -21537,44 +41054,52 @@ import { join as join13 } from "node:path";
 // src/apps/plugin/policy-format.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var DOC_ONLY_PATTERN_RE = /^(?:docs\/|\*\*\/\*\.md$|\*\.md$|\.changeset\/|readme|changelog|license)/i;
-var EVENT_LABELS = { review: "\u4EE3\u7801\u5BA1\u67E5", plan: "\u65B9\u6848\u8BC4\u5BA1", decide: "\u4EE3\u7406\u51B3\u7B56", arbitrate: "\u4E89\u8BAE\u4EF2\u88C1" };
-var OP_LABELS = { ">": "\u8D85\u8FC7", ">=": "\u4E0D\u5C11\u4E8E", "<": "\u5C11\u4E8E", "<=": "\u4E0D\u8D85\u8FC7" };
-var RISK_LABELS = { L2: "\u9AD8\u98CE\u9669\u6539\u52A8\uFF08L2 \u7EA2\u7EBF\uFF09", L1: "\u4E2D\u98CE\u9669\u6539\u52A8\uFF08L1\uFF09", L0: "\u4F4E\u98CE\u9669\u6539\u52A8\uFF08L0\uFF09" };
-var ACTION_FIXED = { skip: ["\u8DF3\u8FC7\u5BA1\u67E5", "neutral"], human: ["\u4EBA\u5DE5\u786E\u8BA4", "warning"], no_model: ["\u65E0\u53EF\u7528\u6A21\u578B", "warning"] };
-var EFFORT_BADGES = {
-  xhigh: ["\u6DF1\u5EA6\u5BA1\u67E5 \xB7 xhigh", "accent"],
-  high: ["\u6DF1\u5EA6\u5BA1\u67E5 \xB7 high", "accent"],
-  low: ["\u5FEB\u901F\u5BA1\u67E5 \xB7 low", "success"],
-  medium: ["\u6807\u51C6\u5BA1\u67E5 \xB7 medium", "success"]
-};
 var str = (v) => typeof v === "string" ? v.trim() : "";
-function formatPolicyRuleZh(rule) {
+function formatPolicyRule(rule, locale = DEFAULT_LOCALE) {
+  const o = { locale };
   const thenRaw = rule["then"] ?? {};
   const action = (str(thenRaw["action"]) || "review").toLowerCase();
   const effort = str(thenRaw["effort"]).toLowerCase();
-  const modelHint = str(thenRaw["model"]) ? `\u6307\u5B9A\u6A21\u578B\uFF1A${str(thenRaw["model"])}` : void 0;
-  const [actionLabel, actionTone] = ACTION_FIXED[action] ?? EFFORT_BADGES[effort] ?? [effort ? `\u6807\u51C6\u5BA1\u67E5 \xB7 ${effort}` : "\u6807\u51C6\u5BA1\u67E5", "success"];
-  if ("default" in rule) return { title: "\u5176\u4F59\u4EE3\u7801\u6539\u52A8\uFF08\u515C\u5E95\uFF09", ...modelHint ? { subtitle: modelHint } : {}, actionLabel, actionTone };
+  const modelHint = str(thenRaw["model"]) ? index_exports.policy_cond_model_hint({ model: str(thenRaw["model"]) }, o) : void 0;
+  const actionResolved = action === "skip" ? [index_exports.policy_action_skip({}, o), "neutral"] : action === "human" ? [index_exports.policy_action_human({}, o), "warning"] : action === "no_model" ? [index_exports.policy_action_no_model({}, o), "warning"] : effort === "xhigh" || effort === "high" ? [index_exports.policy_action_deep_effort({ effort }, o), "accent"] : effort === "low" ? [index_exports.policy_action_fast_effort({ effort }, o), "success"] : effort ? [index_exports.policy_action_standard_effort({ effort }, o), "success"] : [index_exports.policy_action_standard({}, o), "success"];
+  const [actionLabel, actionTone] = actionResolved;
+  if ("default" in rule) return { title: index_exports.policy_cond_default({}, o), ...modelHint ? { subtitle: modelHint } : {}, actionLabel, actionTone };
   const w = rule["when"] ?? {};
   const titleParts = [];
   const subParts = [];
   const [risk, ev, lines] = [str(w["risk"]).toUpperCase(), str(w["event"]).toLowerCase(), str(w["lines_changed"])];
-  if (risk) titleParts.push(RISK_LABELS[risk] ?? `\u98CE\u9669\u7B49\u7EA7 ${risk}`);
-  if (ev) titleParts.push(EVENT_LABELS[ev] ?? `\u89E6\u53D1\u4E8B\u4EF6\uFF1A${ev}`);
+  if (risk) {
+    titleParts.push(
+      risk === "L2" ? index_exports.policy_cond_risk_l2({}, o) : risk === "L1" ? index_exports.policy_cond_risk_l1({}, o) : risk === "L0" ? index_exports.policy_cond_risk_l0({}, o) : index_exports.policy_cond_risk_other({ risk }, o)
+    );
+  }
+  if (ev) {
+    titleParts.push(
+      ev === "review" ? index_exports.policy_cond_event_review({}, o) : ev === "plan" ? index_exports.policy_cond_event_plan({}, o) : ev === "decide" ? index_exports.policy_cond_event_decide({}, o) : ev === "arbitrate" ? index_exports.policy_cond_event_arbitrate({}, o) : index_exports.policy_cond_event_other({ event: ev }, o)
+    );
+  }
   if (Array.isArray(w["paths"])) {
     const patterns = w["paths"].map(str).filter(Boolean);
     if (patterns.length > 0) {
-      titleParts.push(w["only"] === true ? patterns.every((p) => DOC_ONLY_PATTERN_RE.test(p)) ? "\u4EC5\u6539\u52A8\u6587\u6863\u6216\u53D8\u66F4\u8BB0\u5F55" : "\u4EC5\u6539\u52A8\u6307\u5B9A\u8DEF\u5F84" : "\u6D89\u53CA\u5173\u952E\u8DEF\u5F84");
+      titleParts.push(
+        w["only"] === true ? patterns.every((p) => DOC_ONLY_PATTERN_RE.test(p)) ? index_exports.policy_cond_docs_only({}, o) : index_exports.policy_cond_paths_only({}, o) : index_exports.policy_cond_key_paths({}, o)
+      );
       subParts.push(patterns.join(" \xB7 "));
     }
   }
   if (lines) {
-    const m = /^(>=|<=|>|<|==|=)?\s*(\d+)$/.exec(lines);
-    titleParts.push(m ? `\u5355\u6B21\u6539\u52A8${OP_LABELS[m[1] ?? ">"] ?? "\u7B49\u4E8E"} ${m[2]} \u884C` : `\u6539\u52A8\u884C\u6570 ${lines}`);
+    const match = /^(>=|<=|>|<|==|=)?\s*(\d+)$/.exec(lines);
+    if (match) {
+      const opSym = match[1] ?? ">";
+      const op = opSym === ">" ? index_exports.policy_cond_lines_gt({}, o) : opSym === ">=" ? index_exports.policy_cond_lines_gte({}, o) : opSym === "<" ? index_exports.policy_cond_lines_lt({}, o) : opSym === "<=" ? index_exports.policy_cond_lines_lte({}, o) : index_exports.policy_cond_lines_eq({}, o);
+      titleParts.push(index_exports.policy_cond_lines_spec({ op, count: match[2] }, o));
+    } else {
+      titleParts.push(index_exports.policy_cond_lines_other({ expr: lines }, o));
+    }
   }
   if (modelHint) subParts.push(modelHint);
   const subtitle = subParts.join(" \xB7 ");
-  return { title: titleParts.join("\u4E14") || "\u81EA\u5B9A\u4E49\u6761\u4EF6", ...subtitle ? { subtitle } : {}, actionLabel, actionTone };
+  return { title: titleParts.join(index_exports.policy_cond_and({}, o)) || index_exports.policy_cond_custom({}, o), ...subtitle ? { subtitle } : {}, actionLabel, actionTone };
 }
 
 // src/apps/shared/pipeline-view.ts
@@ -21651,7 +41176,7 @@ var parseMs = (iso) => {
   const ms = iso ? Date.parse(iso) : 0;
   return Number.isFinite(ms) ? ms : 0;
 };
-var stepLabel = (role, kind, round) => role === "reviewer" ? `\u5BA1\u67E5 R${Math.max(1, round)}` : kind === "decide" ? "\u51B3\u7B56" : kind === "arbitrate" ? "\u4EF2\u88C1" : "\u65B9\u6848";
+var stepLabel = (role, kind, round) => role === "reviewer" ? `Review R${Math.max(1, round)}` : kind === "decide" ? "Decide" : kind === "arbitrate" ? "Arbitrate" : "Plan";
 var VERDICT_MAP = {
   running: "running",
   pass: "pass",
@@ -21903,9 +41428,7 @@ function buildWorktreePipelines(inputs, options = {}) {
 }
 
 // src/apps/plugin/v1-panel-service.ts
-var SESSION_MISSING_MESSAGE = "\u4F1A\u8BDD\u5DF2\u4E0D\u5728 Orca \u5386\u53F2\u4E2D";
-var RUNNING_WORKSPACE_FOCUSED_MESSAGE = "\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u5DF2\u5207\u6362\u5230\u5BF9\u5E94\u5DE5\u4F5C\u533A";
-var RUNNING_UNREACHABLE_MESSAGE = "\u4F1A\u8BDD\u8FD0\u884C\u4E2D\uFF0C\u4F46\u672A\u627E\u5230\u53EF\u805A\u7126\u7684\u7EC8\u7AEF\u6216\u5DE5\u4F5C\u533A";
+var SESSION_MISSING_MESSAGE = index_exports.worker_session_missing({}, { locale: DEFAULT_LOCALE });
 var policyHasRepoOverride = (pol) => !pol ? void 0 : pol.layers !== void 0 ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : void 0;
 var firstStr = (o, ...keys) => {
   for (const k of keys) if (typeof o[k] === "string" && o[k]) return o[k];
@@ -22050,7 +41573,7 @@ var formatRuleThen = (rule) => {
   const t = rule["then"] ?? {};
   return [String(t["action"] ?? "review"), ...t["effort"] ? [`effort=${String(t["effort"])}`] : [], ...t["model"] ? [`model=${String(t["model"])}`] : []].join(" ");
 };
-function policyObjectToSummaryView(policy, source, path) {
+function policyObjectToSummaryView(policy, source, path, locale = DEFAULT_LOCALE) {
   const mapCands = (list, def) => list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...c.enabled !== void 0 ? { enabled: c.enabled } : {} }));
   const resolvedQuota = resolveQuotaConfig(policy);
   const resolvedDelegation = resolveDelegationConfig(policy);
@@ -22072,8 +41595,8 @@ function policyObjectToSummaryView(policy, source, path) {
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r;
-      const zh = formatPolicyRuleZh(raw);
-      return { index, when: formatRuleWhen(raw), then: formatRuleThen(raw), title: zh.title, ...zh.subtitle ? { subtitle: zh.subtitle } : {}, actionLabel: zh.actionLabel, actionTone: zh.actionTone };
+      const fmt = formatPolicyRule(raw, locale);
+      return { index, when: formatRuleWhen(raw), then: formatRuleThen(raw), title: fmt.title, ...fmt.subtitle ? { subtitle: fmt.subtitle } : {}, actionLabel: fmt.actionLabel, actionTone: fmt.actionTone };
     })
   };
 }
@@ -22088,10 +41611,10 @@ var emptyPolicySummary = (source, path, error) => ({
   reviewerCandidates: [],
   rules: []
 });
-var buildPolicySummary = (repoRoot) => {
+var buildPolicySummary = (repoRoot, locale = DEFAULT_LOCALE) => {
   if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
   const loaded = loadPolicy(repoRoot);
-  return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path) : emptyPolicySummary("error", loaded.path, loaded.error);
+  return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale) : emptyPolicySummary("error", loaded.path, loaded.error);
 };
 async function buildV1PanelSnapshot(orca, options = {}) {
   const sessions = await listOrcaSessionsSafe(orca);
@@ -22150,7 +41673,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       hiddenPaths: effectiveHidden,
       ambiguousNames: wsScan.ambiguousNames
     }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync16(resolveEffectiveRepoPolicyPath(r.path)) }));
-    const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "\u672C\u5730", kind: "local", reachable: true, stale: false }];
+    const locale = options.locale ?? DEFAULT_LOCALE;
+    const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: index_exports.common_local({}, { locale }), kind: "local", reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
     const repoSlugForDelegation = repoRoot ? allCases.find((c) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.repo ?? null : null;
     const delegation = syncAndResolveDelegationSync({
@@ -22172,14 +41696,14 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       cliMissing: false,
       cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(),
-      connection: "\u672C\u673A CLI",
+      connection: index_exports.common_local_cli({}, { locale }),
       presence,
       delegation,
       paused,
       worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...worktreeDiff ? { worktreeDiff } : {},
-      policy: buildPolicySummary(repoRoot),
+      policy: buildPolicySummary(repoRoot, locale),
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString()
     };
   } finally {
@@ -22247,6 +41771,7 @@ async function resumeOrcaSession(orca, workspaceId, agent, sessionId) {
   return resumed;
 }
 async function jumpToV1Session(orca, req, opts = {}) {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const tryNotify = (body) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {
   });
   const errStr = (err) => err instanceof Error ? err.message : String(err);
@@ -22273,15 +41798,15 @@ async function jumpToV1Session(orca, req, opts = {}) {
     if (workspaceId2) {
       try {
         await orca.host.call("workspace.open", { workspaceId: workspaceId2 });
-        const message = resumeError ? `\u5DF2\u5207\u6362\u5230\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF08\u672A\u80FD\u76F4\u63A5\u6062\u590D\u4F1A\u8BDD\uFF1A${resumeError}\uFF09` : req.running === true ? RUNNING_WORKSPACE_FOCUSED_MESSAGE : "\u5DF2\u5207\u6362\u5230\u8FDC\u7AEF\u5DE5\u4F5C\u533A";
+        const message = resumeError ? index_exports.worker_session_remote_focused_resume_err({ detail: resumeError }, o) : req.running === true ? index_exports.worker_session_running_focused({}, o) : index_exports.worker_session_remote_focused({}, o);
         return { ok: true, mode: req.running === true ? "workspace_focused" : "workspace_fallback", message };
       } catch (err) {
-        const message = `\u65E0\u6CD5\u6253\u5F00\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF1A${errStr(err)}`;
+        const message = index_exports.worker_session_remote_err({ detail: errStr(err) }, o);
         await tryNotify(message);
         return { ok: false, mode: "error", message };
       }
     }
-    const missingMsg = "\u672A\u627E\u5230\u5BF9\u5E94\u7684\u8FDC\u7AEF\u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728 Orca \u5DE6\u4FA7\u6253\u5F00\u5BF9\u5E94\u8FDC\u7AEF\u9879\u76EE";
+    const missingMsg = index_exports.worker_session_remote_missing({}, o);
     await tryNotify(missingMsg);
     return { ok: false, mode: "workspace_fallback", message: missingMsg };
   }
@@ -22302,7 +41827,7 @@ async function jumpToV1Session(orca, req, opts = {}) {
           await orca.host.call("terminal.focus", { terminalId: directTid });
           return { ok: true, mode: "focused" };
         } catch (err) {
-          return { ok: false, mode: "error", message: `\u65E0\u6CD5\u805A\u7126\u8FD0\u884C\u4E2D\u7684\u7EC8\u7AEF\uFF1A${errStr(err)}` };
+          return { ok: false, mode: "error", message: index_exports.worker_session_open_err({ detail: errStr(err) }, o) };
         }
       }
       const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId: workspaceId2, worktreePath: req.worktreePath, agent: matched.agent || req.agent || null, sessionId: matched.sessionId || req.sessionId || null, workspacePathsById: cachedWsPaths ?? /* @__PURE__ */ new Map() });
@@ -22316,12 +41841,12 @@ async function jumpToV1Session(orca, req, opts = {}) {
       if (workspaceId2) {
         try {
           await orca.host.call("workspace.open", { workspaceId: workspaceId2 });
-          return { ok: true, mode: "workspace_focused", message: RUNNING_WORKSPACE_FOCUSED_MESSAGE };
+          return { ok: true, mode: "workspace_focused", message: index_exports.worker_session_running_focused({}, o) };
         } catch (err) {
-          return { ok: false, mode: "error", message: `\u65E0\u6CD5\u6253\u5F00\u8FD0\u884C\u4E2D\u7684\u5DE5\u4F5C\u533A\uFF1A${errStr(err)}` };
+          return { ok: false, mode: "error", message: index_exports.worker_session_ws_err({ detail: errStr(err) }, o) };
         }
       }
-      return { ok: false, mode: "error", message: RUNNING_UNREACHABLE_MESSAGE };
+      return { ok: false, mode: "error", message: index_exports.worker_session_running_unreachable({}, o) };
     }
     const agent = (matched.agent || req.agent || "").trim();
     if (workspaceId2 && agent) {
@@ -22329,7 +41854,7 @@ async function jumpToV1Session(orca, req, opts = {}) {
         await resumeOrcaSession(orca, workspaceId2, agent, matched.sessionId);
         return { ok: true, mode: "resumed" };
       } catch (err) {
-        const message = `\u65E0\u6CD5\u6062\u590D\u4F1A\u8BDD\uFF1A${errStr(err)}`;
+        const message = index_exports.worker_session_resume_err({ detail: errStr(err) }, o);
         await tryNotify(message);
         return { ok: false, mode: "error", message };
       }
@@ -22338,8 +41863,9 @@ async function jumpToV1Session(orca, req, opts = {}) {
   const workspaceId = await resolveWsId(req.worktreePath).catch(() => null);
   if (workspaceId) await orca.host.call("workspace.open", { workspaceId }).catch(() => {
   });
-  await tryNotify(SESSION_MISSING_MESSAGE);
-  return { ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE };
+  const missingLocal = index_exports.worker_session_missing({}, o);
+  await tryNotify(missingLocal);
+  return { ok: false, mode: "workspace_fallback", message: missingLocal };
 }
 var execGitAsync = (cwd, args) => new Promise((res, rej) => {
   execFile4("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => err ? rej(err) : res(String(stdout)));
@@ -22473,7 +41999,7 @@ function parsePolicyObject(raw, source, path, meta = {}) {
   const pol = checked.value;
   const cleanFieldSources = sanitizePolicyFieldSources(meta.fieldSources);
   return {
-    ...policyObjectToSummaryView(pol, source, path),
+    ...policyObjectToSummaryView(pol, source, path, meta.locale),
     crossFamily: resolveCrossFamilyConfig(pol),
     ...meta.layers ? { layers: meta.layers } : {},
     ...cleanFieldSources ? { fieldSources: cleanFieldSources } : {},
@@ -22496,7 +42022,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   const source = meta.repoExists ? "repo" : meta.globalExists ? "global" : "default";
   const path = meta.repoExists && meta.repoPath ? meta.repoPath : meta.globalExists ? meta.globalPath : def.ok ? def.path : "policy/default.yaml";
   const layers = { global: meta.globalExists ? meta.globalPath : null, repo: meta.repoExists && meta.repoPath ? meta.repoPath : null };
-  return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "\u5408\u5E76\u7B56\u7565\u914D\u7F6E\u5931\u8D25");
+  return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...meta.locale ? { locale: meta.locale } : {} }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
   let resolvedRepo = join14(tmpdir(), "owlgate-global-only-nonexistent");
@@ -22510,28 +42036,28 @@ function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
   const loaded = loadPolicy(resolvedRepo, { ...scope === "global" ? { repoPolicyOverride: null } : {}, ...opts.env ? { env: opts.env } : {}, ...opts.platform ? { platform: opts.platform } : {} });
   if (!loaded.ok) return emptyPolicySummary("error", loaded.path, loaded.error);
   return {
-    ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path),
+    ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, opts.locale),
     layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null },
     fieldSources: loaded.fieldSources,
     hashes: loaded.hashes
   };
 }
-function mapWriteError(res) {
+function mapWriteError(res, locale = DEFAULT_LOCALE) {
   if (res.code !== "POLICY_CONFLICT") return { ok: false, error: res.error };
   const target = res.error.startsWith("Policy target changed");
   return {
     ok: false,
     conflict: true,
     conflictKind: target ? "target_path" : "content_hash",
-    error: target ? "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565" : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6"
+    error: target ? index_exports.worker_target_conflict({}, { locale }) : index_exports.notice_conflict_reloaded({}, { locale })
   };
 }
 function resolveExactGitRepoRoot(dirPath) {
   try {
     const root = resolveRepoRoot(dirPath);
-    return isSameFsPath(dirPath, root) ? { ok: true, root } : { ok: false, error: `\u6240\u9009\u76EE\u5F55 ${dirPath} \u4F4D\u4E8E Git \u4ED3\u5E93 ${root} \u5185\u90E8\uFF0C\u4E0D\u662F\u72EC\u7ACB\u7684\u4ED3\u5E93\u6839\u76EE\u5F55\u3002` };
+    return isSameFsPath(dirPath, root) ? { ok: true, root } : { ok: false, error: `Selected directory ${dirPath} is inside Git repo ${root}, not a standalone repository root.` };
   } catch {
-    return { ok: false, error: `\u6240\u9009\u76EE\u5F55 ${dirPath} \u4E0D\u662F Git \u4ED3\u5E93\u6839\u76EE\u5F55\uFF0C\u65E0\u6CD5\u5199\u5165\u4ED3\u5E93\u7EA7\u7B56\u7565\u3002` };
+    return { ok: false, error: `Selected directory ${dirPath} is not a Git repository root; cannot write repo policy.` };
   }
 }
 function runScopedLocalWrite(opts, write) {
@@ -22549,7 +42075,7 @@ function runScopedLocalWrite(opts, write) {
     ...opts.env ? { env: opts.env } : {},
     ...opts.platform ? { platform: opts.platform } : {}
   });
-  return res.ok ? { ok: true, path: res.path, hash: res.hash } : mapWriteError(res);
+  return res.ok ? { ok: true, path: res.path, hash: res.hash } : mapWriteError(res, opts.locale);
 }
 var saveLocalScopedPolicyPatch = (opts) => runScopedLocalWrite(opts, (base) => applyPolicyPatch({ ...base, patch: opts.patch }));
 var unsetLocalPolicyKeys = (opts) => runScopedLocalWrite(opts, (base) => unsetPolicyKeys({ ...base, keys: opts.keys }));
@@ -22557,13 +42083,13 @@ function promoteLocalPolicyKeys(opts) {
   const rr = resolveExactGitRepoRoot(opts.repoRoot);
   if (!rr.ok) return rr;
   const res = promotePolicyKeys({ ...opts, repoRoot: rr.root });
-  return res.ok ? { ok: true, globalPath: res.globalPath, repoPath: res.repoPath } : mapWriteError(res);
+  return res.ok ? { ok: true, globalPath: res.globalPath, repoPath: res.repoPath } : mapWriteError(res, opts.locale);
 }
 
 // src/apps/plugin/remote-host-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1e3;
-var REMOTE_TARGET_CONFLICT_MESSAGE = "\u7B56\u7565\u76EE\u6807\u6587\u4EF6\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u6709\u6548\u7B56\u7565";
+var remoteTargetConflictMsg = (locale) => index_exports.worker_target_conflict({}, { locale: locale ?? DEFAULT_LOCALE });
 var VALID_GUIDANCE_STATES = /* @__PURE__ */ new Set(["active", "paused_by_switch", "not_installed", "partial", "needs_trust", "disabled_by_user", "unsupported"]);
 var VALID_STEP_VERDICTS = /* @__PURE__ */ new Set(["running", "block", "pass", "approve", "revise", "decided", "ruled", "skipped", "human", "error", "tampered"]);
 var VALID_PIPELINE_STATES = /* @__PURE__ */ new Set(["running", "pass", "blocked", "human", "idle"]);
@@ -22630,7 +42156,7 @@ function mapRemotePipelineStep(raw) {
     role,
     round,
     kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
-    label: asStr(raw["label"]) ?? (role === "reviewer" ? `\u5BA1\u67E5 R${round}` : "\u65B9\u6848"),
+    label: asStr(raw["label"]) ?? (role === "reviewer" ? `Review R${round}` : "Plan"),
     agent: asStr(raw["agent"]),
     model: asStr(raw["model"]),
     effort: asStr(raw["effort"]),
@@ -22703,7 +42229,7 @@ function parsePolicyPayload(raw) {
   if (raw["ok"] === false) {
     const errRepoLayer = layers?.repo ?? (raw["source"] === "repo" ? asStr(raw["path"]) ?? void 0 : void 0);
     const errLayers = errRepoLayer ? { ...layers ?? {}, repo: errRepoLayer } : layers;
-    return { ...emptyPolicySummary("error", path, asStr(raw["error"]) ?? "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF"), ...errLayers ? { layers: errLayers } : {}, ...hashes ? { hashes } : {} };
+    return { ...emptyPolicySummary("error", path, asStr(raw["error"]) ?? "Policy config error"), ...errLayers ? { layers: errLayers } : {}, ...hashes ? { hashes } : {} };
   }
   const source = raw["source"] === "repo" ? "repo" : raw["source"] === "global" ? "global" : "default";
   return parsePolicyObject(raw["policy"], source, path, { ...layers ? { layers } : {}, ...fieldSources ? { fieldSources } : {}, ...hashes ? { hashes } : {} });
@@ -22712,7 +42238,7 @@ function parseGlobalPolicyPayload(raw) {
   if (!isPlainObj2(raw) || raw["scope"] !== "global") return null;
   const globalPath = asStr(raw["path"]) ?? "~/.config/owlgate/policy.yaml";
   const hashes = parseLayerHashes(raw["hashes"]) ?? { global: asStr(raw["hash"]), repo: null };
-  if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, asStr(raw["error"]) ?? "\u5168\u5C40\u7B56\u7565\u914D\u7F6E\u9519\u8BEF"), hashes };
+  if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, asStr(raw["error"]) ?? "Global policy config error"), hashes };
   return mergeScopedPolicyOverlays(isPlainObj2(raw["layer"]) ? raw["layer"] : {}, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
 }
 async function probeRemoteVersion(runRemote, envName, hostId, ops) {
@@ -22757,11 +42283,14 @@ function mapRemoteDelegation(raw, fallbackPresence) {
     reviewedAt: asStr(d["reviewedAt"]),
     createdAt: asStr(d["createdAt"]) ?? ""
   })).filter((d) => Boolean(d.caseId)) : [];
+  const rawReasonParams = isPlainObj2(raw["reasonParams"]) ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) : null;
   return {
     supported: true,
     presence,
     route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
     ...typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {},
+    ...typeof raw["reasonCode"] === "string" && raw["reasonCode"].trim() ? { reasonCode: raw["reasonCode"].trim() } : {},
+    ...rawReasonParams && Object.keys(rawReasonParams).length > 0 ? { reasonParams: rawReasonParams } : {},
     ...typeof raw["enabled"] === "boolean" ? { enabled: raw["enabled"] } : {},
     activeLease,
     remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
@@ -22798,7 +42327,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     hosts: options.hosts.map((h) => h.hostId === options.hostId ? { ...h, ...hostPatch } : h),
     pluginVersion: PLUGIN_VERSION,
     localCliPath: null,
-    connection: `\u914D\u5BF9\u73AF\u5883 ${envName}`,
+    connection: index_exports.common_paired_env({ envName }, { locale: options.ops?.locale ?? DEFAULT_LOCALE }),
     refreshedAt: nowIso
   });
   if (!statusRes.ok || !statusRes.output?.data) {
@@ -22806,7 +42335,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     let cliVersion2 = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
     if (!cliMissing && !cliVersion2 && statusRes.output !== null) cliVersion2 = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
     const cliUpdateAvailable2 = Boolean(cliVersion2 && compareSemver(PLUGIN_VERSION, cliVersion2) > 0);
-    const errText2 = cliUpdateAvailable2 ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF08v${cliVersion2}\uFF09\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\u3002` : statusRes.error ?? `\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A ${envName}`;
+    const errText2 = cliUpdateAvailable2 ? `Remote host ${envName} CLI is outdated (v${cliVersion2}); upgrade to v${PLUGIN_VERSION}.` : statusRes.error ?? index_exports.worker_host_unreachable({ envName }, { locale: options.ops?.locale ?? DEFAULT_LOCALE });
     return {
       ...baseSnap({ reachable: Boolean(cliVersion2) || cliMissing, stale: !cliVersion2 && !cliMissing, errorMessage: errText2 }),
       repos,
@@ -22907,7 +42436,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const rawPresence = data["presence"] === "resting" ? "resting" : "online";
   const delegation = mapRemoteDelegation(data["delegation"], rawPresence);
-  const hostError = !hasRemotePipelines ? `\u8FDC\u7AEF\u4E3B\u673A ${envName} CLI \u7248\u672C\u8FC7\u65E7${cliVersion ? `\uFF08v${cliVersion}\uFF09` : ""}\uFF0C\u7F3A\u5C11\u6D41\u6C34\u7EBF\u6570\u636E\uFF0C\u8BF7\u5347\u7EA7\u81F3 v${PLUGIN_VERSION}\u3002` : null;
+  const hostError = !hasRemotePipelines ? `Remote host ${envName} CLI is outdated${cliVersion ? ` (v${cliVersion})` : ""} and lacks pipeline data; upgrade to v${PLUGIN_VERSION}.` : null;
   const rawBadge = data["worktreeBadge"];
   const worktreeBadge = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge) ? {
     enabled: typeof rawBadge["enabled"] === "boolean" ? rawBadge["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
@@ -22938,26 +42467,26 @@ async function loadRemoteScopedPolicy(envName, scope, repoRoot, ops = {}) {
   const args = scope === "global" ? ["config", "show", "--scope", "global"] : ["config", "show", "--scope", "effective", ...repoRoot ? ["--repo-root", repoRoot] : []];
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok || !res.output?.data) {
-    const err = res.error ?? `\u8FDC\u7AEF ${envName} \u8BFB\u53D6\u7B56\u7565\u5931\u8D25`;
+    const err = res.error ?? `Failed to load policy from remote ${envName}`;
     return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
   }
   if (scope === "global") {
     const parsedGlobal = parseGlobalPolicyPayload(res.output.data);
     if (!parsedGlobal) {
-      const err = `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u4E0D\u652F\u6301\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\uFF0C\u8BF7\u5728\u300C\u7CFB\u7EDF\u300D\u9875\u5347\u7EA7 CLI \u81F3 v${PLUGIN_VERSION}\u3002`;
+      const err = `Remote ${envName} CLI is outdated and does not support global default policy; upgrade CLI to v${PLUGIN_VERSION}.`;
       return { ok: false, policy: emptyPolicySummary("error", "", err), error: err };
     }
     return { ok: parsedGlobal.source !== "error", policy: parsedGlobal, ...parsedGlobal.error ? { error: parsedGlobal.error } : {} };
   }
   const parsed = parsePolicyPayload({ ok: true, ...res.output.data });
-  const parseErr = `\u8FDC\u7AEF ${envName} \u8FD4\u56DE\u7684\u7B56\u7565\u683C\u5F0F\u65E0\u6CD5\u89E3\u6790`;
+  const parseErr = `Unable to parse policy payload returned by remote ${envName}`;
   return parsed ? { ok: true, policy: parsed } : { ok: false, policy: emptyPolicySummary("error", "", parseErr), error: parseErr };
 }
 async function runRemoteConfigMutation(envName, args, failMsg, ops, expectTarget) {
   if (expectTarget?.repoRoot && expectTarget.expectPath?.trim()) {
     const probe = await defaultRunRemote(ops)(envName, ["config", "path", "--scope", "repo", "--repo-root", expectTarget.repoRoot]).catch(() => null);
     const actualPath = probe?.ok && probe.output?.data ? asStr(probe.output.data["path"]) : null;
-    if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) return { ok: false, conflict: true, conflictKind: "target_path", error: REMOTE_TARGET_CONFLICT_MESSAGE };
+    if (actualPath && normRepoPathKey(actualPath) !== normRepoPathKey(expectTarget.expectPath)) return { ok: false, conflict: true, conflictKind: "target_path", error: remoteTargetConflictMsg(ops.locale) };
   }
   const res = await defaultRunRemote(ops)(envName, args);
   if (res.ok) {
@@ -22975,7 +42504,7 @@ async function runRemoteConfigMutation(envName, args, failMsg, ops, expectTarget
   }
   if (!isPolicyConflict(res)) return { ok: false, error: res.error ?? failMsg };
   const isTarget = Boolean(res.error?.includes("Policy target changed"));
-  return { ok: false, conflict: true, conflictKind: isTarget ? "target_path" : "content_hash", error: isTarget ? REMOTE_TARGET_CONFLICT_MESSAGE : "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6" };
+  return { ok: false, conflict: true, conflictKind: isTarget ? "target_path" : "content_hash", error: isTarget ? remoteTargetConflictMsg(ops.locale) : index_exports.notice_conflict_reloaded({}, { locale: ops.locale ?? DEFAULT_LOCALE }) };
 }
 var scopedTargetArgs = (scope, repoRoot, expectHash, expectPath) => [
   ...scope === "repo" && repoRoot ? ["--repo-root", repoRoot] : [],
@@ -22987,22 +42516,22 @@ var saveRemotePolicyPatch = (envName, repoRoot, patch, ops = {}, scopeOpts = {})
   return runRemoteConfigMutation(
     envName,
     ["config", "set", ...scopeOpts.scope ? ["--scope", scope] : [], ...scopedTargetArgs(scope, repoRoot, scopeOpts.expectHash, scopeOpts.expectPath), "--patch", JSON.stringify(patch)],
-    `\u8FDC\u7AEF ${envName} \u4FDD\u5B58\u7B56\u7565\u5931\u8D25`,
+    `Failed to save policy on remote ${envName}`,
     ops,
     scope === "repo" ? { repoRoot, expectPath: scopeOpts.expectPath } : void 0
   );
 };
-var unsetRemotePolicyKeys = (envName, scope, repoRoot, keys, expectHash, ops = {}, expectPath) => runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...scopedTargetArgs(scope, repoRoot, expectHash, expectPath), ...keys], `\u8FDC\u7AEF ${envName} \u6062\u590D\u7EE7\u627F\u5931\u8D25`, ops, scope === "repo" ? { repoRoot, expectPath } : void 0);
+var unsetRemotePolicyKeys = (envName, scope, repoRoot, keys, expectHash, ops = {}, expectPath) => runRemoteConfigMutation(envName, ["config", "unset", "--scope", scope, ...scopedTargetArgs(scope, repoRoot, expectHash, expectPath), ...keys], `Failed to reset inheritance on remote ${envName}`, ops, scope === "repo" ? { repoRoot, expectPath } : void 0);
 var promoteRemotePolicyKeys = (envName, repoRoot, keys, expectHashes, ops = {}) => runRemoteConfigMutation(
   envName,
   ["config", "promote", "--repo-root", repoRoot, ...expectHashes.repo ? ["--expect-repo-hash", expectHashes.repo] : [], ...expectHashes.global ? ["--expect-global-hash", expectHashes.global] : [], ...expectHashes.repoPath ? ["--expect-repo-path", expectHashes.repoPath] : [], ...keys],
-  `\u8FDC\u7AEF ${envName} \u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25`,
+  `Failed to promote to global default on remote ${envName}`,
   ops,
   { repoRoot, expectPath: expectHashes.repoPath }
 );
 async function runRemotePolicyTest(envName, repoRoot, ops = {}) {
   const res = await defaultRunRemote(ops)(envName, ["policy", "test", "--repo-root", repoRoot]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: res.error ?? `\u8FDC\u7AEF ${envName} \u7B56\u7565\u8BD5\u8DD1\u5931\u8D25` };
+  if (!res.ok || !res.output?.data) return { ok: false, error: res.error ?? `Policy test failed on remote ${envName}` };
   const d = res.output.data;
   const out = { ok: true };
   for (const k of ["action", "reason", "agent", "model", "effort", "family"]) if (typeof d[k] === "string") out[k] = d[k];
@@ -23014,7 +42543,7 @@ var runRemoteSimpleCmd = async (envName, args, failMsg, ops = {}) => {
   const res = await defaultRunRemote(ops)(envName, args);
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? failMsg };
 };
-var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", ops);
+var setRemotePaused = (envName, paused, ops = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "Failed to toggle pause state", ops);
 async function setRemoteWorktreeBadge(envName, patch, ops = {}) {
   const args = ["badge", "set"];
   if (patch.enabled !== void 0) args.push("--enabled", patch.enabled ? "on" : "off");
@@ -23022,14 +42551,14 @@ async function setRemoteWorktreeBadge(envName, patch, ops = {}) {
   const res = await defaultRunRemote(ops)(envName, args);
   if (res.ok) return { ok: true };
   const msg = res.output?.error?.message ?? res.error ?? "";
-  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "badge"')) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u4F7F\u7528\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u3002` };
+  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "badge"') || msg.includes('Unknown command "badge"')) {
+    return { ok: false, error: `Remote ${envName} CLI is outdated; upgrade CLI below to use worktree status badges.` };
   }
-  return { ok: false, error: msg || "\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u5931\u8D25" };
+  return { ok: false, error: msg || index_exports.notice_badge_failed({}, { locale: ops.locale ?? DEFAULT_LOCALE }) };
 }
 async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   if (opts.scopeType === "repo" && !opts.repoRoot?.trim()) {
-    return { ok: false, error: `\u8FDC\u7AEF ${envName} \u7F3A\u5C11\u76EE\u6807\u4ED3\u5E93\u8DEF\u5F84\uFF0C\u62D2\u7EDD\u7B7E\u53D1\u4ED3\u5E93\u7EA7\u79DF\u7EA6` };
+    return { ok: false, error: `Remote ${envName} is missing target repo path; refusing repo-scoped lease` };
   }
   const args = [
     "presence",
@@ -23040,7 +42569,7 @@ async function grantRemoteDelegationLease(envName, opts, ops = {}) {
     ...opts.maxDecisions !== void 0 && opts.maxDecisions !== null ? ["--max-decisions", String(opts.maxDecisions)] : []
   ];
   const res = await defaultRunRemote(ops)(envName, args);
-  if (!res.ok) return { ok: false, error: res.error ?? `\u8FDC\u7AEF ${envName} \u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25` };
+  if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${envName}` };
   const rawLease = isPlainObj2(res.output?.data?.["lease"]) ? res.output.data["lease"] : null;
   const lease = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string" ? {
     leaseId: rawLease["leaseId"],
@@ -23053,12 +42582,12 @@ async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   } : null;
   return { ok: true, lease };
 }
-var revokeRemoteDelegationLease = (envName, repoRoot, ops = {}) => runRemoteSimpleCmd(envName, ["presence", "online", ...repoRoot ? ["--repo", "--repo-root", repoRoot] : []], `\u8FDC\u7AEF ${envName} \u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25`, ops);
+var revokeRemoteDelegationLease = (envName, repoRoot, ops = {}) => runRemoteSimpleCmd(envName, ["presence", "online", ...repoRoot ? ["--repo", "--repo-root", repoRoot] : []], `Failed to revoke delegation lease on remote ${envName}`, ops);
 async function testRemoteDelegationScript(envName, script, ops = {}) {
   const args = ["presence", "test-script", ...script?.trim() ? ["--script", script.trim()] : []];
   const res = await defaultRunRemote(ops)(envName, args);
   const d = res.output?.data;
-  if (!d) return { ok: false, error: res.error ?? `\u8FDC\u7AEF ${envName} \u6D4B\u8BD5\u811A\u672C\u5931\u8D25` };
+  if (!d) return { ok: false, error: res.error ?? `Script test failed on remote ${envName}` };
   return {
     ok: d["ok"] === true,
     ...typeof d["script"] === "string" ? { script: d["script"] } : {},
@@ -23068,24 +42597,114 @@ async function testRemoteDelegationScript(envName, script, ops = {}) {
     ...typeof d["durationMs"] === "number" ? { durationMs: d["durationMs"] } : {}
   };
 }
-async function reviewRemoteDelegationDecision(envName, caseId, action, ops = {}) {
-  const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
-  const res = await defaultRunRemote(ops)(envName, args);
-  const data = isPlainObj2(res.output?.data) ? res.output.data : null;
+function localizeDecisionManualReason(data, locale) {
+  const o = { locale };
+  const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
+  const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
+  const params = isPlainObj2(data["reasonParams"]) ? data["reasonParams"] : null;
+  const pStr = (k) => {
+    const v = params?.[k];
+    return typeof v === "string" || typeof v === "number" ? String(v) : "";
+  };
+  if (code) {
+    switch (code) {
+      case "no_direct_shell":
+        return index_exports.worker_decision_reason_no_direct_shell({}, o);
+      case "base_sha_mismatch": {
+        const recorded = pStr("recorded"), baseline = pStr("baseline");
+        if (recorded && baseline) return index_exports.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o);
+        break;
+      }
+      case "repo_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return index_exports.worker_decision_reason_repo_mismatch({ current, expected }, o);
+        break;
+      }
+      case "worktree_unverified": {
+        const worktree = pStr("worktree");
+        if (worktree) return index_exports.worker_decision_reason_worktree_unverified({ worktree }, o);
+        break;
+      }
+      case "branch_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return index_exports.worker_decision_reason_branch_mismatch({ current, expected }, o);
+        break;
+      }
+      case "missing_attribution_trailer": {
+        const count = pStr("count"), baseSha7 = pStr("baseSha7"), caseId = pStr("caseId");
+        if (count && baseSha7 && caseId) return index_exports.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o);
+        break;
+      }
+      case "revert_conflict": {
+        const commits = pStr("commits"), detail = pStr("detail");
+        if (commits && detail) return index_exports.worker_decision_reason_revert_conflict({ commits, detail }, o);
+        break;
+      }
+    }
+  }
+  if (!raw) return "";
+  if (raw === "Model-generated commands or manual steps are never executed directly in a shell") {
+    return index_exports.worker_decision_reason_no_direct_shell({}, o);
+  }
+  const shaMatch = /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/.exec(raw);
+  if (shaMatch) return index_exports.worker_decision_reason_base_sha_mismatch({ recorded: shaMatch[1], baseline: shaMatch[2] }, o);
+  const repoMatch = /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/.exec(raw);
+  if (repoMatch) return index_exports.worker_decision_reason_repo_mismatch({ current: repoMatch[1], expected: repoMatch[2] }, o);
+  const wtMatch = /^Unable to verify repository ownership for worktree (.+)$/.exec(raw);
+  if (wtMatch) return index_exports.worker_decision_reason_worktree_unverified({ worktree: wtMatch[1] }, o);
+  const branchMatch = /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/.exec(raw);
+  if (branchMatch) return index_exports.worker_decision_reason_branch_mismatch({ current: branchMatch[1], expected: branchMatch[2] }, o);
+  const trailerMatch = /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/.exec(raw);
+  if (trailerMatch) return index_exports.worker_decision_reason_missing_trailer({ count: trailerMatch[1], baseSha7: trailerMatch[2], caseId: trailerMatch[3] }, o);
+  const conflictMatch = /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/.exec(raw);
+  if (conflictMatch) return index_exports.worker_decision_reason_revert_conflict({ commits: conflictMatch[1], detail: conflictMatch[2] }, o);
+  return raw;
+}
+function formatDecisionReviewOutcome(caseId, action, data, locale = DEFAULT_LOCALE) {
+  const o = { locale };
+  if (action === "accept" && data?.["alreadyAccepted"] === true) {
+    return { ok: true, message: index_exports.worker_decision_already_accepted({ caseId }, o) };
+  }
   if (data?.["alreadyRolledBack"] === true) {
-    return { ok: true, alreadyRolledBack: true, message: `\u51B3\u7B56 ${caseId} \u5DF2\u56DE\u6EDA\uFF0C\u8DF3\u8FC7\u91CD\u590D\u64CD\u4F5C` };
+    return { ok: true, alreadyRolledBack: true, message: index_exports.worker_decision_already_rolled_back({ caseId }, o) };
   }
   if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false) {
     const comp = isPlainObj2(data["compensation"]) ? data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" && comp["command"].trim() ? comp["command"].trim() : typeof comp?.["summary"] === "string" && comp["summary"].trim() ? comp["summary"].trim() : "\u9700\u4EBA\u5DE5\u6267\u884C\u8865\u507F\u52A8\u4F5C";
-    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? `\uFF08${data["reason"].trim()}\uFF09` : "";
-    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `\uFF1B\u5B8C\u6210\u540E\u8FD0\u884C ${data["nextCommand"].trim()}` : "";
-    return { ok: false, manualRequired: true, error: `\u9700\u4EBA\u5DE5\u6267\u884C\u56DE\u6EDA${reason}\uFF1A${summary}${nextCmd}` };
+    const summaryText = typeof comp?.["summary"] === "string" ? comp["summary"].trim() : "";
+    const commandText = typeof comp?.["command"] === "string" ? comp["command"].trim() : "";
+    const summary = summaryText && commandText && summaryText !== commandText ? index_exports.worker_decision_manual_summary_cmd({ summary: summaryText, command: commandText }, o) : summaryText || commandText || index_exports.worker_decision_manual_fallback({}, o);
+    const reasonText = localizeDecisionManualReason(data, locale);
+    const reason = reasonText ? locale === "zh-CN" ? `\uFF08${reasonText}\uFF09` : ` (${reasonText})` : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? index_exports.worker_decision_manual_next({ cmd: data["nextCommand"].trim() }, o) : "";
+    return { ok: false, manualRequired: true, error: index_exports.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
   }
-  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
-    return { ok: true, message: action === "accept" ? `\u5DF2\u786E\u8BA4\u91C7\u7EB3 ${caseId}` : `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${caseId}` };
+  if (action === "accept") {
+    const decObj = isPlainObj2(data?.["decision"]) ? data["decision"] : null;
+    const optionId = asStr(decObj?.["optionId"]) ?? asStr(data?.["optionId"]);
+    return {
+      ok: true,
+      message: optionId ? index_exports.worker_decision_accepted_opt({ caseId, optionId }, o) : index_exports.worker_decision_accepted({ caseId }, o)
+    };
   }
-  return { ok: false, error: res.error ?? `\u8FDC\u7AEF ${envName} \u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25` };
+  if (data?.["executed"] === true) {
+    const commits = strArr(data["revertedCommits"]).map((s) => s.slice(0, 7)).join(", ");
+    return {
+      ok: true,
+      message: commits ? index_exports.worker_decision_rolled_back_commits({ caseId, commits }, o) : index_exports.worker_decision_rolled_back({ caseId }, o)
+    };
+  }
+  return null;
+}
+async function reviewRemoteDelegationDecision(envName, caseId, action, ops = {}) {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
+  const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
+  const res = await defaultRunRemote(ops)(envName, args);
+  const data = isPlainObj2(res.output?.data) ? res.output.data : null;
+  if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false || res.ok && (action === "accept" || data?.["executed"] === true)) {
+    const formatted = formatDecisionReviewOutcome(caseId, action, data, locale);
+    if (formatted) return formatted;
+  }
+  return { ok: false, error: res.error ?? index_exports.delegation_review_failed({}, { locale }) };
 }
 async function loadRemoteQuotas(envName, ops = {}) {
   const res = await defaultRunRemote(ops)(envName, ["quotas"]);
@@ -23093,7 +42712,7 @@ async function loadRemoteQuotas(envName, ops = {}) {
     return { ok: false, agents: [], unsupported: true };
   }
   if (!res.ok || !res.output?.data) {
-    return { ok: false, agents: [], error: res.error ?? `\u8FDC\u7AEF ${envName} \u8BFB\u53D6\u914D\u989D\u5931\u8D25` };
+    return { ok: false, agents: [], error: res.error ?? `Failed to load quotas from remote ${envName}` };
   }
   const rawAgents = res.output.data["agents"];
   const agents = Array.isArray(rawAgents) ? rawAgents : [];
@@ -23103,10 +42722,19 @@ async function loadRemoteQuotas(envName, ops = {}) {
   return { ok: true, agents, ...installedAgents ? { installedAgents } : {}, ...fetchedAt ? { fetchedAt } : {} };
 }
 async function installRemoteCli(envName, ops = {}) {
-  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, {
+    ...ops.locale ? { locale: ops.locale } : {},
+    ...ops.orcaBin ? { orcaBin: ops.orcaBin } : {}
+  })))(envName);
 }
+var VALID_GUIDANCE_HINT_CODES = /* @__PURE__ */ new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);
 function parseGuidanceStatusData(data) {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
+  const pickParams = (raw) => {
+    if (!isPlainObj2(raw)) return null;
+    const entries = Object.entries(raw).filter(([, v]) => typeof v === "string" || typeof v === "number");
+    return entries.length > 0 ? Object.fromEntries(entries) : null;
+  };
   const agents = mapObjList(data["agents"], (item) => {
     const id = typeof item["id"] === "string" ? item["id"] : null;
     const name = typeof item["name"] === "string" ? item["name"] : id;
@@ -23116,23 +42744,41 @@ function parseGuidanceStatusData(data) {
       const path = typeof p["path"] === "string" ? p["path"] : "";
       return path ? { path, installed: p["installed"] === true, ...typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}, ...p["disabled"] === true ? { disabled: true } : {} } : null;
     });
-    return { id, name, supported: item["supported"] === true, state: rawState, reason: typeof item["reason"] === "string" ? item["reason"] : "", actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null, configPaths };
+    const rawReasonCode = typeof item["reasonCode"] === "string" && VALID_GUIDANCE_STATES.has(item["reasonCode"]) ? item["reasonCode"] : void 0;
+    const reasonParams = pickParams(item["reasonParams"]);
+    const rawHintCode = item["actionHintCode"] === null ? null : typeof item["actionHintCode"] === "string" && VALID_GUIDANCE_HINT_CODES.has(item["actionHintCode"]) ? item["actionHintCode"] : void 0;
+    const actionHintParams = pickParams(item["actionHintParams"]);
+    return {
+      id,
+      name,
+      supported: item["supported"] === true,
+      state: rawState,
+      reason: typeof item["reason"] === "string" ? item["reason"] : "",
+      ...rawReasonCode ? { reasonCode: rawReasonCode } : {},
+      ...reasonParams ? { reasonParams } : {},
+      actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null,
+      ...rawHintCode !== void 0 ? { actionHintCode: rawHintCode } : {},
+      ...actionHintParams ? { actionHintParams } : {},
+      configPaths
+    };
   });
   return { enabled: data["enabled"], agents };
 }
-var formatRemoteGuidanceError = (envName, res, fallback) => {
+var formatRemoteGuidanceError = (envName, res, fallback, locale = DEFAULT_LOCALE) => {
   const msg = res.output?.error?.message ?? res.error ?? "";
-  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "guidance"') ? `\u8FDC\u7AEF ${envName} CLI \u7248\u672C\u8FC7\u65E7\uFF0C\u8BF7\u5148\u5728\u4E0B\u65B9\u5347\u7EA7 CLI \u540E\u4F7F\u7528 Agent \u81EA\u52A8\u63D0\u9192\u3002` : msg || fallback;
+  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('\u672A\u77E5\u547D\u4EE4 "guidance"') || msg.includes('Unknown command "guidance"') ? index_exports.worker_remote_guidance_outdated({ envName }, { locale }) : msg || fallback;
 };
 async function loadRemoteGuidanceStatus(envName, ops = {}) {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", "status"]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `\u8BFB\u53D6\u8FDC\u7AEF ${envName} \u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, index_exports.guidance_load_failed({}, { locale }), locale) };
   const parsed = parseGuidanceStatusData(res.output.data);
-  return parsed ? { ok: true, status: parsed } : { ok: false, error: `\u8FDC\u7AEF ${envName} \u8FD4\u56DE\u7684\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u683C\u5F0F\u65E0\u6CD5\u89E3\u6790` };
+  return parsed ? { ok: true, status: parsed } : { ok: false, error: index_exports.guidance_load_failed({}, { locale }) };
 }
 async function runRemoteGuidanceAction(envName, action, agent, ops = {}) {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", action, ...agent ? ["--agent", agent] : []]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `\u8FDC\u7AEF ${envName} \u6267\u884C guidance ${action} \u5931\u8D25`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, index_exports.worker_guidance_remote_failed({}, { locale }), locale) };
   const [parsed, warnings, codexTrust] = [parseGuidanceStatusData(res.output.data), Array.isArray(res.output.warnings) ? res.output.warnings.filter((w) => typeof w === "string") : [], parseCodexTrustReceipt(res.output.data["codexTrust"])];
   return { ok: true, ...parsed ? { status: parsed } : {}, ...warnings.length > 0 ? { warnings } : {}, ...codexTrust ? { codexTrust } : {} };
 }
@@ -23140,6 +42786,7 @@ async function runRemoteGuidanceAction(envName, action, agent, ops = {}) {
 // src/apps/plugin/worker.ts
 var STORAGE = {
   activeHost: "activeHost",
+  locale: "locale:v1",
   diagLogs: "diagnosticLogs",
   snapshot: "snapshotCache:v1",
   model: "modelCache:v1",
@@ -23194,13 +42841,41 @@ var withLocalStore = (v1DbPath, fn) => {
     store.close();
   }
 };
-function flipGuidanceStatusEnabled(prev, enabled) {
+function flipGuidanceStatusEnabled(prev, enabled, locale = "en") {
+  const o = { locale };
   return {
     enabled,
     agents: prev.agents.map(
-      (a) => a.state === "active" && !enabled ? { ...a, state: "paused_by_switch", reason: "\u94A9\u5B50\u5DF2\u5B89\u88C5\uFF0C\u4F46\u5168\u5C40\u63D0\u9192\u5F00\u5173\u5DF2\u5173\u95ED", actionHint: "\u6253\u5F00\u300C\u542F\u7528\u81EA\u52A8\u63D0\u9192\u300D\u5F00\u5173\u6216\u8FD0\u884C owlgate guidance on" } : a.state === "paused_by_switch" && enabled ? { ...a, state: "active", reason: "\u5DF2\u751F\u6548\uFF08\u4F1A\u8BDD\u542F\u52A8\u3001\u538B\u7F29\u540E\u4E0E\u6BCF\u8F6E\u5F00\u59CB\u6309\u9700\u63D0\u9192\uFF09", actionHint: null } : a
+      (a) => a.state === "active" && !enabled ? { ...a, state: "paused_by_switch", reason: index_exports.guidance_reason_paused({}, o), reasonCode: "paused_by_switch", actionHint: index_exports.guidance_action_hint_paused({}, o), actionHintCode: "paused_by_switch" } : a.state === "paused_by_switch" && enabled ? { ...a, state: "active", reason: index_exports.guidance_reason_active({}, o), reasonCode: "active", actionHint: null, actionHintCode: null } : a
     )
   };
+}
+function formatLocalizedCodexTrustReceipt(r, locale) {
+  const o = { locale };
+  const lines = [];
+  const allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
+  if (r.state === "granted") {
+    const path = r.configPath ? locale === "zh-CN" ? `\uFF1A${r.configPath}` : `: ${r.configPath}` : "";
+    lines.push(index_exports.worker_codex_trust_granted({ path }, o));
+  } else if (r.state === "unchanged" && !allDisabled) {
+    lines.push(index_exports.worker_codex_trust_unchanged({}, o));
+  } else if (r.state === "skipped") {
+    lines.push(index_exports.worker_codex_trust_skipped({ reason: r.reason ?? index_exports.worker_codex_trust_unknown_reason({}, o) }, o));
+  } else if (r.state === "unconfirmed") {
+    lines.push(
+      index_exports.worker_codex_trust_unconfirmed({ reason: r.reason ?? index_exports.worker_codex_trust_recheck_failed({}, o) }, o),
+      ...r.persistedOnly.map((key) => index_exports.worker_codex_trust_persisted_only({ key }, o)),
+      ...r.unresolved.map((key) => index_exports.worker_codex_trust_unresolved({ key }, o))
+    );
+  }
+  for (const key of r.disabled) lines.push(index_exports.worker_codex_trust_disabled({ key }, o));
+  return lines;
+}
+function formatLocalizedGuidanceActionMessage(label, receipt, warnings, locale) {
+  const sep = locale === "zh-CN" ? "\uFF1B" : "; ";
+  const detail = receipt ? formatLocalizedCodexTrustReceipt(receipt, locale).join(sep) : warnings[0] ?? "";
+  if (!detail) return label;
+  return locale === "zh-CN" ? `${label}\uFF08${detail}\uFF09` : `${label} (${detail})`;
 }
 function mergePolicySavePatch(base, next) {
   const mergedQuotaAgents = base.quota?.agents || next.quota?.agents ? { ...base.quota?.agents ?? {}, ...next.quota?.agents ?? {} } : void 0;
@@ -23222,7 +42897,7 @@ function patchedPolicyKeys(patch) {
   if (patch.quota?.agents) for (const ag of Object.keys(patch.quota.agents)) keys.push(`quota.agents.${ag}`);
   return keys;
 }
-function buildHostOptions(entries, activeHostId) {
+function buildHostOptions(entries, activeHostId, locale = "en") {
   const out = [], seen = /* @__PURE__ */ new Set();
   const add = (hostId, label, kind, platform) => {
     if (!seen.has(hostId)) {
@@ -23231,9 +42906,9 @@ function buildHostOptions(entries, activeHostId) {
     }
   };
   const local = entries.find((e) => e.hostId === "local");
-  add("local", local?.label ?? "\u672C\u5730", "local", local?.platform ?? process.platform);
+  add("local", local?.label ?? index_exports.common_local({}, { locale }), "local", local?.platform ?? process.platform);
   for (const e of entries) if (e.hostId !== "local") add(e.hostId, e.label, "environment", e.platform);
-  if (activeHostId !== "local") add(activeHostId, hostKeyLabel(activeHostId), "environment");
+  if (activeHostId !== "local") add(activeHostId, hostKeyLabel(activeHostId, locale), "environment");
   return out;
 }
 function canonicalizeWorkspaceHost(rawHostId, entries) {
@@ -23433,10 +43108,15 @@ function createPluginWorker(deps = {}) {
     const isFresh = (atMs, ttlMs) => atMs !== void 0 && nowFn() - atMs >= 0 && nowFn() - atMs < ttlMs;
     const freshMeta = (nowIso) => ({ refreshedAt: nowIso, lastSuccessAt: nowIso, dataStale: false, hostError: null });
     const latestCliVer = () => latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION;
+    let currentLocale = detectRuntimeLocale();
+    let localeExplicitlySet = false;
+    const lo = (locale = currentLocale) => ({ locale });
+    const reqLocale = (req) => isSupportedLocale(req?.locale) ? req.locale : currentLocale;
+    const remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale });
     const syncStatusBar = (snap) => {
       if (!orca.host.has?.("statusBar.update")) return;
       const activeWtPath = snap ? activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null;
-      const payload = deriveStatusBarUpdate(snap, activeWtPath);
+      const payload = deriveStatusBarUpdate(snap, activeWtPath, currentLocale);
       const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
       if (key === lastStatusBarKey) return;
       lastStatusBarKey = key;
@@ -23651,7 +43331,7 @@ function createPluginWorker(deps = {}) {
     });
     const describeHostConnection = (hostId) => {
       const p = parseHostKey(hostId);
-      return p.kind === "paired" ? `\u914D\u5BF9\u73AF\u5883 ${p.envName}` : "\u672C\u673A CLI";
+      return p.kind === "paired" ? index_exports.common_paired_env({ envName: p.envName }, lo()) : index_exports.common_local_cli({}, lo());
     };
     const buildHostDiagReport = (targetHost) => {
       const snap = lastSnapshotByHost.get(targetHost) ?? null;
@@ -23786,6 +43466,9 @@ function createPluginWorker(deps = {}) {
     };
     const effectiveRemoteOps = {
       ...deps.remoteOps,
+      get locale() {
+        return currentLocale;
+      },
       hostApi: deps.remoteOps?.hostApi ?? orca.host,
       resolveEnvId: deps.remoteOps?.resolveEnvId ?? ((e) => envIdByName.get(e.toLowerCase()) ?? null),
       resolveRuntimeId: deps.remoteOps?.resolveRuntimeId ?? ((e) => runtimeIdByName.get(e.toLowerCase()) ?? null),
@@ -23832,7 +43515,7 @@ function createPluginWorker(deps = {}) {
     };
     const loadHostsWithEntries = async (force = false) => {
       const entries = await discoverHostEntries(force, true);
-      return { hosts: buildHostOptions(entries, activeHostId), entries };
+      return { hosts: buildHostOptions(entries, activeHostId, currentLocale), entries };
     };
     const ensurePairedHostIdentity = async (parsed) => {
       if (parsed.kind !== "paired") return;
@@ -23978,7 +43661,7 @@ function createPluginWorker(deps = {}) {
       return { exact: false, snapshot: { ...base, repoRoot: requestedRepo, policy: emptyPolicySummary("default", ""), overlay: true, policyPlaceholder: true } };
     };
     const loadScopedPolicyForHost = async (parsed, scope, repoRoot) => {
-      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
+      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot, { locale: currentLocale }) };
       await ensurePairedHostIdentity(parsed);
       return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
     };
@@ -24018,11 +43701,11 @@ function createPluginWorker(deps = {}) {
       const activeWorkspaceRepo = liveWsRepo ?? activeWorkspaceByHost.get(targetHost) ?? req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
       const repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? selectedRepoByHost.get(targetHost) ?? null;
       if (parsed.kind === "local") {
-        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), ...localDbOpts });
+        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), locale: currentLocale, ...localDbOpts });
         const snap2 = decorateSnapshot({
           ...rawLocal,
-          policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot),
-          globalPolicy: loadLocalScopedPolicy("global", null)
+          policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot, { locale: currentLocale }),
+          globalPolicy: loadLocalScopedPolicy("global", null, { locale: currentLocale })
         }, isLatest());
         logDiag({ level: snap2.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `pipelines=${snap2.pipelines.length} repo=${snap2.repoRoot ?? "none"}${snap2.policy.error ? ` policyErr=${snap2.policy.error}` : ""}` });
         return snap2;
@@ -24049,7 +43732,7 @@ function createPluginWorker(deps = {}) {
       const failed = Boolean(rawSnap.dataStale || hostEntry?.stale && rawSnap.hostError);
       let snap;
       if (failed) {
-        const msg = rawSnap.hostError ?? `\u65E0\u6CD5\u8FDE\u63A5\u4E3B\u673A ${parsed.envName}`;
+        const msg = rawSnap.hostError ?? index_exports.worker_host_unreachable({ envName: parsed.envName }, lo());
         if (latestNow) {
           const fails = (hostBackoff.get(targetHost)?.consecutiveFailures ?? 0) + 1;
           hostBackoff.set(targetHost, { consecutiveFailures: fails, nextRetryAtMs: nowFn() + Math.min(MAX_FAIL_BACKOFF_MS, FAIL_COOLDOWN_MS * 2 ** (fails - 1)), lastError: msg, reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale) });
@@ -24207,8 +43890,19 @@ function createPluginWorker(deps = {}) {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
     }).catch(() => {
     });
+    const localeReady = orca.storage.get(STORAGE.locale).then((saved) => {
+      if (localeExplicitlySet) return;
+      if (isObj(saved)) {
+        const pref = isLocalePreference(saved["preference"]) ? saved["preference"] : "auto";
+        const savedResolved = typeof saved["locale"] === "string" ? saved["locale"] : void 0;
+        currentLocale = resolveLocale(pref, savedResolved ?? detectRuntimeLocale());
+      } else if (typeof saved === "string" && saved.trim()) {
+        currentLocale = resolveLocale(saved, detectRuntimeLocale());
+      }
+    }).catch(() => {
+    });
     if (orca.host.has?.("statusBar.update")) {
-      void Promise.all([activeHostReady, ensureCacheHydrated()]).then(async () => {
+      void Promise.all([activeHostReady, localeReady, ensureCacheHydrated()]).then(async () => {
         syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
         if (activeHostId === "local") await buildSnapshotForHost({}).catch(() => {
         });
@@ -24217,6 +43911,7 @@ function createPluginWorker(deps = {}) {
     orca.hooks.on("agent.tool.before", (event) => {
       const res = evaluateToolBeforeHook(event, {
         ...localDbOpts,
+        locale: currentLocale,
         resolveWorkspacePath: (wsId) => wtIdx.workspacePathById.get(wsId),
         onNotify: (title, body) => {
           void orca.host.call("notifications.show", { title, body }).catch(() => {
@@ -24231,6 +43926,19 @@ function createPluginWorker(deps = {}) {
     on(
       "v1.activeHost.set",
       async (req) => ({ ok: true, hostId: setActiveHost(req?.hostId, req?.repoRoot) })
+    );
+    on(
+      "v1.setLocale",
+      async (req) => {
+        const pref = isLocalePreference(req?.preference) ? req.preference : "auto";
+        const nextLocale = resolveLocale(pref, req?.locale ?? detectRuntimeLocale());
+        localeExplicitlySet = true;
+        currentLocale = nextLocale;
+        void orca.storage.set(STORAGE.locale, { preference: pref, locale: nextLocale }).catch(() => {
+        });
+        syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
+        return { ok: true, locale: nextLocale };
+      }
     );
     on(
       "v1.snapshot",
@@ -24427,7 +44135,7 @@ function createPluginWorker(deps = {}) {
       ok: false,
       conflict: true,
       ...res.conflictKind ? { conflictKind: res.conflictKind } : {},
-      error: res.error ?? "\u6587\u4EF6\u5DF2\u88AB\u5176\u4ED6\u5730\u65B9\u4FEE\u6539\uFF0C\u5DF2\u91CD\u65B0\u8BFB\u53D6",
+      error: res.error ?? index_exports.notice_conflict_reloaded({}, lo()),
       ...policy ? { policy } : {},
       snapshot
     });
@@ -24505,13 +44213,13 @@ function createPluginWorker(deps = {}) {
       if (snapshotFresh || resolvedPolicy) orca.panels.post("v1.snapshot.updated", effectiveSnapshot);
       return { ok: true, message: okMsg, ...resolvedPolicy ? { policy: resolvedPolicy } : {}, snapshot: effectiveSnapshot };
     };
-    const executeConfigSaveOnce = async (ctx, reqScope, patch, expectHash, expectPath) => {
+    const executeConfigSaveOnce = async (ctx, reqScope, patch, expectHash, expectPath, locale = currentLocale) => {
       const startedAt = nowFn();
       const expectOpts = { ...expectHash !== void 0 ? { expectHash } : {}, ...ctx.scope === "repo" && expectPath !== void 0 ? { expectPath } : {} };
-      const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, { ...reqScope ? { scope: ctx.scope } : {}, ...expectOpts });
+      const saved = ctx.parsed.kind === "local" ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, locale, ...expectOpts }) : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, remoteOpsFor(locale), { ...reqScope ? { scope: ctx.scope } : {}, ...expectOpts });
       logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : saved.error ?? "failed" });
-      const okMsg = ctx.scope === "global" ? "\u5168\u5C40\u9ED8\u8BA4\u7B56\u7565\u5DF2\u4FDD\u5B58" : ctx.parsed.kind === "local" ? "\u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58\u5230 .owlgate/policy.yaml" : `${ctx.parsed.envName} \u7B56\u7565\u914D\u7F6E\u5DF2\u4FDD\u5B58`;
-      const result = await finishConfigMutation(ctx, saved, okMsg, "\u4FDD\u5B58\u7B56\u7565\u5931\u8D25", { kind: "save", patch });
+      const okMsg = ctx.scope === "global" ? index_exports.worker_config_saved_global({}, lo(locale)) : ctx.parsed.kind === "local" ? index_exports.worker_config_saved_local({}, lo(locale)) : index_exports.worker_config_saved_remote({ envName: ctx.parsed.envName }, lo(locale));
+      const result = await finishConfigMutation(ctx, saved, okMsg, index_exports.worker_config_save_failed({}, lo(locale)), { kind: "save", patch });
       const writtenPath = saved.ok && ctx.scope === "repo" ? saved.repoPath ?? saved.path ?? void 0 : void 0;
       return { result, writtenHash: saved.ok ? nonEmptyStr2(saved.hash) : null, ...writtenPath !== void 0 ? { writtenPath } : {}, ...saved.conflict ? { conflict: true } : {} };
     };
@@ -24544,9 +44252,10 @@ function createPluginWorker(deps = {}) {
       return { ok: res.ok && res.policy.source !== "error", scope: ctx.scope, policy: res.policy, ...res.policy.error ? { error: res.policy.error } : {} };
     });
     on("v1.config.save", async (req) => {
+      const locale = reqLocale(req);
       const ctx = await resolveConfigContext(req);
-      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u518D\u4FDD\u5B58\u914D\u7F6E\u3002" };
-      if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "\u914D\u7F6E\u66F4\u65B0\u5185\u5BB9\u4E3A\u7A7A\u3002" };
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: index_exports.worker_config_missing_repo_save({}, lo(locale)) };
+      if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: index_exports.worker_config_empty({}, lo(locale)) };
       const lane = getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot));
       const reqExpectPath = ctx.scope === "repo" && typeof req.expectPath === "string" && req.expectPath.trim() ? req.expectPath.trim() : void 0;
       const sameExpectPath = (a, b) => ctx.scope !== "repo" || a === b || a !== void 0 && b !== void 0 && normalizeWorktreePath2(a) === normalizeWorktreePath2(b);
@@ -24559,7 +44268,7 @@ function createPluginWorker(deps = {}) {
             tail.patch = mergePolicySavePatch(tail.patch, req.patch);
             tail.resolveList.push(resolve7);
           } else {
-            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, resolveList: [resolve7] });
+            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, locale, resolveList: [resolve7] });
           }
         });
       }
@@ -24588,7 +44297,7 @@ function createPluginWorker(deps = {}) {
             if (norm) chainPaths.add(norm);
           }
         };
-        const first = await executeConfigSaveOnce(ctx, req.scope, req.patch, req.expectHash, reqExpectPath);
+        const first = await executeConfigSaveOnce(ctx, req.scope, req.patch, req.expectHash, reqExpectPath, locale);
         firstResult = first.result;
         if (first.result.ok) {
           if (first.writtenHash) recordChain(first.writtenHash, false, [req.expectHash], [reqExpectPath, first.writtenPath]);
@@ -24607,7 +44316,7 @@ function createPluginWorker(deps = {}) {
           const canChain = Boolean(activeChainHash && pending.expectHash !== void 0 && (chainBaseHashes.has(pending.expectHash) || pending.expectHash === activeChainHash) && (ctx.scope !== "repo" || pending.expectPath === void 0 || normReqPath && chainPaths.has(normReqPath)));
           const effectiveExpectHash = canChain ? activeChainHash : pending.expectHash;
           lane.inFlightBaseHash = effectiveExpectHash;
-          const next = await executeConfigSaveOnce(ctx, pending.reqScope, pending.patch, effectiveExpectHash, pending.expectPath);
+          const next = await executeConfigSaveOnce(ctx, pending.reqScope, pending.patch, effectiveExpectHash, pending.expectPath, pending.locale);
           if (next.result.ok) {
             if (next.writtenHash) {
               const ext = canChain || activeChainHash === null;
@@ -24637,8 +44346,9 @@ function createPluginWorker(deps = {}) {
       return firstResult;
     });
     const runLayeredKeyMutation = async (req, emptyKeysErr, okMsg, failMsg, kind, exec) => {
+      const locale = reqLocale(req);
       const ctx = await resolveConfigContext(req);
-      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "\u8BF7\u5148\u9009\u62E9\u4E00\u4E2A\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: index_exports.worker_config_missing_repo({}, lo(locale)) };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: emptyKeysErr };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot), globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
       if (kind === "promote") {
@@ -24663,25 +44373,31 @@ function createPluginWorker(deps = {}) {
     };
     on(
       "v1.config.unset",
-      (req) => runLayeredKeyMutation(
-        req,
-        "\u672A\u6307\u5B9A\u8981\u6062\u590D\u7EE7\u627F\u7684\u5B57\u6BB5\u3002",
-        "\u5DF2\u6062\u590D\u7EE7\u627F\u5168\u5C40\u8BBE\u7F6E",
-        "\u6062\u590D\u7EE7\u627F\u5931\u8D25",
-        "unset",
-        async (ctx, keys) => ctx.parsed.kind === "local" ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {}, ...ctx.scope === "repo" && req.expectPath !== void 0 ? { expectPath: req.expectPath } : {} }) : unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, keys, req.expectHash, effectiveRemoteOps, ctx.scope === "repo" ? req.expectPath : void 0)
-      )
+      (req) => {
+        const locale = reqLocale(req);
+        return runLayeredKeyMutation(
+          req,
+          index_exports.worker_config_unset_empty({}, lo(locale)),
+          index_exports.settings_unset_ok({}, lo(locale)),
+          index_exports.worker_config_unset_failed({}, lo(locale)),
+          "unset",
+          async (ctx, keys) => ctx.parsed.kind === "local" ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys, locale, ...req.expectHash !== void 0 ? { expectHash: req.expectHash } : {}, ...ctx.scope === "repo" && req.expectPath !== void 0 ? { expectPath: req.expectPath } : {} }) : unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, keys, req.expectHash, remoteOpsFor(locale), ctx.scope === "repo" ? req.expectPath : void 0)
+        );
+      }
     );
     on(
       "v1.config.promote",
-      (req) => runLayeredKeyMutation(
-        { ...req, scope: "repo" },
-        "\u672A\u6307\u5B9A\u8981\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u7684\u5B57\u6BB5\u3002",
-        "\u5DF2\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5E76\u6E05\u7406\u4ED3\u5E93\u8986\u76D6",
-        "\u8BBE\u4E3A\u5168\u5C40\u9ED8\u8BA4\u5931\u8D25",
-        "promote",
-        async (ctx, keys) => ctx.parsed.kind === "local" ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys, ...req.expectRepoHash !== void 0 ? { expectRepoHash: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { expectGlobalHash: req.expectGlobalHash } : {}, ...req.expectRepoPath !== void 0 ? { expectRepoPath: req.expectRepoPath } : {} }) : promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, keys, { ...req.expectRepoHash !== void 0 ? { repo: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { global: req.expectGlobalHash } : {}, ...req.expectRepoPath !== void 0 ? { repoPath: req.expectRepoPath } : {} }, effectiveRemoteOps)
-      )
+      (req) => {
+        const locale = reqLocale(req);
+        return runLayeredKeyMutation(
+          { ...req, scope: "repo" },
+          index_exports.worker_config_promote_empty({}, lo(locale)),
+          index_exports.settings_promoted_ok({}, lo(locale)),
+          index_exports.worker_config_promote_failed({}, lo(locale)),
+          "promote",
+          async (ctx, keys) => ctx.parsed.kind === "local" ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot, keys, locale, ...req.expectRepoHash !== void 0 ? { expectRepoHash: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { expectGlobalHash: req.expectGlobalHash } : {}, ...req.expectRepoPath !== void 0 ? { expectRepoPath: req.expectRepoPath } : {} }) : promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot, keys, { ...req.expectRepoHash !== void 0 ? { repo: req.expectRepoHash } : {}, ...req.expectGlobalHash !== void 0 ? { global: req.expectGlobalHash } : {}, ...req.expectRepoPath !== void 0 ? { repoPath: req.expectRepoPath } : {} }, remoteOpsFor(locale))
+        );
+      }
     );
     const syncHostSwitchInRepoCaches = (targetHost, patch, atIso) => {
       const prefix = `${targetHost}\0`;
@@ -24778,6 +44494,7 @@ function createPluginWorker(deps = {}) {
       };
     };
     const handleGrantDelegationLease = async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId);
       const scopeType = req?.scopeType === "repo" ? "repo" : "global";
       const skippedHosts = [];
@@ -24807,7 +44524,7 @@ function createPluginWorker(deps = {}) {
         await ensurePairedHostIdentity(p);
         const cap = await ensureRemoteDelegationCapable(hk, p.envName);
         if (!cap.supported) {
-          const reason = `\u8FDC\u7AEF\u4E3B\u673A ${cap.label} CLI \u7248\u672C${cap.cliVersion ? `\uFF08v${cap.cliVersion}\uFF09` : ""}\u4E0D\u652F\u6301\u5E26\u8FC7\u671F\u65F6\u95F4\u7684\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5DF2\u8DF3\u8FC7\uFF1B\u8BF7\u5148\u5347\u7EA7\u8BE5\u4E3B\u673A CLI\u3002`;
+          const reason = index_exports.worker_lease_remote_unsupported({ label: cap.label, version: cap.cliVersion ? ` (v${cap.cliVersion})` : "" }, lo(locale));
           skippedHosts.push({ hostId: hk, label: cap.label, reason });
           return { ok: false, unsupported: true, error: reason };
         }
@@ -24817,8 +44534,8 @@ function createPluginWorker(deps = {}) {
           forDuration: req?.forDuration ?? null,
           untilClock: req?.untilClock ?? null,
           maxDecisions: req?.maxDecisions ?? null
-        }, effectiveRemoteOps);
-        if (!remoteRes.ok) return { ok: false, error: remoteRes.error ?? "\u7B7E\u53D1\u8FDC\u7AEF\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25" };
+        }, remoteOpsFor(locale));
+        if (!remoteRes.ok) return { ok: false, error: remoteRes.error ?? index_exports.worker_lease_remote_failed({}, lo(locale)) };
         const snapshot = await buildSnapshotForHost({ hostId: hk, ...repoRootArg !== void 0 ? { repoRoot: repoRootArg } : {}, force: true }).catch(() => void 0);
         if (snapshot) {
           syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
@@ -24874,7 +44591,7 @@ function createPluginWorker(deps = {}) {
           let remoteRepoRoot = null;
           if (scopeType === "repo") {
             if (!primaryRepoSlug) {
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "\u6E90\u4ED3\u5E93\u7F3A\u5C11\u53EF\u9A8C\u8BC1\u7684 owner/repo \u8EAB\u4EFD\uFF0C\u5DF2\u8DF3\u8FC7\u8FDC\u7AEF\u540C\u6B65\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09" });
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: index_exports.worker_lease_no_slug({}, lo(locale)) });
               continue;
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
@@ -24892,7 +44609,7 @@ function createPluginWorker(deps = {}) {
               }
             }
             if (matches.length !== 1) {
-              const detail = matches.length === 0 ? `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u672A\u9A8C\u8BC1\u5230\u5339\u914D\u4ED3\u5E93 ${primaryRepoSlug}\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u4EC5\u5F53\u524D\u4ED3\u5E93\u79DF\u7EA6\u4E0D\u4F1A\u6309\u76EE\u5F55\u540D\u731C\u6D4B\u6216\u653E\u5927\u4E3A\u5168\u5C40\uFF09` : `\u8FDC\u7AEF\u4E3B\u673A ${lbl} \u5B58\u5728\u591A\u4E2A\u5339\u914D\u4ED3\u5E93 ${primaryRepoSlug}\uFF0C\u65E0\u6CD5\u552F\u4E00\u8BC6\u522B\uFF0C\u5DF2\u8DF3\u8FC7`;
+              const detail = matches.length === 0 ? index_exports.worker_lease_remote_missing_repo({ label: lbl, slug: primaryRepoSlug }, lo(locale)) : index_exports.worker_lease_remote_ambiguous({ label: lbl, slug: primaryRepoSlug }, lo(locale));
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
               continue;
             }
@@ -24904,16 +44621,17 @@ function createPluginWorker(deps = {}) {
           }
         }
       }
-      const skipNote = skippedHosts.length > 0 ? `\uFF08${skippedHosts.length} \u53F0\u8FDC\u7AEF\u4E3B\u673A\u5DF2\u8DF3\u8FC7\uFF1A${skippedHosts.map((s) => s.label).join("\u3001")}\uFF09` : "";
+      const sep = locale === "zh-CN" ? "\u3001" : ", ";
       return {
         ok: true,
         lease: primary.lease,
-        message: `\u5DF2\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6${skipNote}`,
+        message: skippedHosts.length > 0 ? index_exports.delegation_granted_with_skips({ count: skippedHosts.length, hosts: skippedHosts.map((s) => s.label).join(sep) }, lo(locale)) : index_exports.delegation_granted({}, lo(locale)),
         ...primary.snapshot ? { snapshot: primary.snapshot } : {},
         ...skippedHosts.length > 0 ? { skippedHosts } : {}
       };
     };
     const handleRevokeDelegationLease = async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       if (parsed.kind === "local") {
         const repoSlug = req?.repoOnly ? resolveLocalRepoSlug(req?.repoRoot) : null;
@@ -24921,18 +44639,18 @@ function createPluginWorker(deps = {}) {
         const snapshot2 = await buildSnapshotForHost({ hostId: targetHost, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
         syncHostSwitchInRepoCaches(targetHost, { presence: snapshot2.presence }, snapshot2.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot2);
-        return { ok: true, message: "\u5DF2\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F", snapshot: snapshot2 };
+        return { ok: true, message: index_exports.delegation_revoked({}, lo(locale)), snapshot: snapshot2 };
       }
       if (!cacheHydrated) await ensureCacheHydrated();
       await ensurePairedHostIdentity(parsed);
-      const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? req?.repoRoot ?? null : null, effectiveRemoteOps);
-      if (!res.ok) return { ok: false, error: res.error ?? "\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\u5931\u8D25" };
+      const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? req?.repoRoot ?? null : null, remoteOpsFor(locale));
+      if (!res.ok) return { ok: false, error: res.error ?? index_exports.delegation_revoke_failed({}, lo(locale)) };
       const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true }).catch(() => void 0);
       if (snapshot) {
         syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot);
       }
-      return { ok: true, message: "\u5DF2\u64A4\u9500\u6258\u7BA1\u79DF\u7EA6\uFF0C\u5207\u56DE\u5728\u7EBF\u6A21\u5F0F", ...snapshot ? { snapshot } : {} };
+      return { ok: true, message: index_exports.delegation_revoked({}, lo(locale)), ...snapshot ? { snapshot } : {} };
     };
     on(
       "v1.delegation.grantLease",
@@ -24945,54 +44663,58 @@ function createPluginWorker(deps = {}) {
     on(
       "v1.delegation.testScript",
       async (req) => {
+        const locale = reqLocale(req);
         const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
         if (parsed.kind === "local") {
           const loaded = loadPolicy(process.cwd(), { repoPolicyOverride: null });
           const cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null;
           const scriptPath = req?.script?.trim() || cfg?.script;
-          if (!scriptPath) return { ok: false, error: "\u672A\u914D\u7F6E\u81EA\u5B9A\u4E49\u811A\u672C\u8DEF\u5F84\u3002" };
+          if (!scriptPath) return { ok: false, error: index_exports.worker_script_missing({}, lo(locale)) };
           const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || "Asia/Shanghai", bypassCache: true });
           return { script: scriptPath, ...res };
         }
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
-        return testRemoteDelegationScript(parsed.envName, req?.script, effectiveRemoteOps);
+        return testRemoteDelegationScript(parsed.envName, req?.script, remoteOpsFor(locale));
       }
     );
     on(
       "v1.delegation.reviewDecision",
       async (req) => {
+        const locale = reqLocale(req);
         const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-        if (!req?.caseId?.trim()) return { ok: false, error: "\u7F3A\u5C11\u51B3\u7B56 caseId\u3002" };
+        if (!req?.caseId?.trim()) return { ok: false, error: index_exports.worker_decision_missing_id({}, lo(locale)) };
         const action = req.action === "rollback" ? "rollback" : "accept";
         if (parsed.kind === "local") {
           const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {} });
           const snapshot2 = await buildSnapshotForHost({ hostId: targetHost, ...req.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
           orca.panels.post("v1.snapshot.updated", snapshot2);
-          const data = cliRes.output.data;
-          if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false && data?.["alreadyRolledBack"] !== true) {
-            return { ok: false, error: cliRes.plainText?.trim() || "\u8BE5\u8865\u507F\u52A8\u4F5C\u9700\u4EBA\u5DE5\u6267\u884C", snapshot: snapshot2 };
+          const data = isObj(cliRes.output.data) ? cliRes.output.data : null;
+          if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false || cliRes.exitCode === 0 && (action === "accept" || data?.["executed"] === true)) {
+            const formatted = formatDecisionReviewOutcome(req.caseId, action, data, locale);
+            if (formatted) return { ...formatted, snapshot: snapshot2 };
           }
-          if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || "\u5DF2\u66F4\u65B0\u51B3\u7B56\u5BA1\u9605\u72B6\u6001", snapshot: snapshot2 };
-          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? "\u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25", snapshot: snapshot2 };
+          if (cliRes.exitCode === 0) return { ok: true, message: index_exports.worker_decision_updated({}, lo(locale)), snapshot: snapshot2 };
+          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? index_exports.delegation_review_failed({}, lo(locale)), snapshot: snapshot2 };
         }
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
-        const res = await reviewRemoteDelegationDecision(parsed.envName, req.caseId, action, effectiveRemoteOps);
+        const res = await reviewRemoteDelegationDecision(parsed.envName, req.caseId, action, remoteOpsFor(locale));
         const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...req.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true }).catch(() => void 0);
         if (snapshot) orca.panels.post("v1.snapshot.updated", snapshot);
-        return res.ok ? { ok: true, ...res.message ? { message: res.message } : {}, ...snapshot ? { snapshot } : {} } : { ok: false, error: res.error ?? "\u63D0\u4EA4\u51B3\u7B56\u53CD\u9988\u5931\u8D25", ...snapshot ? { snapshot } : {} };
+        return res.ok ? { ok: true, ...res.message ? { message: res.message } : {}, ...snapshot ? { snapshot } : {} } : { ok: false, error: res.error ?? index_exports.delegation_review_failed({}, lo(locale)), ...snapshot ? { snapshot } : {} };
       }
     );
     on(
       "v1.presence.set",
-      (req) => req?.mode === "resting" ? handleGrantDelegationLease({ ...req.hostId ? { hostId: req.hostId } : {}, repoRoot: req.repoRoot ?? null, scopeType: "global" }) : handleRevokeDelegationLease({ ...req?.hostId ? { hostId: req.hostId } : {}, repoRoot: req?.repoRoot ?? null })
+      (req) => req?.mode === "resting" ? handleGrantDelegationLease({ ...req.hostId ? { hostId: req.hostId } : {}, repoRoot: req.repoRoot ?? null, scopeType: "global", ...req.locale ? { locale: req.locale } : {} }) : handleRevokeDelegationLease({ ...req?.hostId ? { hostId: req.hostId } : {}, repoRoot: req?.repoRoot ?? null, ...req?.locale ? { locale: req.locale } : {} })
     );
-    on(
-      "v1.pause.set",
-      (req) => handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => p ? "1" : "0", (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), "\u5207\u6362\u6682\u505C\u72B6\u6001\u5931\u8D25", (p) => p ? "\u5DF2\u6682\u505C\u65B0\u7684\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1" : "\u5DF2\u6062\u590D\u5BA1\u67E5\u4E0E Oracle \u6D3E\u53D1")
-    );
+    on("v1.pause.set", (req) => {
+      const locale = reqLocale(req);
+      return handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => p ? "1" : "0", (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, remoteOpsFor(locale)), index_exports.notice_pause_failed({}, lo(locale)), (p) => p ? index_exports.worker_pause_on({}, lo(locale)) : index_exports.worker_pause_off({}, lo(locale)));
+    });
     on("v1.worktreeBadge.set", async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId);
       const parsed = parseHostKey(targetHost);
       const curCfg = (lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap)?.worktreeBadge ?? { enabled: true, style: "emoji" };
@@ -25000,7 +44722,7 @@ function createPluginWorker(deps = {}) {
         enabled: typeof req?.enabled === "boolean" ? req.enabled : curCfg.enabled,
         style: isWorktreeBadgeStyle(req?.style) ? req.style : curCfg.style
       };
-      const okMsg = (cfg) => req?.style !== void 0 && req?.enabled === void 0 ? "\u5DF2\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u6837\u5F0F" : cfg.enabled ? "\u5DF2\u5F00\u542F\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807" : "\u5DF2\u5173\u95ED\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807";
+      const okMsg = (cfg) => req?.style !== void 0 && req?.enabled === void 0 ? index_exports.notice_badge_style_updated({}, lo(locale)) : cfg.enabled ? index_exports.notice_badge_enabled({}, lo(locale)) : index_exports.notice_badge_disabled({}, lo(locale));
       if (parsed.kind === "local") {
         const store = new SqliteV1Store(deps.v1DbPath ?? defaultV1DbPath());
         let saved;
@@ -25037,7 +44759,7 @@ function createPluginWorker(deps = {}) {
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
         const res = await setRemoteWorktreeBadge(parsed.envName, cfg, effectiveRemoteOps);
-        if (!res.ok) return { ok: false, error: res.error ?? "\u66F4\u65B0\u5DE5\u4F5C\u533A\u72B6\u6001\u56FE\u6807\u5931\u8D25" };
+        if (!res.ok) return { ok: false, error: res.error ?? index_exports.notice_badge_failed({}, lo()) };
         const baseSnap = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap;
         let updatedSnap = null;
         if (baseSnap && !baseSnap.cliMissing) {
@@ -25099,7 +44821,7 @@ function createPluginWorker(deps = {}) {
             quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, installedAgents, fetchedAt });
             return { ok: true, hostId: targetHost, agents, installedAgents, fetchedAt };
           } catch (err) {
-            return { ok: false, hostId: targetHost, agents: [], error: errText(err, "\u8BFB\u53D6\u672C\u673A\u914D\u989D\u5931\u8D25") };
+            return { ok: false, hostId: targetHost, agents: [], error: errText(err, index_exports.worker_quotas_read_failed({}, lo())) };
           }
         }
         await ensurePairedHostIdentity(parsed);
@@ -25139,7 +44861,7 @@ function createPluginWorker(deps = {}) {
             setGuidanceCache(targetHost, status);
             return { ok: true, hostId: targetHost, status };
           } catch (err) {
-            return { ok: false, hostId: targetHost, error: errText(err, "\u8BFB\u53D6\u672C\u673A\u81EA\u52A8\u63D0\u9192\u72B6\u6001\u5931\u8D25") };
+            return { ok: false, hostId: targetHost, error: errText(err, index_exports.worker_guidance_read_failed({}, lo())) };
           }
         }
         await ensurePairedHostIdentity(parsed);
@@ -25149,10 +44871,16 @@ function createPluginWorker(deps = {}) {
       });
     });
     on("v1.guidance.action", async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId), action = req?.action;
       const agent = typeof req?.agent === "string" && req.agent.trim() ? req.agent.trim() : void 0;
-      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") return { ok: false, hostId: targetHost, error: "\u65E0\u6548\u7684\u81EA\u52A8\u63D0\u9192\u64CD\u4F5C" };
-      const okLabel = { install: agent ? `\u5DF2\u4E3A ${agent} \u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50` : "\u5DF2\u5B89\u88C5\u81EA\u52A8\u63D0\u9192\u94A9\u5B50", uninstall: agent ? `\u5DF2\u79FB\u9664 ${agent} \u81EA\u52A8\u63D0\u9192\u94A9\u5B50` : "\u5DF2\u79FB\u9664\u81EA\u52A8\u63D0\u9192\u94A9\u5B50", on: "\u5DF2\u5F00\u542F\u81EA\u52A8\u63D0\u9192", off: "\u5DF2\u5173\u95ED\u81EA\u52A8\u63D0\u9192" }[action];
+      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") return { ok: false, hostId: targetHost, error: index_exports.worker_guidance_invalid_action({}, lo(locale)) };
+      const okLabel = {
+        install: agent ? index_exports.worker_guidance_install_agent({ agent }, lo(locale)) : index_exports.worker_guidance_install_all({}, lo(locale)),
+        uninstall: agent ? index_exports.worker_guidance_uninstall_agent({ agent }, lo(locale)) : index_exports.worker_guidance_uninstall_all({}, lo(locale)),
+        on: index_exports.guidance_on_ok({}, lo(locale)),
+        off: index_exports.guidance_off_ok({}, lo(locale))
+      }[action];
       const parsed = parseHostKey(targetHost);
       if (parsed.kind === "local") {
         try {
@@ -25160,38 +44888,39 @@ function createPluginWorker(deps = {}) {
           if (action === "on" || action === "off") {
             withLocalStore(deps.v1DbPath, (store) => store.setSetting("guidance", action === "on" ? "1" : "0"));
             const existing = guidanceCacheByHost.get(targetHost);
-            const status2 = existing ? flipGuidanceStatusEnabled(existing.status, action === "on") : buildGuidanceStatus({ ...localDbOpts, installedAgents: await resolveLocalInstalledAgentsAsync(false) });
+            const status2 = existing ? flipGuidanceStatusEnabled(existing.status, action === "on", locale) : buildGuidanceStatus({ ...localDbOpts, installedAgents: await resolveLocalInstalledAgentsAsync(false) });
             setGuidanceCache(targetHost, status2);
             return { ok: true, hostId: targetHost, status: status2, message: okLabel };
           }
           const installedAgents = await resolveLocalInstalledAgentsAsync(false);
           const res = await handleGuidance(parseCliArgs(["guidance", action, ...agent ? ["--agent", agent] : []]), { cwd: process.cwd(), ...localDbOpts }, { installedAgents });
-          if (res.exitCode !== 0 || !res.output.ok) return { ok: false, hostId: targetHost, error: res.output.error?.message ?? "\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u914D\u7F6E\u5931\u8D25" };
+          if (res.exitCode !== 0 || !res.output.ok) return { ok: false, hostId: targetHost, error: res.output.error?.message ?? index_exports.guidance_update_failed({}, lo(locale)) };
           const warnings2 = res.output.warnings ?? [], data = res.output.data;
           const status = data && typeof data["enabled"] === "boolean" && Array.isArray(data["agents"]) ? { enabled: data["enabled"], agents: data["agents"] } : buildGuidanceStatus({ ...localDbOpts, installedAgents });
           setGuidanceCache(targetHost, status);
-          return { ok: true, hostId: targetHost, status, message: guidanceActionMessage(okLabel, parseCodexTrustReceipt(data?.["codexTrust"]), warnings2), ...warnings2.length ? { warnings: warnings2 } : {} };
+          return { ok: true, hostId: targetHost, status, message: formatLocalizedGuidanceActionMessage(okLabel, parseCodexTrustReceipt(data?.["codexTrust"]), warnings2, locale), ...warnings2.length ? { warnings: warnings2 } : {} };
         } catch (err) {
-          return { ok: false, hostId: targetHost, error: errText(err, "\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u914D\u7F6E\u5931\u8D25") };
+          return { ok: false, hostId: targetHost, error: errText(err, index_exports.guidance_update_failed({}, lo(locale))) };
         }
       }
       await ensurePairedHostIdentity(parsed);
-      const r = await runRemoteGuidanceAction(parsed.envName, action, agent, effectiveRemoteOps);
-      if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? "\u8FDC\u7AEF\u66F4\u65B0\u81EA\u52A8\u63D0\u9192\u5931\u8D25" };
+      const r = await runRemoteGuidanceAction(parsed.envName, action, agent, remoteOpsFor(locale));
+      if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? index_exports.worker_guidance_remote_failed({}, lo(locale)) };
       setGuidanceCache(targetHost, r.status ?? null);
       const warnings = r.warnings ?? [];
-      return { ok: true, hostId: targetHost, ...r.status ? { status: r.status } : {}, message: guidanceActionMessage(okLabel, r.codexTrust ?? null, warnings), ...warnings.length ? { warnings } : {} };
+      return { ok: true, hostId: targetHost, ...r.status ? { status: r.status } : {}, message: formatLocalizedGuidanceActionMessage(okLabel, r.codexTrust ?? null, warnings, locale), ...warnings.length ? { warnings } : {} };
     });
     on("v1.installCli", async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost), startedAt = Date.now();
       if (parsed.kind === "local") {
         const inst = installLocalCliFn();
         logDiag({ level: inst.installedPath ? "info" : "error", event: "v1.installCli", hostId: "local", durationMs: Date.now() - startedAt, detail: inst.installedPath ? `local cli ready at ${inst.installedPath}` : inst.error ?? "install failed" });
-        if (!inst.installedPath) return { ok: false, error: inst.error ?? "\u672C\u673A CLI \u5B89\u88C5\u5931\u8D25" };
+        if (!inst.installedPath) return { ok: false, error: inst.error ?? index_exports.worker_cli_install_failed({}, lo(locale)) };
         const snapshot = await buildSnapshotForHost({ hostId: "local", ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
-        return { ok: true, message: inst.preserved ? `\u5DF2\u4FDD\u7559\u73B0\u6709\u7684\u975E\u63D2\u4EF6\u7BA1\u7406 CLI\uFF08${inst.installedPath}\uFF09\uFF0C\u672A\u8986\u76D6` : `\u672C\u673A CLI \u5DF2\u5C31\u7EEA\uFF08${inst.installedPath}\uFF09`, snapshot };
+        return { ok: true, message: inst.preserved ? index_exports.worker_cli_preserved({ path: inst.installedPath }, lo(locale)) : index_exports.worker_cli_ready({ path: inst.installedPath }, lo(locale)), snapshot };
       }
-      const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
+      const res = await installRemoteCli(parsed.envName, remoteOpsFor(locale));
       logDiag({ level: res.ok ? "info" : "error", event: "v1.installCli", hostId: targetHost, durationMs: Date.now() - startedAt, detail: `v${PLUGIN_VERSION}: ${res.message}` });
       if (!res.ok) return { ok: false, error: res.message };
       if (Date.now() - startedAt >= 85e3) {
@@ -25202,13 +44931,14 @@ function createPluginWorker(deps = {}) {
       return { ok: true, message: res.message, snapshot: await refreshAndPost(targetHost, req?.repoRoot) };
     });
     on("v1.checkUpdate", async (req) => {
+      const locale = reqLocale(req);
       const targetHost = resolveTargetHost(req?.hostId), startedAt = nowFn(), latestRes = await fetchLatestTagFn();
       const parsedLatest = latestRes.ok && latestRes.tag ? normalizeVersion(latestRes.tag) : null;
       if (parsedLatest) latestRemoteVersion = parsedLatest;
       const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: true });
       const latestVersion = latestCliVer(), currentVersion = snapshot.cliVersion;
       const updateAvailable = Boolean(currentVersion && compareSemver(latestVersion, currentVersion) > 0);
-      const message = !latestRes.ok ? `\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A${latestRes.error ?? "\u7F51\u7EDC\u5F02\u5E38"}` : snapshot.cliMissing ? `\u63D2\u4EF6\u5185\u7F6E CLI v${PLUGIN_VERSION}\uFF0C\u5F53\u524D\u4E3B\u673A\u5C1A\u672A\u5B89\u88C5 CLI` : compareSemver(latestVersion, PLUGIN_VERSION) > 0 ? `\u53D1\u73B0\u65B0\u7248\u672C v${latestVersion}\uFF08\u5F53\u524D\u63D2\u4EF6 v${PLUGIN_VERSION}\uFF09\uFF0C\u8BF7\u5728 Orca \u63D2\u4EF6\u7BA1\u7406\u4E2D\u66F4\u65B0\u63D2\u4EF6\u540E\u540C\u6B65 CLI` : updateAvailable ? `\u53D1\u73B0\u53EF\u540C\u6B65\u7684\u5185\u7F6E CLI v${PLUGIN_VERSION}\uFF08\u5F53\u524D v${currentVersion}\uFF09` : `\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C\uFF08v${currentVersion ?? PLUGIN_VERSION}\uFF09`;
+      const message = !latestRes.ok ? index_exports.worker_cli_check_failed({ error: latestRes.error ?? "network error" }, lo(locale)) : snapshot.cliMissing ? index_exports.worker_cli_check_missing({ plugin: PLUGIN_VERSION }, lo(locale)) : compareSemver(latestVersion, PLUGIN_VERSION) > 0 ? index_exports.worker_cli_check_newer({ latest: latestVersion, plugin: PLUGIN_VERSION }, lo(locale)) : updateAvailable ? index_exports.worker_cli_check_sync({ plugin: PLUGIN_VERSION, current: currentVersion ?? "" }, lo(locale)) : index_exports.worker_cli_check_up_to_date({ version: currentVersion ?? PLUGIN_VERSION }, lo(locale));
       logDiag({ level: latestRes.ok ? "info" : "warn", event: "v1.checkUpdate", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `latest=${latestVersion} current=${currentVersion ?? "missing"} updateAvailable=${String(updateAvailable)}${latestRes.error ? ` err=${latestRes.error}` : ""}` });
       return { ok: latestRes.ok, latestVersion, currentVersion, updateAvailable, message, snapshot };
     });
@@ -25290,13 +45020,14 @@ function createPluginWorker(deps = {}) {
       return null;
     };
     on("v1.jump", async (req) => {
+      const locale = reqLocale(req);
       const startedAt = nowFn(), targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       const fallbackTid = !req?.terminalHandle && req?.running !== false && req?.sessionId ? liveTerminalBySessionId.get(`${targetHost}\0${req.sessionId}`)?.terminalId ?? null : null;
       const effectiveReq = fallbackTid ? { ...req, terminalHandle: fallbackTid } : req;
       const workspaceIdHint = await resolveWorkspaceIdForHost(targetHost, effectiveReq?.worktreePath ?? "", effectiveReq?.workspaceId);
       const resolveWsMs = Math.max(0, Math.round(nowFn() - startedAt));
       const via = parsed.kind === "paired" && !workspaceIdHint ? "cli_fallback" : "host_api";
-      const res = via === "cli_fallback" && parsed.kind === "paired" ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, effectiveReq) : await jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint });
+      const res = via === "cli_fallback" && parsed.kind === "paired" ? await (deps.jumpPairedEnv ?? ((e, r, o) => jumpPairedEnvViaCli(e, r, o)))(parsed.envName, effectiveReq, { locale }) : await jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint, locale });
       logDiag({
         level: res.ok ? "info" : "warn",
         event: "v1.jump",
@@ -25307,16 +45038,17 @@ function createPluginWorker(deps = {}) {
       return res;
     });
     on("v1.openFile", async (req) => {
+      const locale = reqLocale(req);
       if (orca.host.has && !orca.host.has("editor.open")) {
-        return { ok: false, message: "\u5F53\u524D Orca \u73AF\u5883\u4E0D\u652F\u6301\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00\u6587\u4EF6" };
+        return { ok: false, message: index_exports.worker_open_file_unsupported({}, lo(locale)) };
       }
       const targetHost = resolveTargetHost(req?.hostId);
       const worktreePath = typeof req?.worktreePath === "string" ? req.worktreePath : "";
       const rawFile = typeof req?.file === "string" ? req.file : "";
       const relPath = normalizeFindingPathForEditor(worktreePath, rawFile);
-      if (!relPath) return { ok: false, message: "\u6587\u4EF6\u8DEF\u5F84\u65E0\u6548\u6216\u8D85\u51FA\u5DE5\u4F5C\u533A\u8303\u56F4" };
+      if (!relPath) return { ok: false, message: index_exports.worker_open_file_invalid_path({}, lo(locale)) };
       const workspaceId = await resolveWorkspaceIdForHost(targetHost, worktreePath);
-      if (!workspaceId) return { ok: false, message: "\u672A\u627E\u5230\u5BF9\u5E94\u7684 Orca \u5DE5\u4F5C\u533A\uFF0C\u8BF7\u5148\u5728\u5DE6\u4FA7\u6253\u5F00\u8BE5\u5DE5\u4F5C\u533A" };
+      if (!workspaceId) return { ok: false, message: index_exports.worker_open_file_no_ws({}, lo(locale)) };
       try {
         await orca.host.call("editor.open", { workspaceId, path: relPath });
         if (lastFocusedWorkspaceId !== workspaceId && (!orca.host.has || orca.host.has("workspace.open"))) {
@@ -25327,13 +45059,13 @@ function createPluginWorker(deps = {}) {
       } catch (err) {
         const detail = errText(err);
         logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
-        return { ok: false, message: `\u65E0\u6CD5\u6253\u5F00\u6587\u4EF6\uFF1A${detail}` };
+        return { ok: false, message: index_exports.worker_open_file_failed({ detail }, lo()) };
       }
     });
     on("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
-      if (!repoRoot) return { ok: false, error: "\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u4ED3\u5E93\u5DE5\u4F5C\u533A\u3002" };
+      if (!repoRoot) return { ok: false, error: index_exports.worker_config_missing_repo({}, lo()) };
       const force = Boolean(req?.force);
       const cacheKey = policyTestCacheKey(targetHost, repoRoot);
       if (!force) {

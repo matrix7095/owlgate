@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
+
 export const PAIRED_ENV_PREFIX = "env:";
 
 export type ParsedHostKey =
@@ -22,7 +24,7 @@ export function parseHostKey(raw: string | null | undefined): ParsedHostKey {
   return { kind: "local", raw: "local" };
 }
 
-export function hostKeyLabel(raw: string | null | undefined): string {
+export function hostKeyLabel(raw: string | null | undefined, locale: SupportedLocale = DEFAULT_LOCALE): string {
   const parsed = parseHostKey(raw);
-  return parsed.kind === "local" ? "本地" : parsed.envName;
+  return parsed.kind === "local" ? m.common_local({}, { locale }) : parsed.envName;
 }

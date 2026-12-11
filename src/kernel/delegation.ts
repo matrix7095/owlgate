@@ -60,9 +60,25 @@ export interface DelegationPepInput {
   readonly nowMs: number;
 }
 
+export type DelegationReasonCode =
+  | "pep_invalid_path"
+  | "pep_l2_risk"
+  | "disabled_in_repo"
+  | "pep_outside_allowed_paths"
+  | "lease_budget_exhausted"
+  | "paused"
+  | "pep_blocked"
+  | "lease_active"
+  | "script_resting"
+  | "script_online"
+  | "quiet_window"
+  | "online_default";
+
 export interface DelegationPepResult {
   readonly allowed: boolean;
   readonly reason: string | null;
+  readonly reasonCode?: DelegationReasonCode;
+  readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly risk: RiskAssessment;
   readonly matchedRuleIds: readonly string[];
   readonly blockedBy: "disabled" | "l2_risk" | "allowed_paths" | "lease_budget" | null;
@@ -81,6 +97,8 @@ export interface DelegationRouteResult {
   readonly presence: EffectivePresenceMode;
   readonly route: DelegationRouteKind;
   readonly reason: string;
+  readonly reasonCode?: DelegationReasonCode;
+  readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly allowOracleDecide: boolean;
   readonly activeLease: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs: number | null;
@@ -245,7 +263,9 @@ export function evaluateDelegationPep(
         blockedBy: "l2_risk",
         risk: { tier: "L2", deterministicTier: "L2", autoDecisionAllowed: false, matchedRuleIds: ["L2-INVALID-PATH"], reasons: [canon.reason] },
         matchedRuleIds: ["L2-INVALID-PATH"],
-        reason: `PEP 拒绝非法路径：${canon.reason}`,
+        reason: `PEP rejected invalid path: ${canon.reason}`,
+        reasonCode: "pep_invalid_path",
+        reasonParams: { detail: canon.reason },
       };
     }
     canonicalPaths.push(canon.path);
@@ -260,12 +280,15 @@ export function evaluateDelegationPep(
     glob,
   );
   if (risk.tier === "L2") {
+    const detail = risk.reasons.join("; ");
     return {
       allowed: false,
       blockedBy: "l2_risk",
       risk,
       matchedRuleIds: risk.matchedRuleIds,
-      reason: `PEP 确定性拦截（L2 红线）：${risk.reasons.join("; ")}`,
+      reason: `PEP deterministic block (L2 red line): ${detail}`,
+      reasonCode: "pep_l2_risk",
+      reasonParams: { detail },
     };
   }
   if (!cfg.enabled) {
@@ -274,18 +297,22 @@ export function evaluateDelegationPep(
       blockedBy: "disabled",
       risk,
       matchedRuleIds: [],
-      reason: "本仓库策略已关闭托管（delegation.enabled = false），转人工处理。",
+      reason: "Delegation is disabled in this repository (delegation.enabled = false); escalating to human.",
+      reasonCode: "disabled_in_repo",
     };
   }
   if (cfg.allowed_paths && cfg.allowed_paths.length > 0 && canonicalPaths.length > 0) {
     const outside = canonicalPaths.filter((norm) => !cfg.allowed_paths!.some((pat) => glob.match(pat, norm)));
     if (outside.length > 0) {
+      const paths = outside.slice(0, 3).join(", ");
       return {
         allowed: false,
         blockedBy: "allowed_paths",
         risk,
         matchedRuleIds: [],
-        reason: `PEP 拦截：路径超出 delegation.allowed_paths 白名单（${outside.slice(0, 3).join(", ")}）。`,
+        reason: `PEP blocked: paths outside delegation.allowed_paths (${paths}).`,
+        reasonCode: "pep_outside_allowed_paths",
+        reasonParams: { paths },
       };
     }
   }
@@ -296,7 +323,9 @@ export function evaluateDelegationPep(
       blockedBy: "lease_budget",
       risk,
       matchedRuleIds: [],
-      reason: `当前托管租约配额已用尽（${lease.usedDecisions}/${lease.maxDecisions}），转人工处理。`,
+      reason: `Active delegation lease quota exhausted (${lease.usedDecisions}/${lease.maxDecisions}); escalating to human.`,
+      reasonCode: "lease_budget_exhausted",
+      reasonParams: { used: lease.usedDecisions, max: lease.maxDecisions },
     };
   }
   return { allowed: true, blockedBy: null, risk, matchedRuleIds: [], reason: null };
@@ -312,7 +341,8 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: liveLease ? "resting" : "online",
       route: "paused",
-      reason: "owlgate 派发已暂停。",
+      reason: "OwlGate dispatch is paused.",
+      reasonCode: "paused",
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -323,7 +353,9 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: liveLease ? "resting" : "online",
       route: "pep_blocked",
-      reason: input.pep.reason ?? "PEP 拒绝自动代决。",
+      reason: input.pep.reason ?? "PEP rejected automatic delegation.",
+      reasonCode: input.pep.reasonCode ?? "pep_blocked",
+      ...(input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}),
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -334,7 +366,8 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: "online",
       route: "pep_blocked",
-      reason: "本仓库策略已关闭托管（delegation.enabled = false）。",
+      reason: "Delegation is disabled in this repository (delegation.enabled = false).",
+      reasonCode: "disabled_in_repo",
       allowOracleDecide: false,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -345,7 +378,9 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: "resting",
       route: "lease",
-      reason: `命中活跃托管租约 ${liveLease.leaseId}（剩余配额 ${remainingBudget}/${liveLease.maxDecisions}）。`,
+      reason: `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`,
+      reasonCode: "lease_active",
+      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions },
       allowOracleDecide: (remainingBudget ?? 0) > 0,
       activeLease: liveLease,
       remainingLeaseMs,
@@ -357,7 +392,9 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: "resting",
       route: "script_resting",
-      reason: probe.reason ? `自定义脚本判定托管：${probe.reason}` : "自定义脚本判定当前进入托管。",
+      reason: probe.reason ? `Custom script selected resting: ${probe.reason}` : "Custom script selected resting mode.",
+      reasonCode: "script_resting",
+      ...(probe.reason ? { reasonParams: { detail: probe.reason } } : {}),
       allowOracleDecide: true,
       activeLease: null,
       remainingLeaseMs: null,
@@ -368,7 +405,9 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: "online",
       route: "script_online",
-      reason: probe.reason ? `自定义脚本判定在线：${probe.reason}` : "自定义脚本判定当前在线。",
+      reason: probe.reason ? `Custom script selected online: ${probe.reason}` : "Custom script selected online mode.",
+      reasonCode: "script_online",
+      ...(probe.reason ? { reasonParams: { detail: probe.reason } } : {}),
       allowOracleDecide: false,
       activeLease: null,
       remainingLeaseMs: null,
@@ -379,7 +418,9 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     return {
       presence: "resting",
       route: "quiet_window",
-      reason: `当前时间处于默认托管时段（${cfg.quiet_window!.start}–${cfg.quiet_window!.end} ${cfg.quiet_window!.timezone}）。`,
+      reason: `Within default quiet window (${cfg.quiet_window!.start}-${cfg.quiet_window!.end} ${cfg.quiet_window!.timezone}).`,
+      reasonCode: "quiet_window",
+      reasonParams: { start: cfg.quiet_window!.start, end: cfg.quiet_window!.end, timezone: cfg.quiet_window!.timezone },
       allowOracleDecide: true,
       activeLease: null,
       remainingLeaseMs: null,
@@ -389,7 +430,8 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
   return {
     presence: "online",
     route: "default_online",
-    reason: "当前在线，L1 决策交由人工确认。",
+    reason: "Online; L1 decisions require human confirmation.",
+    reasonCode: "online_default",
     allowOracleDecide: false,
     activeLease: null,
     remainingLeaseMs: null,

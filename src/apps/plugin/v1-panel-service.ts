@@ -24,7 +24,8 @@ import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
 import { loadWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
-import { formatPolicyRuleZh, type RuleActionTone } from "./policy-format.js";
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
+import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
 
 export { buildWorktreePipelines };
@@ -61,6 +62,8 @@ export interface DelegationSnapshotView {
   readonly presence: "online" | "resting";
   readonly route: string;
   readonly reason?: string;
+  readonly reasonCode?: string;
+  readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly enabled?: boolean;
   readonly activeLease?: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs?: number | null;
@@ -156,9 +159,7 @@ export interface V1OpenFileResponse {
   readonly message?: string;
 }
 
-export const SESSION_MISSING_MESSAGE = "会话已不在 Orca 历史中";
-const RUNNING_WORKSPACE_FOCUSED_MESSAGE = "会话运行中，已切换到对应工作区";
-const RUNNING_UNREACHABLE_MESSAGE = "会话运行中，但未找到可聚焦的终端或工作区";
+export const SESSION_MISSING_MESSAGE = m.worker_session_missing({}, { locale: DEFAULT_LOCALE });
 
 export const policyHasRepoOverride = (pol: PolicySummaryView | null | undefined): boolean | undefined =>
   !pol ? undefined : pol.layers !== undefined ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : undefined;
@@ -279,7 +280,12 @@ const formatRuleThen = (rule: Record<string, unknown>): string => {
   return [String(t["action"] ?? "review"), ...(t["effort"] ? [`effort=${String(t["effort"])}`] : []), ...(t["model"] ? [`model=${String(t["model"])}`] : [])].join(" ");
 };
 
-export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" | "global" | "default", path: string): PolicySummaryView {
+export function policyObjectToSummaryView(
+  policy: OwlGatePolicy,
+  source: "repo" | "global" | "default",
+  path: string,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): PolicySummaryView {
   const mapCands = (list: readonly PatchCandidate[], def: string) =>
     list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...(c.enabled !== undefined ? { enabled: c.enabled } : {}) }));
   const resolvedQuota = resolveQuotaConfig(policy);
@@ -298,8 +304,8 @@ export function policyObjectToSummaryView(policy: OwlGatePolicy, source: "repo" 
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
       const raw = r as unknown as Record<string, unknown>;
-      const zh = formatPolicyRuleZh(raw);
-      return { index, when: formatRuleWhen(raw), then: formatRuleThen(raw), title: zh.title, ...(zh.subtitle ? { subtitle: zh.subtitle } : {}), actionLabel: zh.actionLabel, actionTone: zh.actionTone };
+      const fmt = formatPolicyRule(raw, locale);
+      return { index, when: formatRuleWhen(raw), then: formatRuleThen(raw), title: fmt.title, ...(fmt.subtitle ? { subtitle: fmt.subtitle } : {}), actionLabel: fmt.actionLabel, actionTone: fmt.actionTone };
     }),
   };
 }
@@ -309,15 +315,15 @@ export const emptyPolicySummary = (source: "default" | "error", path: string, er
   review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
-const buildPolicySummary = (repoRoot: string | null): PolicySummaryView => {
+const buildPolicySummary = (repoRoot: string | null, locale: SupportedLocale = DEFAULT_LOCALE): PolicySummaryView => {
   if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
   const loaded = loadPolicy(repoRoot);
-  return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path) : emptyPolicySummary("error", loaded.path, loaded.error);
+  return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale) : emptyPolicySummary("error", loaded.path, loaded.error);
 };
 
 export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
-  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number } = {},
+  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number; readonly locale?: SupportedLocale } = {},
 ): Promise<V1PanelSnapshot> {
   const sessions = await listOrcaSessionsSafe(orca);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
@@ -365,7 +371,8 @@ export async function buildV1PanelSnapshot(
       activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null, activeRepoOverride: activeWorkspace ? activeHasPolicy : undefined,
       coveredPaths: wsScan.coveredPaths, hiddenPaths: effectiveHidden, ambiguousNames: wsScan.ambiguousNames,
     }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)) }));
-    const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false }];
+    const locale = options.locale ?? DEFAULT_LOCALE;
+    const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local" as const, reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
     const repoSlugForDelegation = repoRoot ? (allCases.find((c) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.repo ?? null) : null;
     const delegation = syncAndResolveDelegationSync({
@@ -379,8 +386,8 @@ export async function buildV1PanelSnapshot(
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
-      localCliPath: resolveLocalCliPath(), connection: "本机 CLI", presence, delegation, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot), refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
+      localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
+      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot, locale), refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };
   } finally { store.close(); }
 }
@@ -453,8 +460,9 @@ async function resumeOrcaSession(orca: OrcaWorkerApi, workspaceId: string, agent
 export async function jumpToV1Session(
   orca: OrcaWorkerApi,
   req: V1JumpRequest,
-  opts: { readonly hostId?: string; readonly workspaceIdHint?: string | null } = {},
+  opts: { readonly hostId?: string; readonly workspaceIdHint?: string | null; readonly locale?: SupportedLocale } = {},
 ): Promise<V1JumpResult> {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const tryNotify = (body: string) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {});
   const errStr = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -478,11 +486,11 @@ export async function jumpToV1Session(
     if (workspaceId) {
       try {
         await orca.host.call("workspace.open", { workspaceId });
-        const message = resumeError ? `已切换到远端工作区（未能直接恢复会话：${resumeError}）` : req.running === true ? RUNNING_WORKSPACE_FOCUSED_MESSAGE : "已切换到远端工作区";
+        const message = resumeError ? m.worker_session_remote_focused_resume_err({ detail: resumeError }, o) : req.running === true ? m.worker_session_running_focused({}, o) : m.worker_session_remote_focused({}, o);
         return { ok: true, mode: req.running === true ? "workspace_focused" : "workspace_fallback", message };
-      } catch (err) { const message = `无法打开远端工作区：${errStr(err)}`; await tryNotify(message); return { ok: false, mode: "error", message }; }
+      } catch (err) { const message = m.worker_session_remote_err({ detail: errStr(err) }, o); await tryNotify(message); return { ok: false, mode: "error", message }; }
     }
-    const missingMsg = "未找到对应的远端工作区，请先在 Orca 左侧打开对应远端项目";
+    const missingMsg = m.worker_session_remote_missing({}, o);
     await tryNotify(missingMsg);
     return { ok: false, mode: "workspace_fallback", message: missingMsg };
   }
@@ -501,26 +509,27 @@ export async function jumpToV1Session(
       const directTid = matched.terminalId || req.terminalHandle || null;
       if (directTid) {
         try { await orca.host.call("terminal.focus", { terminalId: directTid }); return { ok: true, mode: "focused" }; }
-        catch (err) { return { ok: false, mode: "error", message: `无法聚焦运行中的终端：${errStr(err)}` }; }
+        catch (err) { return { ok: false, mode: "error", message: m.worker_session_open_err({ detail: errStr(err) }, o) }; }
       }
       const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId, worktreePath: req.worktreePath, agent: matched.agent || req.agent || null, sessionId: matched.sessionId || req.sessionId || null, workspacePathsById: cachedWsPaths ?? new Map() });
       if (activeTid) { try { await orca.host.call("terminal.focus", { terminalId: activeTid }); return { ok: true, mode: "focused" }; } catch {} }
       if (workspaceId) {
-        try { await orca.host.call("workspace.open", { workspaceId }); return { ok: true, mode: "workspace_focused", message: RUNNING_WORKSPACE_FOCUSED_MESSAGE }; }
-        catch (err) { return { ok: false, mode: "error", message: `无法打开运行中的工作区：${errStr(err)}` }; }
+        try { await orca.host.call("workspace.open", { workspaceId }); return { ok: true, mode: "workspace_focused", message: m.worker_session_running_focused({}, o) }; }
+        catch (err) { return { ok: false, mode: "error", message: m.worker_session_ws_err({ detail: errStr(err) }, o) }; }
       }
-      return { ok: false, mode: "error", message: RUNNING_UNREACHABLE_MESSAGE };
+      return { ok: false, mode: "error", message: m.worker_session_running_unreachable({}, o) };
     }
     const agent = (matched.agent || req.agent || "").trim();
     if (workspaceId && agent) {
       try { await resumeOrcaSession(orca, workspaceId, agent, matched.sessionId); return { ok: true, mode: "resumed" }; }
-      catch (err) { const message = `无法恢复会话：${errStr(err)}`; await tryNotify(message); return { ok: false, mode: "error", message }; }
+      catch (err) { const message = m.worker_session_resume_err({ detail: errStr(err) }, o); await tryNotify(message); return { ok: false, mode: "error", message }; }
     }
   }
   const workspaceId = await resolveWsId(req.worktreePath).catch(() => null);
   if (workspaceId) await orca.host.call("workspace.open", { workspaceId }).catch(() => {});
-  await tryNotify(SESSION_MISSING_MESSAGE);
-  return { ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE };
+  const missingLocal = m.worker_session_missing({}, o);
+  await tryNotify(missingLocal);
+  return { ok: false, mode: "workspace_fallback", message: missingLocal };
 }
 
 const execGitAsync = (cwd: string, args: readonly string[]): Promise<string> =>

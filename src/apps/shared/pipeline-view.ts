@@ -80,7 +80,7 @@ export interface BuildPipelinesOptions { readonly nowMs?: number; }
 
 const parseMs = (iso: string | null | undefined): number => { const ms = iso ? Date.parse(iso) : 0; return Number.isFinite(ms) ? ms : 0; };
 const stepLabel = (role: "reviewer" | "oracle", kind: string, round: number): string =>
-  role === "reviewer" ? `审查 R${Math.max(1, round)}` : kind === "decide" ? "决策" : kind === "arbitrate" ? "仲裁" : "方案";
+  role === "reviewer" ? `Review R${Math.max(1, round)}` : kind === "decide" ? "Decide" : kind === "arbitrate" ? "Arbitrate" : "Plan";
 
 const VERDICT_MAP: Readonly<Record<string, StepVerdict>> = {
   running: "running", pass: "pass", block: "block", approve: "approve", revise: "revise", ruled: "ruled",

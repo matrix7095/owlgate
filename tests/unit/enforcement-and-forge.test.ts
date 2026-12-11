@@ -148,9 +148,9 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         notifications.length = 0;
         const retiredRes = evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push" } }, hookOpts);
         expect(retiredRes?.deny).toContain("`enforce`");
-        expect(retiredRes?.deny).toContain("手动删除");
+        expect(retiredRes?.deny).toContain("Remove that line");
         expect(notifications).toHaveLength(1);
-        expect(notifications[0]?.title).toContain("已移除配置键");
+        expect(notifications[0]?.title).toContain("retired key");
       }
 
       writeFileSync(join(dir, ".owlgate", "policy.yaml"), "version: 999\n", "utf8");
@@ -159,7 +159,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push" } }, hookOpts),
       ).toBeUndefined();
       expect(notifications).toHaveLength(1);
-      expect(notifications[0]?.title).toContain("策略配置有误");
+      expect(notifications[0]?.title).toContain("invalid policy config");
     } finally {
       globalThis.fetch = origFetch;
       rmSync(dir, { recursive: true, force: true });
@@ -301,7 +301,7 @@ describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)
       description: "test",
     });
     expect(genRes.ok).toBe(false);
-    expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).manualSteps[0]).toContain("只能软拦截");
+    expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).manualSteps[0]).toContain("soft gating only");
   });
 });
 
@@ -352,7 +352,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         sha: headSha,
         context: "owlgate/review",
         state: "success",
-        description: "用户跳过：phase4-unit",
+        description: "User skipped: phase4-unit",
       });
 
       const allowPush = await runCli(["check-push", "--stdin", "--json"], {
@@ -377,7 +377,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         },
       });
       expect(docRes.exitCode).toBe(0);
-      expect(docRes.output.warnings?.some((w) => w.includes("只能软拦截"))).toBe(true);
+      expect(docRes.output.warnings?.some((w) => w.includes("soft gating only"))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

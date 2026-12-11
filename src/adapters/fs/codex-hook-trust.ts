@@ -32,22 +32,22 @@ export type LauncherResolveResult = { readonly ok: true; readonly launcher: Guid
 
 export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherResolveResult {
   const no = (reason: string): LauncherResolveResult => ({ ok: false, reason });
-  if (input.platform === "win32") return no("Windows 暂不支持自动信任");
+  if (input.platform === "win32") return no("Auto-trust is not supported on Windows yet");
   const interp = realFile(input.execPath);
-  if (!interp || !isPosixSafeLauncherPath(interp)) return no("无法确认 node 解释器路径");
-  if (findGitRoot(dirname(interp))) return no("node 解释器位于代码仓库内");
+  if (!interp || !isPosixSafeLauncherPath(interp)) return no("Cannot verify node interpreter path");
+  if (findGitRoot(dirname(interp))) return no("node interpreter resides inside a git repository");
   const moduleFile = realFile(input.moduleFile);
-  if (!moduleFile) return no("无法确定本次运行的 owlgate 入口");
+  if (!moduleFile) return no("Cannot resolve current owlgate entrypoint");
   const modDir = dirname(moduleFile), modBase = basename(moduleFile);
   const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join(modDir, "owlgate.bundle.mjs")
     : (modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs") ? moduleFile : null;
-  if (!entryCandidate) return no("无法确定本次运行的 owlgate 入口");
+  if (!entryCandidate) return no("Cannot resolve current owlgate entrypoint");
   const entry = realFile(entryCandidate);
-  if (!entry || !isPosixSafeLauncherPath(entry)) return no("无法确定本次运行的 owlgate 入口");
+  if (!entry || !isPosixSafeLauncherPath(entry)) return no("Cannot resolve current owlgate entrypoint");
   const entryDirName = basename(dirname(entry));
-  if (entryDirName !== "bin" && entryDirName !== "dist") return no("无法确定本次运行的 owlgate 入口");
+  if (entryDirName !== "bin" && entryDirName !== "dist") return no("Cannot resolve current owlgate entrypoint");
   const root = dirname(dirname(entry));
-  if (findGitRoot(root)) return no("owlgate 入口位于代码仓库内（开发版本）");
+  if (findGitRoot(root)) return no("owlgate entrypoint resides inside a git repository (dev build)");
   const sameDir = (a: string, b: string): boolean => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
   const pluginsDir = join(input.orcaUserDataDir, "plugins");
   const isOrcaPlugin = basename(entry) === "owlgate.bundle.mjs" && (sameDir(dirname(root), pluginsDir) || sameDir(dirname(dirname(root)), pluginsDir));
@@ -56,11 +56,11 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
   if (basename(root) === "owlgate" && basename(dirname(root)) === "node_modules" && sameDir(dirname(root), join(dirname(dirname(interp)), "lib", "node_modules"))) {
     try { isGlobalNpm = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name === "owlgate"; } catch {}
   }
-  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate 不是用户级安装（插件、托管安装或 npm 全局）");
+  if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
   const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
-  if (!git) return no("未找到仓库外的 git");
+  if (!git) return no("No git executable found outside git repositories");
   const path = [...new Set([dirname(git), "/usr/bin", "/bin"])].join(":");
-  if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git 路径无法安全引用");
+  if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git path cannot be safely quoted");
   return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
 
@@ -104,10 +104,10 @@ export async function openCodexAppServerSession(opts: {
   let nextId = 0, dead: Error | null = null, buf = "";
   const failAll = (err: Error) => { dead ??= err; for (const p of pending.values()) p.reject(err); pending.clear(); };
   const kill = () => { try { if (child.pid) process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
-  const timer = setTimeout(() => { failAll(new Error(`codex app-server 超时（${opts.timeoutMs}ms）`)); kill(); }, opts.timeoutMs);
+  const timer = setTimeout(() => { failAll(new Error(`codex app-server timed out (${opts.timeoutMs}ms)`)); kill(); }, opts.timeoutMs);
   timer.unref();
   child.on("error", failAll);
-  child.on("close", () => failAll(new Error("codex app-server 已退出")));
+  child.on("close", () => failAll(new Error("codex app-server exited")));
   child.stdin.on("error", failAll);
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -119,7 +119,7 @@ export async function openCodexAppServerSession(opts: {
         const p = typeof msg.id === "number" ? pending.get(msg.id) : undefined;
         if (!p) continue;
         pending.delete(msg.id as number);
-        if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server 返回错误")));
+        if (msg.error) p.reject(new Error(String(msg.error.message ?? "codex app-server returned an error")));
         else p.resolve(msg.result);
       } catch {}
     }
@@ -172,15 +172,15 @@ export async function grantCodexHookTrust(input: {
     return { matched, disabled, unresolved };
   };
   let session: CodexRpcSession;
-  try { session = await input.openSession(); } catch (err) { return skipped(`无法启动 codex app-server：${err instanceof Error ? err.message : String(err)}`); }
+  try { session = await input.openSession(); } catch (err) { return skipped(`Failed to start codex app-server: ${err instanceof Error ? err.message : String(err)}`); }
   let sent = false;
   const configPath = join(input.codexHome, "config.toml");
   try {
     const byKey = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h]));
     for (const e of expected) {
       const h = byKey.get(e.key);
-      if (!h) return skipped(`Codex 未列出 OwlGate 写入的钩子 ${e.key}`);
-      if (h.currentHash !== e.hash) return skipped(`Codex 计算的钩子哈希与 OwlGate 写入的内容不一致：${e.key}`);
+      if (!h) return skipped(`Codex did not list OwlGate hook ${e.key}`);
+      if (h.currentHash !== e.hash) return skipped(`Codex hook hash does not match OwlGate content: ${e.key}`);
     }
     const disabled = expected.filter((e) => byKey.get(e.key)!.enabled === false).map((e) => e.key);
     const toSend = expected.filter((e) => byKey.get(e.key)!.enabled !== false && byKey.get(e.key)!.trustStatus !== "trusted");
@@ -194,7 +194,7 @@ export async function grantCodexHookTrust(input: {
       const { matched: confirmed, disabled: reDisabled, unresolved } = classify(relisted, (h) => h?.enabled === false, (h, hash) => Boolean(h && h.currentHash === hash && h.trustStatus === "trusted"));
       return {
         state: unresolved.length === 0 ? "granted" : "unconfirmed",
-        ...(unresolved.length > 0 ? { reason: "复查时部分钩子未处于信任状态" } : {}),
+        ...(unresolved.length > 0 ? { reason: "Some hooks were not trusted on re-check" } : {}),
         configPath: typeof res?.filePath === "string" ? res.filePath : configPath,
         confirmed, disabled: reDisabled, unresolved, persistedOnly: [],
       };

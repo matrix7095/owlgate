@@ -15,7 +15,7 @@ import type { CliRuntimeContext } from "../context.js";
 import { hasReconcilableWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges, reconcileWorktreeBadgesSync } from "../worktree-badge-service.js";
 import { countFileLines, parseNumstatZ, resolveOrcaPort, withV1Store } from "./review-helpers.js";
 
-const isSameFamily = (reason: string | null | undefined) => Boolean(reason?.includes("同家族"));
+const isSameFamily = (reason: string | null | undefined) => Boolean(reason && (reason.includes("同家族") || /same[- ]family/i.test(reason)));
 const runGitQuiet = (cwd: string, args: readonly string[]): string | null => {
   try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2_000, maxBuffer: 8 * 1024 * 1024 }); }
   catch { return null; }
@@ -107,12 +107,12 @@ export function handleV1Status(
       if (c.role === "reviewer") {
         reviewers.push({
           ...common, round: c.round, arbitrated: arbReviewIds.has(c.caseId), lastReviewedSha: c.lastReviewedSha,
-          userSkipped: isSkippedRev && (last?.reason ?? "").startsWith("用户跳过"),
+          userSkipped: isSkippedRev && ((last?.reason ?? "").startsWith("User skipped") || (last?.reason ?? "").startsWith("用户跳过")),
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
           summary: extractReviewerSummary(last), reason: last?.reason?.trim() || null,
         });
       } else {
-        const title = c.kind === "plan" && c.planPath ? basename(c.planPath) : c.kind === "arbitrate" && c.planPath ? `仲裁 ${c.planPath}` : last?.reason || c.caseId;
+        const title = c.kind === "plan" && c.planPath ? basename(c.planPath) : c.kind === "arbitrate" && c.planPath ? `Arbitrate ${c.planPath}` : last?.reason || c.caseId;
         oracles.push({ ...common, kind: c.kind, title, conclusion: oracleConclusion(c, last), planPath: c.planPath, round: c.round, summary: extractOracleSummary(last, findings) });
       }
     }
@@ -140,7 +140,7 @@ export function handleV1Status(
 
     const lines = [
       `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} (${delegation.route}) | paused=${paused}`, "", `Reviewer (${reviewers.length}):`,
-      ...(reviewers.length ? reviewers.map((r) => `  - ${(r["branch"] as string | null) ?? "-"} [${r["status"]}${r["sameFamily"] ? ", 同家族" : ""}] r${r["round"]} ${(r["model"] as string | null) ?? "-"} (${r["caseId"]})`) : ["  (none)"]),
+      ...(reviewers.length ? reviewers.map((r) => `  - ${(r["branch"] as string | null) ?? "-"} [${r["status"]}${r["sameFamily"] ? ", same-family" : ""}] r${r["round"]} ${(r["model"] as string | null) ?? "-"} (${r["caseId"]})`) : ["  (none)"]),
       "", `Oracle (${oracles.length}):`,
       ...(oracles.length ? oracles.map((o) => `  - [${o["kind"]}] ${(o["planPath"] as string | null) ?? (o["branch"] as string | null) ?? o["caseId"]} -> ${o["status"]} ${(o["model"] as string | null) ?? "-"} (${o["caseId"]})`) : ["  (none)"]),
     ];
@@ -197,7 +197,7 @@ export function handleV1Report(
     const reviewPlanCoverage = reviews.map((c) => {
       const last = store.listRounds(c.caseId).at(-1) ?? null;
       if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
-      if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "用户跳过" });
+      if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
       return { caseId: c.caseId, branch: c.branch, planCaseId: c.branch ? (approvedPlanByBranch.get(`${c.repo}::${c.branch}`) ?? null) : null };
     });
     const plannedCount = reviewPlanCoverage.filter((r) => r.planCaseId !== null).length;
@@ -237,29 +237,29 @@ export function handleV1Report(
     };
 
     const lines = [
-      `OwlGate 简报（自 ${sinceIso}）`,
-      `- Reviewer: 共 ${reviews.length} 次（PASS ${passed.length} / BLOCK ${blocked.length} / 跳过 ${skipped.length} / 篡改 ${tampered.length} / 同家族降级 ${sameFamilyCases.length}）`,
-      `- 方案覆盖: 已审方案 ${plannedCount} / 未审方案 ${reviews.length - plannedCount}`,
-      `- Oracle: 共 ${oracles.length} 次（方案 ${summary.oracles.plans} / 决策 ${summary.oracles.decisions} / 仲裁 ${summary.oracles.arbitrations}）`,
+      `OwlGate Report (since ${sinceIso})`,
+      `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
+      `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount}`,
+      `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
       ...(delegationDecisions.length > 0 ? [
-        `- 托管决策交接: 共 ${delegationDecisions.length} 项（待审阅 ${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} 项）`,
+        `- Delegated decisions handoff: ${delegationDecisions.length} total (${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} pending review)`,
         ...delegationDecisions.map((d) => {
           const compText = typeof d.compensation?.["command"] === "string"
             ? d.compensation["command"]
             : typeof d.compensation?.["base_sha"] === "string"
-              ? `按提交归属回滚（基准 ${String(d.compensation["base_sha"]).slice(0, 7)} · 仅回滚本决策提交）`
-              : typeof d.compensation?.["summary"] === "string" ? d.compensation["summary"] : "无";
-          return `  · [${d.reviewStatus}] ${d.caseId} (${d.branch ?? d.repo ?? "-"}) 选 ${d.optionId ?? "-"} · 补偿：${compText}`;
+              ? `Attributed commit revert (base ${String(d.compensation["base_sha"]).slice(0, 7)} · decision commits only)`
+              : typeof d.compensation?.["summary"] === "string" ? d.compensation["summary"] : "none";
+          return `  · [${d.reviewStatus}] ${d.caseId} (${d.branch ?? d.repo ?? "-"}) chose ${d.optionId ?? "-"} · compensation: ${compText}`;
         }),
       ] : []),
       ...oracleSummary.filter((o) => o.kind === "plan" && o.softLanded).flatMap((o) => [
-        `  · 软着陆方案 ${o.caseId}（${o.target}，第 ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`} 轮，未闭环观察点 ${o.advisoryWatchpoints.length} 项）`,
+        `  · Soft-landed plan ${o.caseId} (${o.target}, round ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`}, ${o.advisoryWatchpoints.length} open watchpoint(s))`,
         ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),
       ]),
-      `- 需人工介入: ${humanNeeded.length} 项`,
-      ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `已审方案 ${r.planCaseId}` : "未审方案"}`),
-      ...skipDetails.map((s) => `  · 跳过 ${s.branch ?? s.caseId}: ${s.reason}`),
-      ...humanNeeded.map((h) => `  · 待人处理 [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
+      `- Human attention needed: ${humanNeeded.length}`,
+      ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : "unplanned"}`),
+      ...skipDetails.map((s) => `  · Skipped ${s.branch ?? s.caseId}: ${s.reason}`),
+      ...humanNeeded.map((h) => `  · Human needed [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
     ];
     return { ...okOutput("report", summary), plainText: `${lines.join("\n")}\n` };
   });

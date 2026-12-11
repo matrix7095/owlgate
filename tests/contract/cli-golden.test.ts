@@ -39,7 +39,7 @@ describe("CLI JSON Contract Golden Snapshots", () => {
       protocol_version: 1,
       error: {
         code: "UNKNOWN_COMMAND",
-        message: '未知命令 "no-such-cmd"。',
+        message: 'Unknown command "no-such-cmd".',
         next_command: "owlgate help --json",
       },
     });

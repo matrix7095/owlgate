@@ -643,7 +643,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       });
       expect(manualRes.ok).toBe(false);
       expect(manualRes.manualRequired).toBe(true);
-      expect(manualRes.error).toContain("需人工执行回滚");
+      expect(manualRes.error).toContain("Manual rollback required");
       expect(manualRes.error).toContain("rm -rf .cache/idx");
 
       const execRes = await reviewRemoteDelegationDecision("HasRepo", "dec-git", "rollback", {
@@ -656,7 +656,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         }),
       });
       expect(execRes.ok).toBe(true);
-      expect(execRes.message).toContain("已执行补偿回滚");
+      expect(execRes.message).toContain("Rolled back dec-git");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -717,7 +717,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const badgeSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已开启")[0]!;
     (badgeSwitch.props["onChange"] as (v: boolean) => void)(false);
     await flush();
-    expect(badgeCalls).toEqual([{ hostId: "local", repoRoot: "/repo", enabled: false }]);
+    expect(badgeCalls).toEqual([expect.objectContaining({ hostId: "local", repoRoot: "/repo", enabled: false, locale: "zh-CN" })]);
     expect("style" in (badgeCalls[0] as Record<string, unknown>)).toBe(false);
     expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已关闭")).toHaveLength(1);
 
@@ -749,12 +749,21 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       now: new Date("2026-01-15T12:00:00Z"),
     });
     expect(winterOpts[0]).toEqual(expect.objectContaining({ value: "Asia/Bangkok" }));
-    expect(winterOpts[0]!.label).toContain("（当前）");
+    expect(winterOpts[0]!.label).toContain("(current)");
     expect(winterOpts[1]).toEqual(expect.objectContaining({ value: "Europe/Amsterdam" }));
-    expect(winterOpts[1]!.label).toContain("（本机）");
+    expect(winterOpts[1]!.label).toContain("(system)");
     expect(winterOpts.at(-1)!.value).toBe(CUSTOM_TIMEZONE_OPTION);
     const laWinter = winterOpts.find((o) => o.value === "America/Los_Angeles")!;
     expect(laWinter.label).toContain("UTC-8");
+
+    const zhOpts = buildDelegationTimezoneOptions({
+      currentTz: "Asia/Bangkok",
+      systemTz: "Europe/Amsterdam",
+      now: new Date("2026-01-15T12:00:00Z"),
+      locale: "zh-CN",
+    });
+    expect(zhOpts[0]!.label).toContain("（当前）");
+    expect(zhOpts[1]!.label).toContain("（本机）");
 
     const summerOpts = buildDelegationTimezoneOptions({
       currentTz: "Asia/Bangkok",

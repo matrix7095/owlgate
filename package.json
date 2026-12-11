@@ -30,6 +30,8 @@
   "scripts": {
     "contracts:generate": "node --import tsx tools/generate-contracts.ts",
     "contracts:check": "node --import tsx tools/generate-contracts.ts --check",
+    "i18n:compile": "node --import tsx tools/compile-i18n.ts",
+    "i18n:check": "node --import tsx tools/compile-i18n.ts --check",
     "typecheck": "tsc --noEmit",
     "build": "node --import tsx tools/build.ts",
     "test": "vitest run",
@@ -50,7 +52,7 @@
     "check:plugin-deps": "node --import tsx tools/check-plugin-deps.ts",
     "check:workflows": "node --import tsx tools/check-workflows.ts",
     "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
-    "verify": "npm run contracts:check && npm run check:deps && npm run check:workflows && npm run typecheck && npm run check:invariants && npm run check:rules && npm run check:exceptions && npm run check:schema-compat && npm run build && npm run check:plugin-deps && npm run test",
+    "verify": "npm run contracts:check && npm run i18n:check && npm run check:deps && npm run check:workflows && npm run typecheck && npm run check:invariants && npm run check:rules && npm run check:exceptions && npm run check:schema-compat && npm run build && npm run check:plugin-deps && npm run test",
     "mutation": "stryker run",
     "changeset": "changeset",
     "version:sync": "node --import tsx tools/sync-version.ts",
@@ -65,6 +67,8 @@
   },
   "devDependencies": {
     "@changesets/cli": "3.1.0",
+    "@inlang/paraglide-js": "3.5.1",
+    "@inlang/plugin-message-format": "4.6.4",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "26.6.11",

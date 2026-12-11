@@ -462,7 +462,7 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
       expect(fallback.pick.agent).toBe("codex");
       expect(fallback.pick.model).toBe("gpt-6.2-astra");
       expect(fallback.pick.crossFamily).toBe(false);
-      expect(fallback.reason).toContain("无可用跨家族模型，已用同家族 gpt-6.2-astra");
+      expect(fallback.reason).toContain("No cross-family model available; fell back to same-family gpt-6.2-astra");
     }
   });
 
@@ -527,7 +527,7 @@ describe("Phase 2: Pure policy engine (src/kernel/policy.ts)", () => {
     expect(unknownAuthor.action).toBe("review");
     if (unknownAuthor.action === "review") {
       expect(unknownAuthor.pick.crossFamily).toBeNull();
-      expect(unknownAuthor.reason).toContain("作者家族未知");
+      expect(unknownAuthor.reason).toContain("Author family unknown");
     }
 
     const noModels = decide(
@@ -716,7 +716,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       });
       expect(whyPiped.exitCode).toBe(0);
       expect(whyPiped.output.data?.["summary"]).toContain("codex/gpt-6.2-astra");
-      expect(whyPiped.output.data?.["summary"]).toContain("跨家族");
+      expect(whyPiped.output.data?.["summary"]).toContain("cross-family");
 
       const whyDirect = await runCli(["why", "--json"], { cwd: repo, orca: fakeOrca });
       expect(whyDirect.exitCode).toBe(0);
@@ -863,8 +863,8 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
         orca: { listInstalledAgents: async () => [], listModels: async () => [], listAgents: async () => [] },
       });
       const summary = String((preview.output.data as Record<string, unknown> | undefined)?.["summary"] ?? "");
-      expect(summary).toContain("默认规则");
-      expect(summary).not.toContain("内核L2强制");
+      expect(summary).toContain("default rule");
+      expect(summary).not.toContain("kernel L2 guard");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

@@ -29,10 +29,16 @@ export interface ModelQuotaInfo {
 
 export type ModelQuotaState = "healthy" | "degraded" | "exhausted";
 
+export type ModelQuotaWindowKind = "session" | "weekly" | "monthly";
+
 export interface ModelQuotaClassification {
   readonly state: ModelQuotaState;
   readonly detail?: string;
   readonly shortHint?: string;
+  readonly window?: ModelQuotaWindowKind;
+  readonly remainingPct?: number;
+  readonly limitPct?: number;
+  readonly poolLabel?: string;
 }
 
 const clampPct = (v: unknown): number =>
@@ -188,22 +194,23 @@ export function classifyModelQuota(
 ): ModelQuotaClassification {
   if (!quota) return { state: "healthy" };
   const prefix = quota.poolLabel ? `${quota.poolLabel} ` : "";
+  const poolProp = quota.poolLabel ? { poolLabel: quota.poolLabel } : {};
   if (quota.sessionExhausted || quota.sessionRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}5 小时已耗尽 (0%)`, shortHint: "额度已耗尽" };
+    return { state: "exhausted", window: "session", remainingPct: 0, ...poolProp, detail: `${prefix}5h quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
   if (quota.weeklyExhausted || quota.weeklyRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}周额度已耗尽 (0%)`, shortHint: "额度已耗尽" };
+    return { state: "exhausted", window: "weekly", remainingPct: 0, ...poolProp, detail: `${prefix}weekly quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
   if (quota.monthlyExhausted || quota.monthlyRemainingPct === 0) {
-    return { state: "exhausted", detail: `${prefix}月额度已耗尽 (0%)`, shortHint: "额度已耗尽" };
+    return { state: "exhausted", window: "monthly", remainingPct: 0, ...poolProp, detail: `${prefix}monthly quota exhausted (0%)`, shortHint: "Quota exhausted" };
   }
 
-  const violations: Array<{ readonly label: string; readonly shortLabel: string; readonly remaining: number; readonly limit: number }> = [];
+  const violations: Array<{ readonly window: ModelQuotaWindowKind; readonly label: string; readonly shortLabel: string; readonly remaining: number; readonly limit: number }> = [];
   if (threshold.session > 0 && quota.sessionRemainingPct !== undefined && quota.sessionRemainingPct < threshold.session) {
-    violations.push({ label: "5 小时", shortLabel: "5 小时剩", remaining: quota.sessionRemainingPct, limit: threshold.session });
+    violations.push({ window: "session", label: "5h", shortLabel: "5h left", remaining: quota.sessionRemainingPct, limit: threshold.session });
   }
   if (threshold.weekly > 0 && quota.weeklyRemainingPct !== undefined && quota.weeklyRemainingPct < threshold.weekly) {
-    violations.push({ label: "周", shortLabel: "周剩", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
+    violations.push({ window: "weekly", label: "weekly", shortLabel: "Weekly left", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
   }
   if (violations.length === 0) return { state: "healthy" };
 
@@ -211,7 +218,11 @@ export function classifyModelQuota(
   const worst = violations[0]!;
   return {
     state: "degraded",
-    detail: `${prefix}${worst.label}剩 ${worst.remaining}% < ${worst.limit}%`,
-    shortHint: `${worst.shortLabel} ${worst.remaining}%，优先跳过`,
+    window: worst.window,
+    remainingPct: worst.remaining,
+    limitPct: worst.limit,
+    ...poolProp,
+    detail: `${prefix}${worst.label} left ${worst.remaining}% < ${worst.limit}%`,
+    shortHint: `${worst.shortLabel} ${worst.remaining}%, skip preferred`,
   };
 }

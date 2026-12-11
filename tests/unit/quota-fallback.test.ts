@@ -297,7 +297,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
     if (d.action === "review") {
       expect(d.pick.agent).toBe("codex");
       expect(d.pick.crossFamily).toBe(false);
-      expect(d.reason).toContain("已因配额跳过");
+      expect(d.reason).toContain("Skipped due to quota");
     }
   });
 
@@ -341,7 +341,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       reviewState: null,
     }, glob);
     expect(d.action).toBe("no_model");
-    expect(d.reason).toContain("已耗尽");
+    expect(d.reason).toContain("exhausted");
   });
 
   it("isolates Antigravity dual pools so degraded Gemini does not block healthy Antigravity Opus", () => {
@@ -377,7 +377,7 @@ describe("quota-aware decide, pickOracleModel, and sticky sessions", () => {
       expect(sticky.pick.agent).toBe("claude");
       expect(sticky.pick.crossFamily).toBe(true);
       expect(sticky.reuseSession).toBe(true);
-      expect(sticky.reason).toContain("沿用存活会话");
+      expect(sticky.reason).toContain("Reusing live session");
     }
 
     // (b) Exhausted (0%) previous model breaks stickiness
