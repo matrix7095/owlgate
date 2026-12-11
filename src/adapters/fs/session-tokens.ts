@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
-import { normalizeWorktreePath } from "./path.js";
+import { expandLeadingTilde, normalizeWorktreePath } from "./path.js";
 
 const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, PI_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
 const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
@@ -253,8 +253,10 @@ export class LocalTranscriptTokenResolver {
       seenDirs.add(t);
       dirs.push({ dir: t, requireCwdMatch });
     };
-    const envSessionDir = this.env["PI_CODING_AGENT_SESSION_DIR"]?.trim();
-    const envAgentDir = this.env["PI_CODING_AGENT_DIR"]?.trim();
+    const rawSessionDir = this.env["PI_CODING_AGENT_SESSION_DIR"]?.trim();
+    const rawAgentDir = this.env["PI_CODING_AGENT_DIR"]?.trim();
+    const envSessionDir = rawSessionDir ? expandLeadingTilde(rawSessionDir, this.homeDir) : undefined;
+    const envAgentDir = rawAgentDir ? expandLeadingTilde(rawAgentDir, this.homeDir) : undefined;
     const defaultDirs = new Set([
       ...(envAgentDir ? [join(envAgentDir, "sessions", encoded)] : []),
       join(this.homeDir, ".pi", "agent", "sessions", encoded),

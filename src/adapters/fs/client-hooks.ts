@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
+import { expandLeadingTilde } from "./path.js";
 import { buildOpenCodeGuidancePluginSource, buildPiGuidanceExtensionSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, inspectPiExtensionSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_PI_EXTENSION_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
 
 export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly codexFallbackDirs?: readonly string[]; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
@@ -81,7 +82,8 @@ export function discoverOpenCodePluginPaths(opts?: ClientHooksOptions): string[]
 
 export const resolvePiAgentDir = (opts?: ClientHooksOptions): string => {
   const envDir = resolveEnv(opts)["PI_CODING_AGENT_DIR"]?.trim();
-  return envDir || join(resolveHome(opts), ".pi", "agent");
+  const home = resolveHome(opts);
+  return envDir ? expandLeadingTilde(envDir, home, resolvePlatform(opts)) : join(home, ".pi", "agent");
 };
 
 export function discoverPiExtensionPaths(opts?: ClientHooksOptions): string[] {

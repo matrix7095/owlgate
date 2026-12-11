@@ -65,12 +65,17 @@ function buildRemindInvocations(eventName, sessionCwd) {
 
 function parseRemindStdout(stdout) {
   const t = typeof stdout === "string" ? stdout.trim() : "";
-  if (!t) return { ok: true, text: null, disabled: false };
+  if (!t) return { ok: true, text: null, disabled: false, suppressed: false };
   try {
     const p = JSON.parse(t);
-    if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: true, text: null, disabled: false };
-    return { ok: true, text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true };
-  } catch { return { ok: false, text: null, disabled: false }; }
+    if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: true, text: null, disabled: false, suppressed: false };
+    return {
+      ok: true,
+      text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null,
+      disabled: p.disabled === true,
+      suppressed: p.suppressed === true,
+    };
+  } catch { return { ok: false, text: null, disabled: false, suppressed: false }; }
 }
 
 function execRemindOnce(inv, stdinJson, env) {
@@ -96,14 +101,14 @@ function execRemindOnce(inv, stdinJson, env) {
 }
 
 async function runRemind(eventName, payload) {
-  if (process.env.OWLGATE_ACTIVE === "1") return { ok: true, text: null, disabled: false };
+  if (process.env.OWLGATE_ACTIVE === "1") return { ok: true, text: null, disabled: false, suppressed: true };
   const stdinJson = JSON.stringify(payload) + "\\n";
   for (const inv of buildRemindInvocations(eventName, typeof payload?.cwd === "string" ? payload.cwd : "")) {
     const res = await execRemindOnce(inv, stdinJson, process.env);
     if (res.ok) return parseRemindStdout(res.stdout);
     if (!res.retryable) break;
   }
-  return { ok: false, text: null, disabled: false };
+  return { ok: false, text: null, disabled: false, suppressed: false };
 }
 
 function resolveSessionCwd(ctx) {
@@ -155,10 +160,11 @@ export default function owlgateGuidanceExtension(pi) {
     const promptText = typeof event?.prompt === "string" ? event.prompt : "";
     const wasCompacted = compacted.has(sessionId);
 
-    let primerRes = { ok: true, text: null, disabled: false };
+    let primerRes = { ok: true, text: null, disabled: false, suppressed: false };
     if (!primed.has(sessionId) || wasCompacted) {
       primerRes = await runRemind("session_start", { cwd, session_id: sessionId, source: wasCompacted ? "compact" : "startup", prompt: promptText });
       if (primerRes.disabled) { forget(sessionId); clearSections(event); return; }
+      if (primerRes.suppressed) { clearSections(event); return; }
       if (primerRes.ok) {
         boundedAdd(primed, sessionId);
         compacted.delete(sessionId);
@@ -169,6 +175,7 @@ export default function owlgateGuidanceExtension(pi) {
 
     const turnRes = await runRemind("turn_start", { cwd, session_id: sessionId, prompt: promptText });
     if (turnRes.disabled) { forget(sessionId); clearSections(event); return; }
+    if (turnRes.suppressed) { clearSections(event); return; }
 
     const sections = event?.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && !Array.isArray(sections)) {

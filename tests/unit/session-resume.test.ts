@@ -547,5 +547,58 @@ describe("provider session ID resolution for resume", () => {
     ]);
     expect(fallbackRes.roundSessionIds).toEqual([workerSid]);
     expect(fallbackRes.caseTokens).toBe(2_900);
+
+    // Leading-tilde expansion for both PI_CODING_AGENT_DIR and PI_CODING_AGENT_SESSION_DIR under distinct cwd
+    const tildeHome = mkdtempSync(join(tmpdir(), "owlgate-pi-tilde-home-"));
+    const distinctCwd = mkdtempSync(join(tmpdir(), "owlgate-pi-tilde-cwd-"));
+    tempDirs.push(tildeHome, distinctCwd);
+    const profileSessionDir = join(tildeHome, "pi-profile", "sessions", encoded);
+    const customSessionsDir = join(tildeHome, "pi-sessions");
+    mkdirSync(profileSessionDir, { recursive: true });
+    mkdirSync(customSessionsDir, { recursive: true });
+
+    const profileSid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const profilePath = join(profileSessionDir, `2026-12-10T10-00-02-000Z_${profileSid}.jsonl`);
+    writeFileSync(
+      profilePath,
+      [
+        JSON.stringify({ type: "session", version: 3, id: profileSid, timestamp: "2026-12-10T10:00:02.000Z", cwd: wt }),
+        JSON.stringify({ type: "message", id: "p1", parentId: null, timestamp: "2026-12-10T10:00:03.000Z", message: { role: "user", content: "task_tilde_profile" } }),
+        JSON.stringify({ type: "message", id: "p2", parentId: "p1", timestamp: "2026-12-10T10:00:10.000Z", message: { role: "assistant", usage: { totalTokens: 1_234 } } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    utimesSync(profilePath, new Date(endMs), new Date(endMs));
+
+    const customSid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const customPath = join(customSessionsDir, `2026-12-10T10-00-02-000Z_${customSid}.jsonl`);
+    writeFileSync(
+      customPath,
+      [
+        JSON.stringify({ type: "session", version: 3, id: customSid, timestamp: "2026-12-10T10:00:02.000Z", cwd: wt }),
+        JSON.stringify({ type: "message", id: "s1", parentId: null, timestamp: "2026-12-10T10:00:03.000Z", message: { role: "user", content: "task_tilde_sessions" } }),
+        JSON.stringify({ type: "message", id: "s2", parentId: "s1", timestamp: "2026-12-10T10:00:10.000Z", message: { role: "assistant", usage: { totalTokens: 4_321 } } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    utimesSync(customPath, new Date(endMs), new Date(endMs));
+
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(distinctCwd);
+      const profileRes = new LocalTranscriptTokenResolver(tildeHome, { PI_CODING_AGENT_DIR: "~/pi-profile" }).resolveCaseRoundTranscripts(wt, [
+        { agent: "pi", startedAt: new Date(startMs).toISOString(), endedAt: new Date(endMs).toISOString(), sessionId: null, terminalHandle: "term_tilde_p", orcaTaskId: "task_tilde_profile" },
+      ]);
+      expect(profileRes.roundSessionIds).toEqual([profileSid]);
+      expect(profileRes.caseTokens).toBe(1_234);
+
+      const sessionsRes = new LocalTranscriptTokenResolver(tildeHome, { PI_CODING_AGENT_SESSION_DIR: "~/pi-sessions" }).resolveCaseRoundTranscripts(wt, [
+        { agent: "pi", startedAt: new Date(startMs).toISOString(), endedAt: new Date(endMs).toISOString(), sessionId: null, terminalHandle: "term_tilde_s", orcaTaskId: "task_tilde_sessions" },
+      ]);
+      expect(sessionsRes.roundSessionIds).toEqual([customSid]);
+      expect(sessionsRes.caseTokens).toBe(4_321);
+    } finally {
+      process.chdir(prevCwd);
+    }
   });
 });

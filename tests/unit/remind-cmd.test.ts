@@ -512,7 +512,29 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         }),
         env: {},
       });
-      expect(parsePlain(rSpecStart.plainText)).toEqual({});
+      expect(parsePlain(rSpecStart.plainText)).toEqual({ suppressed: true });
+
+      const rSpecTurn = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: repoDir,
+          session_id: "pi-1",
+          prompt: "# OwlGate Reviewer\nInspect the diff.",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rSpecTurn.plainText)).toEqual({ suppressed: true });
+
+      const rActiveEnv = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", prompt: "normal prompt" }),
+        env: { OWLGATE_ACTIVE: "1" },
+      });
+      expect(parsePlain(rActiveEnv.plainText)).toEqual({ suppressed: true });
 
       const rTurn = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
         cwd: repoDir,
@@ -522,6 +544,76 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         env: {},
       });
       expect((parsePlain(rTurn.plainText) as { text?: string }).text).toContain("owlgate oracle plan");
+
+      // Second ordinary turn on same session/branch is debounced -> empty {} (NOT suppressed)
+      const rOrdinaryEmpty = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", prompt: "继续实现" }),
+        env: {},
+      });
+      expect(parsePlain(rOrdinaryEmpty.plainText)).toEqual({});
+
+      // Active worker terminal suppresses both session_start and turn_start for Pi
+      const activeStore = new SqliteV1Store(dbPath);
+      try {
+        const nowIso = new Date().toISOString();
+        activeStore.upsertCase({
+          caseId: "rev-pi-active",
+          role: "reviewer",
+          kind: "review",
+          repo: "local/repo",
+          branch: "feat/pi",
+          worktreePath: repoDir,
+          status: "running",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        activeStore.upsertRound({
+          caseId: "rev-pi-active",
+          round: 1,
+          headSha: "a".repeat(40),
+          trigger: "manual",
+          ruleIndex: 0,
+          reason: "review",
+          agent: "pi",
+          model: "magpie/codex/gpt-6.2-astra",
+          effort: "high",
+          family: "openai",
+          orcaRunId: null,
+          orcaTaskId: null,
+          orcaDispatchId: null,
+          terminalHandle: "term-pi-worker",
+          sessionId: null,
+          result: null,
+          startedAt: nowIso,
+          endedAt: null,
+        });
+      } finally {
+        activeStore.close();
+      }
+      const rWorkerStart = await runCli(["remind", "--client", "pi", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-worker", source: "startup", prompt: "check" }),
+        env: { ORCA_TERMINAL_HANDLE: "term-pi-worker" },
+      });
+      expect(parsePlain(rWorkerStart.plainText)).toEqual({ suppressed: true });
+      const rWorkerTurn = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", prompt: "check" }),
+        env: { ORCA_TERMINAL_HANDLE: "term-pi-worker" },
+      });
+      expect(parsePlain(rWorkerTurn.plainText)).toEqual({ suppressed: true });
 
       const store = new SqliteV1Store(dbPath);
       try {
