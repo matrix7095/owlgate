@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { canonicalCodexHooksJsonPath, defaultLauncherInput, filterTrustedPath, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexExecutable, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
+import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
 import { buildOpenCodeGuidancePluginSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
 
 export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
@@ -190,9 +190,10 @@ export function installClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
 export async function trustInstalledCodexHooks(pending: CodexTrustPending, opts?: ClientHooksOptions): Promise<CodexTrustReceipt> {
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome: string) => {
-    const env = resolveEnv(opts), trustedPath = filterTrustedPath(env["PATH"]), codexPath = resolveCodexExecutable(trustedPath);
-    if (!codexPath) throw new Error("codex executable not found");
-    return openCodexAppServerSession({ codexPath, codexHome, env: { ...env, PATH: trustedPath.join(":") }, timeoutMs: 20_000 });
+    const env = resolveEnv(opts);
+    const launch = resolveCodexLaunchSpec({ pathEnv: env["PATH"], platform: resolvePlatform(opts), homeDir: resolveHome(opts) });
+    if (!launch.ok) throw new Error(launch.reason);
+    return openCodexAppServerSession({ codexPath: launch.spec.codexPath, codexHome, env: { ...env, PATH: launch.spec.trustedPath.join(":") }, timeoutMs: 20_000 });
   });
   return grantCodexHookTrust({ hooksJsonPath: pending.hooksJsonPath, codexHome: pending.codexHome, slots: pending.slots, openSession: () => openSession(pending.codexHome) });
 }
