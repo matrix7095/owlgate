@@ -12,7 +12,7 @@ import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../ad
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
-import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
+import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationRouteKind, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
@@ -61,7 +61,7 @@ export interface PolicyDelegationView {
 }
 export interface DelegationSnapshotView {
   readonly presence: "online" | "resting";
-  readonly route: string;
+  readonly route: DelegationRouteKind;
   readonly reason?: string;
   readonly reasonCode?: string;
   readonly reasonParams?: Readonly<Record<string, string | number>>;

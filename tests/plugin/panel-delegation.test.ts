@@ -66,7 +66,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -204,7 +204,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -223,7 +223,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
             presence: "resting",
             delegation: {
               presence: "resting",
-              route: "auto_decide",
+              route: "lease",
               enabled: true,
               activeLease: {
                 leaseId: "lease-ui-1",
@@ -672,6 +672,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
             { hostId: "env:LegacyAccept", label: "LegacyAccept", kind: "environment", envName: "LegacyAccept" },
+            { hostId: "env:AutoDecideAccept", label: "AutoDecideAccept", kind: "environment", envName: "AutoDecideAccept" },
             { hostId: "env:CapableNoReceipt", label: "CapableNoReceipt", kind: "environment", envName: "CapableNoReceipt" },
             { hostId: "env:CapableValid", label: "CapableValid", kind: "environment", envName: "CapableValid" },
           ],
@@ -698,6 +699,24 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                   },
                 };
               }
+              if (envName === "AutoDecideAccept") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                    data: {
+                      cliVersion: "1.7.0",
+                      repo: "matrix7095/owlgate",
+                      verifiedOriginRepo: "matrix7095/owlgate",
+                      presence: "resting",
+                      paused: false,
+                      pipelines: [],
+                      delegation: { presence: "resting", route: "auto_decide" },
+                      policy: basePolicyPayload,
+                    },
+                  },
+                };
+              }
               return {
                 ok: true,
                 output: {
@@ -709,14 +728,14 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                     presence: "online",
                     paused: false,
                     pipelines: [],
-                    delegation: { presence: "online", route: "default_online" },
+                    delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
                     policy: basePolicyPayload,
                   },
                 },
               };
             }
             if (args[0] === "presence" && args[1] === "resting") {
-              if (envName === "LegacyAccept") {
+              if (envName === "LegacyAccept" || envName === "AutoDecideAccept") {
                 // Older host would silently accept bare presence resting without creating a bounded lease!
                 return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
               }
@@ -756,18 +775,21 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
       const grant = handlers.get("v1.delegation.grantLease")!;
 
-      // 1) Incompatible host that would acknowledge presence mutation: direct global & repo grants fail with upgrade guidance and send NO presence command.
-      for (const scopeType of ["global", "repo"] as const) {
-        remoteCmds.length = 0;
-        const res = (await grant({
-          hostId: "env:LegacyAccept",
-          scopeType,
-          ...(scopeType === "repo" ? { repoRoot: "/srv/owlgate" } : {}),
-          forDuration: "2h",
-        })) as V1DelegationLeaseActionResult;
-        expect(res.ok).toBe(false);
-        expect(res.error?.toLowerCase()).toContain("upgrade");
-        expect(remoteCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
+      // 1) Incompatible hosts (missing delegation OR unrecognized auto_decide route) that would acknowledge presence mutation:
+      // direct global & repo grants fail with upgrade guidance and send NO presence command.
+      for (const incompatibleEnv of ["LegacyAccept", "AutoDecideAccept"] as const) {
+        for (const scopeType of ["global", "repo"] as const) {
+          remoteCmds.length = 0;
+          const res = (await grant({
+            hostId: `env:${incompatibleEnv}`,
+            scopeType,
+            ...(scopeType === "repo" ? { repoRoot: "/srv/owlgate" } : {}),
+            forDuration: "2h",
+          })) as V1DelegationLeaseActionResult;
+          expect(res.ok).toBe(false);
+          expect(res.error?.toLowerCase()).toContain("upgrade");
+          expect(remoteCmds.some((c) => c.env === incompatibleEnv && c.args[0] === "presence")).toBe(false);
+        }
       }
 
       // 2) Capable host returning missing lease receipt: direct global & repo grants fail.
@@ -793,7 +815,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(directRepoOk.lease?.leaseId).toBe("lease-cap-repo");
       expect(directRepoOk.lease?.scopeType).toBe("repo");
 
-      // 4) syncRemoteHosts (both global and repo): LegacyAccept receives NO grant and is skipped with upgrade guidance; CapableNoReceipt is skipped; CapableValid succeeds.
+      // 4) syncRemoteHosts (both global and repo): LegacyAccept & AutoDecideAccept receive NO grant and are skipped with upgrade guidance; CapableNoReceipt is skipped; CapableValid succeeds.
       for (const scopeType of ["global", "repo"] as const) {
         remoteCmds.length = 0;
         const syncRes = (await grant({
@@ -805,11 +827,14 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         })) as V1DelegationLeaseActionResult;
         expect(syncRes.ok).toBe(true);
         expect(remoteCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
+        expect(remoteCmds.some((c) => c.env === "AutoDecideAccept" && c.args[0] === "presence")).toBe(false);
         expect(remoteCmds.some((c) => c.env === "CapableValid" && c.args[0] === "presence" && c.args[1] === "resting")).toBe(true);
         const skippedIds = (syncRes.skippedHosts ?? []).map((s) => s.hostId).sort();
-        expect(skippedIds).toEqual(["env:CapableNoReceipt", "env:LegacyAccept"]);
-        const legacySkip = syncRes.skippedHosts?.find((s) => s.hostId === "env:LegacyAccept");
-        expect(legacySkip?.reason.toLowerCase()).toContain("upgrade");
+        expect(skippedIds).toEqual(["env:AutoDecideAccept", "env:CapableNoReceipt", "env:LegacyAccept"]);
+        for (const hostId of ["env:LegacyAccept", "env:AutoDecideAccept"] as const) {
+          const skip = syncRes.skippedHosts?.find((s) => s.hostId === hostId);
+          expect(skip?.reason.toLowerCase()).toContain("upgrade");
+        }
       }
 
       // 5) Cold worker hydrated from persisted snapshotCache:v1 claiming a host was previously capable MUST still probe live before mutating!
@@ -987,6 +1012,56 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(invalidDelegation.hostError).toContain("delegation");
       expect(invalidDelegation.hostError?.toLowerCase()).toContain("upgrade");
 
+      const autoDecideRoute = await mkSnapFrom({
+        ...completeData,
+        presence: "resting",
+        delegation: { presence: "resting", route: "auto_decide" },
+      });
+      expect(autoDecideRoute.delegation).toBeUndefined();
+      expect(autoDecideRoute.cliUpdateAvailable).toBe(true);
+      expect(autoDecideRoute.hostError).toContain("delegation");
+      expect(autoDecideRoute.hostError?.toLowerCase()).toContain("upgrade");
+
+      const leaseRouteWithoutLease = await mkSnapFrom({
+        ...completeData,
+        presence: "resting",
+        delegation: { presence: "resting", route: "lease", activeLease: null },
+      });
+      expect(leaseRouteWithoutLease.delegation).toBeUndefined();
+      expect(leaseRouteWithoutLease.cliUpdateAvailable).toBe(true);
+      expect(leaseRouteWithoutLease.hostError).toContain("delegation");
+      expect(leaseRouteWithoutLease.hostError?.toLowerCase()).toContain("upgrade");
+
+      const onlineLeaseMismatch = await mkSnapFrom({
+        ...completeData,
+        presence: "online",
+        delegation: {
+          presence: "online",
+          route: "lease",
+          activeLease: {
+            leaseId: "lease-mismatch-1",
+            scopeType: "global",
+            repo: null,
+            maxDecisions: 5,
+            usedDecisions: 0,
+            grantedAt: "2026-12-11T00:00:00.000Z",
+            expiresAt: "2026-12-11T08:00:00.000Z",
+          },
+        },
+      });
+      expect(onlineLeaseMismatch.delegation).toBeUndefined();
+      expect(onlineLeaseMismatch.cliUpdateAvailable).toBe(true);
+      expect(onlineLeaseMismatch.hostError).toContain("delegation");
+
+      const restingDefaultOnlineMismatch = await mkSnapFrom({
+        ...completeData,
+        presence: "resting",
+        delegation: { presence: "resting", route: "default_online" },
+      });
+      expect(restingDefaultOnlineMismatch.delegation).toBeUndefined();
+      expect(restingDefaultOnlineMismatch.cliUpdateAvailable).toBe(true);
+      expect(restingDefaultOnlineMismatch.hostError).toContain("delegation");
+
       // Worker path: cached valid cliVersion from first snapshot must NOT conceal missing cliVersion on a subsequent live response
       let liveStatusSeq = 0;
       const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
@@ -1008,7 +1083,9 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                 ? { ...completeData, cliVersion: undefined }
                 : liveStatusSeq === 3
                   ? { ...completeData, cliVersion: undefined }
-                  : { ...completeData, delegation: undefined };
+                  : liveStatusSeq === 4
+                    ? { ...completeData, delegation: undefined }
+                    : { ...completeData, presence: "resting", delegation: { presence: "resting", route: "auto_decide" } };
             return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data } };
           },
         },
@@ -1038,6 +1115,13 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(fourthLiveNoDelegation.cliVersion).toBe("3.5.0");
       expect(fourthLiveNoDelegation.cliUpdateAvailable).toBe(true);
       expect(fourthLiveNoDelegation.hostError).toContain("delegation");
+      // Same-version CLI with unrecognized delegation route (`auto_decide`) must also be flagged as incompatible through worker decorateSnapshot!
+      const fifthLiveAutoDecide = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
+      expect(fifthLiveAutoDecide.cliVersion).toBe("3.5.0");
+      expect(fifthLiveAutoDecide.delegation).toBeUndefined();
+      expect(fifthLiveAutoDecide.cliUpdateAvailable).toBe(true);
+      expect(fifthLiveAutoDecide.hostError).toContain("delegation");
+      expect(fifthLiveAutoDecide.hostError?.toLowerCase()).toContain("upgrade");
 
       // Panel rendering: incomplete snapshots (including real worker-decorated snapshots and pending decisions) surface CLI-outdated upgrade notice + Upgrade button and keep delegation controls unavailable
       const noPipelinesWithPending = await mkSnapFrom({
@@ -1052,7 +1136,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           }],
         },
       });
-      for (const badSnap of [noPipelinesWithPending, secondLiveMissingVer, fourthLiveNoDelegation]) {
+      for (const badSnap of [noPipelinesWithPending, secondLiveMissingVer, fourthLiveNoDelegation, autoDecideRoute, fifthLiveAutoDecide]) {
         const hBad = mountPanel(
           {
             "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/srv/owlgate", worktreePath: "/srv/owlgate", displayName: "owlgate" }),
@@ -1069,7 +1153,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         expect(txt).toContain("CLI 需要升级");
         expect(txt).not.toContain("连接异常");
         expect(findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("升级")).length).toBeGreaterThanOrEqual(2);
-        expect(findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")).toHaveLength(0);
+        expect(findNodes(tree, (n) => n.type === "Button" && ["托管", "切回在线", "撤销租约"].includes(collectText(n)))).toHaveLength(0);
         expect(findNodes(tree, (n) => n.type === "Button" && (collectText(n) === "接受" || collectText(n) === "回滚"))).toHaveLength(0);
         expect(txt).not.toContain("签发托管租约");
       }

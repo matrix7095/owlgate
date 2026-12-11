@@ -145,7 +145,7 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   localCliPath: "/home/dev/.local/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
   delegation: {
     presence: "online",
-    route: "ask_human",
+    route: "default_online",
     reason: "当前处于在线工作时段",
     enabled: true,
     activeLease: null,
@@ -259,7 +259,7 @@ const mkDelegationActiveScenario = (en: boolean) => mkScenario(
     presence: "resting",
     delegation: {
       presence: "resting",
-      route: "auto_decide",
+      route: "lease",
       reason: en ? "Active delegation lease" : "托管租约生效中",
       enabled: true,
       activeLease: {

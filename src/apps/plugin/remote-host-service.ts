@@ -1,5 +1,5 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
-import type { ActiveDelegationLeaseView, DelegationScriptProbeResult } from "../../kernel/delegation.js";
+import { isValidDelegationRouteState, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
 import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
@@ -196,8 +196,7 @@ function parseRemoteLease(raw: unknown): ActiveDelegationLeaseView | null {
 function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
   if (!isPlainObj(raw) || raw["supported"] === false) return null;
   const presence = raw["presence"] === "online" || raw["presence"] === "resting" ? raw["presence"] : null;
-  const route = asStr(raw["route"]);
-  if (!presence || !route || route === "legacy") return null;
+  if (!presence) return null;
   if (raw["enabled"] !== undefined && typeof raw["enabled"] !== "boolean") return null;
   if (raw["pendingDecisions"] !== undefined && !Array.isArray(raw["pendingDecisions"])) return null;
   let activeLease: ActiveDelegationLeaseView | null = null;
@@ -205,6 +204,8 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
     activeLease = parseRemoteLease(raw["activeLease"]);
     if (!activeLease) return null;
   }
+  const route = raw["route"];
+  if (!isValidDelegationRouteState(presence, route, Boolean(activeLease))) return null;
   const rawProbe = isPlainObj(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
   const scriptProbe: DelegationScriptProbeResult | null = rawProbe
     ? {

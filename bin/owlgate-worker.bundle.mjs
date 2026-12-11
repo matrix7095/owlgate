@@ -9632,6 +9632,36 @@ function assessRisk(input, rules, glob) {
 }
 
 // src/kernel/delegation.ts
+var DELEGATION_ROUTE_KINDS = [
+  "paused",
+  "pep_blocked",
+  "lease",
+  "script_resting",
+  "script_online",
+  "quiet_window",
+  "default_online"
+];
+var DELEGATION_ROUTE_KIND_SET = new Set(DELEGATION_ROUTE_KINDS);
+function isDelegationRouteKind(value) {
+  return typeof value === "string" && DELEGATION_ROUTE_KIND_SET.has(value);
+}
+function isValidDelegationRouteState(presence, route, hasActiveLease) {
+  if (!isDelegationRouteKind(route)) return false;
+  if (presence !== "online" && presence !== "resting") return false;
+  switch (route) {
+    case "lease":
+      return presence === "resting" && hasActiveLease;
+    case "script_resting":
+    case "quiet_window":
+      return presence === "resting";
+    case "default_online":
+    case "script_online":
+      return presence === "online";
+    case "paused":
+    case "pep_blocked":
+      return presence === "online" || hasActiveLease;
+  }
+}
 var DEFAULT_DELEGATION_TTL = "8h";
 var DEFAULT_MAX_DECISIONS_PER_LEASE = 5;
 var GLOBAL_ONLY_DELEGATION_KEYS = [
@@ -21214,8 +21244,7 @@ function parseRemoteLease(raw) {
 function mapRemoteDelegation(raw) {
   if (!isPlainObject(raw) || raw["supported"] === false) return null;
   const presence = raw["presence"] === "online" || raw["presence"] === "resting" ? raw["presence"] : null;
-  const route = asStr(raw["route"]);
-  if (!presence || !route || route === "legacy") return null;
+  if (!presence) return null;
   if (raw["enabled"] !== void 0 && typeof raw["enabled"] !== "boolean") return null;
   if (raw["pendingDecisions"] !== void 0 && !Array.isArray(raw["pendingDecisions"])) return null;
   let activeLease = null;
@@ -21223,6 +21252,8 @@ function mapRemoteDelegation(raw) {
     activeLease = parseRemoteLease(raw["activeLease"]);
     if (!activeLease) return null;
   }
+  const route = raw["route"];
+  if (!isValidDelegationRouteState(presence, route, Boolean(activeLease))) return null;
   const rawProbe = isPlainObject(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
   const scriptProbe = rawProbe ? {
     ok: rawProbe["ok"] === true,
@@ -23461,7 +23492,9 @@ function createPluginWorker(deps = {}) {
       }
       return snapshot;
     };
-    const isDelegationCapableSnapshot = (snap) => Boolean(snap && !snap.cliMissing && !snap.dataStale && !snap.hostError && snap.cliVersion && snap.delegation && snap.delegation.route !== "legacy");
+    const isDelegationCapableSnapshot = (snap) => Boolean(
+      snap && !snap.cliMissing && !snap.dataStale && !snap.hostError && snap.cliVersion && snap.delegation && isValidDelegationRouteState(snap.delegation.presence, snap.delegation.route, Boolean(snap.delegation.activeLease))
+    );
     const ensureRemoteDelegationCapable = async (hk, envName) => {
       const label = knownHostEntryByKey.get(hk)?.label ?? envName;
       const liveEntry = goodHostSnap.get(hk);

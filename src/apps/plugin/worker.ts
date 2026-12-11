@@ -12,7 +12,7 @@ import { runDelegationScriptProbe } from "../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
-import { resolveDelegationConfig } from "../../kernel/delegation.js";
+import { isValidDelegationRouteState, resolveDelegationConfig } from "../../kernel/delegation.js";
 import { parseCodexTrustReceipt, type CodexTrustReceipt } from "../../kernel/guidance.js";
 import { isWorktreeBadgeStyle, stripManagedWorktreeBadgePrefix, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { isPlainObject as isObj } from "../../kernel/utils.js";
@@ -1774,7 +1774,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     };
 
     const isDelegationCapableSnapshot = (snap: V1PanelSnapshot | null | undefined): boolean =>
-      Boolean(snap && !snap.cliMissing && !snap.dataStale && !snap.hostError && snap.cliVersion && snap.delegation && snap.delegation.route !== "legacy");
+      Boolean(
+        snap
+        && !snap.cliMissing
+        && !snap.dataStale
+        && !snap.hostError
+        && snap.cliVersion
+        && snap.delegation
+        && isValidDelegationRouteState(snap.delegation.presence, snap.delegation.route, Boolean(snap.delegation.activeLease)),
+      );
 
     const ensureRemoteDelegationCapable = async (
       hk: string,

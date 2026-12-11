@@ -8,14 +8,45 @@ import {
 export { detectDelegationRelaxation };
 
 export type EffectivePresenceMode = "online" | "resting";
-export type DelegationRouteKind =
-  | "paused"
-  | "pep_blocked"
-  | "lease"
-  | "script_resting"
-  | "script_online"
-  | "quiet_window"
-  | "default_online";
+export const DELEGATION_ROUTE_KINDS = [
+  "paused",
+  "pep_blocked",
+  "lease",
+  "script_resting",
+  "script_online",
+  "quiet_window",
+  "default_online",
+] as const;
+
+export type DelegationRouteKind = (typeof DELEGATION_ROUTE_KINDS)[number];
+
+const DELEGATION_ROUTE_KIND_SET: ReadonlySet<string> = new Set(DELEGATION_ROUTE_KINDS);
+
+export function isDelegationRouteKind(value: unknown): value is DelegationRouteKind {
+  return typeof value === "string" && DELEGATION_ROUTE_KIND_SET.has(value);
+}
+
+export function isValidDelegationRouteState(
+  presence: unknown,
+  route: unknown,
+  hasActiveLease: boolean,
+): route is DelegationRouteKind {
+  if (!isDelegationRouteKind(route)) return false;
+  if (presence !== "online" && presence !== "resting") return false;
+  switch (route) {
+    case "lease":
+      return presence === "resting" && hasActiveLease;
+    case "script_resting":
+    case "quiet_window":
+      return presence === "resting";
+    case "default_online":
+    case "script_online":
+      return presence === "online";
+    case "paused":
+    case "pep_blocked":
+      return presence === "online" || hasActiveLease;
+  }
+}
 
 export type AvailabilityScriptState = "online" | "resting" | "default";
 

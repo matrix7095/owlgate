@@ -2500,7 +2500,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { presence: "resting", route: "auto_decide" }, pipelines: [], reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "3.5.0", presence: "online", paused: false, delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] }, pipelines: [], reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
                 : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { presence: "resting", lease: { leaseId: "lease-cold-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
@@ -3198,7 +3198,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.0",
                     presence: "online",
                     paused: false,
-                    delegation: { presence: "online", route: "ask_human" },
+                    delegation: { presence: "online", route: "default_online" },
                     pipelines: [],
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
@@ -6093,7 +6093,9 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.1",
                     presence: pairedPresence,
                     paused: pairedPaused,
-                    delegation: { presence: pairedPresence, route: pairedPresence === "resting" ? "auto_decide" : "ask_human" },
+                    delegation: pairedPresence === "resting"
+                      ? { presence: "resting", route: "lease", activeLease: { leaseId: "lease-p-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                      : { presence: "online", route: "default_online" },
                     pipelines: [],
                     reviewers: [],
                     oracles: [],
