@@ -683,14 +683,21 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     const repo = makeTempGitPluginRepo();
     const resolverPath = join(REPO_ROOT, "tools/resolve-changed-panel-views.mjs");
     try {
-      // 1. Clean empty diff against valid base skips cleanly
-      const cleanRes = spawnSync(
-        process.execPath,
-        [resolverPath, "--base", "base-ref", "--cwd", repo.dir],
-        { cwd: REPO_ROOT, encoding: "utf8" },
-      );
-      expect(cleanRes.status, cleanRes.stderr).toBe(0);
-      expect(JSON.parse(cleanRes.stdout)).toMatchObject({ skip: true, fullRebuild: false, changedCount: 0, views: [] });
+      // 1. Clean empty diff against valid base skips cleanly (also via symlinked script path on POSIX, as on macOS /var -> /private/var)
+      const symlinkDir = process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "owlgate-resolver-link-")) : null;
+      const invokedResolver = symlinkDir ? join(symlinkDir, "resolve-changed-panel-views.mjs") : resolverPath;
+      if (symlinkDir) symlinkSync(resolverPath, invokedResolver);
+      try {
+        const cleanRes = spawnSync(
+          process.execPath,
+          [invokedResolver, "--base", "base-ref", "--cwd", repo.dir],
+          { cwd: REPO_ROOT, encoding: "utf8" },
+        );
+        expect(cleanRes.status, cleanRes.stderr).toBe(0);
+        expect(JSON.parse(cleanRes.stdout)).toMatchObject({ skip: true, fullRebuild: false, changedCount: 0, views: [] });
+      } finally {
+        if (symlinkDir) rmSync(symlinkDir, { recursive: true, force: true });
+      }
 
       // 2. Unavailable base ref fails closed to full coverage (14 views including delegation_active/_en)
       const missingRes = spawnSync(
