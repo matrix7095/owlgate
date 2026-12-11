@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "description": "Policy layer for Oracle + Reviewer workflows on Orca.",
   "author": {
     "name": "matrix7095",
@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate sidebar panel with worktree pipeline timeline and Settings views."
+    "alt": "OwlGate cover showcasing Oracle + Reviewer policy layer and Worktree, Project, and Host timeline inspector."
   },
   "engines": {
     "orca": ">=1.4.292"

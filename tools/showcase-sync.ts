@@ -1,0 +1,553 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ROOT = resolve(import.meta.dirname, "..");
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+const WATERMARK_RE = /<!--\s*owlgate:showcase-synced\s+([^\s]+)\s*-->/;
+const CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+const ALLOWED_EN_CJK_LINE = "> [中文文档](./README.zh-CN.md)";
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const EXPECTED_COVER_WIDTH = 1600;
+const EXPECTED_COVER_HEIGHT = 1000;
+const MAX_COVER_BYTES = 1_048_576;
+const SYNC_PR_BRANCH_PREFIX = "chore/sync-showcase";
+const BUILTIN_CLI_TOKENS = new Set(["help", "--help", "-h", "--version", "-v"]);
+
+export interface Semver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: string | null;
+}
+
+export interface ShowcasePrecheckInput {
+  readonly syncedVersion: string | null;
+  readonly latestVersion: string;
+  readonly dayOfWeek: number;
+  readonly weeklyDay: number;
+  readonly hasOpenSyncPr: boolean;
+  readonly prCheckFailed?: boolean;
+  readonly minorAgeDays?: number | null;
+}
+
+export interface ShowcasePrecheckDecision {
+  readonly shouldRun: boolean;
+  readonly reason:
+    | "pr_check_failed"
+    | "open_sync_pr_exists"
+    | "invalid_latest_version"
+    | "uninitialized"
+    | "invalid_synced_version"
+    | "major_bump"
+    | "minor_bump_weekly"
+    | "minor_waiting_weekly_day"
+    | "up_to_date";
+  readonly syncedVersion: string | null;
+  readonly latestVersion: string;
+}
+
+export interface DocsConsistencyInput {
+  readonly cliCommands: readonly string[];
+  readonly readmeEn: string;
+  readonly readmeZh: string;
+  readonly manifest: {
+    readonly description?: unknown;
+    readonly icon?: unknown;
+    readonly cover?: {
+      readonly path?: unknown;
+      readonly alt?: unknown;
+    };
+  };
+  readonly iconPng?: Buffer | null;
+  readonly coverPng?: Buffer | null;
+}
+
+export interface DocsConsistencyResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly syncedVersion: string | null;
+  readonly checkedCommands: number;
+}
+
+export function parseSemver(raw: string | null | undefined): Semver | null {
+  if (typeof raw !== "string") return null;
+  const match = SEMVER_RE.exec(raw.trim());
+  if (!match) return null;
+  return {
+    major: Number.parseInt(match[1]!, 10),
+    minor: Number.parseInt(match[2]!, 10),
+    patch: Number.parseInt(match[3]!, 10),
+    prerelease: match[4] ?? null,
+  };
+}
+
+export function extractSyncedVersion(readmeContent: string): string | null {
+  const match = WATERMARK_RE.exec(readmeContent);
+  return match?.[1]?.trim() ?? null;
+}
+
+export function extractCliCommandsFromDispatch(dispatchSource: string): string[] {
+  const startMatch = /export\s+const\s+CLI_COMMANDS\b[^=]*=\s*\{/.exec(dispatchSource);
+  if (!startMatch) {
+    throw new Error("Could not locate `export const CLI_COMMANDS = { ... }` in dispatch.ts.");
+  }
+  const openBraceIndex = startMatch.index + startMatch[0].length - 1;
+  let depth = 0;
+  let endIndex = -1;
+  for (let i = openBraceIndex; i < dispatchSource.length; i += 1) {
+    const ch = dispatchSource[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        endIndex = i;
+        break;
+      }
+    }
+  }
+  if (endIndex < 0) {
+    throw new Error("Unterminated `CLI_COMMANDS` object literal in dispatch.ts.");
+  }
+  const body = dispatchSource.slice(openBraceIndex + 1, endIndex);
+  const commands: string[] = [];
+  const keyRe = /^\s*(?:"([a-z0-9-]+)"|([a-z][a-z0-9-]*))\s*:\s*\{/gm;
+  for (const match of body.matchAll(keyRe)) {
+    const name = match[1] ?? match[2];
+    if (name) commands.push(name);
+  }
+  return commands;
+}
+
+export function readPngDimensions(buffer: Buffer): { readonly width: number; readonly height: number } | null {
+  if (buffer.length < 24) return null;
+  if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  if (buffer.subarray(12, 16).toString("ascii") !== "IHDR") return null;
+  const width = buffer.readUInt32BE(16);
+  const height = buffer.readUInt32BE(20);
+  if (width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+export function evaluateShowcasePrecheck(input: ShowcasePrecheckInput): ShowcasePrecheckDecision {
+  if (input.prCheckFailed) {
+    return {
+      shouldRun: false,
+      reason: "pr_check_failed",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  if (input.hasOpenSyncPr) {
+    return {
+      shouldRun: false,
+      reason: "open_sync_pr_exists",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  const latest = parseSemver(input.latestVersion);
+  if (!latest) {
+    return {
+      shouldRun: false,
+      reason: "invalid_latest_version",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  if (!input.syncedVersion) {
+    return {
+      shouldRun: true,
+      reason: "uninitialized",
+      syncedVersion: null,
+      latestVersion: input.latestVersion,
+    };
+  }
+  const synced = parseSemver(input.syncedVersion);
+  if (!synced) {
+    return {
+      shouldRun: true,
+      reason: "invalid_synced_version",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  if (latest.major > synced.major) {
+    return {
+      shouldRun: true,
+      reason: "major_bump",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  if (latest.major === synced.major && latest.minor > synced.minor) {
+    if (input.dayOfWeek === input.weeklyDay) {
+      return {
+        shouldRun: true,
+        reason: "minor_bump_weekly",
+        syncedVersion: input.syncedVersion,
+        latestVersion: input.latestVersion,
+      };
+    }
+    return {
+      shouldRun: false,
+      reason: "minor_waiting_weekly_day",
+      syncedVersion: input.syncedVersion,
+      latestVersion: input.latestVersion,
+    };
+  }
+  return {
+    shouldRun: false,
+    reason: "up_to_date",
+    syncedVersion: input.syncedVersion,
+    latestVersion: input.latestVersion,
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractInvokedCliCommands(markdown: string): string[] {
+  const found: string[] = [];
+  const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
+  for (const match of markdown.matchAll(fenceRe)) {
+    const lang = (match[1] ?? "").trim().toLowerCase();
+    if (lang && !["bash", "sh", "shell", "zsh", "console", "text", "powershell", "pwsh", "ps1"].includes(lang)) {
+      continue;
+    }
+    const body = match[2] ?? "";
+    for (const rawLine of body.split(/\r?\n/)) {
+      const stripped = rawLine.trim().replace(/^(?:\$|PS(?:[^>]*)?>|>)\s+/, "");
+      if (!stripped || stripped.startsWith("#")) continue;
+      const cmdRe = /(?:^|[|;&]\s*)owlgate\s+([A-Za-z0-9<>_-]+)/g;
+      for (const cmdMatch of stripped.matchAll(cmdRe)) {
+        const token = cmdMatch[1];
+        if (!token || token.startsWith("<") || token.startsWith("$") || BUILTIN_CLI_TOKENS.has(token)) {
+          continue;
+        }
+        found.push(token);
+      }
+    }
+  }
+  return found;
+}
+
+export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsistencyResult {
+  const errors: string[] = [];
+  const commandSet = new Set(input.cliCommands);
+  if (commandSet.size === 0) {
+    errors.push("CLI_COMMANDS registry is empty.");
+  }
+
+  for (const [label, content] of [
+    ["README.md", input.readmeEn],
+    ["README.zh-CN.md", input.readmeZh],
+  ] as const) {
+    for (const cmd of input.cliCommands) {
+      const documentedRe = new RegExp("`owlgate\\s+" + escapeRegExp(cmd) + "(?:\\s|`)", "m");
+      if (!documentedRe.test(content)) {
+        errors.push(`${label} does not document CLI command \`owlgate ${cmd}\`.`);
+      }
+    }
+
+    for (const invoked of extractInvokedCliCommands(content)) {
+      if (!commandSet.has(invoked)) {
+        errors.push(`${label} code block invokes unknown command \`owlgate ${invoked}\`.`);
+      }
+    }
+  }
+
+  const syncedVersion = extractSyncedVersion(input.readmeEn);
+  if (!syncedVersion) {
+    errors.push("README.md is missing showcase watermark `<!-- owlgate:showcase-synced X.Y.Z -->`.");
+  } else if (!parseSemver(syncedVersion)) {
+    errors.push(`README.md showcase watermark "${syncedVersion}" is not valid SemVer.`);
+  }
+
+  for (const [index, rawLine] of input.readmeEn.split(/\r?\n/).entries()) {
+    if (rawLine.trim() === ALLOWED_EN_CJK_LINE) continue;
+    if (CJK_RE.test(rawLine)) {
+      errors.push(`README.md:${index + 1} contains unexpected CJK text outside the Chinese README link.`);
+    }
+  }
+
+  if (typeof input.manifest.description !== "string" || input.manifest.description.trim().length === 0) {
+    errors.push("orca-plugin.json `description` must be a non-empty string.");
+  }
+  if (typeof input.manifest.icon !== "string" || input.manifest.icon.trim().length === 0) {
+    errors.push("orca-plugin.json `icon` must be a non-empty path.");
+  } else if (!input.iconPng) {
+    errors.push(`orca-plugin.json icon file "${input.manifest.icon}" is missing.`);
+  } else if (!readPngDimensions(input.iconPng)) {
+    errors.push(`orca-plugin.json icon file "${input.manifest.icon}" is not a valid PNG.`);
+  }
+
+  const coverPath = input.manifest.cover?.path;
+  const coverAlt = input.manifest.cover?.alt;
+  if (typeof coverAlt !== "string" || coverAlt.trim().length === 0) {
+    errors.push("orca-plugin.json `cover.alt` must be a non-empty string.");
+  }
+  if (typeof coverPath !== "string" || coverPath.trim().length === 0) {
+    errors.push("orca-plugin.json `cover.path` must be a non-empty path.");
+  } else if (!input.coverPng) {
+    errors.push(`orca-plugin.json cover file "${coverPath}" is missing.`);
+  } else {
+    const dims = readPngDimensions(input.coverPng);
+    if (!dims) {
+      errors.push(`orca-plugin.json cover file "${coverPath}" is not a valid PNG.`);
+    } else if (dims.width !== EXPECTED_COVER_WIDTH || dims.height !== EXPECTED_COVER_HEIGHT) {
+      errors.push(
+        `orca-plugin.json cover file "${coverPath}" must be ${EXPECTED_COVER_WIDTH}x${EXPECTED_COVER_HEIGHT} PNG (found ${dims.width}x${dims.height}).`,
+      );
+    }
+    if (input.coverPng.length > MAX_COVER_BYTES) {
+      errors.push(
+        `orca-plugin.json cover file "${coverPath}" exceeds Orca's ${MAX_COVER_BYTES}-byte artifact limit (found ${input.coverPng.length} bytes).`,
+      );
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    syncedVersion,
+    checkedCommands: input.cliCommands.length,
+  };
+}
+
+export function getDayOfWeekInTimezone(date: Date, timeZone: string): number {
+  const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone }).format(date);
+  const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return map[weekday] ?? date.getUTCDay();
+}
+
+function runGit(repoDir: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd: repoDir,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function tryRunGit(repoDir: string, args: readonly string[]): string | null {
+  try {
+    return runGit(repoDir, args);
+  } catch {
+    return null;
+  }
+}
+
+function checkOpenShowcasePr(repoDir: string): { readonly hasOpenSyncPr: boolean; readonly prCheckFailed: boolean } {
+  try {
+    const raw = execFileSync(
+      "gh",
+      ["pr", "list", "--state", "open", "--limit", "50", "--json", "headRefName,title"],
+      {
+        cwd: repoDir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const parsed = JSON.parse(raw) as Array<{ readonly headRefName?: string }>;
+    const hasOpenSyncPr = parsed.some(
+      (pr) => typeof pr.headRefName === "string" && pr.headRefName.startsWith(SYNC_PR_BRANCH_PREFIX),
+    );
+    return { hasOpenSyncPr, prCheckFailed: false };
+  } catch {
+    return { hasOpenSyncPr: false, prCheckFailed: true };
+  }
+}
+
+function readLocalRepoDocsCheck(repoDir: string): DocsConsistencyResult {
+  const dispatchSource = readFileSync(join(repoDir, "src/apps/cli/dispatch.ts"), "utf8");
+  const cliCommands = extractCliCommandsFromDispatch(dispatchSource);
+  const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
+  const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
+  const manifest = JSON.parse(readFileSync(join(repoDir, "orca-plugin.json"), "utf8")) as {
+    readonly description?: unknown;
+    readonly icon?: unknown;
+    readonly cover?: { readonly path?: unknown; readonly alt?: unknown };
+  };
+  const iconRel = typeof manifest.icon === "string" ? manifest.icon : "";
+  const coverRel = typeof manifest.cover?.path === "string" ? manifest.cover.path : "";
+  const iconPng = iconRel && existsSync(join(repoDir, iconRel)) ? readFileSync(join(repoDir, iconRel)) : null;
+  const coverPng = coverRel && existsSync(join(repoDir, coverRel)) ? readFileSync(join(repoDir, coverRel)) : null;
+  return checkDocsConsistency({ cliCommands, readmeEn, readmeZh, manifest, iconPng, coverPng });
+}
+
+function computeMinorAgeDays(repoDir: string, syncedVersion: string | null, ref: string): number | null {
+  const baseRef = syncedVersion && tryRunGit(repoDir, ["rev-parse", "--verify", `v${syncedVersion}`])
+    ? `v${syncedVersion}`
+    : null;
+  if (!baseRef) return null;
+  const oldestIso = tryRunGit(repoDir, [
+    "log",
+    "--reverse",
+    "--format=%cI",
+    "-n",
+    "1",
+    `${baseRef}..${ref}`,
+    "--",
+    "package.json",
+  ]);
+  if (!oldestIso) return null;
+  const ts = Date.parse(oldestIso);
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, (Date.now() - ts) / (1000 * 60 * 60 * 24));
+}
+
+function buildBrief(repoDir: string): Record<string, unknown> {
+  const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8")) as { readonly version?: string };
+  const currentVersion = pkg.version ?? "0.0.0";
+  const check = readLocalRepoDocsCheck(repoDir);
+  const syncedTag = check.syncedVersion ? `v${check.syncedVersion}` : null;
+  const baseRef =
+    (syncedTag && tryRunGit(repoDir, ["rev-parse", "--verify", syncedTag]) ? syncedTag : null) ??
+    tryRunGit(repoDir, ["log", "-n", "1", "--format=%H", "--", "README.md"]);
+  const commitRange = baseRef ? `${baseRef}..HEAD` : null;
+  const commits = commitRange
+    ? (tryRunGit(repoDir, ["log", "--oneline", commitRange]) ?? "").split(/\r?\n/).filter(Boolean)
+    : [];
+  const changedFiles = commitRange
+    ? (tryRunGit(repoDir, ["diff", "--name-only", commitRange]) ?? "").split(/\r?\n/).filter(Boolean)
+    : [];
+  const panelChanged = changedFiles.some(
+    (f) => f.startsWith("src/apps/plugin/panel") || f.startsWith("messages/") || f === "orca-plugin.json",
+  );
+  const cliChanged = changedFiles.some((f) => f.startsWith("src/apps/cli/"));
+  return {
+    currentVersion,
+    syncedVersion: check.syncedVersion,
+    baseRef,
+    commitsCount: commits.length,
+    featCommits: commits.filter((c) => /^[0-9a-f]+\s+feat(?:\(|:|!)/.test(c)),
+    panelChanged,
+    cliChanged,
+    docsCheck: check,
+  };
+}
+
+function parseArgs(argv: readonly string[]): {
+  readonly mode: "check" | "precheck" | "brief";
+  readonly repoDir: string;
+  readonly weeklyDay: number;
+  readonly timeZone: string;
+  readonly json: boolean;
+  readonly noFetch: boolean;
+  readonly skipPrCheck: boolean;
+} {
+  let mode: "check" | "precheck" | "brief" = "check";
+  let repoDir = ROOT;
+  let weeklyDay = 1;
+  let timeZone = "Asia/Shanghai";
+  let json = false;
+  let noFetch = false;
+  let skipPrCheck = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]!;
+    if (arg === "--precheck") mode = "precheck";
+    else if (arg === "--check") mode = "check";
+    else if (arg === "--brief") mode = "brief";
+    else if (arg === "--json") json = true;
+    else if (arg === "--no-fetch") noFetch = true;
+    else if (arg === "--skip-pr-check") skipPrCheck = true;
+    else if (arg === "--repo" && argv[i + 1]) {
+      repoDir = resolve(argv[i + 1]!);
+      i += 1;
+    } else if (arg === "--weekly-day" && argv[i + 1]) {
+      weeklyDay = Number.parseInt(argv[i + 1]!, 10);
+      i += 1;
+    } else if (arg === "--tz" && argv[i + 1]) {
+      timeZone = argv[i + 1]!;
+      i += 1;
+    }
+  }
+  return { mode, repoDir, weeklyDay, timeZone, json, noFetch, skipPrCheck };
+}
+
+function main(): void {
+  const args = parseArgs(process.argv.slice(2));
+
+  if (args.mode === "check") {
+    const res = readLocalRepoDocsCheck(args.repoDir);
+    if (args.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res.ok) {
+      console.error("ERROR: Showcase docs check failed:");
+      for (const err of res.errors) console.error(`  - ${err}`);
+    } else {
+      console.log(
+        `OK: Showcase docs check passed (${res.checkedCommands} CLI commands verified, synced=${res.syncedVersion}).`,
+      );
+    }
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (args.mode === "brief") {
+    const brief = buildBrief(args.repoDir);
+    console.log(JSON.stringify(brief, null, 2));
+    return;
+  }
+
+  // --precheck mode: exit 0 to trigger agent, exit 1 to skip
+  if (!args.noFetch) {
+    try {
+      runGit(args.repoDir, ["fetch", "--quiet", "origin", "main"]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (args.json) {
+        console.log(JSON.stringify({ shouldRun: false, reason: "git_fetch_failed", detail: msg }));
+      } else {
+        console.error(`SKIP: git fetch origin main failed: ${msg}`);
+      }
+      process.exit(1);
+    }
+  }
+
+  const ref = args.noFetch ? "HEAD" : "origin/main";
+  const pkgRaw = tryRunGit(args.repoDir, ["show", `${ref}:package.json`]);
+  const readmeRaw = tryRunGit(args.repoDir, ["show", `${ref}:README.md`]);
+  if (!pkgRaw || !readmeRaw) {
+    if (args.json) {
+      console.log(JSON.stringify({ shouldRun: false, reason: "ref_read_failed", ref }));
+    } else {
+      console.error(`SKIP: unable to read package.json or README.md from ${ref}.`);
+    }
+    process.exit(1);
+  }
+
+  const latestVersion = (JSON.parse(pkgRaw) as { readonly version?: string }).version ?? "";
+  const syncedVersion = extractSyncedVersion(readmeRaw);
+  const prState = args.skipPrCheck
+    ? { hasOpenSyncPr: false, prCheckFailed: false }
+    : checkOpenShowcasePr(args.repoDir);
+  const dayOfWeek = getDayOfWeekInTimezone(new Date(), args.timeZone);
+  const minorAgeDays = computeMinorAgeDays(args.repoDir, syncedVersion, ref);
+
+  const decision = evaluateShowcasePrecheck({
+    syncedVersion,
+    latestVersion,
+    dayOfWeek,
+    weeklyDay: args.weeklyDay,
+    hasOpenSyncPr: prState.hasOpenSyncPr,
+    prCheckFailed: prState.prCheckFailed,
+    minorAgeDays,
+  });
+
+  if (args.json) {
+    console.log(JSON.stringify({ ...decision, dayOfWeek, weeklyDay: args.weeklyDay, timeZone: args.timeZone, minorAgeDays }));
+  } else {
+    console.log(
+      `${decision.shouldRun ? "TRIGGER" : "SKIP"}: ${decision.reason} (synced=${decision.syncedVersion ?? "none"}, latest=${decision.latestVersion})`,
+    );
+  }
+  process.exit(decision.shouldRun ? 0 : 1);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main();
+}

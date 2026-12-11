@@ -15,6 +15,7 @@ import { validateMessageCatalogPair } from "../../tools/compile-i18n.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
+import { checkDocsConsistency } from "../../tools/showcase-sync.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
@@ -344,5 +345,71 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     );
     expect(relaxations.length).toBeGreaterThan(0);
     expect(relaxations[0]).toContain("blocking rubric weakened");
+  });
+
+  it("checkDocsConsistency fails on missing commands, unknown CLI examples, leaked CJK, missing watermark, and bad cover PNG", () => {
+    const fakePng = (w: number, h: number): Buffer => {
+      const buf = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+      buf.write("IHDR", 12, "ascii");
+      buf.writeUInt32BE(w, 16);
+      buf.writeUInt32BE(h, 20);
+      return buf;
+    };
+    const res = checkDocsConsistency({
+      cliCommands: ["init", "review"],
+      readmeEn: [
+        "# OwlGate",
+        "",
+        "`owlgate init`",
+        "",
+        'Run "试跑当前改动"',
+        "",
+        "```bash",
+        "owlgate ghost-cmd",
+        "```",
+        "",
+        "```powershell",
+        "owlgate ghost-ps",
+        "```",
+      ].join("\n"),
+      readmeZh: [
+        "# OwlGate",
+        "",
+        "`owlgate init`",
+        "",
+        "```console",
+        "$ owlgate mistyped",
+        "```",
+      ].join("\n"),
+      manifest: {
+        description: "",
+        icon: "assets/icon.png",
+        cover: { path: "assets/cover.png", alt: "" },
+      },
+      iconPng: fakePng(256, 256),
+      coverPng: fakePng(800, 600),
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.includes("README.md does not document CLI command `owlgate review`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("README.zh-CN.md does not document CLI command `owlgate review`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-cmd`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-ps`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unknown command `owlgate mistyped`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("missing showcase watermark"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("1600x1000 PNG"))).toBe(true);
+
+    const oversizedCover = Buffer.concat([fakePng(1600, 1000), Buffer.alloc(1_048_576)]);
+    const sizeRes = checkDocsConsistency({
+      cliCommands: ["init"],
+      readmeEn: "# OwlGate\n\n`owlgate init`\n\n<!-- owlgate:showcase-synced 3.3.0 -->\n",
+      readmeZh: "# OwlGate\n\n`owlgate init`\n",
+      manifest: { description: "desc", icon: "assets/icon.png", cover: { path: "assets/cover.png", alt: "alt" } },
+      iconPng: fakePng(256, 256),
+      coverPng: oversizedCover,
+    });
+    expect(sizeRes.ok).toBe(false);
+    expect(sizeRes.errors.some((e) => e.includes("1048576-byte artifact limit"))).toBe(true);
   });
 });
