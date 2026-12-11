@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.4.0
+
+### Minor Changes
+
+- 515c833: Add composable role-scoped Rubrics (`rubrics` / 准则) across built-in (`owlgate/*`), global (`user/*`), and repo (`repo/*`) tiers with deterministic new-comment diff precheck, trusted base-ref loading and `INV-18` L2 guards, advisory severity capping, SQLite `findings.rubric_id` false-positive tracking in `owlgate report`, and bilingual Orca plugin panel management.
+
+### Patch Changes
+
+- 449ea7a: Fix macOS and POSIX Codex auto-trust executable discovery: allow known git-backed package/version manager roots (Homebrew, nvm, asdf) without weakening untrusted-repo checks, preserve invocation paths for multi-call symlink shims (`mise`, `volta`), and fall back to standard macOS/POSIX Codex locations (`Codex.app`, Homebrew, user tool bins) when `PATH` is minimal.
+- 436cd38: Refresh `assets/cover.png` with an updated English `1600x1000` OwlGate cover, synchronize `README.md` / `README.zh-CN.md` with all 21 CLI commands and the current Orca timeline panel, and add `tools/showcase-sync.ts` (`docs:check`, `docs:brief`, `docs:precheck`) for automated showcase maintenance.
+
 ## 3.3.0
 
 ### Minor Changes

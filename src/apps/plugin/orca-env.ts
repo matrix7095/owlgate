@@ -15,7 +15,7 @@ import { PAIRED_ENV_PREFIX } from "./host-key.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
-export const DEFAULT_RELEASE_TAG = "v3.3.0";
+export const DEFAULT_RELEASE_TAG = "v3.4.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 export const DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 export const HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";

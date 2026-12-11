@@ -40536,7 +40536,7 @@ import { homedir as homedir7 } from "node:os";
 import { dirname as dirname9, join as join13, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
-var DEFAULT_RELEASE_TAG = "v3.3.0";
+var DEFAULT_RELEASE_TAG = "v3.4.0";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
