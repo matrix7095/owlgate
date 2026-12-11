@@ -53,7 +53,7 @@ owlgate why HEAD
 | `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
 | `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE`, models, candidate chains, forge token, and hooks |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
-| `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `用户跳过`) |
+| `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `User skipped:`) |
 | `owlgate oracle plan <file>` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
 | `owlgate oracle decide <file>` | L1 proxy decision while `resting` (`DECIDE` with non-empty `rollback_plan` / `ESCALATE_HUMAN`) |
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
@@ -62,10 +62,16 @@ owlgate why HEAD
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
 | `owlgate status [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso>] [--json]` | Period/morning summary for Orca automations |
-| `owlgate presence online\|resting` | Set presence state (governs `oracle decide`) |
+| `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
+| `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
 | `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
-| `owlgate config show\|set\|path` | Inspect or edit `.owlgate/policy.yaml` |
+| `owlgate config show\|set\|unset\|promote\|path` | Inspect or edit layered global and repository policy files |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks |
+| `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
+| `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
+| `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
+| `owlgate upgrade [--check] [--version]` | Check the latest OwlGate CLI release and print manual upgrade instructions |
 | `owlgate version` | Print CLI version and protocol range |
 
 ### Unified Exit Codes
@@ -74,16 +80,15 @@ owlgate why HEAD
 
 ## Orca Plugin Panel
 
-The sidebar panel (`src/apps/plugin/panel.tsx`) is an interactive control panel without duplicating conversation logs:
+The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):
 
-- **Main view (2 tabs)**:
-  - **Reviewer**: branch, verdict, round count, arbitration/same-family badges, model, and `totalTokens` (read from Orca `agent.listSessions`). Clicking a row focuses a running terminal, resumes an ended session via `agent.resume`, or opens the worktree if history is gone.
-  - **Oracle**: plan/decision/arbitration cases with conclusion, model, `totalTokens`, and session jump.
-  - **Host & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), select repository workspaces, refresh snapshots, toggle dispatch pause/resume, install/sync the bundled CLI, and open **Settings**.
-- **Settings view (3 sub-tabs)**:
-  - **Models**: inspect available agent models reported by Orca and edit ordered Oracle / Reviewer candidate chains and effort levels.
-  - **Policy**: review declarative rules, run a live **"试跑当前改动"** dry-run, edit cross-family policy, round/token limits, and `presence` (`online` / `resting`), and write changes to `.owlgate/policy.yaml` locally or on a paired remote host.
-  - **System**: inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check for newer GitHub releases (read-only metadata lookup), inspect/copy/export/clear redacted diagnostic logs, and view prompt templates.
+- **Timeline view (3 scopes: `Worktree` / `Project` / `Host`)**:
+  - **Worktree**: reverse-chronological pipeline of Oracle plan reviews, Reviewer rounds, findings raised/resolved, disputes/arbitrations, model, duration, and `totalTokens`. Clicking a step expands details in place with direct session jump (`agent.resume` or terminal focus) and file links (`editor.open`).
+  - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host.
+  - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**.
+- **Settings view (2 sub-tabs)**:
+  - **Review & Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, round/token limits), configure per-agent **quota floors** (`quotas`), configure **delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
+  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
 
 ### Paired-Host Execution & Files Written Outside the Plugin Directory
 
@@ -195,3 +200,6 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [Architecture & Extending Policy](./docs/guide/extending.md)
 - [Protocol, Schemas & Storage](./docs/protocol.md)
 - [ADR-0003: Oracle + Reviewer Policy Layer](./docs/adr/0003-oracle-reviewer-policy-layer.md)
+- [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
+
+<!-- owlgate:showcase-synced 3.3.0 -->
