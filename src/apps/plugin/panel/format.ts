@@ -50,38 +50,103 @@ export function formatStepLabel(
 }
 
 export function formatGuidanceAgentReason(
-  ag: Pick<GuidanceAgentStatus, "state" | "configPaths" | "reason">,
+  ag: Pick<GuidanceAgentStatus, "state" | "configPaths" | "reason" | "reasonCode" | "reasonParams">,
   locale: SupportedLocale = DEFAULT_LOCALE,
 ): string {
+  const code = ag.reasonCode;
+  if (!code) return ag.reason;
   const o = { locale };
-  switch (ag.state) {
+  switch (code) {
     case "unsupported": return m.guidance_reason_unsupported({}, o);
     case "not_installed": return m.guidance_reason_not_installed({}, o);
     case "partial": {
-      const total = ag.configPaths.length;
-      const installed = ag.configPaths.filter((p) => p.installed).length;
+      const total = typeof ag.reasonParams?.["total"] === "number" ? ag.reasonParams["total"] : ag.configPaths.length;
+      const installed = typeof ag.reasonParams?.["installed"] === "number"
+        ? ag.reasonParams["installed"]
+        : ag.configPaths.filter((p) => p.installed).length;
       return total > 0 ? m.guidance_reason_partial({ installed, total }, o) : ag.reason;
     }
     case "disabled_by_user": return m.guidance_reason_disabled({}, o);
     case "needs_trust": return m.guidance_reason_needs_trust({}, o);
     case "paused_by_switch": return m.guidance_reason_paused({}, o);
     case "active": return m.guidance_reason_active({}, o);
+    default: return ag.reason;
   }
 }
 
 export function formatGuidanceAgentActionHint(
-  ag: Pick<GuidanceAgentStatus, "state" | "id" | "actionHint">,
+  ag: Pick<GuidanceAgentStatus, "state" | "id" | "actionHint" | "actionHintCode" | "actionHintParams">,
   locale: SupportedLocale = DEFAULT_LOCALE,
 ): string | null {
   if (!ag.actionHint) return null;
+  const code = ag.actionHintCode;
+  if (!code) return ag.actionHint;
   const o = { locale };
-  switch (ag.state) {
-    case "not_installed": return m.guidance_action_hint_install({ id: ag.id }, o);
-    case "partial": return m.guidance_action_hint_partial({ id: ag.id }, o);
+  const targetId = typeof ag.actionHintParams?.["id"] === "string" && ag.actionHintParams["id"]
+    ? ag.actionHintParams["id"]
+    : ag.id;
+  switch (code) {
+    case "install": return m.guidance_action_hint_install({ id: targetId }, o);
+    case "partial": return m.guidance_action_hint_partial({ id: targetId }, o);
     case "disabled_by_user": return m.guidance_action_hint_disabled({}, o);
     case "needs_trust": return m.guidance_action_hint_needs_trust({}, o);
     case "paused_by_switch": return m.guidance_action_hint_paused({}, o);
     default: return ag.actionHint;
+  }
+}
+
+export function formatDelegationReason(
+  d: {
+    readonly reason?: string | null;
+    readonly reasonCode?: string | null;
+    readonly reasonParams?: Readonly<Record<string, string | number>> | null;
+  },
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
+  const fallback = d.reason ?? "";
+  const code = d.reasonCode;
+  if (!code) return fallback;
+  const p = d.reasonParams ?? {};
+  const o = { locale };
+  const str = (k: string): string => (p[k] !== undefined && p[k] !== null ? String(p[k]) : "");
+  switch (code) {
+    case "paused": return m.delegation_reason_paused({}, o);
+    case "disabled_in_repo": return m.delegation_reason_disabled_in_repo({}, o);
+    case "lease_active": {
+      const leaseId = str("leaseId"), remaining = str("remaining"), max = str("max");
+      return leaseId && remaining && max ? m.delegation_reason_lease_active({ leaseId, remaining, max }, o) : fallback;
+    }
+    case "lease_budget_exhausted": {
+      const leaseId = str("leaseId"), used = str("used"), max = str("max");
+      return leaseId && used && max ? m.delegation_reason_lease_budget_exhausted({ leaseId, used, max }, o) : fallback;
+    }
+    case "script_resting": {
+      const detail = str("detail");
+      return detail ? m.delegation_reason_script_resting_detail({ detail }, o) : m.delegation_reason_script_resting({}, o);
+    }
+    case "script_online": {
+      const detail = str("detail");
+      return detail ? m.delegation_reason_script_online_detail({ detail }, o) : m.delegation_reason_script_online({}, o);
+    }
+    case "quiet_window": {
+      const start = str("start"), end = str("end"), timezone = str("timezone");
+      return start && end && timezone ? m.delegation_reason_quiet_window({ start, end, timezone }, o) : fallback;
+    }
+    case "online_default": return m.delegation_reason_online_default({}, o);
+    case "pep_blocked": return m.delegation_reason_pep_blocked({}, o);
+    case "pep_invalid_path": {
+      const detail = str("detail");
+      return detail ? m.delegation_reason_pep_invalid_path({ detail }, o) : fallback;
+    }
+    case "pep_l2_risk": {
+      const rules = str("rules");
+      return rules ? m.delegation_reason_pep_l2_risk({ rules }, o) : fallback;
+    }
+    case "pep_outside_allowed_paths": {
+      const paths = str("paths");
+      return paths ? m.delegation_reason_pep_outside_allowed_paths({ paths }, o) : fallback;
+    }
+    default: return fallback;
   }
 }
 

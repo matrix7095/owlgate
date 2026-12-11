@@ -2829,7 +2829,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       "已关闭",
       "暂不支持",
       "Cursor",
-      "请在 Codex 中运行 /hooks 确认信任 OwlGate 钩子",
+      "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。",
     ]) {
       expect(txt).toContain(expected);
     }
@@ -2847,7 +2847,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!;
     await (installAllBtn.props["onPress"] as () => void)();
     await flush();
-    expect(actionCalls).toContainEqual({ hostId: "local", action: "install" });
+    expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", locale: "zh-CN" }));
 
     (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
@@ -11178,7 +11178,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     // Pressing button sends v1.openFile with hostId, worktreePath, file, line
     await (fileBtn!.props["onPress"] as () => Promise<void>)();
     expect(openFilePayloads).toEqual([
-      { hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42 },
+      expect.objectContaining({ hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42, locale: "zh-CN" }),
     ]);
 
     // Failed v1.openFile surfaces a warning notice without throwing

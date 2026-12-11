@@ -370,9 +370,9 @@ function applyOptimisticGuidanceEnabled(prev: GuidanceStatusPayload, enabled: bo
     enabled,
     agents: prev.agents.map((a) =>
       a.state === "active" && !enabled
-        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, lo), actionHint: m.guidance_action_hint_paused({}, lo) }
+        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, lo), reasonCode: "paused_by_switch", actionHint: m.guidance_action_hint_paused({}, lo), actionHintCode: "paused_by_switch" }
         : a.state === "paused_by_switch" && enabled
-          ? { ...a, state: "active", reason: m.guidance_reason_active({}, lo), actionHint: null }
+          ? { ...a, state: "active", reason: m.guidance_reason_active({}, lo), reasonCode: "active", actionHint: null, actionHintCode: null }
           : a,
     ),
   };
@@ -1278,7 +1278,7 @@ async function handleJump(target: {
       sessionId: target.sessionId, terminalHandle: target.terminalHandle, worktreePath: target.worktreePath,
       ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
       agent: target.agent, startedAt: target.startedAt, running: target.running,
-      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(),
+      ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(), locale: curLocale(),
     });
     if (res?.message) set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
   } catch (err) { set(noticeAtom, { tone: "danger", text: errMsg(err, m.notice_jump_failed({}, { locale: curLocale() })) }); }
@@ -1288,7 +1288,7 @@ async function handleJump(target: {
 async function handleOpenFindingFile(worktreePath: string, file: string, line: number | null): Promise<void> {
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line });
+    const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line, locale: curLocale() });
     if (!res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? m.notice_open_file_failed({}, { locale: curLocale() }) });
   } catch (err) { set(noticeAtom, { tone: "warning", text: errMsg(err, m.notice_open_file_failed({}, { locale: curLocale() })) }); }
 }
@@ -1301,7 +1301,7 @@ async function runHostAction(
   if (opts.busyAtom) set(opts.busyAtom, true); else set(pendingActionAtom, key);
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
+    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, locale: curLocale(), ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
     if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return Boolean(res?.ok); }
     if (res?.snapshot) applySnapshot(res.snapshot, false);
     set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? fallbackOk } : { tone: "danger", text: res?.error ?? res?.message ?? fail });
@@ -1764,7 +1764,7 @@ export default function Panel() {
     if (opts.nonBlocking) bumpLaneCount(laneKey, 1); else set(pendingActionAtom, key);
     set(noticeAtom, null);
     try {
-      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, ...payload }, { timeoutMs: REQ_TIMEOUT_MS });
+      const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, locale, ...payload }, { timeoutMs: REQ_TIMEOUT_MS });
       const nextPol = extractPolicyFromRes(res, actionScope, true);
       if (res?.ok) {
         if (method === "v1.config.promote") {
@@ -1950,7 +1950,7 @@ export default function Panel() {
 
     void plugin.request<V1ActionResult>("v1.config.save", {
       hostId: actionHost, scope: layerScope, ...(actionRepoRoot ? { repoRoot: actionRepoRoot } : {}),
-      ...(h !== undefined ? { expectHash: h } : {}), ...(p ? { expectPath: p } : {}), patch,
+      ...(h !== undefined ? { expectHash: h } : {}), ...(p ? { expectPath: p } : {}), patch, locale,
     }, { timeoutMs: REQ_TIMEOUT_MS }).then((res) => {
       bumpLaneCount(laneKey, -1);
       const nextPol = extractPolicyFromRes(res, actionScope, false);
@@ -2045,7 +2045,7 @@ export default function Panel() {
       if (rv !== null) patchHostSnapshotsInPlace(actionHost, (s) => opts.patchField(s, rv));
       if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text });
     };
-    void plugin.request<V1ActionResult>(opts.method, { hostId: actionHost, ...opts.payload, ...(repoPath ? { repoRoot: repoPath } : {}) }, { timeoutMs: REQ_TIMEOUT_MS })
+    void plugin.request<V1ActionResult>(opts.method, { hostId: actionHost, ...opts.payload, ...(repoPath ? { repoRoot: repoPath } : {}), locale }, { timeoutMs: REQ_TIMEOUT_MS })
       .then((res) => {
         if (reqSeq.get(actionHost) !== reqId) {
           if (res?.ok && optimistic.has(actionHost) && reqId > (confirmedSeq.get(actionHost) ?? 0)) {
@@ -2091,7 +2091,7 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1DelegationTestScriptResponse>(
         "v1.delegation.testScript",
-        { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai" },
+        { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai", locale },
         { timeoutMs: 10_000 },
       );
       if (curHost() !== actionHost) return;
@@ -2126,6 +2126,7 @@ export default function Panel() {
           ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
           ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
           ...(syncRemoteHosts ? { syncRemoteHosts: true } : {}),
+          locale,
         },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
@@ -2158,7 +2159,7 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1ActionResult>(
         "v1.delegation.revokeLease",
-        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
       if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
@@ -2178,7 +2179,7 @@ export default function Panel() {
     try {
       const res = await plugin.request<V1ActionResult>(
         "v1.delegation.reviewDecision",
-        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}) },
+        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
         { timeoutMs: REQ_TIMEOUT_MS },
       );
       if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
@@ -2501,7 +2502,7 @@ export default function Panel() {
         if (rb) applyGuidance(actionHost, rb);
         if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text });
       };
-      void plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action: nextEnabled ? "on" : "off" }, { timeoutMs: REQ_TIMEOUT_MS })
+      void plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action: nextEnabled ? "on" : "off", locale }, { timeoutMs: REQ_TIMEOUT_MS })
         .then((res) => {
           if (guidanceToggleSeqByHost.get(actionHost) !== reqSeq) return;
           if (!res?.ok) { rollbackOnErr(res?.error ?? m.guidance_update_failed({}, lo)); return; }
@@ -2515,7 +2516,7 @@ export default function Panel() {
       const actionHost = hostId, pKey = `guidance-${action}-${agent ?? "all"}`;
       set(guidanceBusyAtom, pKey); set(noticeAtom, null);
       try {
-        const res = await plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action, ...(agent ? { agent } : {}) }, { timeoutMs: REQ_TIMEOUT_MS });
+        const res = await plugin.request<V1GuidanceActionResponse>("v1.guidance.action", { hostId: actionHost, action, ...(agent ? { agent } : {}), locale }, { timeoutMs: REQ_TIMEOUT_MS });
         if (curHost() !== actionHost) return;
         if (res?.ok) {
           if (res.status) applyGuidance(actionHost, res.status); else { guidanceCache.del(actionHost); void loadGuidanceStatus(true); }

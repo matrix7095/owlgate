@@ -215,11 +215,16 @@ function mapRemoteDelegation(raw: unknown, fallbackPresence: "online" | "resting
       createdAt: asStr(d["createdAt"]) ?? "",
     })).filter((d) => Boolean(d.caseId))
     : [];
+  const rawReasonParams = isPlainObj(raw["reasonParams"])
+    ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) as Record<string, string | number>
+    : null;
   return {
     supported: true,
     presence,
     route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
     ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
+    ...(typeof raw["reasonCode"] === "string" && raw["reasonCode"].trim() ? { reasonCode: raw["reasonCode"].trim() } : {}),
+    ...(rawReasonParams && Object.keys(rawReasonParams).length > 0 ? { reasonParams: rawReasonParams } : {}),
     ...(typeof raw["enabled"] === "boolean" ? { enabled: raw["enabled"] } : {}),
     activeLease,
     remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
@@ -533,17 +538,15 @@ export async function testRemoteDelegationScript(
   };
 }
 
-export async function reviewRemoteDelegationDecision(
-  envName: string,
+export function formatDecisionReviewOutcome(
   caseId: string,
   action: "accept" | "rollback",
-  ops: RemoteHostOps = {},
-): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean }> {
-  const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
-  const res = await defaultRunRemote(ops)(envName, args);
-  const data = isPlainObj(res.output?.data) ? res.output!.data! : null;
+  data: Record<string, unknown> | null,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): { readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean } | null {
+  const o = { locale };
   if (data?.["alreadyRolledBack"] === true) {
-    return { ok: true, alreadyRolledBack: true, message: `Decision ${caseId} already rolled back; skipped duplicate action` };
+    return { ok: true, alreadyRolledBack: true, message: m.worker_decision_already_rolled_back({ caseId }, o) };
   }
   if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
     const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
@@ -551,15 +554,40 @@ export async function reviewRemoteDelegationDecision(
       ? comp["command"].trim()
       : typeof comp?.["summary"] === "string" && comp["summary"].trim()
         ? comp["summary"].trim()
-        : "Manual compensation required";
-    const reason = typeof data["reason"] === "string" && data["reason"].trim() ? ` (${data["reason"].trim()})` : "";
-    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? `; then run ${data["nextCommand"].trim()}` : "";
-    return { ok: false, manualRequired: true, error: `Manual rollback required${reason}: ${summary}${nextCmd}` };
+        : m.worker_decision_manual_fallback({}, o);
+    const reasonText = typeof data["reason"] === "string" && data["reason"].trim() ? data["reason"].trim() : "";
+    const reason = reasonText ? (locale === "zh-CN" ? `（${reasonText}）` : ` (${reasonText})`) : "";
+    const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim()
+      ? m.worker_decision_manual_next({ cmd: data["nextCommand"].trim() }, o)
+      : "";
+    return { ok: false, manualRequired: true, error: m.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
   }
-  if (res.ok && (action === "accept" || data?.["executed"] === true)) {
-    return { ok: true, message: action === "accept" ? `Accepted ${caseId}` : `Rolled back ${caseId}` };
+  if (action === "accept" || data?.["executed"] === true) {
+    return {
+      ok: true,
+      message: action === "accept"
+        ? m.worker_decision_accepted({ caseId }, o)
+        : m.worker_decision_rolled_back({ caseId }, o),
+    };
   }
-  return { ok: false, error: res.error ?? `Failed to submit decision review on remote ${envName}` };
+  return null;
+}
+
+export async function reviewRemoteDelegationDecision(
+  envName: string,
+  caseId: string,
+  action: "accept" | "rollback",
+  ops: RemoteHostOps = {},
+): Promise<{ readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
+  const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
+  const res = await defaultRunRemote(ops)(envName, args);
+  const data = isPlainObj(res.output?.data) ? res.output!.data! : null;
+  if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false) || (res.ok && (action === "accept" || data?.["executed"] === true))) {
+    const formatted = formatDecisionReviewOutcome(caseId, action, data, locale);
+    if (formatted) return formatted;
+  }
+  return { ok: false, error: res.error ?? m.delegation_review_failed({}, { locale }) };
 }
 
 export async function loadRemoteQuotas(
@@ -586,11 +614,17 @@ export async function installRemoteCli(
   envName: string,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
-  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e)))(envName);
+  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, { ...(ops.locale ? { locale: ops.locale } : {}) })))(envName);
 }
 
+const VALID_GUIDANCE_HINT_CODES = new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);
 function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusPayload | null {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
+  const pickParams = (raw: unknown): Record<string, string | number> | null => {
+    if (!isPlainObj(raw)) return null;
+    const entries = Object.entries(raw).filter(([, v]) => typeof v === "string" || typeof v === "number");
+    return entries.length > 0 ? Object.fromEntries(entries) as Record<string, string | number> : null;
+  };
   const agents = mapObjList<GuidanceAgentStatus>(data["agents"], (item) => {
     const id = typeof item["id"] === "string" ? item["id"] : null;
     const name = typeof item["name"] === "string" ? item["name"] : id;
@@ -600,30 +634,54 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
       const path = typeof p["path"] === "string" ? p["path"] : "";
       return path ? { path, installed: p["installed"] === true, ...(typeof p["trusted"] === "boolean" ? { trusted: p["trusted"] } : {}), ...(p["disabled"] === true ? { disabled: true } : {}) } : null;
     });
-    return { id, name, supported: item["supported"] === true, state: rawState as GuidanceAgentState, reason: typeof item["reason"] === "string" ? item["reason"] : "", actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null, configPaths };
+    const rawReasonCode = typeof item["reasonCode"] === "string" && VALID_GUIDANCE_STATES.has(item["reasonCode"] as GuidanceAgentState)
+      ? (item["reasonCode"] as GuidanceAgentState)
+      : undefined;
+    const reasonParams = pickParams(item["reasonParams"]);
+    const rawHintCode = item["actionHintCode"] === null
+      ? null
+      : typeof item["actionHintCode"] === "string" && VALID_GUIDANCE_HINT_CODES.has(item["actionHintCode"])
+        ? (item["actionHintCode"] as GuidanceAgentStatus["actionHintCode"])
+        : undefined;
+    const actionHintParams = pickParams(item["actionHintParams"]);
+    return {
+      id,
+      name,
+      supported: item["supported"] === true,
+      state: rawState as GuidanceAgentState,
+      reason: typeof item["reason"] === "string" ? item["reason"] : "",
+      ...(rawReasonCode ? { reasonCode: rawReasonCode } : {}),
+      ...(reasonParams ? { reasonParams } : {}),
+      actionHint: typeof item["actionHint"] === "string" ? item["actionHint"] : null,
+      ...(rawHintCode !== undefined ? { actionHintCode: rawHintCode } : {}),
+      ...(actionHintParams ? { actionHintParams } : {}),
+      configPaths,
+    };
   });
   return { enabled: data["enabled"], agents };
 }
 
-const formatRemoteGuidanceError = (envName: string, res: RemoteCliResult, fallback: string): string => {
+const formatRemoteGuidanceError = (envName: string, res: RemoteCliResult, fallback: string, locale: SupportedLocale = DEFAULT_LOCALE): string => {
   const msg = res.output?.error?.message ?? res.error ?? "";
   return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "guidance"') || msg.includes('Unknown command "guidance"')
-    ? `Remote ${envName} CLI is outdated; upgrade CLI below to use Agent Auto-Guidance.`
+    ? m.worker_remote_guidance_outdated({ envName }, { locale })
     : msg || fallback;
 };
 
 export async function loadRemoteGuidanceStatus(envName: string, ops: RemoteHostOps = {}): Promise<{ readonly ok: boolean; readonly status?: GuidanceStatusPayload; readonly error?: string }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", "status"]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `Failed to load auto-guidance status from remote ${envName}`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, m.guidance_load_failed({}, { locale }), locale) };
   const parsed = parseGuidanceStatusData(res.output.data);
-  return parsed ? { ok: true, status: parsed } : { ok: false, error: `Unable to parse auto-guidance status returned by remote ${envName}` };
+  return parsed ? { ok: true, status: parsed } : { ok: false, error: m.guidance_load_failed({}, { locale }) };
 }
 
 export async function runRemoteGuidanceAction(
   envName: string, action: "install" | "uninstall" | "on" | "off", agent: string | undefined, ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly status?: GuidanceStatusPayload; readonly warnings?: readonly string[]; readonly codexTrust?: CodexTrustReceipt; readonly error?: string }> {
+  const locale = ops.locale ?? DEFAULT_LOCALE;
   const res = await defaultRunRemote(ops)(envName, ["guidance", action, ...(agent ? ["--agent", agent] : [])]);
-  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, `Failed to run guidance ${action} on remote ${envName}`) };
+  if (!res.ok || !res.output?.data) return { ok: false, error: formatRemoteGuidanceError(envName, res, m.worker_guidance_remote_failed({}, { locale }), locale) };
   const [parsed, warnings, codexTrust] = [parseGuidanceStatusData(res.output.data), Array.isArray(res.output.warnings) ? res.output.warnings.filter((w): w is string => typeof w === "string") : [], parseCodexTrustReceipt(res.output.data["codexTrust"])];
   return { ok: true, ...(parsed ? { status: parsed } : {}), ...(warnings.length > 0 ? { warnings } : {}), ...(codexTrust ? { codexTrust } : {}) };
 }

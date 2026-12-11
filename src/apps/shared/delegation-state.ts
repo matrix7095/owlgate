@@ -3,7 +3,7 @@ import type { OwlGatePolicy } from "../../contracts/index.js";
 import {
   DEFAULT_DELEGATION_TTL, DEFAULT_MAX_DECISIONS_PER_LEASE, parseDurationMs, parseUntilMs,
   resolveDelegationConfig, resolveDelegationRoute,
-  type ActiveDelegationLeaseView, type DelegationPepResult, type DelegationRouteResult,
+  type ActiveDelegationLeaseView, type DelegationPepResult, type DelegationReasonCode, type DelegationRouteResult,
   type DelegationScriptProbeResult, type EffectivePresenceMode,
 } from "../../kernel/delegation.js";
 import type { DelegationDecisionRecord, DelegationLeaseRecord, DelegationLeaseScope, StorePort } from "../../ports/store.js";
@@ -14,6 +14,8 @@ export interface DelegationStatusView {
   readonly presence: EffectivePresenceMode;
   readonly route: DelegationRouteResult["route"];
   readonly reason: string;
+  readonly reasonCode?: DelegationReasonCode;
+  readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly allowOracleDecide: boolean;
   readonly enabled: boolean;
   readonly activeLease: ActiveDelegationLeaseView | null;
@@ -90,6 +92,8 @@ export function syncAndResolveDelegationSync(input: {
     presence: routeRes.presence,
     route: routeRes.route,
     reason: routeRes.reason,
+    ...(routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {}),
+    ...(routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {}),
     allowOracleDecide: routeRes.allowOracleDecide,
     enabled: cfg.enabled,
     activeLease: routeRes.activeLease,
@@ -145,6 +149,8 @@ export async function syncAndResolveDelegation(input: {
     presence: routeRes.presence,
     route: routeRes.route,
     reason: routeRes.reason,
+    ...(routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {}),
+    ...(routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {}),
     allowOracleDecide: routeRes.allowOracleDecide,
     enabled: cfg.enabled,
     activeLease: routeRes.activeLease,

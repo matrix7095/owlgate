@@ -62,6 +62,8 @@ export interface DelegationSnapshotView {
   readonly presence: "online" | "resting";
   readonly route: string;
   readonly reason?: string;
+  readonly reasonCode?: string;
+  readonly reasonParams?: Readonly<Record<string, string | number>>;
   readonly enabled?: boolean;
   readonly activeLease?: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs?: number | null;

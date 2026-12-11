@@ -12,6 +12,7 @@ import { stripManagedWorktreeBadgePrefix } from "../../kernel/worktree-badge.js"
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { hasHostMethod } from "./host-capabilities.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
 export const DEFAULT_RELEASE_TAG = "v3.2.2";
@@ -2226,8 +2227,9 @@ export function buildCliInstallCommand(isWindows: boolean, expectedSha256: strin
 }
 
 export async function installCliOnPairedEnv(
-  envName: string, opts: { readonly orcaBin?: string; readonly timeoutMs?: number; readonly pluginRoot?: string; readonly chunkSize?: number } = {},
+  envName: string, opts: { readonly orcaBin?: string; readonly timeoutMs?: number; readonly pluginRoot?: string; readonly chunkSize?: number; readonly locale?: SupportedLocale } = {},
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const packed = packBundledCliPayload(opts.pluginRoot);
   if (!packed.ok) return { ok: false, message: packed.error };
   const [{ payload }, deadline, startEpoch, abortMsg] = [packed, Date.now() + (opts.timeoutMs ?? 90_000), syncTerminalEpoch, `Plugin unloaded; cancelled CLI installation on ${envName}.`];
@@ -2238,15 +2240,15 @@ export async function installCliOnPairedEnv(
     const [orcaBin, wt] = [opts.orcaBin ?? resolveOrcaCliBin(), await resolvePairedEnvWorktreeAsync(opts.orcaBin ?? resolveOrcaCliBin(), envName)];
     const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     if (isSyncAborted(startEpoch)) return { ok: false, message: abortMsg };
-    if (!wt) return { ok: false, message: `No usable workspace found on ${envName}.` };
+    if (!wt) return { ok: false, message: m.worker_remote_cli_no_workspace({ envName }, o) };
 
     let handle = "";
     try {
       const createBudget = deadline - Date.now();
-      if (createBudget <= 0) return { ok: false, message: `Install timed out on ${envName}; check paired host connectivity.` };
+      if (createBudget <= 0) return { ok: false, message: m.worker_remote_cli_install_timeout({ envName }, o) };
       handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: "[owlgate · install]", command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12_000, createBudget), runJson: runOrcaJsonAsync });
-    } catch (err) { envWorktreeCache.delete(envName); return { ok: false, message: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` }; }
-    if (!handle) { envWorktreeCache.delete(envName); return { ok: false, message: `Host ${envName} did not return a terminal handle.` }; }
+    } catch (err) { envWorktreeCache.delete(envName); return { ok: false, message: m.worker_remote_cli_open_term_failed({ envName, detail: extractExecErrorDetail(err) }, o) }; }
+    if (!handle) { envWorktreeCache.delete(envName); return { ok: false, message: m.worker_remote_cli_no_handle({ envName }, o) }; }
 
     const accumulated: string[] = [];
     const pollState: { cursor: number | null; rewound: boolean } = { cursor: null, rewound: false };
@@ -2270,33 +2272,33 @@ export async function installCliOnPairedEnv(
       assertActive();
       const { done: ready } = await pollFor((t) => t === INSTALL_READY_MARKER || INSTALL_ERR_RE.test(t), Math.min(deadline, Date.now() + 20_000));
       const earlyErr = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      if (earlyErr) return { ok: false, message: `Install failed on ${envName}: ${earlyErr.trim()}` };
-      if (!ready) return { ok: false, message: `Installer startup timed out on ${envName}; verify Node >= 24 on paired host.` };
+      if (earlyErr) return { ok: false, message: m.worker_remote_cli_install_failed({ envName, detail: earlyErr.trim() }, o) };
+      if (!ready) return { ok: false, message: m.worker_remote_cli_installer_timeout({ envName }, o) };
 
       const framedPayload = `${PAYLOAD_BEGIN_MARKER}${payload.base64}${PAYLOAD_END_MARKER}`;
       const totalChunks = Math.ceil(framedPayload.length / chunkSize);
       for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
         assertActive();
-        const [remainingMs, timeoutErr] = [deadline - Date.now(), `Package transfer timed out on ${envName} (chunk ${chunkIdx}/${totalChunks}); check paired host connectivity.`];
+        const [remainingMs, timeoutErr] = [deadline - Date.now(), m.worker_remote_cli_transfer_timeout({ envName, chunk: String(chunkIdx), total: String(totalChunks) }, o)];
         if (remainingMs <= 0) throw new Error(timeoutErr);
         let sent: Record<string, unknown>;
         try { sent = await runOrcaJsonAsync(orcaBin, subTermArgs("send", envName, handle, "--text", framedPayload.slice(i, i + chunkSize)), Math.min(25_000, remainingMs)); }
         catch (err) {
           if (isExecTimeoutError(err) || Date.now() >= deadline) throw new Error(timeoutErr);
-          throw new Error(`Failed to transfer install package to ${envName} (chunk ${chunkIdx}/${totalChunks}): ${extractExecErrorDetail(err)}`);
+          throw new Error(m.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(err) }, o));
         }
-        if (sent?.["ok"] === false) throw new Error(`Failed to transfer install package to ${envName} (chunk ${chunkIdx}/${totalChunks}): ${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`);
-        if (Date.now() >= deadline) throw new Error(`Install timed out on ${envName}; check paired host connectivity.`);
+        if (sent?.["ok"] === false) throw new Error(m.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(sent["error"] ?? "terminal send failed") }, o));
+        if (Date.now() >= deadline) throw new Error(m.worker_remote_cli_install_timeout({ envName }, o));
       }
 
       await pollFor((t) => INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t), deadline);
       const okLine = accumulated.map((l) => cleanTerminalLine(l).trim()).find((l) => INSTALL_OK_RE.test(l));
       if (okLine) {
         closeSyncTerminalForEnv(envName);
-        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? `${envName} CLI synced to bundled v${payload.version} (existing non-plugin shim preserved).` : `${envName} CLI synced to bundled v${payload.version}.` };
+        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? m.worker_remote_cli_synced_preserved({ envName, version: payload.version }, o) : m.worker_remote_cli_synced({ envName, version: payload.version }, o) };
       }
       const errLine = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      return { ok: false, message: errLine ? `Install failed on ${envName}: ${errLine.trim()}` : `Install timed out on ${envName}; check paired host connectivity and Node >= 24.` };
+      return { ok: false, message: errLine ? m.worker_remote_cli_install_failed({ envName, detail: errLine.trim() }, o) : m.worker_remote_cli_install_timeout({ envName }, o) };
     } catch (err) { return { ok: false, message: extractExecErrorDetail(err) }; }
     finally { if (inFlightSyncTerminals.delete(handle)) await trackClose(runOrcaJsonAsync(orcaBin, subTermArgs("close", envName, handle), 6_000)); }
   });
@@ -2325,8 +2327,9 @@ function normJumpPath(p: string | null | undefined): string {
 export async function jumpPairedEnvViaCli(
   envName: string,
   req: { readonly sessionId?: string | null; readonly terminalHandle?: string | null; readonly worktreePath: string; readonly agent?: string | null; readonly running?: boolean; readonly allowResume?: boolean },
-  opts: { readonly orcaBin?: string; readonly runJson?: RunOrcaJsonFn } = {},
+  opts: { readonly orcaBin?: string; readonly runJson?: RunOrcaJsonFn; readonly locale?: SupportedLocale } = {},
 ): Promise<{ readonly ok: boolean; readonly mode: "focused" | "resumed" | "workspace_focused" | "workspace_fallback" | "error"; readonly message?: string }> {
+  const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const [orcaBin, runJson, wtPath] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, req.worktreePath.trim()];
   const [targetNorm, targetAgent, targetSession, isOpenOnly] = [normJumpPath(wtPath), (req.agent ?? "").trim().toLowerCase(), (req.sessionId ?? "").trim(), req.allowResume === false || req.running === true];
   const isExplicitResume = req.running === false && req.allowResume === true;
@@ -2378,12 +2381,22 @@ export async function jumpPairedEnvViaCli(
       const act = await runJson(orcaBin, ["worktree", "activate", "--environment", envName, "--worktree", `path:${wtPath}`], 8_000);
       const hw = (act?.["result"] as { readonly hostWindow?: string } | undefined)?.hostWindow;
       if (act?.["ok"] === true && hw && hw !== "none") {
-        return { ok: true, mode: "workspace_focused", message: isOpenOnly ? `Session running; switched to matching workspace on ${envName}.` : resumeError ? `Switched to matching workspace on ${envName} (could not resume session directly: ${resumeError}).` : `Switched to matching workspace on ${envName}.` };
+        return {
+          ok: true,
+          mode: "workspace_focused",
+          message: isOpenOnly
+            ? m.worker_remote_jump_running_focused({ envName }, o)
+            : resumeError
+              ? m.worker_remote_jump_focused_resume_err({ envName, detail: resumeError }, o)
+              : m.worker_remote_jump_focused({ envName }, o),
+        };
       }
     } catch {}
   }
   return {
     ok: false, mode: "workspace_fallback",
-    message: resumeError ? `Unable to focus session on remote host ${envName} (${resumeError}); open the remote project from the Orca sidebar.` : `No active terminal found on remote host ${envName}; click to open the remote project from the Orca sidebar.`,
+    message: resumeError
+      ? m.worker_remote_jump_fallback_err({ envName, detail: resumeError }, o)
+      : m.worker_remote_jump_fallback({ envName }, o),
   };
 }

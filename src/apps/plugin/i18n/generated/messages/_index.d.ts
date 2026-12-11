@@ -576,6 +576,104 @@ export const delegation_quiet_window_label: ((inputs?: Delegation_Quiet_Window_L
 /**
 * | output |
 * | --- |
+* | "Delegation is disabled in this repository (delegation.enabled = false)." |
+*
+*/
+export const delegation_reason_disabled_in_repo: ((inputs?: Delegation_Reason_Disabled_In_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Disabled_In_RepoInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Matched active delegation lease {leaseId} (remaining quota {remaining}/{max})." |
+*
+*/
+export const delegation_reason_lease_active: ((inputs: Delegation_Reason_Lease_ActiveInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Lease_ActiveInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Delegation lease {leaseId} decision quota exhausted ({used}/{max})." |
+*
+*/
+export const delegation_reason_lease_budget_exhausted: ((inputs: Delegation_Reason_Lease_Budget_ExhaustedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Lease_Budget_ExhaustedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Online; L1 decisions require human confirmation." |
+*
+*/
+export const delegation_reason_online_default: ((inputs?: Delegation_Reason_Online_DefaultInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Online_DefaultInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "OwlGate dispatch is paused." |
+*
+*/
+export const delegation_reason_paused: ((inputs?: Delegation_Reason_PausedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_PausedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "PEP rejected automatic delegation." |
+*
+*/
+export const delegation_reason_pep_blocked: ((inputs?: Delegation_Reason_Pep_BlockedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Pep_BlockedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Path validation failed: {detail}" |
+*
+*/
+export const delegation_reason_pep_invalid_path: ((inputs: Delegation_Reason_Pep_Invalid_PathInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Pep_Invalid_PathInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Matched L2 red line ({rules}); escalated to human." |
+*
+*/
+export const delegation_reason_pep_l2_risk: ((inputs: Delegation_Reason_Pep_L2_RiskInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Pep_L2_RiskInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Affected paths outside delegation.allowed_paths: {paths}" |
+*
+*/
+export const delegation_reason_pep_outside_allowed_paths: ((inputs: Delegation_Reason_Pep_Outside_Allowed_PathsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Pep_Outside_Allowed_PathsInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Within default quiet window ({start}-{end} {timezone})." |
+*
+*/
+export const delegation_reason_quiet_window: ((inputs: Delegation_Reason_Quiet_WindowInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Quiet_WindowInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Custom script selected online mode." |
+*
+*/
+export const delegation_reason_script_online: ((inputs?: Delegation_Reason_Script_OnlineInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Script_OnlineInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Custom script selected online: {detail}" |
+*
+*/
+export const delegation_reason_script_online_detail: ((inputs: Delegation_Reason_Script_Online_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Script_Online_DetailInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Custom script selected resting mode." |
+*
+*/
+export const delegation_reason_script_resting: ((inputs?: Delegation_Reason_Script_RestingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Script_RestingInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Custom script selected resting: {detail}" |
+*
+*/
+export const delegation_reason_script_resting_detail: ((inputs: Delegation_Reason_Script_Resting_DetailInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Delegation_Reason_Script_Resting_DetailInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Window and script inherit from global; disabling escalates all repo decisions to human. L2 red lines (policy/l2-rules.yaml) are never delegated." |
 *
 */
@@ -846,6 +944,125 @@ export const footer_pause_dispatch: ((inputs?: Footer_Pause_DispatchInputs, opti
 *
 */
 export const footer_resume_dispatch: ((inputs?: Footer_Resume_DispatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Footer_Resume_DispatchInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Branch source patch matches passed review {caseId} ({sha7}), allowed through. If remote requires checks, run `owlgate review` after pushing to sync ..." |
+*
+*/
+export const gate_notify_carry_forward_body: ((inputs: Gate_Notify_Carry_Forward_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Carry_Forward_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Carried forward review pass from {sha7}" |
+*
+*/
+export const gate_notify_carry_forward_title: ((inputs: Gate_Notify_Carry_Forward_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Carry_Forward_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Repo delegation override conflicts with global policy (still blocking)" |
+*
+*/
+export const gate_notify_delegation_conflict_blocking_title: ((inputs?: Gate_Notify_Delegation_Conflict_Blocking_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Delegation_Conflict_Blocking_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)" |
+*
+*/
+export const gate_notify_delegation_conflict_enforcing_title: ((inputs?: Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Global policy {path} includes relaxations: {detail}" |
+*
+*/
+export const gate_notify_global_relaxed_body: ((inputs: Gate_Notify_Global_Relaxed_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Global_Relaxed_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Global policy relaxed default gates" |
+*
+*/
+export const gate_notify_global_relaxed_title: ((inputs?: Gate_Notify_Global_Relaxed_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Global_Relaxed_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Invalid global policy (ignored global layer; gating active)" |
+*
+*/
+export const gate_notify_invalid_global_title: ((inputs?: Gate_Notify_Invalid_Global_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Invalid_Global_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{error}. Fix {path} and run `owlgate config show` to verify." |
+*
+*/
+export const gate_notify_invalid_layer_body: ((inputs: Gate_Notify_Invalid_Layer_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Invalid_Layer_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{error}. Fix it and run `owlgate policy test` to verify." |
+*
+*/
+export const gate_notify_invalid_policy_allow_body: ((inputs: Gate_Notify_Invalid_Policy_Allow_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Invalid_Policy_Allow_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: invalid policy config (allowed through)" |
+*
+*/
+export const gate_notify_invalid_policy_allow_title: ((inputs?: Gate_Notify_Invalid_Policy_Allow_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Invalid_Policy_Allow_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Invalid primary repo policy (ignored primary repo layer; gating active)" |
+*
+*/
+export const gate_notify_invalid_primary_title: ((inputs?: Gate_Notify_Invalid_Primary_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Invalid_Primary_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Policy warnings (multi-layer)" |
+*
+*/
+export const gate_notify_multi_layer_title: ((inputs?: Gate_Notify_Multi_Layer_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Multi_Layer_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Inherited primary repo policy {path} includes relaxations: {detail}" |
+*
+*/
+export const gate_notify_primary_relaxed_body: ((inputs: Gate_Notify_Primary_Relaxed_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Primary_Relaxed_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Primary repo policy relaxed default gates" |
+*
+*/
+export const gate_notify_primary_relaxed_title: ((inputs?: Gate_Notify_Primary_Relaxed_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Primary_Relaxed_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Policy file {path} uses retired key `enforce` (blocked). Remove that line and re-run review (or skip once with `owlgate review --skip --reason \"<rea..." |
+*
+*/
+export const gate_notify_retired_enforce_body: ((inputs: Gate_Notify_Retired_Enforce_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Retired_Enforce_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Policy contains retired key (blocked)" |
+*
+*/
+export const gate_notify_retired_key_title: ((inputs?: Gate_Notify_Retired_Key_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Retired_Key_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "owlgate: Policy file {path} uses retired key `review.reviewer_family` (blocked). Migrate to `cross_family.reviewer` and re-run review." |
+*
+*/
+export const gate_notify_retired_reviewer_family_body: ((inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Notify_Retired_Reviewer_Family_BodyInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -3817,6 +4034,69 @@ export const worker_cli_ready: ((inputs: Worker_Cli_ReadyInputs, options?: { loc
 /**
 * | output |
 * | --- |
+* | "Codex hook explicitly disabled (not auto-enabled): {key}" |
+*
+*/
+export const worker_codex_trust_disabled: ((inputs: Worker_Codex_Trust_DisabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_DisabledInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Codex hooks auto-trusted{path}" |
+*
+*/
+export const worker_codex_trust_granted: ((inputs: Worker_Codex_Trust_GrantedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_GrantedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "written but unconfirmed: {key}" |
+*
+*/
+export const worker_codex_trust_persisted_only: ((inputs: Worker_Codex_Trust_Persisted_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_Persisted_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "re-check failed" |
+*
+*/
+export const worker_codex_trust_recheck_failed: ((inputs?: Worker_Codex_Trust_Recheck_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_Recheck_FailedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Codex auto-trust skipped ({reason}); run /hooks in Codex to confirm trust" |
+*
+*/
+export const worker_codex_trust_skipped: ((inputs: Worker_Codex_Trust_SkippedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_SkippedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Codex hooks already trusted" |
+*
+*/
+export const worker_codex_trust_unchanged: ((inputs?: Worker_Codex_Trust_UnchangedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_UnchangedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Codex auto-trust unconfirmed ({reason}); run /hooks in Codex to inspect" |
+*
+*/
+export const worker_codex_trust_unconfirmed: ((inputs: Worker_Codex_Trust_UnconfirmedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_UnconfirmedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "unknown reason" |
+*
+*/
+export const worker_codex_trust_unknown_reason: ((inputs?: Worker_Codex_Trust_Unknown_ReasonInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_Unknown_ReasonInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "unconfirmed: {key}" |
+*
+*/
+export const worker_codex_trust_unresolved: ((inputs: Worker_Codex_Trust_UnresolvedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Codex_Trust_UnresolvedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Config patch is empty." |
 *
 */
@@ -3894,10 +4174,52 @@ export const worker_config_unset_failed: ((inputs?: Worker_Config_Unset_FailedIn
 /**
 * | output |
 * | --- |
+* | "Accepted {caseId}" |
+*
+*/
+export const worker_decision_accepted: ((inputs: Worker_Decision_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Decision {caseId} already rolled back; skipped duplicate action" |
+*
+*/
+export const worker_decision_already_rolled_back: ((inputs: Worker_Decision_Already_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Already_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Manual compensation required" |
+*
+*/
+export const worker_decision_manual_fallback: ((inputs?: Worker_Decision_Manual_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Manual_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "; then run {cmd}" |
+*
+*/
+export const worker_decision_manual_next: ((inputs: Worker_Decision_Manual_NextInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Manual_NextInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Manual rollback required{reason}: {summary}{next}" |
+*
+*/
+export const worker_decision_manual_rollback: ((inputs: Worker_Decision_Manual_RollbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Manual_RollbackInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Missing decision caseId." |
 *
 */
 export const worker_decision_missing_id: ((inputs?: Worker_Decision_Missing_IdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Missing_IdInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Rolled back {caseId}" |
+*
+*/
+export const worker_decision_rolled_back: ((inputs: Worker_Decision_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -4045,6 +4367,118 @@ export const worker_pause_on: ((inputs?: Worker_Pause_OnInputs, options?: { loca
 *
 */
 export const worker_quotas_read_failed: ((inputs?: Worker_Quotas_Read_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Quotas_Read_FailedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Install failed on {envName}: {detail}" |
+*
+*/
+export const worker_remote_cli_install_failed: ((inputs: Worker_Remote_Cli_Install_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Install_FailedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Install timed out on {envName}; check paired host connectivity and Node >= 24." |
+*
+*/
+export const worker_remote_cli_install_timeout: ((inputs: Worker_Remote_Cli_Install_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Install_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Installer startup timed out on {envName}; verify Node >= 24 on paired host." |
+*
+*/
+export const worker_remote_cli_installer_timeout: ((inputs: Worker_Remote_Cli_Installer_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Installer_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Host {envName} did not return a terminal handle." |
+*
+*/
+export const worker_remote_cli_no_handle: ((inputs: Worker_Remote_Cli_No_HandleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_No_HandleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "No usable workspace found on {envName}." |
+*
+*/
+export const worker_remote_cli_no_workspace: ((inputs: Worker_Remote_Cli_No_WorkspaceInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_No_WorkspaceInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Unable to open terminal on {envName}: {detail}" |
+*
+*/
+export const worker_remote_cli_open_term_failed: ((inputs: Worker_Remote_Cli_Open_Term_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Open_Term_FailedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{envName} CLI synced to bundled v{version}." |
+*
+*/
+export const worker_remote_cli_synced: ((inputs: Worker_Remote_Cli_SyncedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_SyncedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{envName} CLI synced to bundled v{version} (existing non-plugin shim preserved)." |
+*
+*/
+export const worker_remote_cli_synced_preserved: ((inputs: Worker_Remote_Cli_Synced_PreservedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Synced_PreservedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Failed to transfer install package to {envName} (chunk {chunk}/{total}): {detail}" |
+*
+*/
+export const worker_remote_cli_transfer_failed: ((inputs: Worker_Remote_Cli_Transfer_FailedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Transfer_FailedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Package transfer timed out on {envName} (chunk {chunk}/{total}); check paired host connectivity." |
+*
+*/
+export const worker_remote_cli_transfer_timeout: ((inputs: Worker_Remote_Cli_Transfer_TimeoutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Cli_Transfer_TimeoutInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Remote {envName} CLI is outdated; upgrade CLI below to use Agent Auto-Guidance." |
+*
+*/
+export const worker_remote_guidance_outdated: ((inputs: Worker_Remote_Guidance_OutdatedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Guidance_OutdatedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "No active terminal found on remote host {envName}; click to open the remote project from the Orca sidebar." |
+*
+*/
+export const worker_remote_jump_fallback: ((inputs: Worker_Remote_Jump_FallbackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Jump_FallbackInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Unable to focus session on remote host {envName} ({detail}); open the remote project from the Orca sidebar." |
+*
+*/
+export const worker_remote_jump_fallback_err: ((inputs: Worker_Remote_Jump_Fallback_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Jump_Fallback_ErrInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Switched to matching workspace on {envName}." |
+*
+*/
+export const worker_remote_jump_focused: ((inputs: Worker_Remote_Jump_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Jump_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Switched to matching workspace on {envName} (could not resume session directly: {detail})." |
+*
+*/
+export const worker_remote_jump_focused_resume_err: ((inputs: Worker_Remote_Jump_Focused_Resume_ErrInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Jump_Focused_Resume_ErrInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Session running; switched to matching workspace on {envName}." |
+*
+*/
+export const worker_remote_jump_running_focused: ((inputs: Worker_Remote_Jump_Running_FocusedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Remote_Jump_Running_FocusedInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -4212,6 +4646,20 @@ export type Delegation_GrantingInputs = {};
 export type Delegation_Pending_CountInputs = { count: NonNullable<unknown> };
 export type Delegation_Pending_TitleInputs = {};
 export type Delegation_Quiet_Window_LabelInputs = {};
+export type Delegation_Reason_Disabled_In_RepoInputs = {};
+export type Delegation_Reason_Lease_ActiveInputs = { leaseId: NonNullable<unknown>, remaining: NonNullable<unknown>, max: NonNullable<unknown> };
+export type Delegation_Reason_Lease_Budget_ExhaustedInputs = { leaseId: NonNullable<unknown>, used: NonNullable<unknown>, max: NonNullable<unknown> };
+export type Delegation_Reason_Online_DefaultInputs = {};
+export type Delegation_Reason_PausedInputs = {};
+export type Delegation_Reason_Pep_BlockedInputs = {};
+export type Delegation_Reason_Pep_Invalid_PathInputs = { detail: NonNullable<unknown> };
+export type Delegation_Reason_Pep_L2_RiskInputs = { rules: NonNullable<unknown> };
+export type Delegation_Reason_Pep_Outside_Allowed_PathsInputs = { paths: NonNullable<unknown> };
+export type Delegation_Reason_Quiet_WindowInputs = { start: NonNullable<unknown>, end: NonNullable<unknown>, timezone: NonNullable<unknown> };
+export type Delegation_Reason_Script_OnlineInputs = {};
+export type Delegation_Reason_Script_Online_DetailInputs = { detail: NonNullable<unknown> };
+export type Delegation_Reason_Script_RestingInputs = {};
+export type Delegation_Reason_Script_Resting_DetailInputs = { detail: NonNullable<unknown> };
 export type Delegation_Repo_HintInputs = {};
 export type Delegation_Review_Accept_OkInputs = {};
 export type Delegation_Review_FailedInputs = {};
@@ -4251,6 +4699,23 @@ export type Delegation_Tz_LabelInputs = {};
 export type Delegation_Tz_LocalInputs = { label: NonNullable<unknown> };
 export type Footer_Pause_DispatchInputs = {};
 export type Footer_Resume_DispatchInputs = {};
+export type Gate_Notify_Carry_Forward_BodyInputs = { caseId: NonNullable<unknown>, sha7: NonNullable<unknown> };
+export type Gate_Notify_Carry_Forward_TitleInputs = { sha7: NonNullable<unknown> };
+export type Gate_Notify_Delegation_Conflict_Blocking_TitleInputs = {};
+export type Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs = {};
+export type Gate_Notify_Global_Relaxed_BodyInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Notify_Global_Relaxed_TitleInputs = {};
+export type Gate_Notify_Invalid_Global_TitleInputs = {};
+export type Gate_Notify_Invalid_Layer_BodyInputs = { error: NonNullable<unknown>, path: NonNullable<unknown> };
+export type Gate_Notify_Invalid_Policy_Allow_BodyInputs = { error: NonNullable<unknown> };
+export type Gate_Notify_Invalid_Policy_Allow_TitleInputs = {};
+export type Gate_Notify_Invalid_Primary_TitleInputs = {};
+export type Gate_Notify_Multi_Layer_TitleInputs = {};
+export type Gate_Notify_Primary_Relaxed_BodyInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Notify_Primary_Relaxed_TitleInputs = {};
+export type Gate_Notify_Retired_Enforce_BodyInputs = { path: NonNullable<unknown> };
+export type Gate_Notify_Retired_Key_TitleInputs = {};
+export type Gate_Notify_Retired_Reviewer_Family_BodyInputs = { path: NonNullable<unknown> };
 export type Guidance_Action_Hint_DisabledInputs = {};
 export type Guidance_Action_Hint_InstallInputs = { id: NonNullable<unknown> };
 export type Guidance_Action_Hint_Needs_TrustInputs = {};
@@ -4675,6 +5140,15 @@ export type Worker_Cli_Check_Up_To_DateInputs = { version: NonNullable<unknown> 
 export type Worker_Cli_Install_FailedInputs = {};
 export type Worker_Cli_PreservedInputs = { path: NonNullable<unknown> };
 export type Worker_Cli_ReadyInputs = { path: NonNullable<unknown> };
+export type Worker_Codex_Trust_DisabledInputs = { key: NonNullable<unknown> };
+export type Worker_Codex_Trust_GrantedInputs = { path: NonNullable<unknown> };
+export type Worker_Codex_Trust_Persisted_OnlyInputs = { key: NonNullable<unknown> };
+export type Worker_Codex_Trust_Recheck_FailedInputs = {};
+export type Worker_Codex_Trust_SkippedInputs = { reason: NonNullable<unknown> };
+export type Worker_Codex_Trust_UnchangedInputs = {};
+export type Worker_Codex_Trust_UnconfirmedInputs = { reason: NonNullable<unknown> };
+export type Worker_Codex_Trust_Unknown_ReasonInputs = {};
+export type Worker_Codex_Trust_UnresolvedInputs = { key: NonNullable<unknown> };
 export type Worker_Config_EmptyInputs = {};
 export type Worker_Config_Missing_RepoInputs = {};
 export type Worker_Config_Missing_Repo_SaveInputs = {};
@@ -4686,7 +5160,13 @@ export type Worker_Config_Saved_LocalInputs = {};
 export type Worker_Config_Saved_RemoteInputs = { envName: NonNullable<unknown> };
 export type Worker_Config_Unset_EmptyInputs = {};
 export type Worker_Config_Unset_FailedInputs = {};
+export type Worker_Decision_AcceptedInputs = { caseId: NonNullable<unknown> };
+export type Worker_Decision_Already_Rolled_BackInputs = { caseId: NonNullable<unknown> };
+export type Worker_Decision_Manual_FallbackInputs = {};
+export type Worker_Decision_Manual_NextInputs = { cmd: NonNullable<unknown> };
+export type Worker_Decision_Manual_RollbackInputs = { reason: NonNullable<unknown>, summary: NonNullable<unknown>, next: NonNullable<unknown> };
 export type Worker_Decision_Missing_IdInputs = {};
+export type Worker_Decision_Rolled_BackInputs = { caseId: NonNullable<unknown> };
 export type Worker_Decision_UpdatedInputs = {};
 export type Worker_Guidance_Install_AgentInputs = { agent: NonNullable<unknown> };
 export type Worker_Guidance_Install_AllInputs = {};
@@ -4708,6 +5188,22 @@ export type Worker_Open_File_UnsupportedInputs = {};
 export type Worker_Pause_OffInputs = {};
 export type Worker_Pause_OnInputs = {};
 export type Worker_Quotas_Read_FailedInputs = {};
+export type Worker_Remote_Cli_Install_FailedInputs = { envName: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Remote_Cli_Install_TimeoutInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Cli_Installer_TimeoutInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Cli_No_HandleInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Cli_No_WorkspaceInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Cli_Open_Term_FailedInputs = { envName: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Remote_Cli_SyncedInputs = { envName: NonNullable<unknown>, version: NonNullable<unknown> };
+export type Worker_Remote_Cli_Synced_PreservedInputs = { envName: NonNullable<unknown>, version: NonNullable<unknown> };
+export type Worker_Remote_Cli_Transfer_FailedInputs = { envName: NonNullable<unknown>, chunk: NonNullable<unknown>, total: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Remote_Cli_Transfer_TimeoutInputs = { envName: NonNullable<unknown>, chunk: NonNullable<unknown>, total: NonNullable<unknown> };
+export type Worker_Remote_Guidance_OutdatedInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Jump_FallbackInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Jump_Fallback_ErrInputs = { envName: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Remote_Jump_FocusedInputs = { envName: NonNullable<unknown> };
+export type Worker_Remote_Jump_Focused_Resume_ErrInputs = { envName: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Remote_Jump_Running_FocusedInputs = { envName: NonNullable<unknown> };
 export type Worker_Script_MissingInputs = {};
 export type Worker_Session_MissingInputs = {};
 export type Worker_Session_Open_ErrInputs = { detail: NonNullable<unknown> };

@@ -131,14 +131,14 @@ const OFFLINE_SNAPSHOT: V1PanelSnapshot = {
   connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: "2026-12-08T02:15:00.000Z", hostError: "连接 Gcp 超时",
 };
 
-const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }) => ({
-  id, name, supported: true, state, reason, actionHint,
+const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }, hintCode?: string | null) => ({
+  id, name, supported: true, state, reason, reasonCode: state, actionHint, ...(hintCode !== undefined ? { actionHintCode: hintCode } : {}),
   configPaths: cfg ? [{ path: cfg.path, exists: true, installed: true, validJson: true, trusted: cfg.trusted }] : [],
 });
 const SAMPLE_GUIDANCE_AGENTS = [
-  mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }),
-  mkAgent("codex", "Codex", "needs_trust", "钩子已写入，等待 Codex 信任确认", "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", { path: "/home/dev/.codex/hooks.json", trusted: false }),
-  mkAgent("opencode", "OpenCode", "not_installed", "未安装", null),
+  mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }, null),
+  mkAgent("codex", "Codex", "needs_trust", "钩子已写入，等待 Codex 信任确认", "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", { path: "/home/dev/.codex/hooks.json", trusted: false }, "needs_trust"),
+  mkAgent("opencode", "OpenCode", "not_installed", "未安装", null, undefined, "install"),
 ];
 
 const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}) => {

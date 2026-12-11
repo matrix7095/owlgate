@@ -24,13 +24,20 @@ export interface PolicyLayers { readonly global?: string; readonly repo?: string
 export interface PolicyLayerRawOverride { readonly raw: string; readonly path: string; }
 export interface LoadPolicyOptions { readonly globalPolicyPath?: string | null; readonly ignoreGlobal?: boolean; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly defaultPolicyOverride?: PolicyLayerRawOverride; readonly repoPolicyOverride?: PolicyLayerRawOverride | null; readonly allowHistoricalPolicyFields?: boolean; }
 export interface PolicyFieldIssue { readonly path: string; readonly keyword: string; readonly message: string; }
-export interface PolicyGlobalWarning { readonly path: string; readonly notifyTitle: string; readonly notifyBody: string; readonly issues: readonly PolicyFieldIssue[]; }
+export interface PolicyGlobalWarning {
+  readonly path: string;
+  readonly notifyTitle: string;
+  readonly notifyBody: string;
+  readonly issues: readonly PolicyFieldIssue[];
+  readonly layer?: "global" | "primary_repo";
+  readonly detail?: string;
+}
 export type PolicyLoadResult =
   | { readonly ok: true; readonly source: PolicyLayerSource; readonly path: string; readonly policy: OwlGatePolicy; readonly layers: PolicyLayers; readonly hashes: { readonly global: string | null; readonly repo: string | null }; readonly fieldSources: Readonly<Record<string, PolicyLayerSource>>; readonly warnings: readonly string[]; readonly globalRelaxations: readonly string[]; readonly inheritedRepoRelaxations?: readonly string[] }
   | { readonly ok: false; readonly source: PolicyLayerSource; readonly path: string; readonly error: string; readonly issues: readonly PolicyFieldIssue[]; readonly inheritedFromPrimary?: boolean };
 export type HookPolicyResolution =
   | { readonly passThrough: false; readonly source: PolicyLayerSource; readonly path: string; readonly policy: OwlGatePolicy; readonly layers: PolicyLayers; readonly fieldSources: Readonly<Record<string, PolicyLayerSource>>; readonly globalRelaxations: readonly string[]; readonly inheritedRepoRelaxations?: readonly string[]; readonly globalWarning?: PolicyGlobalWarning; readonly inheritedRepoWarning?: PolicyGlobalWarning }
-  | { readonly passThrough: true; readonly path: string; readonly notifyTitle: string; readonly notifyBody: string; readonly issues: readonly PolicyFieldIssue[] };
+  | { readonly passThrough: true; readonly path: string; readonly notifyTitle: string; readonly notifyBody: string; readonly errorDetail?: string; readonly issues: readonly PolicyFieldIssue[] };
 
 type LoadErr = Extract<PolicyLoadResult, { ok: false }>;
 type OverlayParseResult = { readonly ok: true; readonly overlay: OwlGatePolicyOverlay; readonly sha256: string } | { readonly ok: false; readonly err: LoadErr };
@@ -295,7 +302,14 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
 }
 
 export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptions): HookPolicyResolution {
-  const mkWarn = (err: LoadErr, label: string): PolicyGlobalWarning => ({ path: err.path, notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`, notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`, issues: err.issues });
+  const mkWarn = (err: LoadErr, label: string, layer: "global" | "primary_repo"): PolicyGlobalWarning => ({
+    path: err.path,
+    layer,
+    detail: err.error,
+    notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`,
+    notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`,
+    issues: err.issues,
+  });
   const toOk = (r: Extract<PolicyLoadResult, { ok: true }>, gw?: PolicyGlobalWarning, irw?: PolicyGlobalWarning): Extract<HookPolicyResolution, { passThrough: false }> => ({
     passThrough: false, source: r.source, path: r.path, policy: r.policy, layers: r.layers, fieldSources: r.fieldSources, globalRelaxations: r.globalRelaxations,
     ...(r.inheritedRepoRelaxations ? { inheritedRepoRelaxations: r.inheritedRepoRelaxations } : {}), ...(gw ? { globalWarning: gw } : {}), ...(irw ? { inheritedRepoWarning: irw } : {}),
@@ -304,12 +318,12 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
   if (cur.ok) return toOk(cur);
   let gw: PolicyGlobalWarning | undefined, irw: PolicyGlobalWarning | undefined, opts: LoadPolicyOptions = { ...options };
   for (let i = 0; i < 2 && !cur.ok; i += 1) {
-    if (cur.source === "global" && !gw) { gw = mkWarn(cur, "global"); opts = { ...opts, ignoreGlobal: true }; }
-    else if (cur.inheritedFromPrimary && !irw) { irw = mkWarn(cur, "primary repo"); opts = { ...opts, repoPolicyOverride: null }; }
+    if (cur.source === "global" && !gw) { gw = mkWarn(cur, "global", "global"); opts = { ...opts, ignoreGlobal: true }; }
+    else if (cur.inheritedFromPrimary && !irw) { irw = mkWarn(cur, "primary repo", "primary_repo"); opts = { ...opts, repoPolicyOverride: null }; }
     else break;
     cur = loadPolicy(repoRoot, opts);
   }
-  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
+  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, errorDetail: cur.error, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
 }
 
 function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {

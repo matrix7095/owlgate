@@ -82,6 +82,20 @@
 /** @typedef {{ count: NonNullable<unknown> }} Delegation_Pending_CountInputs */
 /** @typedef {{}} Delegation_Pending_TitleInputs */
 /** @typedef {{}} Delegation_Quiet_Window_LabelInputs */
+/** @typedef {{}} Delegation_Reason_Disabled_In_RepoInputs */
+/** @typedef {{ leaseId: NonNullable<unknown>, remaining: NonNullable<unknown>, max: NonNullable<unknown> }} Delegation_Reason_Lease_ActiveInputs */
+/** @typedef {{ leaseId: NonNullable<unknown>, used: NonNullable<unknown>, max: NonNullable<unknown> }} Delegation_Reason_Lease_Budget_ExhaustedInputs */
+/** @typedef {{}} Delegation_Reason_Online_DefaultInputs */
+/** @typedef {{}} Delegation_Reason_PausedInputs */
+/** @typedef {{}} Delegation_Reason_Pep_BlockedInputs */
+/** @typedef {{ detail: NonNullable<unknown> }} Delegation_Reason_Pep_Invalid_PathInputs */
+/** @typedef {{ rules: NonNullable<unknown> }} Delegation_Reason_Pep_L2_RiskInputs */
+/** @typedef {{ paths: NonNullable<unknown> }} Delegation_Reason_Pep_Outside_Allowed_PathsInputs */
+/** @typedef {{ start: NonNullable<unknown>, end: NonNullable<unknown>, timezone: NonNullable<unknown> }} Delegation_Reason_Quiet_WindowInputs */
+/** @typedef {{}} Delegation_Reason_Script_OnlineInputs */
+/** @typedef {{ detail: NonNullable<unknown> }} Delegation_Reason_Script_Online_DetailInputs */
+/** @typedef {{}} Delegation_Reason_Script_RestingInputs */
+/** @typedef {{ detail: NonNullable<unknown> }} Delegation_Reason_Script_Resting_DetailInputs */
 /** @typedef {{}} Delegation_Repo_HintInputs */
 /** @typedef {{}} Delegation_Review_Accept_OkInputs */
 /** @typedef {{}} Delegation_Review_FailedInputs */
@@ -121,6 +135,23 @@
 /** @typedef {{ label: NonNullable<unknown> }} Delegation_Tz_LocalInputs */
 /** @typedef {{}} Footer_Pause_DispatchInputs */
 /** @typedef {{}} Footer_Resume_DispatchInputs */
+/** @typedef {{ caseId: NonNullable<unknown>, sha7: NonNullable<unknown> }} Gate_Notify_Carry_Forward_BodyInputs */
+/** @typedef {{ sha7: NonNullable<unknown> }} Gate_Notify_Carry_Forward_TitleInputs */
+/** @typedef {{}} Gate_Notify_Delegation_Conflict_Blocking_TitleInputs */
+/** @typedef {{}} Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Notify_Global_Relaxed_BodyInputs */
+/** @typedef {{}} Gate_Notify_Global_Relaxed_TitleInputs */
+/** @typedef {{}} Gate_Notify_Invalid_Global_TitleInputs */
+/** @typedef {{ error: NonNullable<unknown>, path: NonNullable<unknown> }} Gate_Notify_Invalid_Layer_BodyInputs */
+/** @typedef {{ error: NonNullable<unknown> }} Gate_Notify_Invalid_Policy_Allow_BodyInputs */
+/** @typedef {{}} Gate_Notify_Invalid_Policy_Allow_TitleInputs */
+/** @typedef {{}} Gate_Notify_Invalid_Primary_TitleInputs */
+/** @typedef {{}} Gate_Notify_Multi_Layer_TitleInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Notify_Primary_Relaxed_BodyInputs */
+/** @typedef {{}} Gate_Notify_Primary_Relaxed_TitleInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Enforce_BodyInputs */
+/** @typedef {{}} Gate_Notify_Retired_Key_TitleInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Reviewer_Family_BodyInputs */
 /** @typedef {{}} Guidance_Action_Hint_DisabledInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Guidance_Action_Hint_InstallInputs */
 /** @typedef {{}} Guidance_Action_Hint_Needs_TrustInputs */
@@ -545,6 +576,15 @@
 /** @typedef {{}} Worker_Cli_Install_FailedInputs */
 /** @typedef {{ path: NonNullable<unknown> }} Worker_Cli_PreservedInputs */
 /** @typedef {{ path: NonNullable<unknown> }} Worker_Cli_ReadyInputs */
+/** @typedef {{ key: NonNullable<unknown> }} Worker_Codex_Trust_DisabledInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Worker_Codex_Trust_GrantedInputs */
+/** @typedef {{ key: NonNullable<unknown> }} Worker_Codex_Trust_Persisted_OnlyInputs */
+/** @typedef {{}} Worker_Codex_Trust_Recheck_FailedInputs */
+/** @typedef {{ reason: NonNullable<unknown> }} Worker_Codex_Trust_SkippedInputs */
+/** @typedef {{}} Worker_Codex_Trust_UnchangedInputs */
+/** @typedef {{ reason: NonNullable<unknown> }} Worker_Codex_Trust_UnconfirmedInputs */
+/** @typedef {{}} Worker_Codex_Trust_Unknown_ReasonInputs */
+/** @typedef {{ key: NonNullable<unknown> }} Worker_Codex_Trust_UnresolvedInputs */
 /** @typedef {{}} Worker_Config_EmptyInputs */
 /** @typedef {{}} Worker_Config_Missing_RepoInputs */
 /** @typedef {{}} Worker_Config_Missing_Repo_SaveInputs */
@@ -556,7 +596,13 @@
 /** @typedef {{ envName: NonNullable<unknown> }} Worker_Config_Saved_RemoteInputs */
 /** @typedef {{}} Worker_Config_Unset_EmptyInputs */
 /** @typedef {{}} Worker_Config_Unset_FailedInputs */
+/** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_AcceptedInputs */
+/** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Already_Rolled_BackInputs */
+/** @typedef {{}} Worker_Decision_Manual_FallbackInputs */
+/** @typedef {{ cmd: NonNullable<unknown> }} Worker_Decision_Manual_NextInputs */
+/** @typedef {{ reason: NonNullable<unknown>, summary: NonNullable<unknown>, next: NonNullable<unknown> }} Worker_Decision_Manual_RollbackInputs */
 /** @typedef {{}} Worker_Decision_Missing_IdInputs */
+/** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Rolled_BackInputs */
 /** @typedef {{}} Worker_Decision_UpdatedInputs */
 /** @typedef {{ agent: NonNullable<unknown> }} Worker_Guidance_Install_AgentInputs */
 /** @typedef {{}} Worker_Guidance_Install_AllInputs */
@@ -578,6 +624,22 @@
 /** @typedef {{}} Worker_Pause_OffInputs */
 /** @typedef {{}} Worker_Pause_OnInputs */
 /** @typedef {{}} Worker_Quotas_Read_FailedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Remote_Cli_Install_FailedInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Cli_Install_TimeoutInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Cli_Installer_TimeoutInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Cli_No_HandleInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Cli_No_WorkspaceInputs */
+/** @typedef {{ envName: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Remote_Cli_Open_Term_FailedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, version: NonNullable<unknown> }} Worker_Remote_Cli_SyncedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, version: NonNullable<unknown> }} Worker_Remote_Cli_Synced_PreservedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, chunk: NonNullable<unknown>, total: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Remote_Cli_Transfer_FailedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, chunk: NonNullable<unknown>, total: NonNullable<unknown> }} Worker_Remote_Cli_Transfer_TimeoutInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Guidance_OutdatedInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Jump_FallbackInputs */
+/** @typedef {{ envName: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Remote_Jump_Fallback_ErrInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Jump_FocusedInputs */
+/** @typedef {{ envName: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Remote_Jump_Focused_Resume_ErrInputs */
+/** @typedef {{ envName: NonNullable<unknown> }} Worker_Remote_Jump_Running_FocusedInputs */
 /** @typedef {{}} Worker_Script_MissingInputs */
 /** @typedef {{}} Worker_Session_MissingInputs */
 /** @typedef {{ detail: NonNullable<unknown> }} Worker_Session_Open_ErrInputs */
@@ -920,6 +982,62 @@ export const delegation_quiet_window_label = /** @type {(inputs: Delegation_Quie
 	return /** @type {LocalizedString} */ (`Quiet window`)
 };
 
+export const delegation_reason_disabled_in_repo = /** @type {(inputs: Delegation_Reason_Disabled_In_RepoInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Delegation is disabled in this repository (delegation.enabled = false).`)
+};
+
+export const delegation_reason_lease_active = /** @type {(inputs: Delegation_Reason_Lease_ActiveInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Matched active delegation lease ${i?.leaseId} (remaining quota ${i?.remaining}/${i?.max}).`)
+};
+
+export const delegation_reason_lease_budget_exhausted = /** @type {(inputs: Delegation_Reason_Lease_Budget_ExhaustedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Delegation lease ${i?.leaseId} decision quota exhausted (${i?.used}/${i?.max}).`)
+};
+
+export const delegation_reason_online_default = /** @type {(inputs: Delegation_Reason_Online_DefaultInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Online; L1 decisions require human confirmation.`)
+};
+
+export const delegation_reason_paused = /** @type {(inputs: Delegation_Reason_PausedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`OwlGate dispatch is paused.`)
+};
+
+export const delegation_reason_pep_blocked = /** @type {(inputs: Delegation_Reason_Pep_BlockedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`PEP rejected automatic delegation.`)
+};
+
+export const delegation_reason_pep_invalid_path = /** @type {(inputs: Delegation_Reason_Pep_Invalid_PathInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Path validation failed: ${i?.detail}`)
+};
+
+export const delegation_reason_pep_l2_risk = /** @type {(inputs: Delegation_Reason_Pep_L2_RiskInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Matched L2 red line (${i?.rules}); escalated to human.`)
+};
+
+export const delegation_reason_pep_outside_allowed_paths = /** @type {(inputs: Delegation_Reason_Pep_Outside_Allowed_PathsInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Affected paths outside delegation.allowed_paths: ${i?.paths}`)
+};
+
+export const delegation_reason_quiet_window = /** @type {(inputs: Delegation_Reason_Quiet_WindowInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Within default quiet window (${i?.start}-${i?.end} ${i?.timezone}).`)
+};
+
+export const delegation_reason_script_online = /** @type {(inputs: Delegation_Reason_Script_OnlineInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Custom script selected online mode.`)
+};
+
+export const delegation_reason_script_online_detail = /** @type {(inputs: Delegation_Reason_Script_Online_DetailInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Custom script selected online: ${i?.detail}`)
+};
+
+export const delegation_reason_script_resting = /** @type {(inputs: Delegation_Reason_Script_RestingInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Custom script selected resting mode.`)
+};
+
+export const delegation_reason_script_resting_detail = /** @type {(inputs: Delegation_Reason_Script_Resting_DetailInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Custom script selected resting: ${i?.detail}`)
+};
+
 export const delegation_repo_hint = /** @type {(inputs: Delegation_Repo_HintInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Window and script inherit from global; disabling escalates all repo decisions to human. L2 red lines (policy/l2-rules.yaml) are never delegated.`)
 };
@@ -1074,6 +1192,74 @@ export const footer_pause_dispatch = /** @type {(inputs: Footer_Pause_DispatchIn
 
 export const footer_resume_dispatch = /** @type {(inputs: Footer_Resume_DispatchInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Resume dispatch`)
+};
+
+export const gate_notify_carry_forward_body = /** @type {(inputs: Gate_Notify_Carry_Forward_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`owlgate: Branch source patch matches passed review ${i?.caseId} (${i?.sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`)
+};
+
+export const gate_notify_carry_forward_title = /** @type {(inputs: Gate_Notify_Carry_Forward_TitleInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`owlgate: Carried forward review pass from ${i?.sha7}`)
+};
+
+export const gate_notify_delegation_conflict_blocking_title = /** @type {(inputs: Gate_Notify_Delegation_Conflict_Blocking_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Repo delegation override conflicts with global policy (still blocking)`)
+};
+
+export const gate_notify_delegation_conflict_enforcing_title = /** @type {(inputs: Gate_Notify_Delegation_Conflict_Enforcing_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)`)
+};
+
+export const gate_notify_global_relaxed_body = /** @type {(inputs: Gate_Notify_Global_Relaxed_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Global policy ${i?.path} includes relaxations: ${i?.detail}`)
+};
+
+export const gate_notify_global_relaxed_title = /** @type {(inputs: Gate_Notify_Global_Relaxed_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Global policy relaxed default gates`)
+};
+
+export const gate_notify_invalid_global_title = /** @type {(inputs: Gate_Notify_Invalid_Global_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Invalid global policy (ignored global layer; gating active)`)
+};
+
+export const gate_notify_invalid_layer_body = /** @type {(inputs: Gate_Notify_Invalid_Layer_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.error}. Fix ${i?.path} and run \`owlgate config show\` to verify.`)
+};
+
+export const gate_notify_invalid_policy_allow_body = /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.error}. Fix it and run \`owlgate policy test\` to verify.`)
+};
+
+export const gate_notify_invalid_policy_allow_title = /** @type {(inputs: Gate_Notify_Invalid_Policy_Allow_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: invalid policy config (allowed through)`)
+};
+
+export const gate_notify_invalid_primary_title = /** @type {(inputs: Gate_Notify_Invalid_Primary_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Invalid primary repo policy (ignored primary repo layer; gating active)`)
+};
+
+export const gate_notify_multi_layer_title = /** @type {(inputs: Gate_Notify_Multi_Layer_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Policy warnings (multi-layer)`)
+};
+
+export const gate_notify_primary_relaxed_body = /** @type {(inputs: Gate_Notify_Primary_Relaxed_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Inherited primary repo policy ${i?.path} includes relaxations: ${i?.detail}`)
+};
+
+export const gate_notify_primary_relaxed_title = /** @type {(inputs: Gate_Notify_Primary_Relaxed_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Primary repo policy relaxed default gates`)
+};
+
+export const gate_notify_retired_enforce_body = /** @type {(inputs: Gate_Notify_Retired_Enforce_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`owlgate: Policy file ${i?.path} uses retired key \`enforce\` (blocked). Remove that line and re-run review (or skip once with \`owlgate review --skip --reason "<reason>"\`).`)
+};
+
+export const gate_notify_retired_key_title = /** @type {(inputs: Gate_Notify_Retired_Key_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`owlgate: Policy contains retired key (blocked)`)
+};
+
+export const gate_notify_retired_reviewer_family_body = /** @type {(inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`owlgate: Policy file ${i?.path} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`)
 };
 
 export const guidance_action_hint_disabled = /** @type {(inputs: Guidance_Action_Hint_DisabledInputs) => LocalizedString} */ () => {
@@ -2772,6 +2958,42 @@ export const worker_cli_ready = /** @type {(inputs: Worker_Cli_ReadyInputs) => L
 	return /** @type {LocalizedString} */ (`Local CLI ready (${i?.path})`)
 };
 
+export const worker_codex_trust_disabled = /** @type {(inputs: Worker_Codex_Trust_DisabledInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Codex hook explicitly disabled (not auto-enabled): ${i?.key}`)
+};
+
+export const worker_codex_trust_granted = /** @type {(inputs: Worker_Codex_Trust_GrantedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Codex hooks auto-trusted${i?.path}`)
+};
+
+export const worker_codex_trust_persisted_only = /** @type {(inputs: Worker_Codex_Trust_Persisted_OnlyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`written but unconfirmed: ${i?.key}`)
+};
+
+export const worker_codex_trust_recheck_failed = /** @type {(inputs: Worker_Codex_Trust_Recheck_FailedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`re-check failed`)
+};
+
+export const worker_codex_trust_skipped = /** @type {(inputs: Worker_Codex_Trust_SkippedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Codex auto-trust skipped (${i?.reason}); run /hooks in Codex to confirm trust`)
+};
+
+export const worker_codex_trust_unchanged = /** @type {(inputs: Worker_Codex_Trust_UnchangedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Codex hooks already trusted`)
+};
+
+export const worker_codex_trust_unconfirmed = /** @type {(inputs: Worker_Codex_Trust_UnconfirmedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Codex auto-trust unconfirmed (${i?.reason}); run /hooks in Codex to inspect`)
+};
+
+export const worker_codex_trust_unknown_reason = /** @type {(inputs: Worker_Codex_Trust_Unknown_ReasonInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`unknown reason`)
+};
+
+export const worker_codex_trust_unresolved = /** @type {(inputs: Worker_Codex_Trust_UnresolvedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`unconfirmed: ${i?.key}`)
+};
+
 export const worker_config_empty = /** @type {(inputs: Worker_Config_EmptyInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Config patch is empty.`)
 };
@@ -2816,8 +3038,32 @@ export const worker_config_unset_failed = /** @type {(inputs: Worker_Config_Unse
 	return /** @type {LocalizedString} */ (`Failed to reset inheritance`)
 };
 
+export const worker_decision_accepted = /** @type {(inputs: Worker_Decision_AcceptedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Accepted ${i?.caseId}`)
+};
+
+export const worker_decision_already_rolled_back = /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Decision ${i?.caseId} already rolled back; skipped duplicate action`)
+};
+
+export const worker_decision_manual_fallback = /** @type {(inputs: Worker_Decision_Manual_FallbackInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Manual compensation required`)
+};
+
+export const worker_decision_manual_next = /** @type {(inputs: Worker_Decision_Manual_NextInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`; then run ${i?.cmd}`)
+};
+
+export const worker_decision_manual_rollback = /** @type {(inputs: Worker_Decision_Manual_RollbackInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Manual rollback required${i?.reason}: ${i?.summary}${i?.next}`)
+};
+
 export const worker_decision_missing_id = /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Missing decision caseId.`)
+};
+
+export const worker_decision_rolled_back = /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Rolled back ${i?.caseId}`)
 };
 
 export const worker_decision_updated = /** @type {(inputs: Worker_Decision_UpdatedInputs) => LocalizedString} */ () => {
@@ -2902,6 +3148,70 @@ export const worker_pause_on = /** @type {(inputs: Worker_Pause_OnInputs) => Loc
 
 export const worker_quotas_read_failed = /** @type {(inputs: Worker_Quotas_Read_FailedInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Failed to read local quotas`)
+};
+
+export const worker_remote_cli_install_failed = /** @type {(inputs: Worker_Remote_Cli_Install_FailedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Install failed on ${i?.envName}: ${i?.detail}`)
+};
+
+export const worker_remote_cli_install_timeout = /** @type {(inputs: Worker_Remote_Cli_Install_TimeoutInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Install timed out on ${i?.envName}; check paired host connectivity and Node >= 24.`)
+};
+
+export const worker_remote_cli_installer_timeout = /** @type {(inputs: Worker_Remote_Cli_Installer_TimeoutInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Installer startup timed out on ${i?.envName}; verify Node >= 24 on paired host.`)
+};
+
+export const worker_remote_cli_no_handle = /** @type {(inputs: Worker_Remote_Cli_No_HandleInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Host ${i?.envName} did not return a terminal handle.`)
+};
+
+export const worker_remote_cli_no_workspace = /** @type {(inputs: Worker_Remote_Cli_No_WorkspaceInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`No usable workspace found on ${i?.envName}.`)
+};
+
+export const worker_remote_cli_open_term_failed = /** @type {(inputs: Worker_Remote_Cli_Open_Term_FailedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Unable to open terminal on ${i?.envName}: ${i?.detail}`)
+};
+
+export const worker_remote_cli_synced = /** @type {(inputs: Worker_Remote_Cli_SyncedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.envName} CLI synced to bundled v${i?.version}.`)
+};
+
+export const worker_remote_cli_synced_preserved = /** @type {(inputs: Worker_Remote_Cli_Synced_PreservedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.envName} CLI synced to bundled v${i?.version} (existing non-plugin shim preserved).`)
+};
+
+export const worker_remote_cli_transfer_failed = /** @type {(inputs: Worker_Remote_Cli_Transfer_FailedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Failed to transfer install package to ${i?.envName} (chunk ${i?.chunk}/${i?.total}): ${i?.detail}`)
+};
+
+export const worker_remote_cli_transfer_timeout = /** @type {(inputs: Worker_Remote_Cli_Transfer_TimeoutInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Package transfer timed out on ${i?.envName} (chunk ${i?.chunk}/${i?.total}); check paired host connectivity.`)
+};
+
+export const worker_remote_guidance_outdated = /** @type {(inputs: Worker_Remote_Guidance_OutdatedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Remote ${i?.envName} CLI is outdated; upgrade CLI below to use Agent Auto-Guidance.`)
+};
+
+export const worker_remote_jump_fallback = /** @type {(inputs: Worker_Remote_Jump_FallbackInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`No active terminal found on remote host ${i?.envName}; click to open the remote project from the Orca sidebar.`)
+};
+
+export const worker_remote_jump_fallback_err = /** @type {(inputs: Worker_Remote_Jump_Fallback_ErrInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Unable to focus session on remote host ${i?.envName} (${i?.detail}); open the remote project from the Orca sidebar.`)
+};
+
+export const worker_remote_jump_focused = /** @type {(inputs: Worker_Remote_Jump_FocusedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Switched to matching workspace on ${i?.envName}.`)
+};
+
+export const worker_remote_jump_focused_resume_err = /** @type {(inputs: Worker_Remote_Jump_Focused_Resume_ErrInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Switched to matching workspace on ${i?.envName} (could not resume session directly: ${i?.detail}).`)
+};
+
+export const worker_remote_jump_running_focused = /** @type {(inputs: Worker_Remote_Jump_Running_FocusedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Session running; switched to matching workspace on ${i?.envName}.`)
 };
 
 export const worker_script_missing = /** @type {(inputs: Worker_Script_MissingInputs) => LocalizedString} */ () => {
