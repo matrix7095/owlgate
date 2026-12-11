@@ -40,7 +40,7 @@ describe("tools/showcase-sync", () => {
     expect(readPngDimensions(Buffer.from("not a png"))).toBeNull();
   });
 
-  it("triggers immediately on major bumps, weekly (or overdue) on minor bumps, and skips patch/open PR/gh errors", () => {
+  it("triggers immediately on major bumps, strictly on weeklyDay for minor bumps, and skips off-days/patch/open PR/gh errors", () => {
     // Major bump triggers any weekday
     expect(
       evaluateShowcasePrecheck({
@@ -52,19 +52,19 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: true, reason: "major_bump" });
 
-    // Minor bump waits until weeklyDay when fresh
+    // Minor bump waits until weeklyDay even when 8 days old (Tuesday != Monday)
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
         latestVersion: "3.3.0",
-        dayOfWeek: 3,
+        dayOfWeek: 2,
         weeklyDay: 1,
         hasOpenSyncPr: false,
-        minorAgeDays: 2,
+        minorAgeDays: 8,
       }),
     ).toMatchObject({ shouldRun: false, reason: "minor_waiting_weekly_day" });
 
-    // Minor bump triggers on weeklyDay
+    // 8-day-old minor bump triggers on Monday (configured weeklyDay)
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -72,21 +72,9 @@ describe("tools/showcase-sync", () => {
         dayOfWeek: 1,
         weeklyDay: 1,
         hasOpenSyncPr: false,
-        minorAgeDays: 2,
+        minorAgeDays: 8,
       }),
     ).toMatchObject({ shouldRun: true, reason: "minor_bump_weekly" });
-
-    // Minor bump triggers on any day if missed weekly slot and >= 7 days old
-    expect(
-      evaluateShowcasePrecheck({
-        syncedVersion: "3.2.2",
-        latestVersion: "3.3.0",
-        dayOfWeek: 4,
-        weeklyDay: 1,
-        hasOpenSyncPr: false,
-        minorAgeDays: 7.2,
-      }),
-    ).toMatchObject({ shouldRun: true, reason: "minor_bump_overdue" });
 
     // Patch bump skips even on weeklyDay
     expect(
@@ -137,6 +125,14 @@ describe("tools/showcase-sync", () => {
         "```bash",
         "owlgate init",
         "owlgate version",
+        "```",
+        "",
+        "```powershell",
+        "owlgate init",
+        "```",
+        "",
+        "```console",
+        "$ owlgate version",
         "```",
         "",
         "<!-- owlgate:showcase-synced 3.1.0 -->",

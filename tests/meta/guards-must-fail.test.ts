@@ -331,8 +331,30 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     };
     const res = checkDocsConsistency({
       cliCommands: ["init", "review"],
-      readmeEn: "# OwlGate\n\n`owlgate init`\n\nRun \"试跑当前改动\"\n\n```bash\nowlgate ghost-cmd\n```\n",
-      readmeZh: "# OwlGate\n\n`owlgate init`\n",
+      readmeEn: [
+        "# OwlGate",
+        "",
+        "`owlgate init`",
+        "",
+        'Run "试跑当前改动"',
+        "",
+        "```bash",
+        "owlgate ghost-cmd",
+        "```",
+        "",
+        "```powershell",
+        "owlgate ghost-ps",
+        "```",
+      ].join("\n"),
+      readmeZh: [
+        "# OwlGate",
+        "",
+        "`owlgate init`",
+        "",
+        "```console",
+        "$ owlgate mistyped",
+        "```",
+      ].join("\n"),
       manifest: {
         description: "",
         icon: "assets/icon.png",
@@ -345,6 +367,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors.some((e) => e.includes("README.md does not document CLI command `owlgate review`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("README.zh-CN.md does not document CLI command `owlgate review`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-cmd`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-ps`"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("unknown command `owlgate mistyped`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
     expect(res.errors.some((e) => e.includes("missing showcase watermark"))).toBe(true);
     expect(res.errors.some((e) => e.includes("1600x1000 PNG"))).toBe(true);

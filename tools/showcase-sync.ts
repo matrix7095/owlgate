@@ -43,7 +43,6 @@ export interface ShowcasePrecheckDecision {
     | "invalid_synced_version"
     | "major_bump"
     | "minor_bump_weekly"
-    | "minor_bump_overdue"
     | "minor_waiting_weekly_day"
     | "up_to_date";
   readonly syncedVersion: string | null;
@@ -192,14 +191,6 @@ export function evaluateShowcasePrecheck(input: ShowcasePrecheckInput): Showcase
         latestVersion: input.latestVersion,
       };
     }
-    if (typeof input.minorAgeDays === "number" && input.minorAgeDays >= 7) {
-      return {
-        shouldRun: true,
-        reason: "minor_bump_overdue",
-        syncedVersion: input.syncedVersion,
-        latestVersion: input.latestVersion,
-      };
-    }
     return {
       shouldRun: false,
       reason: "minor_waiting_weekly_day",
@@ -224,15 +215,15 @@ function extractInvokedCliCommands(markdown: string): string[] {
   const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
   for (const match of markdown.matchAll(fenceRe)) {
     const lang = (match[1] ?? "").trim().toLowerCase();
-    if (lang && !["bash", "sh", "shell", "zsh", "console", "text"].includes(lang)) {
+    if (lang && !["bash", "sh", "shell", "zsh", "console", "text", "powershell", "pwsh", "ps1"].includes(lang)) {
       continue;
     }
     const body = match[2] ?? "";
     for (const rawLine of body.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("#")) continue;
+      const stripped = rawLine.trim().replace(/^(?:\$|PS(?:[^>]*)?>|>)\s+/, "");
+      if (!stripped || stripped.startsWith("#")) continue;
       const cmdRe = /(?:^|[|;&]\s*)owlgate\s+([A-Za-z0-9<>_-]+)/g;
-      for (const cmdMatch of line.matchAll(cmdRe)) {
+      for (const cmdMatch of stripped.matchAll(cmdRe)) {
         const token = cmdMatch[1];
         if (!token || token.startsWith("<") || token.startsWith("$") || BUILTIN_CLI_TOKENS.has(token)) {
           continue;
