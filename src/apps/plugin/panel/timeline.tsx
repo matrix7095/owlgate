@@ -1,5 +1,6 @@
 import {
   Badge, Box, Button, Code, Collapsible, env, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
+  type OrcaNode,
 } from "orca";
 import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type { DelegationDecisionRecord } from "../../../ports/store.js";
@@ -48,10 +49,10 @@ const getScopeTabs = (locale: SupportedLocale): readonly (readonly [TimelineScop
   ["host", m.scope_host({}, { locale })],
 ];
 
-const Grow = ({ children }: { readonly children?: unknown }) => <Box grow minWidth={0}>{children}</Box>;
-const NoShrink = ({ children }: { readonly children?: unknown }) => <Box shrink={false}>{children}</Box>;
-const SplitRow = ({ children }: { readonly children?: unknown }) => <Row align="center" justify="between" gap="xs">{children}</Row>;
-const HRow = ({ gap = "xs", wrap, children }: { readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: unknown }) => (
+const Grow = ({ children }: { readonly children?: OrcaNode }) => <Box grow minWidth={0}>{children}</Box>;
+const NoShrink = ({ children }: { readonly children?: OrcaNode }) => <Box shrink={false}>{children}</Box>;
+const SplitRow = ({ children }: { readonly children?: OrcaNode }) => <Row align="center" justify="between" gap="xs">{children}</Row>;
+const HRow = ({ gap = "xs", wrap, children }: { readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: OrcaNode }) => (
   <Row align="center" gap={gap} {...(wrap ? { wrap: true } : {})}>{children}</Row>
 );
 const RelTime = ({ at, locale, localePref = "auto" }: { readonly at: string; readonly locale: SupportedLocale; readonly localePref?: LocalePreference }) => {
@@ -111,7 +112,7 @@ const StateIndicator = ({ running, tone, label, pillForDanger }: {
     ? <Badge tone="danger">{label}</Badge>
     : <Text size="xs" weight="semibold" tone={tone}>{label}</Text>;
 
-const ScopeHeader = ({ title, subtitle, right }: { readonly title: string; readonly subtitle?: string | null; readonly right: unknown }) => (
+const ScopeHeader = ({ title, subtitle, right }: { readonly title: string; readonly subtitle?: string | null; readonly right: OrcaNode }) => (
   <SplitRow>
     <Grow>
       <HRow gap="sm">

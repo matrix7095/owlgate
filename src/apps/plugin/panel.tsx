@@ -1,7 +1,7 @@
 import {
   atom, Badge, Box, Button, Callout, CodeView, Collapsible, env, Field, files, Heading, IconButton,
   Image, Input, List, ListItem, plugin, read, RelativeTime, Row, Select, Separator, set, Skeleton,
-  Stack, Switch, Text, type Atom, type PanelContext, type ReadonlyAtom,
+  Stack, Switch, Text, type Atom, type IconName, type OrcaNode, type OrcaTextNode, type PanelContext, type ReadonlyAtom,
 } from "orca";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type {
@@ -1543,12 +1543,12 @@ async function initPanel(): Promise<void> {
   if (initSwitchSeq === seqs.hostSwitchApplied) hydrateSettingsAfterLiveSnap(curHost(), liveSnap);
 }
 
-const Grow = (p: { readonly children?: unknown }) => <Box grow minWidth={0}>{p.children}</Box>;
-const NoShrink = (p: { readonly children?: unknown }) => <Box shrink={false}>{p.children}</Box>;
-const HRow = (p: { readonly wrap?: boolean; readonly children?: unknown }) => <Row gap="xs" align="center" {...(p.wrap ? { wrap: true } : {})}>{p.children}</Row>;
-const SplitRow = (p: { readonly align?: "start" | "center" | "end"; readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: unknown }) =>
+const Grow = (p: { readonly children?: OrcaNode }) => <Box grow minWidth={0}>{p.children}</Box>;
+const NoShrink = (p: { readonly children?: OrcaNode }) => <Box shrink={false}>{p.children}</Box>;
+const HRow = (p: { readonly wrap?: boolean; readonly children?: OrcaNode }) => <Row gap="xs" align="center" {...(p.wrap ? { wrap: true } : {})}>{p.children}</Row>;
+const SplitRow = (p: { readonly align?: "start" | "center" | "end"; readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: OrcaNode }) =>
   <Row justify="between" align={p.align ?? "center"} gap={p.gap ?? "xs"} {...(p.wrap ? { wrap: true } : {})}>{p.children}</Row>;
-const GhostIcon = (p: { readonly icon: string; readonly label: string; readonly tooltip?: string; readonly size?: "xs" | "sm"; readonly disabled?: boolean; readonly onPress: () => void }) =>
+const GhostIcon = (p: { readonly icon: IconName; readonly label: string; readonly tooltip?: string; readonly size?: "xs" | "sm"; readonly disabled?: boolean; readonly onPress: () => void }) =>
   <IconButton icon={p.icon} label={p.label} tooltip={p.tooltip ?? p.label} size={p.size ?? "xs"} variant="ghost" {...(p.disabled !== undefined ? { disabled: p.disabled } : {})} onPress={p.onPress} />;
 const BrandIcon = (p: { readonly src: string | null; readonly size?: number }) => !p.src ? null :
   <Box width={p.size ?? 16} height={p.size ?? 16} shrink={false} align="center" justify="center"><Image src={p.src} alt="" size="full" fit="contain" /></Box>;
@@ -1572,16 +1572,16 @@ function Chip(p: { readonly tone?: Tone; readonly label: string; readonly pill?:
   );
 }
 const StatusPill = (p: { readonly tone: Tone; readonly label: string }) => <Chip {...p} pill />;
-const Muted = (p: { readonly truncate?: boolean; readonly children?: unknown }) => <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>{p.children}</Text>;
+const Muted = (p: { readonly truncate?: boolean; readonly children?: OrcaNode }) => <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>{p.children}</Text>;
 const Btn = (p: {
   readonly key?: string | number;
   readonly v?: "solid" | "outline" | "ghost";
   readonly tone?: Tone;
-  readonly icon?: string;
+  readonly icon?: IconName;
   readonly tip?: string;
   readonly disabled?: boolean;
   readonly onPress: () => void;
-  readonly children?: unknown;
+  readonly children?: OrcaTextNode;
 }) => (
   <Button
     {...(p.key !== undefined ? { key: p.key } : {})}
@@ -1596,9 +1596,9 @@ const Btn = (p: {
     {p.children}
   </Button>
 );
-const SysRow = (p: { readonly label: string; readonly right: unknown }) =>
+const SysRow = (p: { readonly label: string; readonly right: OrcaNode }) =>
   <Row align="center" gap="sm"><Box width={88} shrink={false}><Muted>{p.label}</Muted></Box><Grow>{typeof p.right === "string" ? <Text size="xs" truncate>{p.right}</Text> : p.right}</Grow></Row>;
-const SysCard = (p: { readonly title: string; readonly right?: unknown; readonly children?: unknown }) =>
+const SysCard = (p: { readonly title: string; readonly right?: OrcaNode; readonly children?: OrcaNode }) =>
   <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border><SplitRow><Text size="sm" weight="semibold">{p.title}</Text>{p.right ? <NoShrink>{p.right}</NoShrink> : null}</SplitRow>{p.children}</Box>;
 const IconTitleRow = (p: {
   readonly icon: string | null;
@@ -1608,7 +1608,7 @@ const IconTitleRow = (p: {
   readonly badge?: string;
   readonly meta?: string | null;
   readonly warnMeta?: string | null;
-  readonly right?: unknown;
+  readonly right?: OrcaNode;
 }) => (
   <SplitRow>
     <Grow>
@@ -2248,7 +2248,7 @@ export default function Panel() {
   };
   const buildUpgradeAction = () => ({
     label: pending === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion ?? snap?.pluginVersion ?? "" }, lo),
-    icon: "upload", tone: "accent" as const, onPress: () => handleInstallCli(),
+    icon: "upload" as const, tone: "accent" as const, onPress: () => handleInstallCli(),
   });
   const renderSourceBadgeOrReset = (keys: readonly string[], disabled: boolean) => {
     if (isGlobalScope) return null;
@@ -2950,17 +2950,18 @@ export default function Panel() {
                       {idx > 0 ? <Separator /> : null}
                       <SplitRow>
                         <Grow>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={locked}
-                            onPress={() => set(expandedRubricIdAtom, isOpen ? null : item.id)}
-                          >
-                            <Stack gap="none">
-                              <Text size="xs" weight="semibold" truncate>{`${isOpen ? "▾" : "▸"} ${shortName}`}</Text>
-                              <Text size="xs" muted truncate>{metaParts.join(" · ")}</Text>
-                            </Stack>
-                          </Button>
+                          <List label={`rubric:${item.id}`}>
+                            <ListItem
+                              current={isOpen}
+                              disabled={locked}
+                              onPress={() => set(expandedRubricIdAtom, isOpen ? null : item.id)}
+                            >
+                              <Stack gap="none">
+                                <Text size="xs" weight="semibold" truncate>{`${isOpen ? "▾" : "▸"} ${shortName}`}</Text>
+                                <Text size="xs" muted truncate>{metaParts.join(" · ")}</Text>
+                              </Stack>
+                            </ListItem>
+                          </List>
                         </Grow>
                         <NoShrink>
                           <HRow>
@@ -3375,7 +3376,7 @@ export default function Panel() {
   const conflictRetryReady = Boolean(conflictRetry && conflictRetry.hostId === hostId && conflictRetry.scopeKey === scopeKey && hostReady && !isBusy && !scopeLoading && activePol);
   const unifiedNotice: {
     readonly tone: Tone; readonly title?: string; readonly text: string; readonly dismissible?: boolean;
-    readonly action?: { readonly label: string; readonly icon?: string; readonly tone?: Tone; readonly onPress: () => void };
+    readonly action?: { readonly label: string; readonly icon?: IconName; readonly tone?: Tone; readonly onPress: () => void };
   } | null = notice ? {
     tone: notice.tone, ...(notice.title ? { title: notice.title } : {}), text: notice.text, dismissible: true,
     ...(conflictRetryReady && conflictRetry ? {
