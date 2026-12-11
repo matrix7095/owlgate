@@ -439,8 +439,8 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
 
 const repoRoot = join(__dirname, "..", "..");
 const realBundle = join(repoRoot, "bin", "owlgate.bundle.mjs");
-function systemGit(): string | null {
-  for (const d of filterTrustedPath(process.env["PATH"])) {
+function systemGit(homeDir = tmpdir()): string | null {
+  for (const d of filterTrustedPath(process.env["PATH"], defaultTrustedGitRoots(homeDir))) {
     try {
       const g = realpathSync(join(d, "git"));
       return g;
@@ -472,7 +472,7 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     });
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
-    expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit()!, ".."));
+    expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit(join(root, "home"))!, ".."));
 
     const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
