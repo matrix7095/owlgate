@@ -16,6 +16,7 @@ import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 import { checkDocsConsistency } from "../../tools/showcase-sync.js";
+import { validateOrcaDeclarativeTree } from "../plugin/helpers/orca-layout-validator.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
@@ -411,5 +412,117 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     });
     expect(sizeRes.ok).toBe(false);
     expect(sizeRes.errors.some((e) => e.includes("1048576-byte artifact limit"))).toBe(true);
+  });
+
+  it("validateOrcaDeclarativeTree (R-21) rejects every Orca 1.4.304 hard refusal and strict warning class", () => {
+    const el = (type: string, props: Record<string, unknown> = {}, children?: unknown, key?: string) => ({
+      type,
+      ...(key !== undefined ? { key } : {}),
+      props: children !== undefined ? { ...props, children } : props,
+    });
+
+    // 1. Element child inside text-only Button (exact v3.4.0 rubric regression)
+    const badButton = validateOrcaDeclarativeTree(
+      el("Button", { onPress: () => {} }, el("Stack", {}, el("Text", {}, "bad"))),
+    );
+    expect(badButton.ok).toBe(false);
+    expect(badButton.issues.some((i) => i.severity === "refusal" && i.message.includes("Button accepts only text"))).toBe(true);
+
+    // 2. Leaf component with element or text children
+    const leafWithEl = validateOrcaDeclarativeTree(el("Separator", {}, el("Text", {}, "nope")));
+    expect(leafWithEl.ok).toBe(false);
+    expect(leafWithEl.issues.some((i) => i.severity === "refusal" && i.message.includes("Separator does not accept children"))).toBe(true);
+
+    const leafWithText = validateOrcaDeclarativeTree(el("Switch", { label: "Toggle" }, "stray"));
+    expect(leafWithText.ok).toBe(false);
+    expect(leafWithText.issues.some((i) => i.severity === "refusal" && i.message.includes("Switch does not accept text"))).toBe(true);
+
+    // 3. ListItem outside List & non-ListItem inside List
+    const orphanListItem = validateOrcaDeclarativeTree(el("Stack", {}, el("ListItem", { title: "Orphan" })));
+    expect(orphanListItem.ok).toBe(false);
+    expect(orphanListItem.issues.some((i) => i.severity === "refusal" && i.message.includes("ListItem must be a direct child of List"))).toBe(true);
+
+    const badListChild = validateOrcaDeclarativeTree(el("List", { label: "items" }, el("Text", {}, "not an item")));
+    expect(badListChild.ok).toBe(false);
+    expect(badListChild.issues.some((i) => i.severity === "refusal" && i.message.includes("List holds only ListItem"))).toBe(true);
+
+    // 4. Pressable ListItem containing interactive descendants (direct and nested)
+    const pressableWithSwitch = validateOrcaDeclarativeTree(
+      el("List", { label: "r" }, el("ListItem", { onPress: () => {} }, el("Stack", {}, el("Switch", { label: "On" })))),
+    );
+    expect(pressableWithSwitch.ok).toBe(false);
+    expect(pressableWithSwitch.issues.some((i) => i.severity === "refusal" && i.message.includes("a ListItem with onPress cannot contain a Switch"))).toBe(true);
+
+    const pressableWithButton = validateOrcaDeclarativeTree(
+      el("List", { label: "r" }, el("ListItem", { onPress: () => {} }, el("Button", {}, "Click"))),
+    );
+    expect(pressableWithButton.ok).toBe(false);
+    expect(pressableWithButton.issues.some((i) => i.severity === "refusal" && i.message.includes("a ListItem with onPress cannot contain a Button"))).toBe(true);
+
+    // 5. Lowercase HTML tag & bare text root
+    const htmlDiv = validateOrcaDeclarativeTree(el("Stack", {}, el("div", {}, "html")));
+    expect(htmlDiv.ok).toBe(false);
+    expect(htmlDiv.issues.some((i) => i.severity === "refusal" && i.code === "invalid-component-name")).toBe(true);
+
+    const bareTextRoot = validateOrcaDeclarativeTree("bare string");
+    expect(bareTextRoot.ok).toBe(false);
+    expect(bareTextRoot.issues.some((i) => i.severity === "refusal" && i.code === "root-text")).toBe(true);
+
+    // 6. Unknown PascalCase component
+    const unknownComp = validateOrcaDeclarativeTree(el("Stack", {}, el("FancyWidget", {})));
+    expect(unknownComp.ok).toBe(false);
+    expect(unknownComp.issues.some((i) => i.severity === "warning" && i.code === "unknown-component")).toBe(true);
+
+    // 7. Unknown prop & invalid prop value
+    const unknownProp = validateOrcaDeclarativeTree(el("Button", { bogusProp: true }, "Click"));
+    expect(unknownProp.ok).toBe(false);
+    expect(unknownProp.issues.some((i) => i.code === "unknown-prop")).toBe(true);
+
+    const badAlign = validateOrcaDeclarativeTree(el("Row", { align: "baseline" }, el("Text", {}, "ok")));
+    expect(badAlign.ok).toBe(false);
+    expect(badAlign.issues.some((i) => i.code === "invalid-prop")).toBe(true);
+
+    // 8. Missing required prop
+    const missingLabel = validateOrcaDeclarativeTree(el("Switch", {}));
+    expect(missingLabel.ok).toBe(false);
+    expect(missingLabel.issues.some((i) => i.code === "missing-required-prop" && i.message.includes("label"))).toBe(true);
+
+    // 9. Unknown icon name
+    const badIcon = validateOrcaDeclarativeTree(el("IconButton", { icon: "not-in-orca-catalog", label: "Help" }));
+    expect(badIcon.ok).toBe(false);
+    expect(badIcon.issues.some((i) => i.code === "unknown-icon")).toBe(true);
+
+    // 10. Raw CSS color literal in non-content prop (while allowing code/log content strings)
+    const rawHex = validateOrcaDeclarativeTree(el("Badge", { tone: "#ff0000" }, "err"));
+    expect(rawHex.ok).toBe(false);
+    expect(rawHex.issues.some((i) => i.code === "raw-css-color")).toBe(true);
+
+    const rawRgb = validateOrcaDeclarativeTree(el("Box", { background: "rgb(255, 0, 0)" }));
+    expect(rawRgb.ok).toBe(false);
+    expect(rawRgb.issues.some((i) => i.code === "raw-css-color")).toBe(true);
+
+    const safeCodeAndText = validateOrcaDeclarativeTree(
+      el("Stack", {}, [
+        el("CodeView", { code: "const accent = '#ff0000'; // rgb(1, 2, 3)" }),
+        el("Text", {}, "Issue #123 · rev-001#3 · #ff0000 in log"),
+      ]),
+    );
+    expect(safeCodeAndText.ok).toBe(true);
+
+    // 11. Non-finite numbers (NaN child & RelativeTime.at = NaN)
+    const nanChild = validateOrcaDeclarativeTree(el("Text", {}, Number.NaN));
+    expect(nanChild.ok).toBe(false);
+    expect(nanChild.issues.some((i) => i.severity === "refusal" && i.code === "non-finite-number")).toBe(true);
+
+    const nanRelativeTime = validateOrcaDeclarativeTree(el("RelativeTime", { at: Number.NaN }));
+    expect(nanRelativeTime.ok).toBe(false);
+    expect(nanRelativeTime.issues.some((i) => i.severity === "refusal" && i.code === "non-finite-prop")).toBe(true);
+
+    // 12. Duplicate sibling keys
+    const dupKeys = validateOrcaDeclarativeTree(
+      el("Stack", {}, [el("Text", {}, "a", "dup"), el("Text", {}, "b", "dup")]),
+    );
+    expect(dupKeys.ok).toBe(false);
+    expect(dupKeys.issues.some((i) => i.severity === "refusal" && i.code === "duplicate-key")).toBe(true);
   });
 });
