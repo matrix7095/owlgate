@@ -1176,3 +1176,304 @@ export function assertValidOrcaTree(
     `${prefix}Orca ${ORCA_REFERENCE_VERSION} declarative layout validation failed (${result.issues.length} issue${result.issues.length === 1 ? "" : "s"}):\n${lines.join("\n")}`,
   );
 }
+
+export type DesignSystemIssueCode =
+  | "contrast-muted-solid-neutral"
+  | "contrast-muted-neutral-badge"
+  | "semantic-status-tone"
+  | "semantic-danger-budget"
+  | "locale-en-cjk-leak"
+  | "text-interpolation-leak"
+  | "header-duplicate-label";
+
+export interface DesignSystemIssue {
+  readonly code: DesignSystemIssueCode;
+  readonly path: string;
+  readonly message: string;
+}
+
+export interface DesignSystemAuditOptions {
+  readonly locale?: "zh-CN" | "en";
+  readonly maxDangerElements?: number;
+}
+
+export interface DesignSystemAuditResult {
+  readonly ok: boolean;
+  readonly issues: readonly DesignSystemIssue[];
+}
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+const UNRESOLVED_INTERP_RE = /\{[A-Za-z_][A-Za-z0-9_]*\}/;
+const RAW_I18N_KEY_RE = /\b(?:timeline|settings|delegation|rubrics|common|scope|status|header|footer|guidance|quota|diag)_[a-z0-9_]{3,}\b/;
+const BAD_LITERAL_RE = /\b(?:undefined|NaN)\b/;
+const NON_ACCENT_STATUS_LABELS = new Set(["进行中", "拦截", "打回", "Running", "Block", "Revise"]);
+const NON_DANGER_STATUS_LABELS = new Set(["拦截", "Block"]);
+
+function extractNodeOwnText(raw: unknown): string {
+  if (typeof raw === "string" || typeof raw === "number") return String(raw);
+  if (raw === null || raw === undefined || typeof raw === "boolean") return "";
+  if (Array.isArray(raw)) return raw.map(extractNodeOwnText).join("");
+  if (typeof raw !== "object") return "";
+  const rec = raw as Record<string, unknown>;
+  const children = rec["children"] !== undefined ? rec["children"] : (rec["props"] as Record<string, unknown> | undefined)?.["children"];
+  return extractNodeOwnText(children);
+}
+
+function getDirectChildren(raw: Record<string, unknown>): unknown[] {
+  const out: unknown[] = [];
+  const rawProps = isPlainObject(raw["props"]) ? (raw["props"] as Record<string, unknown>) : {};
+  flattenChildren(raw["children"] !== undefined ? raw["children"] : rawProps["children"], out);
+  return out;
+}
+
+/**
+ * Design-system fitness auditor (R-22): walks a rendered Orca declarative tree
+ * and enforces contrast pairings (WCAG SC 1.4.11), semantic color rules
+ * (`docs/design/panel-design-system.md` §3.1–§3.3), English CJK purity,
+ * interpolation integrity, and ScopeHeader duplicate-label guards.
+ */
+export function auditDesignSystemInvariants(
+  tree: unknown,
+  options: DesignSystemAuditOptions = {},
+): DesignSystemAuditResult {
+  const issues: DesignSystemIssue[] = [];
+  const maxDanger = options.maxDangerElements ?? 3;
+  let dangerElementCount = 0;
+
+  interface AuditFrame {
+    readonly raw: unknown;
+    readonly path: string;
+    readonly surface: "canvas" | "muted" | "card";
+    readonly inDanger: boolean;
+  }
+
+  const stack: AuditFrame[] = [{ raw: tree, path: "root", surface: "canvas", inDanger: false }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    const { raw, path, surface, inDanger } = frame;
+
+    if (typeof raw === "string" || typeof raw === "number") {
+      const s = String(raw);
+      if (options.locale === "en" && CJK_RE.test(s)) {
+        issues.push({ code: "locale-en-cjk-leak", path, message: `English view contains CJK text: "${s}"` });
+      }
+      if (BAD_LITERAL_RE.test(s) || UNRESOLVED_INTERP_RE.test(s) || RAW_I18N_KEY_RE.test(s)) {
+        issues.push({ code: "text-interpolation-leak", path, message: `Suspicious raw/unresolved text token: "${s}"` });
+      }
+      continue;
+    }
+    if (raw === null || raw === undefined || typeof raw === "boolean") continue;
+    if (Array.isArray(raw)) {
+      for (let i = raw.length - 1; i >= 0; i -= 1) {
+        stack.push({ raw: raw[i], path: `${path}[${i}]`, surface, inDanger });
+      }
+      continue;
+    }
+    if (typeof raw !== "object") continue;
+
+    const rec = raw as Record<string, unknown>;
+    const type = rec["type"];
+    if (type === FRAGMENT_SYMBOL) {
+      const kids = getDirectChildren(rec);
+      for (let i = kids.length - 1; i >= 0; i -= 1) {
+        stack.push({ raw: kids[i], path: `${path}<>`, surface, inDanger });
+      }
+      continue;
+    }
+    if (typeof type !== "string") continue;
+
+    const props = isPlainObject(rec["props"]) ? (rec["props"] as Record<string, unknown>) : {};
+    const nodePath = `${path}.${type}`;
+
+    // Check string label/title/description props for locale purity & interpolation leaks
+    for (const propName of ["label", "title", "description", "placeholder"] as const) {
+      const val = props[propName];
+      if (typeof val !== "string" || val.length === 0) continue;
+      if (options.locale === "en" && CJK_RE.test(val)) {
+        issues.push({ code: "locale-en-cjk-leak", path: `${nodePath}.${propName}`, message: `English prop contains CJK text: "${val}"` });
+      }
+      if (BAD_LITERAL_RE.test(val) || UNRESOLVED_INTERP_RE.test(val) || RAW_I18N_KEY_RE.test(val)) {
+        issues.push({ code: "text-interpolation-leak", path: `${nodePath}.${propName}`, message: `Suspicious raw/unresolved prop token: "${val}"` });
+      }
+    }
+
+    // Rule 1: Button[variant="solid"][tone="neutral"] inside muted surface => 0 RGB contrast
+    if (
+      type === "Button" &&
+      surface === "muted" &&
+      props["variant"] === "solid" &&
+      (props["tone"] === undefined || props["tone"] === "neutral")
+    ) {
+      issues.push({
+        code: "contrast-muted-solid-neutral",
+        path: nodePath,
+        message: 'Button variant="solid" tone="neutral" inside muted surface has zero contrast; use tone="accent" for active segments',
+      });
+    }
+
+    // Rule 2: Borderless Badge[tone="neutral"] inside muted surface (including ListItem current=true) => 0 RGB contrast in light mode
+    if (
+      type === "Badge" &&
+      surface === "muted" &&
+      (props["tone"] === undefined || props["tone"] === "neutral")
+    ) {
+      issues.push({
+        code: "contrast-muted-neutral-badge",
+        path: nodePath,
+        message: 'Badge tone="neutral" inside muted/current surface vanishes in light theme; use a bordered card Chip or accent tone for current selection',
+      });
+    }
+
+    // Rule 3: Status color semantics (§3.1–§3.3)
+    const tone = props["tone"];
+    if (type === "Text" || type === "Badge") {
+      const text = extractNodeOwnText(rec).trim();
+      if (NON_ACCENT_STATUS_LABELS.has(text) && tone === "accent") {
+        issues.push({
+          code: "semantic-status-tone",
+          path: nodePath,
+          message: `Status "${text}" must not use tone="accent" (design system §3.3)`,
+        });
+      }
+      if (NON_DANGER_STATUS_LABELS.has(text) && tone === "danger") {
+        issues.push({
+          code: "semantic-status-tone",
+          path: nodePath,
+          message: `Status "${text}" must use neutral tone, never danger (design system §3.3)`,
+        });
+      }
+    }
+
+    // Rule 4: Single-screen danger element budget (§3.3: count top-level danger controls/badges/callouts/surfaces)
+    const isDangerContainer =
+      !inDanger &&
+      ((type === "Badge" && tone === "danger") ||
+        (type === "Callout" && tone === "danger") ||
+        (type === "Button" && tone === "danger") ||
+        (type === "Box" && props["background"] === "danger"));
+    if (isDangerContainer) {
+      dangerElementCount += 1;
+      if (dangerElementCount > maxDanger) {
+        issues.push({
+          code: "semantic-danger-budget",
+          path: nodePath,
+          message: `View exceeds danger element budget (${dangerElementCount} > ${maxDanger}; design system §3.3)`,
+        });
+      }
+    }
+
+    // Rule 5: Duplicate adjacent primary title + muted subtitle inside a Row (e.g., "rorqual rorqual")
+    const kids = getDirectChildren(rec);
+    if (type === "Row" && kids.length >= 2) {
+      const textRuns: { readonly text: string; readonly muted: boolean; readonly semibold: boolean }[] = [];
+      for (const k of kids) {
+        if (!k || typeof k !== "object") continue;
+        const kr = k as Record<string, unknown>;
+        let target: Record<string, unknown> | null = null;
+        if (kr["type"] === "Text") {
+          target = kr;
+        } else if (kr["type"] === "Box") {
+          const inner = getDirectChildren(kr);
+          if (inner.length === 1 && inner[0] && typeof inner[0] === "object" && (inner[0] as Record<string, unknown>)["type"] === "Text") {
+            target = inner[0] as Record<string, unknown>;
+          }
+        }
+        if (target) {
+          const tp = isPlainObject(target["props"]) ? (target["props"] as Record<string, unknown>) : {};
+          const txt = extractNodeOwnText(target).trim();
+          if (txt.length > 0) {
+            textRuns.push({ text: txt, muted: tp["muted"] === true, semibold: tp["weight"] === "semibold" });
+          }
+        }
+      }
+      for (let i = 0; i + 1 < textRuns.length; i += 1) {
+        const cur = textRuns[i]!;
+        const next = textRuns[i + 1]!;
+        if (cur.semibold && !cur.muted && next.muted && cur.text.toLowerCase() === next.text.toLowerCase()) {
+          issues.push({
+            code: "header-duplicate-label",
+            path: nodePath,
+            message: `Duplicate adjacent header title and muted subtitle: "${cur.text}" / "${next.text}"`,
+          });
+        }
+      }
+    }
+
+    // Propagate surface context downward
+    let childSurface: "canvas" | "muted" | "card" = surface;
+    if (type === "Box") {
+      if (props["background"] === "muted") childSurface = "muted";
+      else if (props["background"] === "card") childSurface = "card";
+    } else if (type === "ListItem" && props["current"] === true) {
+      childSurface = "muted";
+    }
+    const childInDanger = inDanger || isDangerContainer;
+
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      stack.push({ raw: kids[i], path: nodePath, surface: childSurface, inDanger: childInDanger });
+    }
+  }
+
+  return { ok: issues.length === 0, issues };
+}
+
+export function assertDesignSystemInvariants(
+  tree: unknown,
+  context?: string,
+  options?: DesignSystemAuditOptions,
+): void {
+  const res = auditDesignSystemInvariants(tree, options);
+  if (res.ok) return;
+  const prefix = context ? `[${context}] ` : "";
+  const lines = res.issues.map((i) => `  - [${i.code}] ${i.path}: ${i.message}`);
+  throw new Error(`${prefix}Design-system fitness check failed (${res.issues.length} issue${res.issues.length === 1 ? "" : "s"}):\n${lines.join("\n")}`);
+}
+
+const SNAPSHOT_PROP_KEYS = ["tone", "variant", "background", "border", "radius", "current", "muted", "weight", "truncate", "columns", "open", "defaultOpen", "checked", "disabled", "label", "title"] as const;
+
+/**
+ * Produces a compact, date-independent structural representation of a rendered
+ * Orca declarative tree for fast Vitest snapshot diffs.
+ */
+export function serializePanelStructure(tree: unknown): string {
+  const lines: string[] = [];
+  const visit = (node: unknown, indent: number): void => {
+    if (node === null || node === undefined || typeof node === "boolean") return;
+    if (typeof node === "string" || typeof node === "number") {
+      const trimmed = String(node).trim();
+      if (trimmed) lines.push(`${"  ".repeat(indent)}"${trimmed}"`);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, indent);
+      return;
+    }
+    if (typeof node !== "object") return;
+    const rec = node as Record<string, unknown>;
+    if (rec["type"] === FRAGMENT_SYMBOL) {
+      for (const child of getDirectChildren(rec)) visit(child, indent);
+      return;
+    }
+    if (typeof rec["type"] !== "string") return;
+    const props = isPlainObject(rec["props"]) ? (rec["props"] as Record<string, unknown>) : {};
+    const attrs: string[] = [];
+    for (const k of SNAPSHOT_PROP_KEYS) {
+      const v = props[k];
+      if (v === undefined || v === false) continue;
+      attrs.push(v === true ? k : `${k}=${JSON.stringify(v)}`);
+    }
+    if (rec["type"] === "RelativeTime") attrs.push("at=<ts>");
+    if (rec["type"] === "Image" && typeof props["src"] === "string") attrs.push(`src=${JSON.stringify(props["src"])}`);
+    const kids = getDirectChildren(rec);
+    const attrStr = attrs.length > 0 ? `[${attrs.join(" ")}]` : "";
+    if (kids.length === 1 && (typeof kids[0] === "string" || typeof kids[0] === "number")) {
+      lines.push(`${"  ".repeat(indent)}${rec["type"]}${attrStr} ${JSON.stringify(String(kids[0]))}`);
+      return;
+    }
+    lines.push(`${"  ".repeat(indent)}${rec["type"]}${attrStr}`);
+    for (const child of kids) visit(child, indent + 1);
+  };
+  visit(tree, 0);
+  return lines.join("\n");
+}

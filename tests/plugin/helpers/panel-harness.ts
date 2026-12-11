@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { buildSync } from "esbuild";
 import {
+  assertDesignSystemInvariants,
   assertValidOrcaTree,
   PLUGIN_DECLARATIVE_COMPONENT_NAMES,
   type OrcaValidationOptions,
@@ -27,6 +28,7 @@ export interface MountPanelOptions {
   readonly initialStorage?: Record<string, unknown>;
   readonly initialPluginStorage?: Record<string, unknown>;
   readonly validate?: boolean;
+  readonly validateDesignSystem?: boolean;
   readonly validationOptions?: OrcaValidationOptions;
 }
 
@@ -37,7 +39,7 @@ export interface Disposable {
 export interface MountedPanel {
   readonly Panel: () => unknown;
   readonly setup: (ctx?: { readonly subscriptions: Disposable[]; readonly visible?: unknown }) => void;
-  readonly render: (context?: string, opts?: { readonly validate?: boolean }) => unknown;
+  readonly render: (context?: string, opts?: { readonly validate?: boolean; readonly validateDesignSystem?: boolean }) => unknown;
   readonly flush: (ticks?: number) => Promise<void>;
   readonly press: (node: VNode) => void;
   readonly change: (node: VNode, value: unknown) => void;
@@ -58,7 +60,7 @@ let cachedPanelFactory: ((
   m: { exports: Record<string, unknown> },
   e: Record<string, unknown>,
 ) => void) | null = null;
-let cachedCheckScenarios: Record<string, PanelCheckScenario> | null = null;
+let cachedCheckBuilder: ((nowMs?: number) => Record<string, PanelCheckScenario>) | null = null;
 
 export function getPanelCode(): string {
   if (cachedPanelCode !== null) return cachedPanelCode;
@@ -89,36 +91,42 @@ function getPanelFactory(): (
   return cachedPanelFactory;
 }
 
-export function loadPanelCheckScenarios(): Record<string, PanelCheckScenario> {
-  if (cachedCheckScenarios !== null) return cachedCheckScenarios;
-  const out = buildSync({
-    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.check.ts")],
-    bundle: true,
-    write: false,
-    format: "cjs",
-    platform: "node",
-    external: ["orca/testing"],
-  });
-  const code = out.outputFiles[0]!.text;
-  const mod = { exports: {} as Record<string, unknown> };
-  const fn = new Function("require", "module", "exports", code) as (
-    req: (id: string) => unknown,
-    m: { exports: Record<string, unknown> },
-    e: Record<string, unknown>,
-  ) => void;
-  fn(
-    (id: string) => {
-      if (id === "orca/testing") {
-        return { defineCheck: <T,>(scenarios: T): T => scenarios };
-      }
-      throw new Error(`Unexpected require in panel.check.ts: ${id}`);
-    },
-    mod,
-    mod.exports,
-  );
-  const exported = (mod.exports["default"] ?? mod.exports) as Record<string, PanelCheckScenario>;
-  cachedCheckScenarios = exported;
-  return cachedCheckScenarios;
+export function loadPanelCheckScenarios(options?: { readonly nowMs?: number }): Record<string, PanelCheckScenario> {
+  if (cachedCheckBuilder === null) {
+    const out = buildSync({
+      entryPoints: [join(process.cwd(), "src/apps/plugin/panel.check.ts")],
+      bundle: true,
+      write: false,
+      format: "cjs",
+      platform: "node",
+      external: ["orca/testing"],
+    });
+    const code = out.outputFiles[0]!.text;
+    const mod = { exports: {} as Record<string, unknown> };
+    const fn = new Function("require", "module", "exports", code) as (
+      req: (id: string) => unknown,
+      m: { exports: Record<string, unknown> },
+      e: Record<string, unknown>,
+    ) => void;
+    fn(
+      (id: string) => {
+        if (id === "orca/testing") {
+          return { defineCheck: <T,>(scenarios: T): T => scenarios };
+        }
+        throw new Error(`Unexpected require in panel.check.ts: ${id}`);
+      },
+      mod,
+      mod.exports,
+    );
+    const builder = mod.exports["buildPanelCheckScenarios"];
+    if (typeof builder === "function") {
+      cachedCheckBuilder = builder as (nowMs?: number) => Record<string, PanelCheckScenario>;
+    } else {
+      const exported = (mod.exports["default"] ?? mod.exports) as Record<string, PanelCheckScenario>;
+      cachedCheckBuilder = () => exported;
+    }
+  }
+  return cachedCheckBuilder(options?.nowMs ?? Date.now());
 }
 
 export async function flushMicrotasks(ticks = 12): Promise<void> {
@@ -194,6 +202,7 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
   const defaultSubs: Disposable[] = [];
   const requestMap = opts.requests ?? {};
   const defaultValidate = opts.validate ?? true;
+  const defaultValidateDesign = opts.validateDesignSystem ?? defaultValidate;
 
   const componentExports: Record<string, string> = {};
   for (const name of PLUGIN_DECLARATIVE_COMPONENT_NAMES) {
@@ -337,11 +346,19 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
     rawSetup(ctx ?? { subscriptions: defaultSubs });
   };
 
-  const render = (context?: string, renderOpts?: { readonly validate?: boolean }): unknown => {
+  const render = (context?: string, renderOpts?: { readonly validate?: boolean; readonly validateDesignSystem?: boolean }): unknown => {
     const tree = Panel();
     const shouldValidate = renderOpts?.validate ?? defaultValidate;
     if (shouldValidate) {
       assertValidOrcaTree(tree, context, opts.validationOptions);
+    }
+    const shouldValidateDesign = renderOpts?.validateDesignSystem ?? defaultValidateDesign;
+    if (shouldValidateDesign) {
+      const storedLocale = storage.get("panel.locale");
+      const activeLocale = storedLocale === "en" || storedLocale === "zh-CN"
+        ? storedLocale
+        : (opts.locale === "en" ? "en" : "zh-CN");
+      assertDesignSystemInvariants(tree, context, { locale: activeLocale });
     }
     return tree;
   };

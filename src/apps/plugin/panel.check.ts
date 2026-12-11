@@ -69,36 +69,44 @@ const mkPipe = (
   totals: WorktreePipelineView["totals"], steps: readonly PipelineStepView[], findings: readonly FindingView[] = [],
 ): WorktreePipelineView => ({ worktreePath, repo, branch, updatedAt, state, totals, steps, findings });
 
-const mkSamplePipelines = (en: boolean): readonly WorktreePipelineView[] => [
+const nowDate = new Date();
+const mkTodayIso = (nowMs: number): ((minutesAgo: number) => string) => {
+  const d = new Date(nowMs);
+  const startOfLocalTodayMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const fixtureAnchorMs = Math.max(nowMs, startOfLocalTodayMs + 90 * 60_000);
+  return (minutesAgo: number): string => new Date(fixtureAnchorMs - minutesAgo * 60_000).toISOString();
+};
+
+const mkSamplePipelines = (en: boolean, todayIso: (minutesAgo: number) => string): readonly WorktreePipelineView[] => [
   mkPipe(
-    "/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
+    "/repo/ratfish", "/repo", "fix/panel-host-cache", todayIso(0.5), "running",
     { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
     [
       mkStep(
         "rev-001#3", en ? "Review R3" : "审查 R3", 3, "running", "RUNNING",
         en ? "Checking 2 remaining items" : "核对剩余 2 项问题",
-        "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
+        todayIso(1.7), null, 72_000, 300_000,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "9f3e2a1000000"),
         { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true },
       ),
       mkStep(
         "rev-001#2", en ? "Review R2" : "审查 R2", 2, "block", "BLOCK",
         en ? "1 fixed, 2 left" : "修 1 剩 2",
-        "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
+        todayIso(10), todayIso(6.8), 192_000, null,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "7a1b2c3000000"),
         { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
       ),
       mkStep(
         "rev-001#1", en ? "Review R1" : "审查 R1", 1, "block", "BLOCK",
         en ? "3 issues found" : "发现 3 项问题",
-        "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
+        todayIso(16), todayIso(11.2), 289_000, 5_100_000,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "614a79b000000"),
         { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
       ),
       mkStep(
         "plan-001#1", en ? "Plan" : "方案", 1, "approve", "APPROVE",
         en ? "1 advisory watchpoint" : "附 1 条观察项",
-        "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
+        todayIso(22), todayIso(17.4), 276_000, 2_200_000,
         mkTrig("plan-panel-cache.md", null, null, "manual"),
         { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" },
       ),
@@ -110,32 +118,30 @@ const mkSamplePipelines = (en: boolean): readonly WorktreePipelineView[] => [
     ],
   ),
   mkPipe(
-    "/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
+    "/repo/amphipod", "/repo", "feat/opencode-guidance", todayIso(8), "pass",
     { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
     [mkStep(
       "rev-002#3", en ? "Review R3" : "审查 R3", 3, "pass", "PASS",
       en ? "All issues verified fixed" : "全部问题确认修复",
-      "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
+      todayIso(12), todayIso(8), 240_000, 2_400_000,
       mkTrig(en ? "Default review" : "默认审查", "abc1234000000"),
       { resolved: ["G1", "G2"], sessionId: "sess-amp-3" },
     )],
   ),
   mkPipe(
-    "/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
+    "/other/krill", "/other", "fix/sync-race", todayIso(40), "human",
     { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
     [mkStep(
       "rev-003#3", en ? "Review R3" : "审查 R3", 3, "human", "ESCALATE_HUMAN",
       en ? "No agreement after 3 rounds" : "3 轮未达成一致",
-      "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
+      todayIso(49), todayIso(40), 540_000, 3_100_000,
       mkTrig(en ? "High-risk L2 change" : "L2 高风险改动", "deadbee000000", 0),
       { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" },
     )],
   ),
 ];
 
-const SAMPLE_PIPELINES = mkSamplePipelines(false);
-
-const POPULATED_SNAPSHOT: V1PanelSnapshot = {
+const mkPopulatedSnapshot = (todayIso: (minutesAgo: number) => string): V1PanelSnapshot => ({
   hostId: "local", hosts: SAMPLE_HOSTS,
   repos: [
     { path: "/repo", name: "owlgate", hasOverride: true, aliasPaths: ["/repo/ratfish", "/repo/amphipod", "/repo/rorqual"] },
@@ -155,7 +161,7 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     pendingDecisions: [],
   },
   worktreeBadge: { enabled: true, style: "emoji" },
-  pipelines: SAMPLE_PIPELINES,
+  pipelines: mkSamplePipelines(false, todayIso),
   worktreeDiff: { worktreePath: "/repo/ratfish", scope: "working", files: 12, added: 4889, deleted: 1659 },
   policy: SAMPLE_POLICY,
   rubricsCatalog: [
@@ -165,17 +171,8 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     { id: "owlgate/oracle-decide-premortem", namespace: "owlgate", version: 1, description: "Run a quick pre-mortem before committing to a decision", roles: ["oracle"], stages: ["decide"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 125, sourcePath: "policy/rubrics/oracle-decide-premortem.md", hasPrecheck: false, preview: "### Pre-mortem" },
     { id: "repo/adr-discipline", namespace: "repo", version: 1, description: "Require ADRs for port or contract changes", roles: ["oracle", "reviewer"], stages: ["plan", "review"], paths: ["src/ports/**", "contracts/schemas/**"], defaultEnforcement: "advisory", estimatedTokens: 110, sourcePath: ".owlgate/rubrics/adr-discipline.md", hasPrecheck: false, preview: "### ADR Discipline" },
   ],
-  refreshedAt: "2026-12-08T02:30:00.000Z",
-};
-const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
-  ...POPULATED_SNAPSHOT, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
-  connection: "配对环境 WinNas", hostError: "远端主机 WinNas 尚未安装 owlgate CLI。", pipelines: [],
-};
-const OFFLINE_SNAPSHOT: V1PanelSnapshot = {
-  ...POPULATED_SNAPSHOT, hostId: "env:Gcp",
-  hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
-  connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: "2026-12-08T02:15:00.000Z", hostError: "连接 Gcp 超时",
-};
+  refreshedAt: todayIso(0),
+});
 
 const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }, hintCode?: string | null) => ({
   id, name, supported: true, state, reason, reasonCode: state, actionHint, ...(hintCode !== undefined ? { actionHintCode: hintCode } : {}),
@@ -188,7 +185,7 @@ const SAMPLE_GUIDANCE_AGENTS = [
   mkAgent("pi", "Pi", "active", "已生效", null, { path: "/home/dev/.pi/agent/extensions/owlgate-guidance.js", trusted: null }, null),
 ];
 
-const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}) => {
+const baseRequests = (snap: V1PanelSnapshot, en = false, extra: Record<string, unknown> = {}) => {
   const act = (message: string, withPol = false) => ({ ok: true, message, ...(withPol ? { policy: snap.policy } : {}), snapshot: snap });
   return {
     "v1.workspaceHost": { hostId: snap.hostId, workspaceId: "repo-1::/repo/ratfish", repoRoot: "/repo", worktreePath: "/repo/ratfish", displayName: "ratfish", branch: "fix/panel-host-cache" },
@@ -210,18 +207,18 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
       ],
     },
     "v1.config.show": { ok: true, scope: "repo", policy: REPO_OVERRIDE_POLICY },
-    "v1.config.save": act("策略配置已保存", true),
-    "v1.config.unset": act("已恢复继承全局设置", true),
-    "v1.config.promote": act("已设为全局默认并清理仓库覆盖", true),
+    "v1.config.save": act(en ? "Policy saved" : "策略配置已保存", true),
+    "v1.config.unset": act(en ? "Restored global inheritance" : "已恢复继承全局设置", true),
+    "v1.config.promote": act(en ? "Promoted to global default" : "已设为全局默认并清理仓库覆盖", true),
     "v1.ping": { ok: true, roundTripMs: 42 },
-    "v1.delegation.grantLease": act("已签发托管租约"),
-    "v1.delegation.revokeLease": act("已撤销托管租约，切回在线模式"),
+    "v1.delegation.grantLease": act(en ? "Delegation lease granted" : "已签发托管租约"),
+    "v1.delegation.revokeLease": act(en ? "Delegation lease revoked" : "已撤销托管租约，切回在线模式"),
     "v1.delegation.testScript": { ok: true, script: "~/.config/owlgate/probes/holiday-cn.mjs", state: "default", reason: "normal workday", durationMs: 28 },
-    "v1.delegation.reviewDecision": act("已确认采纳该决策"),
-    "v1.pause.set": act("已更新派发状态"),
-    "v1.worktreeBadge.set": act("已更新工作区状态图标"),
-    "v1.installCli": act("CLI 已更新"),
-    "v1.checkUpdate": { ...act("当前已是最新版本"), latestVersion: snap.pluginVersion, currentVersion: snap.cliVersion, updateAvailable: snap.cliUpdateAvailable },
+    "v1.delegation.reviewDecision": act(en ? "Decision accepted" : "已确认采纳该决策"),
+    "v1.pause.set": act(en ? "Dispatch state updated" : "已更新派发状态"),
+    "v1.worktreeBadge.set": act(en ? "Worktree badge updated" : "已更新工作区状态图标"),
+    "v1.installCli": act(en ? "CLI updated" : "CLI 已更新"),
+    "v1.checkUpdate": { ...act(en ? "Already up to date" : "当前已是最新版本"), latestVersion: snap.pluginVersion, currentVersion: snap.cliVersion, updateAvailable: snap.cliUpdateAvailable },
     "diagnostics.list": {
       entries: [
         { at: "2026-12-08T02:29:10.000Z", level: "info", source: "worker", event: "v1.snapshot", hostId: snap.hostId, durationMs: 42, detail: "pipelines=3" },
@@ -236,87 +233,116 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "v1.openFile": { ok: true },
     "v1.setLocale": { ok: true },
     "v1.guidance.status": { ok: true, hostId: snap.hostId, status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
-    "v1.guidance.action": { ok: true, hostId: snap.hostId, message: "已更新 Agent 自动提醒配置", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
-    "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: "src/** 有改动", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
+    "v1.guidance.action": { ok: true, hostId: snap.hostId, message: en ? "Agent guidance updated" : "已更新 Agent 自动提醒配置", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
+    "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: en ? "src/** changed" : "src/** 有改动", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     ...extra,
   };
 };
 
-const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) => {
-  const enExtra = storage["panel.locale"] === "en" && (!extra || !("v1.policyTest" in extra))
-    ? { "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: "src/** changed", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true } }
-    : undefined;
-  return { storage, requests: baseRequests(snap, enExtra ? { ...enExtra, ...extra } : extra) };
-};
+const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) =>
+  ({ storage, requests: baseRequests(snap, storage["panel.locale"] === "en", extra) });
 
-const POPULATED_SNAPSHOT_EN: V1PanelSnapshot = {
-  ...POPULATED_SNAPSHOT,
-  connection: "Local CLI",
-  delegation: { ...POPULATED_SNAPSHOT.delegation!, reason: "Within online working hours" },
-  pipelines: mkSamplePipelines(true),
-};
-
-const mkDelegationActiveScenario = (en: boolean) => mkScenario(
-  { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
-  {
-    ...(en ? POPULATED_SNAPSHOT_EN : POPULATED_SNAPSHOT),
-    presence: "resting",
-    delegation: {
+export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
+  const todayIso = mkTodayIso(nowMs);
+  const populatedSnapshot = mkPopulatedSnapshot(todayIso);
+  const populatedSnapshotEn: V1PanelSnapshot = {
+    ...populatedSnapshot,
+    connection: "Local CLI",
+    delegation: { ...populatedSnapshot.delegation!, reason: "Within online working hours" },
+    pipelines: mkSamplePipelines(true, todayIso),
+  };
+  const cliMissingSnapshot: V1PanelSnapshot = {
+    ...populatedSnapshot, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
+    connection: "配对环境 WinNas", hostError: "远端主机 WinNas 尚未安装 owlgate CLI。", pipelines: [],
+  };
+  const offlineSnapshot: V1PanelSnapshot = {
+    ...populatedSnapshot, hostId: "env:Gcp",
+    hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
+    connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: todayIso(15), hostError: "连接 Gcp 超时",
+  };
+  const mkDelegationActiveScenario = (en: boolean) => mkScenario(
+    { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
+    {
+      ...(en ? populatedSnapshotEn : populatedSnapshot),
       presence: "resting",
-      route: "lease",
-      reason: en ? "Active delegation lease" : "托管租约生效中",
-      enabled: true,
-      activeLease: {
-        leaseId: "lease-demo-1",
-        scopeType: "repo",
-        repo: "matrix7095/owlgate",
-        maxDecisions: 5,
-        usedDecisions: 1,
-        grantedAt: "2026-12-08T01:00:00.000Z",
-        expiresAt: "2026-12-08T05:00:00.000Z",
-      },
-      remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
-      remainingBudget: 4,
-      scriptProbe: { ok: true, state: "resting", reason: "night window" },
-      pendingDecisions: [
-        {
-          caseId: "dec-001",
+      delegation: {
+        presence: "resting",
+        route: "lease",
+        reason: en ? "Active delegation lease" : "托管租约生效中",
+        enabled: true,
+        activeLease: {
           leaseId: "lease-demo-1",
-          route: "auto_decide",
-          optionId: "opt-a",
-          confidence: "high",
-          rationale: en
-            ? "Reuse existing cache key structure; minimal and reversible"
-            : "沿用现有缓存键结构，改动最小且完全可逆",
-          compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
-          reviewStatus: "pending",
-          reviewedAt: null,
-          createdAt: "2026-12-08T02:10:00.000Z",
+          scopeType: "repo",
+          repo: "matrix7095/owlgate",
+          maxDecisions: 5,
+          usedDecisions: 1,
+          grantedAt: todayIso(90),
+          expiresAt: todayIso(-150),
         },
-      ],
+        remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
+        remainingBudget: 4,
+        scriptProbe: { ok: true, state: "resting", reason: "night window" },
+        pendingDecisions: [
+          {
+            caseId: "dec-001",
+            leaseId: "lease-demo-1",
+            route: "auto_decide",
+            optionId: "opt-a",
+            confidence: "high",
+            rationale: en
+              ? "Reuse existing cache key structure; minimal and reversible"
+              : "沿用现有缓存键结构，改动最小且完全可逆",
+            compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
+            reviewStatus: "pending",
+            reviewedAt: null,
+            createdAt: todayIso(20),
+          },
+        ],
+      },
     },
-  },
-);
+  );
+
+  return {
+    timeline_worktree: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, populatedSnapshot),
+    timeline_worktree_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, populatedSnapshotEn),
+    timeline_worktree_empty: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, populatedSnapshot, {
+      "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
+    }),
+    timeline_worktree_empty_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, populatedSnapshotEn, {
+      "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
+    }),
+    timeline_project: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "project", activeHost: "local" }, populatedSnapshot),
+    timeline_project_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "project", activeHost: "local" }, populatedSnapshotEn),
+    timeline_host: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" }, populatedSnapshot),
+    timeline_host_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "host", activeHost: "local" }, populatedSnapshotEn),
+    settings_policy: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...populatedSnapshot, policy: REPO_OVERRIDE_POLICY }),
+    settings_policy_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...populatedSnapshotEn, policy: REPO_OVERRIDE_POLICY }),
+    settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshot),
+    settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshotEn),
+    cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshot),
+    offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),
+    delegation_active: mkDelegationActiveScenario(false),
+    delegation_active_en: mkDelegationActiveScenario(true),
+  };
+}
+
+const DEFAULT_SCENARIOS = buildPanelCheckScenarios(nowDate.getTime());
 
 export default defineCheck({
-  timeline_worktree: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_worktree_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
-  timeline_worktree_empty: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT, {
-    "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
-  }),
-  timeline_worktree_empty_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT_EN, {
-    "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
-  }),
-  timeline_project: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_project_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
-  timeline_host: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_host_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
-  settings_policy: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
-  settings_policy_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...POPULATED_SNAPSHOT_EN, policy: REPO_OVERRIDE_POLICY }),
-  settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT),
-  settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
-  cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, CLI_MISSING_SNAPSHOT),
-  offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, OFFLINE_SNAPSHOT),
-  delegation_active: mkDelegationActiveScenario(false),
-  delegation_active_en: mkDelegationActiveScenario(true),
+  timeline_worktree: DEFAULT_SCENARIOS.timeline_worktree,
+  timeline_worktree_en: DEFAULT_SCENARIOS.timeline_worktree_en,
+  timeline_worktree_empty: DEFAULT_SCENARIOS.timeline_worktree_empty,
+  timeline_worktree_empty_en: DEFAULT_SCENARIOS.timeline_worktree_empty_en,
+  timeline_project: DEFAULT_SCENARIOS.timeline_project,
+  timeline_project_en: DEFAULT_SCENARIOS.timeline_project_en,
+  timeline_host: DEFAULT_SCENARIOS.timeline_host,
+  timeline_host_en: DEFAULT_SCENARIOS.timeline_host_en,
+  settings_policy: DEFAULT_SCENARIOS.settings_policy,
+  settings_policy_en: DEFAULT_SCENARIOS.settings_policy_en,
+  settings_system: DEFAULT_SCENARIOS.settings_system,
+  settings_system_en: DEFAULT_SCENARIOS.settings_system_en,
+  cli_missing: DEFAULT_SCENARIOS.cli_missing,
+  offline: DEFAULT_SCENARIOS.offline,
+  delegation_active: DEFAULT_SCENARIOS.delegation_active,
+  delegation_active_en: DEFAULT_SCENARIOS.delegation_active_en,
 });

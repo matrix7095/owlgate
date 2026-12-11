@@ -17,15 +17,14 @@ Before editing source code for any non-trivial change (new features, multi-file 
 
 ## After a panel or UI change
 
-Every panel view and component must follow `docs/design/panel-design-system.md`; check its acceptance list before you call the change done.
+Every panel view and component must follow `docs/design/panel-design-system.md`; check its acceptance list before you call the change done. Verify changes using the 3-tier UI pyramid so routine UI PRs stay fast while catching real pixel regressions:
 
-Look at the panel as Orca draws it before you call the change done:
-
-1. Load the branch as a development plugin in a desktop Orca (`orca plugin dev load <dir>`). A headless `orca serve` cannot draw panels.
-2. On Windows, run `tools/panel-shots.ps1` in the desktop session. It shoots each view in the dark and light themes at 360 and 480 px, with Orca's window minimized for the moment, then restores the window. Elsewhere, run `orca plugin shot <key> --panel owlgate --theme <t> --width <w>` with the window hidden.
-3. Read every PNG, compare it with the shots from before the change, and show the user the before and after.
-
-Check that each PNG shows the view its name says. On Orca 1.4.29x, `--act` often reports success but the capture still shows the panel's first view, so views behind a press (the Settings tabs, an open model picker) may need a unit test on the rendered tree instead. Say which views you could not capture.
+1. **L1 — Local tree contracts & design-system fitness (< 3 s, mandatory on every PR)**: Run `npm run verify`. `tests/plugin/panel-layout-regression.test.ts` enforces Orca declarative layout (`R-21`), design-system fitness invariants (`R-22`: contrast pairings, status color semantics, English CJK purity, interpolation integrity, non-duplicate headers), deterministic structural tree snapshots, 40%-expansion pseudolocalization, and `fast-check` property invariants.
+2. **L2 — Real Orca runtime check without screenshots (~20 s, mandatory on plugin PRs)**: Run `bash tools/win-panel-check.sh` (or `orca plugin validate . && orca plugin check . --json && orca plugin test`) to verify against desktop Orca without capturing PNGs.
+3. **L3 — Desktop Orca pixel capture**:
+   - **Routine UI PRs**: Run `bash tools/win-panel-check.sh --shots --changed` (uses `tools/resolve-changed-panel-views.mjs` to shoot only impacted scenarios in dark and light themes at 360 and 480 px, and logs `flake_rate` in `run.log`).
+   - **Pre-release or Orca host upgrades**: Run full bilingual capture (`--shots --locale zh-CN` and `--shots --locale en`, 48 PNGs) plus a live-mode shot (`orca plugin dev load <dir>` + `tools/panel-shots.ps1 -Mode live`) to confirm live `<BrandIcon>` asset rendering and host theme token stability.
+   - Read every captured PNG, compare before/after when modifying existing views, and report any view that could not be captured (on Orca 1.4.29x+, `--act` views behind a press may require rendered-tree unit tests instead).
 
 ## Changeset version sizing
 
