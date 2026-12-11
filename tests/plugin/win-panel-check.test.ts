@@ -520,29 +520,29 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       const script = join(REPO_ROOT, "tools/panel-shots.ps1");
 
       // Run all 4 scenarios in a single PowerShell process (one Add-Type Roslyn compile),
-      // each inside an isolated child scope `& { ... }` so script-scope state never leaks
-      // and every scenario's exit code is reported independently.
+      // each inside an isolated child scope `& { ... }` with hashtable parameter splatting
+      // so named parameters bind cleanly, script-scope state never leaks, and all exit codes report independently.
       const runnerPs1 = join(tmp, "run-all.ps1");
       writeFileSync(
         runnerPs1,
         [
           "param([string]$Script, [string]$OutValid, [string]$OutBad, [string]$OutMismatch, [string]$OutDup)",
-          "function Invoke-Case([string]$Mode, [string[]]$ScriptArgs) {",
+          "function Invoke-Case([string]$Mode, [hashtable]$ScriptParams) {",
           "  $prevMode = $env:FAKE_ORCA_MODE",
           "  $env:FAKE_ORCA_MODE = $Mode",
           "  try {",
           "    $global:LASTEXITCODE = 0",
-          "    & { & $Script @ScriptArgs } *>$null",
+          "    & { & $Script @ScriptParams } *>$null",
           "    if ($null -eq $LASTEXITCODE) { return 0 } else { return [int]$LASTEXITCODE }",
           "  } finally {",
           "    $env:FAKE_ORCA_MODE = $prevMode",
           "  }",
           "}",
           "$results = [ordered]@{",
-          "  valid = Invoke-Case 'valid' @('-Mode', 'scenario', '-Views', 'timeline_worktree', '-Themes', 'dark', '-Widths', '360,480', '-MaxAttempts', '1', '-Out', $OutValid)",
-          "  bleed = Invoke-Case 'bleed' @('-Mode', 'scenario', '-Views', 'timeline_worktree', '-Themes', 'dark', '-Widths', '360', '-MaxAttempts', '1', '-Out', $OutBad)",
-          "  mismatch = Invoke-Case 'mismatch' @('-Mode', 'scenario', '-Views', 'timeline_worktree', '-Themes', 'dark', '-Widths', '360', '-MaxAttempts', '1', '-Out', $OutMismatch)",
-          "  dup = Invoke-Case 'dup' @('-Mode', 'scenario', '-Views', 'timeline_worktree,timeline_project', '-Themes', 'dark', '-Widths', '360', '-MaxAttempts', '1', '-Out', $OutDup)",
+          "  valid = Invoke-Case 'valid' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360,480'; MaxAttempts = 1; Out = $OutValid }",
+          "  bleed = Invoke-Case 'bleed' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutBad }",
+          "  mismatch = Invoke-Case 'mismatch' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutMismatch }",
+          "  dup = Invoke-Case 'dup' @{ Mode = 'scenario'; Views = 'timeline_worktree,timeline_project'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutDup }",
           "}",
           "Write-Output ('RESULTS_JSON=' + ($results | ConvertTo-Json -Compress))",
         ].join("\r\n"),

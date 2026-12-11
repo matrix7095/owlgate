@@ -9240,7 +9240,7 @@ var require_picomatch2 = __commonJS({
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync9, writeFileSync as writeFileSync7 } from "node:fs";
-import { homedir as homedir8 } from "node:os";
+import { homedir as homedir9 } from "node:os";
 import { join as join17 } from "node:path";
 
 // src/adapters/fs/policy.ts
@@ -9248,7 +9248,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir as homedir2 } from "node:os";
 import { join as join3, posix, win32 } from "node:path";
 
 // src/contracts/index.ts
@@ -10309,10 +10309,12 @@ function compareSemver(a, b) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
 var HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+var EXTERNAL_ORIGIN_RISK_RE = /(?:\[(?:include|includeIf|remote\s+"origin")\b|\b(?:insteadOf|pushInsteadOf)\b)/im;
 var runGit = (cwd, args, input) => runGitRaw(cwd, args, input).trim();
 var runGitRaw = (cwd, args, input) => execFileSync("git", [...args], { cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"] });
 var tryRunGit = (cwd, args) => {
@@ -10619,12 +10621,38 @@ function resolvePrimaryRepoName(repoRoot) {
   }
   return fallback;
 }
+function hasExternalOriginOrUrlRewriteConfig() {
+  const candidates = /* @__PURE__ */ new Set();
+  const homes = [process.env["HOME"], process.env["USERPROFILE"], (() => {
+    try {
+      return homedir();
+    } catch {
+      return "";
+    }
+  })()].filter((h) => Boolean(h));
+  for (const h of homes) {
+    candidates.add(join(h, ".gitconfig"));
+    candidates.add(join(h, ".config", "git", "config"));
+  }
+  if (process.env["XDG_CONFIG_HOME"]) candidates.add(join(process.env["XDG_CONFIG_HOME"], "git", "config"));
+  if (process.platform !== "win32") candidates.add("/etc/gitconfig");
+  for (const p of candidates) {
+    if (!existsSync(p)) continue;
+    try {
+      if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync(p, "utf8"))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
 function resolveOriginUrl(cwd) {
-  if (!hasGitConfigEnv()) {
+  if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig()) {
     try {
       const dirs = resolveGitDirsFast(cwd);
       const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
-      const section = cfg && existsSync(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true) : null;
+      const hasWorktreeCfg = Boolean(dirs && existsSync(join(dirs.gitDir, "config.worktree")));
+      const section = !hasWorktreeCfg && cfg && existsSync(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, true) : null;
       if (section !== null) {
         const url = section.get("url");
         if (url !== void 0) return url;
@@ -10800,7 +10828,7 @@ function resolveGlobalPolicyPath(env, platform = process.platform) {
   if (override) return override;
   const isWin = platform === "win32", pathMod = isWin ? win32 : posix, baseEnv = active[isWin ? "APPDATA" : "XDG_CONFIG_HOME"]?.trim();
   if (baseEnv && pathMod.isAbsolute(baseEnv)) return pathMod.join(baseEnv, "owlgate", "policy.yaml");
-  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir() : "");
+  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir2() : "");
   if (!home || !pathMod.isAbsolute(home)) return null;
   return isWin ? win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml") : posix.join(home, ".config", "owlgate", "policy.yaml");
 }
@@ -11532,7 +11560,7 @@ function formatRubricCatalogViews(docs) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile, execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync5 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { dirname as dirname4, isAbsolute, join as join5, relative, resolve as resolve3 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 2e3;
 var DEFAULT_CACHE_TTL_MS = 6e4;
@@ -11540,13 +11568,13 @@ var probeCache = /* @__PURE__ */ new Map();
 function resolveTrustedProbeBaseDir(env) {
   const globalPolicyPath = resolveGlobalPolicyPath(env);
   if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname4(globalPolicyPath);
-  const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
+  const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir3();
   return join5(home, ".config", "owlgate");
 }
 function resolveProbeScriptPath(rawScript, env) {
   const trimmed = rawScript.trim();
   if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
+    const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir3();
     return join5(home, trimmed.slice(2));
   }
   if (isAbsolute(trimmed)) return trimmed;
@@ -11651,7 +11679,7 @@ async function runDelegationScriptProbe(opts) {
 // src/adapters/sqlite/store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { mkdirSync as mkdirSync3 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
+import { homedir as homedir4 } from "node:os";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -11697,7 +11725,7 @@ function normalizeWorktreePath(input) {
 }
 
 // src/adapters/sqlite/store.ts
-var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join7(homedir3(), ".local", "state", "owlgate");
+var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join7(homedir4(), ".local", "state", "owlgate");
 var defaultV1DbPath = (env = process.env) => env["OWLGATE_V1_DB_PATH"]?.trim() || join7(defaultV1StateDir(env), "owlgate.v1.sqlite");
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
@@ -12045,7 +12073,7 @@ var SqliteV1Store = class {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir5 } from "node:os";
 import { join as join8 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
@@ -12445,7 +12473,7 @@ var OrcaCliPort = class {
 };
 
 // src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5()) {
   const candidates = [];
   const dataDir = process.env["ORCA_USER_DATA_PATH"];
   if (dataDir) candidates.push(...platform === "win32" ? [join8(dataDir, "cli", "bin", "orca.exe"), join8(dataDir, "cli", "bin", "orca.cmd")] : [join8(dataDir, "cli", "bin", "orca")]);
@@ -14314,7 +14342,7 @@ function promotePolicyKeys(input) {
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 import { join as join10, resolve as resolve5 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
@@ -14479,7 +14507,7 @@ var LocalTranscriptTokenResolver = class {
   tokenCache = /* @__PURE__ */ new Map();
   prefixCache = /* @__PURE__ */ new Map();
   agyDirsCache = null;
-  constructor(homeDir = homedir5(), env = process.env) {
+  constructor(homeDir = homedir6(), env = process.env) {
     this.homeDir = homeDir;
     this.env = env;
   }
@@ -15148,7 +15176,7 @@ import { existsSync as existsSync13 } from "node:fs";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
@@ -15559,7 +15587,7 @@ async function grantCodexHookTrust(input) {
 
 // src/adapters/fs/client-hooks.ts
 var resolveEnv = (opts) => opts?.env ?? process.env;
-var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir6();
+var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir7();
 var resolvePlatform = (opts) => opts?.platform ?? process.platform;
 var errMsg2 = (err) => err instanceof Error ? err.message : String(err);
 function resolveOrcaUserDataDir(opts) {
@@ -17802,7 +17830,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -17963,7 +17991,7 @@ var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   const entry = join14(pluginRoot, "bin", "owlgate.mjs");
   return existsSync16(entry) && (existsSync16(join14(pluginRoot, "dist", "owlgate.mjs")) || existsSync16(join14(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 };
-var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform) => {
+var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform) => {
   const shimPath = localShimPath(homeDir, platform);
   return existsSync16(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
@@ -18042,7 +18070,7 @@ function inspectExistingShim(shimPath, isWin) {
     return err?.code === "ENOENT" ? { exists: false, managed: true } : { exists: true, managed: false };
   }
 }
-function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform, nodeExec = process.execPath) {
+function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry file not found in plugin." };
   try {
@@ -18087,7 +18115,7 @@ function extractManagedShimEntry(content, isWin) {
   }
   return null;
 }
-function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform, nodeExec = process.execPath) {
+function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { repaired: false, installedPath: null, reason: "no_entry" };
   const isWin = platform === "win32";
@@ -18195,7 +18223,7 @@ function extractExecErrorDetail(err) {
   return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
-function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir7()) {
+function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir8()) {
   const custom = env["ORCA_USER_DATA_PATH"]?.trim();
   if (custom) return join14(custom, "orca-environments.json");
   if (platform === "win32") return join14(env["APPDATA"] ?? join14(home, "AppData", "Roaming"), "orca", "orca-environments.json");
@@ -24146,7 +24174,7 @@ function createPluginWorker(deps = {}) {
       try {
         const targetHost = resolveTargetHost(req?.hostId);
         const content = typeof req?.text === "string" && req.text.trim() ? redactSecrets(req.text) : buildHostDiagReport(targetHost).reportText;
-        const logsDir = deps.exportLogsDir ?? join17(homedir8(), ".local", "state", "owlgate", "logs");
+        const logsDir = deps.exportLogsDir ?? join17(homedir9(), ".local", "state", "owlgate", "logs");
         mkdirSync8(logsDir, { recursive: true });
         const filePath = join17(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
         writeFileSync7(filePath, content, "utf8");

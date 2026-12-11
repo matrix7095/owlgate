@@ -1,17 +1,25 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../src/adapters/forge/status-port.js";
 import {
   localBranchExists,
+  parseRepoSlugFromUrl,
   resolveCurrentBranch,
   resolveDefaultBranchAndTarget,
   resolveHeadSha,
   resolveOriginUrl,
+  resolvePrimaryRepoName,
   resolveRepoRoot,
   runGit,
 } from "../../src/adapters/git/index.js";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { runCli } from "../../src/apps/cli/index.js";
+import { resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
+import { createPluginWorker } from "../../src/apps/plugin/worker.js";
+import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 
 describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
   it("resolves root, nested subdirs, linked worktrees, and origin URL without regressions", () => {
@@ -171,6 +179,216 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
     } finally {
       if (prevGitDir === undefined) delete process.env["GIT_DIR"];
       else process.env["GIT_DIR"] = prevGitDir;
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("matches git remote get-url origin for per-worktree config, global includeIf, nested insteadOf, and absent origin across forge/CLI/gate/plugin", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "owlgate-git-origin-ext-")));
+    const prevHome = process.env["HOME"];
+    const prevUserProfile = process.env["USERPROFILE"];
+    const prevXdg = process.env["XDG_CONFIG_HOME"];
+    const prevToken = process.env["GITHUB_TOKEN"];
+    const fakeHome = join(base, "home");
+    const fakeXdg = join(base, "xdg");
+    mkdirSync(fakeHome, { recursive: true });
+    mkdirSync(fakeXdg, { recursive: true });
+
+    const assertOriginMatchesGitEverywhere = async (targetDir: string, expectedUrl: string | null, expectedSlug: string) => {
+      const repoRoot = resolveRepoRoot(targetDir);
+      let gitUrl: string | null = null;
+      try {
+        gitUrl = runGit(targetDir, ["remote", "get-url", "origin"]);
+      } catch {}
+      expect(resolveOriginUrl(targetDir)).toBe(gitUrl);
+      expect(resolveOriginUrl(targetDir)).toBe(expectedUrl);
+
+      const repoCtx = resolveRepoContext(targetDir);
+      expect(repoCtx.repo).toBe(expectedSlug);
+      expect(parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot))).toBe(expectedSlug);
+
+      const dbPath = join(base, `state-${Math.random().toString(36).slice(2)}.sqlite`);
+      const headSha = resolveHeadSha(repoRoot);
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "rev-origin-check",
+          role: "reviewer",
+          kind: "review",
+          repo: expectedSlug,
+          branch: repoCtx.branch,
+          worktreePath: repoCtx.worktreePath,
+          status: "pass",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: headSha,
+          planPath: null,
+          planHash: null,
+          createdAt: "2026-12-11T00:00:00.000Z",
+          updatedAt: "2026-12-11T00:00:00.000Z",
+        });
+      } finally {
+        store.close();
+      }
+
+      const statusRes = await runCli(["status", "--json"], { cwd: targetDir, v1DbPath: dbPath });
+      expect(statusRes.exitCode).toBe(0);
+      const statusReviewers = (statusRes.output.data?.["reviewers"] as Array<{ repo?: string }> | undefined) ?? [];
+      expect(statusReviewers.map((r) => r.repo)).toContain(expectedSlug);
+
+      const gateRes = evaluateLocalReviewGate({
+        repoRoot,
+        event: "push",
+        v1DbPath: dbPath,
+        targetHeadSha: headSha,
+        targetBranch: repoCtx.branch,
+      });
+      expect(gateRes.decision).toBe("allow");
+
+      const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const hooks = new Map<string, (ev: OrcaToolBeforeEvent) => unknown>();
+      const fakeOrca: OrcaWorkerApi = {
+        log: () => {},
+        host: {
+          call: async (method) => {
+            if (method === "workspace.list") return { workspaces: [{ id: `ws::${repoRoot}`, path: repoRoot }] };
+            if (method === "workspace.readContext") return { workspaceId: `ws::${repoRoot}` };
+            if (method === "agent.listSessions") return { sessions: [] };
+            return { ok: true };
+          },
+        },
+        panels: {
+          handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); },
+          post: () => {},
+        },
+        hooks: { on: (e, fn) => { hooks.set(e, fn as (ev: OrcaToolBeforeEvent) => unknown); } },
+        events: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      };
+      createPluginWorker({ v1DbPath: dbPath })(fakeOrca);
+      await Promise.resolve();
+      const hookDeny = hooks.get("agent.tool.before")!({
+        tool: "Bash",
+        workspaceId: `ws::${repoRoot}`,
+        input: { command: `git push origin ${repoCtx.branch}` },
+      }) as { deny?: string } | undefined;
+      expect(hookDeny?.deny).toBeUndefined();
+      const leaseRes = (await handlers.get("v1.delegation.grantLease")!({
+        scopeType: "repo",
+        repoRoot: targetDir,
+        forDuration: "1h",
+      })) as { ok?: boolean; lease?: { repo?: string | null } };
+      expect(leaseRes.ok).toBe(true);
+      expect(leaseRes.lease?.repo).toBe(expectedSlug);
+
+      const requestedUrls: string[] = [];
+      const stubFetch = async (url: string) => {
+        requestedUrls.push(url);
+        return { ok: true, status: 201, text: async () => "", json: async () => ({}) };
+      };
+      const { forge, remoteUrl } = await resolveRepoForgePort(targetDir, stubFetch);
+      expect(remoteUrl).toBe(expectedUrl);
+      if (expectedUrl && expectedUrl.includes("github.com")) {
+        expect(forge.kind).toBe("github");
+        const pub = await forge.setCommitStatus({ sha: headSha, context: OWLGATE_REVIEW_CONTEXT, state: "success", description: "ok" });
+        expect(pub.ok).toBe(true);
+        expect(requestedUrls).toEqual([`https://api.github.com/repos/${expectedSlug}/statuses/${headSha}`]);
+      } else {
+        expect(forge.kind).toBe("generic-git");
+      }
+    };
+
+    try {
+      process.env["HOME"] = fakeHome;
+      process.env["USERPROFILE"] = fakeHome;
+      process.env["XDG_CONFIG_HOME"] = fakeXdg;
+      process.env["GITHUB_TOKEN"] = "stub-token";
+
+      // 1. Genuinely absent origin
+      const noOriginRepo = join(base, "no-origin-repo");
+      mkdirSync(noOriginRepo, { recursive: true });
+      runGit(noOriginRepo, ["init", "-b", "main"]);
+      runGit(noOriginRepo, ["config", "user.email", "test@example.com"]);
+      runGit(noOriginRepo, ["config", "user.name", "Tester"]);
+      writeFileSync(join(noOriginRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(noOriginRepo, ["add", "."]);
+      runGit(noOriginRepo, ["commit", "-m", "init"]);
+      await assertOriginMatchesGitEverywhere(noOriginRepo, null, "local/no-origin-repo");
+
+      // 2. Per-worktree origin via extensions.worktreeConfig + config.worktree
+      const wtPrimary = join(base, "wt-primary");
+      const wtChild = join(base, "wt-child");
+      mkdirSync(wtPrimary, { recursive: true });
+      runGit(wtPrimary, ["init", "-b", "main"]);
+      runGit(wtPrimary, ["config", "user.email", "test@example.com"]);
+      runGit(wtPrimary, ["config", "user.name", "Tester"]);
+      writeFileSync(join(wtPrimary, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(wtPrimary, ["add", "."]);
+      runGit(wtPrimary, ["commit", "-m", "init"]);
+      runGit(wtPrimary, ["worktree", "add", "-b", "feat/wt-cfg", wtChild]);
+      runGit(wtPrimary, ["config", "extensions.worktreeConfig", "true"]);
+      const wtOrigin = "https://github.com/wt-org/wt-only-repo.git";
+      runGit(wtChild, ["config", "--worktree", "remote.origin.url", wtOrigin]);
+      await assertOriginMatchesGitEverywhere(wtChild, wtOrigin, "wt-org/wt-only-repo");
+
+      // 3. Global conditional includeIf (both origin-only and includeIf insteadOf rewrite; matches `git remote get-url origin` on every Git version)
+      const incDir = join(base, "inc-zone");
+      const incRepo = join(incDir, "inc-repo");
+      mkdirSync(incRepo, { recursive: true });
+      runGit(incRepo, ["init", "-b", "main"]);
+      runGit(incRepo, ["config", "user.email", "test@example.com"]);
+      runGit(incRepo, ["config", "user.name", "Tester"]);
+      writeFileSync(join(incRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(incRepo, ["add", "."]);
+      runGit(incRepo, ["commit", "-m", "init"]);
+      const incTarget = join(fakeHome, "inc-origin.gitconfig");
+      const incOrigin = "https://github.com/inc-org/inc-repo.git";
+      writeFileSync(incTarget, `[remote "origin"]\n\turl = ${incOrigin}\n`, "utf8");
+      const incDirPosix = `${incDir.replace(/\\/g, "/")}/`;
+      writeFileSync(
+        join(fakeHome, ".gitconfig"),
+        `[includeIf "gitdir:${incDirPosix}"]\n\tpath = ${incTarget.replace(/\\/g, "/")}\n`,
+        "utf8",
+      );
+      let gitIncUrl: string | null = null;
+      try { gitIncUrl = runGit(incRepo, ["remote", "get-url", "origin"]); } catch {}
+      await assertOriginMatchesGitEverywhere(
+        incRepo,
+        gitIncUrl,
+        gitIncUrl ? "inc-org/inc-repo" : "local/inc-repo",
+      );
+
+      // 3b. Global conditional includeIf supplying insteadOf rewrite on a repo origin (active on all Git versions)
+      runGit(incRepo, ["remote", "add", "origin", "corp:inc-org/inc-repo.git"]);
+      writeFileSync(incTarget, `[url "https://github.com/"]\n\tinsteadOf = corp:\n`, "utf8");
+      await assertOriginMatchesGitEverywhere(incRepo, incOrigin, "inc-org/inc-repo");
+
+      // 4. Nested-directory global insteadOf rewrite
+      const rewriteRepo = join(base, "rewrite-repo");
+      const rewriteNested = join(rewriteRepo, "packages", "sub");
+      mkdirSync(rewriteNested, { recursive: true });
+      runGit(rewriteRepo, ["init", "-b", "main"]);
+      runGit(rewriteRepo, ["config", "user.email", "test@example.com"]);
+      runGit(rewriteRepo, ["config", "user.name", "Tester"]);
+      runGit(rewriteRepo, ["remote", "add", "origin", "gh:rewrite-org/rewrite-repo.git"]);
+      writeFileSync(join(rewriteRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(rewriteRepo, ["add", "."]);
+      runGit(rewriteRepo, ["commit", "-m", "init"]);
+      writeFileSync(
+        join(fakeHome, ".gitconfig"),
+        `[url "https://github.com/"]\n\tinsteadOf = gh:\n`,
+        "utf8",
+      );
+      await assertOriginMatchesGitEverywhere(rewriteNested, "https://github.com/rewrite-org/rewrite-repo.git", "rewrite-org/rewrite-repo");
+    } finally {
+      if (prevHome === undefined) delete process.env["HOME"];
+      else process.env["HOME"] = prevHome;
+      if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+      else process.env["USERPROFILE"] = prevUserProfile;
+      if (prevXdg === undefined) delete process.env["XDG_CONFIG_HOME"];
+      else process.env["XDG_CONFIG_HOME"] = prevXdg;
+      if (prevToken === undefined) delete process.env["GITHUB_TOKEN"];
+      else process.env["GITHUB_TOKEN"] = prevToken;
       rmSync(base, { recursive: true, force: true });
     }
   });

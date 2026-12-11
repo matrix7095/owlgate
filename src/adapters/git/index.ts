@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+const EXTERNAL_ORIGIN_RISK_RE = /(?:\[(?:include|includeIf|remote\s+"origin")\b|\b(?:insteadOf|pushInsteadOf)\b)/im;
 
 export const runGit = (cwd: string, args: readonly string[], input?: string): string => runGitRaw(cwd, args, input).trim();
 export const runGitRaw = (cwd: string, args: readonly string[], input?: string): string =>
@@ -288,13 +290,34 @@ export function resolvePrimaryRepoName(repoRoot: string): string {
   return fallback;
 }
 
+function hasExternalOriginOrUrlRewriteConfig(): boolean {
+  const candidates = new Set<string>();
+  const homes = [process.env["HOME"], process.env["USERPROFILE"], (() => { try { return homedir(); } catch { return ""; } })()].filter((h): h is string => Boolean(h));
+  for (const h of homes) {
+    candidates.add(join(h, ".gitconfig"));
+    candidates.add(join(h, ".config", "git", "config"));
+  }
+  if (process.env["XDG_CONFIG_HOME"]) candidates.add(join(process.env["XDG_CONFIG_HOME"], "git", "config"));
+  if (process.platform !== "win32") candidates.add("/etc/gitconfig");
+  for (const p of candidates) {
+    if (!existsSync(p)) continue;
+    try {
+      if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync(p, "utf8"))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveOriginUrl(cwd: string): string | null {
-  if (!hasGitConfigEnv()) {
+  if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig()) {
     try {
       const dirs = resolveGitDirsFast(cwd);
       const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
-      const section = cfg && existsSync(cfg)
-        ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)
+      const hasWorktreeCfg = Boolean(dirs && existsSync(join(dirs.gitDir, "config.worktree")));
+      const section = !hasWorktreeCfg && cfg && existsSync(cfg)
+        ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, true)
         : null;
       if (section !== null) {
         const url = section.get("url");
