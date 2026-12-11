@@ -6,41 +6,10 @@ import { isSameFsPath, resolveRepoRoot } from "../../adapters/git/index.js";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import { DEFAULT_REVIEW_CONFIG, resolveCrossFamilyConfig } from "../../kernel/policy.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
+import { cleanPolicyFieldSources } from "./policy-utils.js";
 import { emptyPolicySummary, policyObjectToSummaryView, type PolicyConflictKind, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView } from "./v1-panel-service.js";
 
 export type PolicyScope = "global" | "repo";
-
-export function sanitizePolicyFieldSources(
-  fieldSources: Readonly<Record<string, PolicyFieldSource>> | undefined,
-): Readonly<Record<string, PolicyFieldSource>> | undefined {
-  if (!fieldSources) return undefined;
-  const entries = Object.entries(fieldSources).filter(
-    ([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo"),
-  );
-  return entries.length > 0 ? (Object.fromEntries(entries) as Record<string, PolicyFieldSource>) : undefined;
-}
-
-export function sanitizePolicySummaryView(pol: PolicySummaryView): PolicySummaryView {
-  const rawObj = pol as unknown as Record<string, unknown>;
-  const hasLegacyEnforce = "enforce" in rawObj;
-  const hasLegacyFieldSource = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
-  if (!hasLegacyEnforce && !hasLegacyFieldSource) return pol;
-  const cleanFieldSources = sanitizePolicyFieldSources(pol.fieldSources);
-  const next: Record<string, unknown> = { ...rawObj };
-  delete next["enforce"];
-  if (cleanFieldSources) next["fieldSources"] = cleanFieldSources;
-  else delete next["fieldSources"];
-  return next as unknown as PolicySummaryView;
-}
-
-function stripLegacyRemoteEnforce(raw: unknown): unknown {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec["enforce"] !== "boolean") return raw;
-  const clone: Record<string, unknown> = { ...rec };
-  delete clone["enforce"];
-  return clone;
-}
 
 export function parsePolicyObject(
   raw: unknown,
@@ -48,10 +17,10 @@ export function parsePolicyObject(
   path: string,
   meta: { readonly layers?: { readonly global?: string | null; readonly repo?: string | null }; readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>; readonly hashes?: { readonly global: string | null; readonly repo: string | null }; readonly locale?: SupportedLocale } = {},
 ): PolicySummaryView | null {
-  const checked = validateOwlGatePolicy(stripLegacyRemoteEnforce(raw));
+  const checked = validateOwlGatePolicy(raw);
   if (!checked.ok) return null;
   const pol = checked.value as OwlGatePolicy;
-  const cleanFieldSources = sanitizePolicyFieldSources(meta.fieldSources);
+  const cleanFieldSources = cleanPolicyFieldSources(meta.fieldSources);
   return {
     ...policyObjectToSummaryView(pol, source, path, meta.locale), crossFamily: resolveCrossFamilyConfig(pol),
     ...(meta.layers ? { layers: meta.layers } : {}), ...(cleanFieldSources ? { fieldSources: cleanFieldSources } : {}), ...(meta.hashes ? { hashes: meta.hashes } : {}),

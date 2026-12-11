@@ -11,7 +11,7 @@ import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
-import { validateMessageCatalogPair } from "../../tools/compile-i18n.js";
+import { checkI18nCatalogs, compileI18nToDir, validateMessageCatalogPair } from "../../tools/compile-i18n.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
@@ -311,16 +311,51 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     }
   });
 
-  it("validateMessageCatalogPair fails on missing keys, extra keys, empty strings, and placeholder mismatches", () => {
+  it("validateMessageCatalogPair fails on missing/extra/forbidden keys, empty strings, placeholder mismatches, and ICU/malformed braces; checkI18nCatalogs catches stray files (R-15)", async () => {
     const res = validateMessageCatalogPair(
-      { ok_key: "Hello {name}", missing_in_zh: "Bye", empty_en: "   ", param_mismatch: "Count {count}" },
-      { ok_key: "你好 {name}", extra_in_zh: "多余", empty_en: "非空", param_mismatch: "数量 {num}" },
+      {
+        ok_key: "Hello {name}",
+        missing_in_zh: "Bye",
+        empty_en: "   ",
+        param_mismatch: "Count {count}",
+        icu_key: "{count, plural, one {#} other {#}}",
+        unclosed: "Hi {name",
+        constructor: "bad",
+      },
+      {
+        ok_key: "你好 {name}",
+        extra_in_zh: "多余",
+        empty_en: "非空",
+        param_mismatch: "数量 {num}",
+        icu_key: "{count, plural, one {#} other {#}}",
+        unclosed: "你好 {name",
+        constructor: "坏",
+      },
     );
     expect(res.ok).toBe(false);
     expect(res.errors.some((e) => e.includes('Missing key "missing_in_zh"'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Extra key "extra_in_zh"'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Key "empty_en"'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Placeholder mismatch for "param_mismatch"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Unsupported brace or ICU syntax in "icu_key"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Unsupported brace or ICU syntax in "unclosed"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Invalid message key "constructor"'))).toBe(true);
+
+    const dir = mkdtempSync(join(tmpdir(), "orca-meta-i18n-"));
+    try {
+      mkdirSync(join(dir, "messages"), { recursive: true });
+      writeFileSync(join(dir, "messages", "en.json"), JSON.stringify({ hello: "Hi {name}" }), "utf8");
+      writeFileSync(join(dir, "messages", "zh-CN.json"), JSON.stringify({ hello: "你好 {name}" }), "utf8");
+      const genDir = join(dir, "src", "apps", "plugin", "i18n", "generated");
+      await compileI18nToDir(dir, genDir);
+      expect((await checkI18nCatalogs(dir)).ok).toBe(true);
+      writeFileSync(join(genDir, "stray.js"), "export const x = 1;\n", "utf8");
+      const strayRes = await checkI18nCatalogs(dir);
+      expect(strayRes.ok).toBe(false);
+      expect(strayRes.errors.some((e) => e.includes("Unexpected extra file") && e.includes("stray.js"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rubric guards fail on non-builtin precheck and blocking rubric relaxation", () => {

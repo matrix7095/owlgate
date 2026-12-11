@@ -1,16 +1,10 @@
-import type { CommitStatusInput, CommitStatusRecord, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
+import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { detectForge } from "./detect.js";
 import { defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export const OWLGATE_REVIEW_CONTEXT = "owlgate/review";
 export interface ForgePortOptions { readonly repo?: string; readonly apiBaseUrl?: string; readonly token?: string | null; readonly fetchFn?: FetchLike; }
-
-const normalizeGitLabState = (s: string | undefined): CommitStatusRecord["state"] =>
-  s === "success" ? "success" : s === "pending" || s === "running" || s === "created" ? "pending" : s === "failed" || s === "canceled" ? "failure" : "error";
-
-const normalizeStandardState = (s: string | undefined): CommitStatusRecord["state"] =>
-  s === "success" || s === "pending" || s === "failure" || s === "error" ? s : "missing";
 
 abstract class BaseHttpForgePort implements ForgePort {
   abstract readonly kind: ForgeKind;
@@ -46,12 +40,6 @@ abstract class BaseHttpForgePort implements ForgePort {
     }, label);
   }
 
-  protected async getStandardCommitStatus(sha: string, context: string, url: string): Promise<CommitStatusRecord | null> {
-    const data = await this.getJson<{ statuses?: Array<{ context?: string; status?: string; state?: string; description?: string; updated_at?: string }> }>(url);
-    const m = data?.statuses?.find((s) => s.context === context);
-    return m ? { sha, context, state: normalizeStandardState(m.status ?? m.state), description: m.description ?? "", ...(m.updated_at ? { updatedAt: m.updated_at } : {}) } : null;
-  }
-
   protected async getStandardPullRequest(prRef: string, url: string): Promise<PullRequestInfo | null> {
     const d = await this.getJson<{ number?: number; state?: string; merged?: boolean; head?: { sha?: string; ref?: string }; base?: { ref?: string } }>(url);
     return d ? {
@@ -72,7 +60,6 @@ abstract class BaseHttpForgePort implements ForgePort {
   }
 
   abstract setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
-  abstract getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null>;
   abstract requireStatus(branch: string, context: string): Promise<RequireStatusResult>;
   abstract getPullRequest(prRef: string): Promise<PullRequestInfo | null>;
 }
@@ -87,9 +74,6 @@ export class GitHubForgePort extends BaseHttpForgePort {
     if (!this.repo) return { ok: false, message: "GitHub repo slug missing" };
     if (!this.token) return { ok: false, message: "GitHub token unavailable" };
     return this.postStandardCommitStatus(input, 140, "GitHub");
-  }
-  getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    return this.repo ? this.getStandardCommitStatus(sha, context, `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`) : Promise.resolve(null);
   }
   async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
     const manualSteps = [`GitHub -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection rule for "${branch}" -> Require status checks to pass -> add "${context}".`];
@@ -121,16 +105,6 @@ export class GitLabForgePort extends BaseHttpForgePort {
       ...(input.targetUrl ? { target_url: input.targetUrl } : {}),
     }, "GitLab");
   }
-  async getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    if (!this.encodedProject) return null;
-    const rows = await this.getJson<Array<{ name?: string; status?: string; description?: string; finished_at?: string; created_at?: string }>>(
-      `${this.apiBaseUrl}/projects/${this.encodedProject}/repository/commits/${sha}/statuses?name=${encodeURIComponent(context)}`,
-    );
-    const m = Array.isArray(rows) ? (rows.find((r) => r.name === context) ?? rows[0]) : undefined;
-    if (!m) return null;
-    const updatedAt = m.finished_at ?? m.created_at;
-    return { sha, context, state: normalizeGitLabState(m.status), description: m.description ?? "", ...(updatedAt ? { updatedAt } : {}) };
-  }
   async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
     return { configured: false, manualSteps: [`GitLab -> ${this.repo || "<group/project>"} -> Settings -> Merge requests -> enable "Pipelines must succeed" and protect branch "${branch}" requiring "${context}".`] };
   }
@@ -153,9 +127,6 @@ export class GiteaForgePort extends BaseHttpForgePort {
     if (!this.token) return { ok: false, message: "Gitea token unavailable" };
     return this.postStandardCommitStatus(input, 255, "Gitea");
   }
-  getCommitStatus(sha: string, context: string): Promise<CommitStatusRecord | null> {
-    return this.apiBaseUrl && this.repo ? this.getStandardCommitStatus(sha, context, `${this.apiBaseUrl}/repos/${this.repo}/commits/${sha}/status`) : Promise.resolve(null);
-  }
   async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
     const manualSteps = [`Gitea -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection "${branch}" -> Enable Status Check -> add "${context}".`];
     if (!this.apiBaseUrl || !this.repo || !this.token) return { configured: false, manualSteps };
@@ -173,7 +144,6 @@ export class GiteaForgePort extends BaseHttpForgePort {
 export class GenericGitForgePort implements ForgePort {
   readonly kind = "generic-git" as const;
   async setCommitStatus(_input: CommitStatusInput): Promise<CommitStatusResult> { return { ok: false, message: "generic-git remote does not support commit status checks; local pre-push soft gating only." }; }
-  async getCommitStatus(_sha: string, _context: string): Promise<CommitStatusRecord | null> { return null; }
   async requireStatus(_branch: string, _context: string): Promise<RequireStatusResult> { return { configured: false, manualSteps: ["Plain git remotes do not support required status checks; local pre-push soft gating only."] }; }
   async getPullRequest(_prRef: string): Promise<PullRequestInfo | null> { return null; }
 }

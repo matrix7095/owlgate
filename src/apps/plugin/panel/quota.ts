@@ -1,42 +1,22 @@
-import type { OrcaAgentQuotaSnapshot, OrcaQuotaPool, OrcaQuotaWindow } from "../../../ports/orca.js";
+import {
+  clampPct, classifyModelQuota, computeRemainingPctFromUsed, getAgentQuotaThreshold, isWindowActive,
+  resolveModelQuotaFromSnapshots, resolveQuotaConfig, type AgentQuotaThreshold,
+} from "../../../kernel/quota.js";
+import type { OrcaAgentQuotaSnapshot, OrcaQuotaWindow } from "../../../ports/orca.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type { PolicyAgentQuotaRuleView } from "../v1-panel-service.js";
 
-export interface QuotaDraftRule {
-  readonly session: number;
-  readonly weekly: number;
-}
-
+export type QuotaDraftRule = AgentQuotaThreshold;
 export type QuotaDraftMap = Readonly<Record<string, QuotaDraftRule>>;
 
 export const QUOTA_PRESET_VALUES = [0, 10, 15, 20, 30] as const;
 
-const clampPct = (v: unknown): number =>
-  typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
+export const normalizeQuotaMap = (
+  raw: Readonly<Record<string, PolicyAgentQuotaRuleView>> | undefined,
+): QuotaDraftMap => resolveQuotaConfig(raw ? { quota: { agents: raw } } : undefined).agents;
 
-export function normalizeQuotaMap(raw: Readonly<Record<string, PolicyAgentQuotaRuleView>> | undefined): QuotaDraftMap {
-  if (!raw || typeof raw !== "object") return {};
-  const out: Record<string, QuotaDraftRule> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    const key = k.trim().toLowerCase();
-    if (!key || !v || typeof v !== "object") continue;
-    out[key] = { session: clampPct(v.session), weekly: clampPct(v.weekly) };
-  }
-  return out;
-}
-
-export function getQuotaRule(map: QuotaDraftMap, agent: string): QuotaDraftRule {
-  return map[agent.trim().toLowerCase()] ?? { session: 0, weekly: 0 };
-}
-
-export function sameQuotaMaps(a: QuotaDraftMap, b: QuotaDraftMap): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const k of keys) {
-    const ra = getQuotaRule(a, k), rb = getQuotaRule(b, k);
-    if (ra.session !== rb.session || ra.weekly !== rb.weekly) return false;
-  }
-  return true;
-}
+export const getQuotaRule = (map: QuotaDraftMap, agent: string): QuotaDraftRule =>
+  getAgentQuotaThreshold({ agents: map }, agent);
 
 export function rebaseQuotaMap(
   curDraft: QuotaDraftMap,
@@ -124,65 +104,7 @@ export function formatQuotaSectionSummary(
     .join(" · ");
 }
 
-function isWindowActive(win: OrcaQuotaWindow | null | undefined, nowMs: number): win is OrcaQuotaWindow {
-  if (!win || !Number.isFinite(win.usedPercent)) return false;
-  if (typeof win.resetsAt === "number" && Number.isFinite(win.resetsAt) && win.resetsAt <= nowMs) return false;
-  return true;
-}
-
-function windowRemaining(win: OrcaQuotaWindow): { readonly remainingPct: number; readonly exhausted: boolean } {
-  if (win.usedPercent >= 100) return { remainingPct: 0, exhausted: true };
-  if (win.usedPercent <= 0) return { remainingPct: 100, exhausted: false };
-  return { remainingPct: Math.max(1, Math.min(100, Math.round(100 - win.usedPercent))), exhausted: false };
-}
-
-function inferFamilySimple(model: string, family?: string): string {
-  if (family?.trim()) return family.trim().toLowerCase();
-  const low = model.trim().toLowerCase();
-  if (low.includes("gemini")) return "gemini";
-  if (low.includes("claude") || low.includes("opus") || low.includes("sonnet") || low.includes("haiku") || low.includes("fable")) return "claude";
-  if (low.includes("gpt") || low.includes("codex") || low.startsWith("o1-") || low.startsWith("o3-") || low.startsWith("o4-")) return "openai";
-  return "unknown";
-}
-
-function pickPoolForModel(
-  agent: string,
-  model: string,
-  family: string | undefined,
-  snap: OrcaAgentQuotaSnapshot,
-): { readonly session?: OrcaQuotaWindow | null; readonly weeklyWindows: readonly (OrcaQuotaWindow | null | undefined)[]; readonly monthly?: OrcaQuotaWindow | null } | null {
-  const norm = agent.trim().toLowerCase();
-  const pools = snap.pools ?? [];
-  if (norm === "antigravity" && pools.length > 0) {
-    const fam = inferFamilySimple(model, family);
-    const matched = pools.find((p: OrcaQuotaPool) => p.poolId === (fam === "gemini" ? "gemini" : "3p"));
-    return matched
-      ? {
-          ...(matched.session !== undefined ? { session: matched.session } : {}),
-          weeklyWindows: [matched.weekly],
-          ...(matched.monthly !== undefined ? { monthly: matched.monthly } : {}),
-        }
-      : null;
-  }
-  const isClaudeFable = norm === "claude" && model.toLowerCase().includes("fable");
-  return {
-    ...(snap.session !== undefined ? { session: snap.session } : {}),
-    weeklyWindows: isClaudeFable ? [snap.weekly, snap.fableWeekly] : [snap.weekly],
-    ...(snap.monthly !== undefined ? { monthly: snap.monthly } : {}),
-  };
-}
-
-function pickMostRestrictiveActive(
-  windows: readonly (OrcaQuotaWindow | null | undefined)[],
-  nowMs: number,
-): OrcaQuotaWindow | null {
-  let best: OrcaQuotaWindow | null = null;
-  for (const w of windows) {
-    if (!isWindowActive(w, nowMs)) continue;
-    if (!best || w.usedPercent > best.usedPercent) best = w;
-  }
-  return best;
-}
+const windowRemaining = (win: OrcaQuotaWindow) => computeRemainingPctFromUsed(win.usedPercent);
 
 export function evaluateCandidateQuotaHint(
   agent: string,
@@ -194,24 +116,14 @@ export function evaluateCandidateQuotaHint(
   locale: SupportedLocale = DEFAULT_LOCALE,
 ): { readonly state: "healthy" | "degraded" | "exhausted"; readonly hint?: string } {
   const o = { locale };
-  const norm = agent.trim().toLowerCase();
-  const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm && s.status === "ok");
-  if (!snap) return { state: "healthy" };
-  const src = pickPoolForModel(norm, model, family, snap);
-  if (!src) return { state: "healthy" };
-  const sess = isWindowActive(src.session, nowMs) ? windowRemaining(src.session) : null;
-  const activeWeekly = pickMostRestrictiveActive(src.weeklyWindows, nowMs);
-  const week = activeWeekly ? windowRemaining(activeWeekly) : null;
-  const mon = isWindowActive(src.monthly, nowMs) ? windowRemaining(src.monthly) : null;
-  if (sess?.exhausted || week?.exhausted || mon?.exhausted) return { state: "exhausted", hint: m.quota_exhausted_hint({}, o) };
-  const rule = getQuotaRule(draftQuota, norm);
-  const violations: Array<{ readonly shortLabel: string; readonly remaining: number }> = [];
-  if (rule.session > 0 && sess && sess.remainingPct < rule.session) violations.push({ shortLabel: m.quota_short_5h({}, o), remaining: sess.remainingPct });
-  if (rule.weekly > 0 && week && week.remainingPct < rule.weekly) violations.push({ shortLabel: m.quota_short_weekly({}, o), remaining: week.remainingPct });
-  if (violations.length === 0) return { state: "healthy" };
-  violations.sort((a, b) => a.remaining - b.remaining);
-  const worst = violations[0]!;
-  return { state: "degraded", hint: m.quota_degraded_hint({ window: worst.shortLabel, pct: worst.remaining }, o) };
+  const quota = resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs);
+  const cls = classifyModelQuota(quota, getQuotaRule(draftQuota, agent));
+  if (cls.state === "exhausted") return { state: "exhausted", hint: m.quota_exhausted_hint({}, o) };
+  if (cls.state === "degraded") {
+    const winLabel = cls.window === "session" ? m.quota_short_5h({}, o) : m.quota_short_weekly({}, o);
+    return { state: "degraded", hint: m.quota_degraded_hint({ window: winLabel, pct: cls.remainingPct ?? 0 }, o) };
+  }
+  return { state: "healthy" };
 }
 
 function formatWindowPairLine(
@@ -247,7 +159,7 @@ function formatWindowPairLine(
 
 export type AgentCatalogIssue = "stale_token" | "not_signed_in" | "cli_missing" | "catalog_unavailable" | null;
 
-const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
+export const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
 const CATALOG_SIGNED_OUT_RE = /account is signed out|not signed in|\bnotSignedIn\b/i;
 
 export function classifyAgentCatalogIssue(

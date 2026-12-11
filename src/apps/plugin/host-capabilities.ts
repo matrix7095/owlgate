@@ -59,38 +59,17 @@ export function deriveStatusBarUpdate(
   locale: SupportedLocale = DEFAULT_LOCALE,
 ): OrcaStatusBarUpdateParams {
   const o = { locale };
-  const base = { id: "owlgate", icon: "gauge" } as const;
-  if (!snap) {
-    return {
-      ...base,
-      text: "OwlGate",
-      tone: "neutral",
-      tooltip: m.statusbar_tip_default({}, o),
-    };
-  }
+  const mk = (text: string, tone: "neutral" | "warning" | "danger", tooltip: string): OrcaStatusBarUpdateParams => ({
+    id: "owlgate", icon: "gauge", text, tone, tooltip,
+  });
+  if (!snap) return mk("OwlGate", "neutral", m.statusbar_tip_default({}, o));
 
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
   const hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
   const restingSuffix = snap.presence === "resting" ? m.statusbar_resting_suffix({}, o) : "";
 
-  if (snap.cliMissing) {
-    return {
-      ...base,
-      text: m.statusbar_disconnected({}, o),
-      tone: "danger",
-      tooltip: m.statusbar_tip_cli_missing({ host: hostLabel }, o),
-    };
-  }
-
-  const isOffline = Boolean(snap.dataStale || currentHost?.stale);
-  if (isOffline) {
-    return {
-      ...base,
-      text: m.statusbar_offline({}, o),
-      tone: "warning",
-      tooltip: m.statusbar_tip_offline({ host: hostLabel }, o),
-    };
-  }
+  if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
+  if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
 
   let humanCount = 0;
   const runningPipelines: WorktreePipelineView[] = [];
@@ -98,87 +77,48 @@ export function deriveStatusBarUpdate(
     if (p.state === "human") humanCount += 1;
     else if (p.state === "running") runningPipelines.push(p);
   }
-
   if (humanCount > 0) {
-    return {
-      ...base,
-      text: humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
-      tone: "danger",
-      tooltip: m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
-    };
+    return mk(
+      humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
+      "danger",
+      m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
+    );
   }
 
   const runningCount = runningPipelines.length;
   if (runningCount > 0) {
     const normActive = activeWorktreePath ? normalizeWorktreePath(activeWorktreePath) : "";
-    const matchedActive = normActive
-      ? runningPipelines.find((p) => normalizeWorktreePath(p.worktreePath) === normActive) ?? null
-      : null;
-    const ordered = matchedActive
-      ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)]
-      : runningPipelines;
-    const primary = ordered[0]!;
-    const primaryStep = primary.steps?.find((s) => s.verdict === "running");
-    const primaryStage = formatRunningStageLabel(primaryStep, locale);
-    const hasConcreteStage = primaryStage.concrete;
+    const matchedActive = normActive ? runningPipelines.find((p) => normalizeWorktreePath(p.worktreePath) === normActive) ?? null : null;
+    const ordered = matchedActive ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)] : runningPipelines;
+    const primaryStage = formatRunningStageLabel(ordered[0]!.steps?.find((s) => s.verdict === "running"), locale);
     const restingPill = snap.presence === "resting" ? m.statusbar_resting_pill({}, o) : "";
-
     const text = runningCount === 1
       ? m.statusbar_running_one({ stage: primaryStage.label, resting: restingPill }, o)
-      : matchedActive && hasConcreteStage
+      : matchedActive && primaryStage.concrete
         ? m.statusbar_running_primary_plus({ stage: primaryStage.label, extra: runningCount - 1, resting: restingPill }, o)
         : m.statusbar_running_many({ count: runningCount, resting: restingPill }, o);
-
     const details = ordered.slice(0, 4).map((p) => {
       const st = p.steps?.find((s) => s.verdict === "running");
       const stage = formatRunningStageLabel(st, locale);
       const elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
-      const name = worktreeShortName(p.worktreePath || p.branch || p.repo);
-      return `· ${name} · ${stage.label}${elapsed ? ` · ${elapsed}` : ""}`;
+      return `· ${worktreeShortName(p.worktreePath || p.branch || p.repo)} · ${stage.label}${elapsed ? ` · ${elapsed}` : ""}`;
     });
     const more = ordered.length > 4 ? [m.statusbar_running_more({ count: ordered.length - 4 }, o)] : [];
-    const tooltip = hasConcreteStage
+    const tooltip = primaryStage.concrete
       ? [m.statusbar_tip_running_head({ host: hostLabel, resting: restingSuffix, count: runningCount }, o), ...details, ...more, m.statusbar_tip_running_footer({}, o)].join("\n")
       : m.statusbar_tip_running_inline({ host: hostLabel, resting: restingSuffix, count: runningCount }, o);
-
-    return {
-      ...base,
-      text,
-      tone: "neutral",
-      tooltip,
-    };
+    return mk(text, "neutral", tooltip);
   }
 
-  if (snap.paused) {
-    return {
-      ...base,
-      text: m.statusbar_paused({}, o),
-      tone: "warning",
-      tooltip: m.statusbar_tip_paused({ host: hostLabel }, o),
-    };
-  }
-
-  const isResting = snap.delegation?.supported ? snap.delegation.presence === "resting" : snap.presence === "resting";
-  if (isResting) {
+  if (snap.paused) return mk(m.statusbar_paused({}, o), "warning", m.statusbar_tip_paused({ host: hostLabel }, o));
+  if ((snap.delegation?.presence ?? snap.presence) === "resting") {
     const remMs = snap.delegation?.remainingLeaseMs ?? null;
     const remStr = remMs && remMs > 0
       ? (remMs >= 3_600_000 ? `${Math.floor(remMs / 3_600_000)}h${Math.floor((remMs % 3_600_000) / 60_000)}m` : `${Math.max(1, Math.ceil(remMs / 60_000))}m`)
       : "";
-    const remText = remStr ? m.statusbar_tip_delegated_rem({ rem: remStr }, o) : "";
-    return {
-      ...base,
-      text: m.statusbar_delegated({}, o),
-      tone: "neutral",
-      tooltip: m.statusbar_tip_delegated({ host: hostLabel, rem: remText }, o),
-    };
+    return mk(m.statusbar_delegated({}, o), "neutral", m.statusbar_tip_delegated({ host: hostLabel, rem: remStr ? m.statusbar_tip_delegated_rem({ rem: remStr }, o) : "" }, o));
   }
-
-  return {
-    ...base,
-    text: "OwlGate",
-    tone: "neutral",
-    tooltip: m.statusbar_tip_active({ host: hostLabel }, o),
-  };
+  return mk("OwlGate", "neutral", m.statusbar_tip_active({ host: hostLabel }, o));
 }
 
 interface ParsedPosixPath {

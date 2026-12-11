@@ -92,7 +92,7 @@ export async function resolveForgeSafe(ctx: CliRuntimeContext, repoRoot: string)
   catch {
     return {
       kind: "generic-git", setCommitStatus: async () => ({ ok: false, message: "forge unavailable" }),
-      getCommitStatus: async () => null, requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null,
+      requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null,
     };
   }
 }
@@ -629,7 +629,7 @@ export function resolvePolicyDiffForRange(
     const prevK = resolveRefPolicyAndL2Keys(repoRoot, baseSha), nextK = resolveRefPolicyAndL2Keys(repoRoot, targetRef);
     if (prevK && nextK && prevK.policyKey === nextK.policyKey && prevK.l2Key === nextK.l2Key) return undefined;
   }
-  const prevRes = resolvePolicyForRef(repoRoot, baseSha, { ...options, allowHistoricalPolicyFields: true });
+  const prevRes = resolvePolicyForRef(repoRoot, baseSha, options);
   const prevL2 = readL2RulesRawAtRef(repoRoot, baseSha);
   if (targetRef !== null) {
     const nextRes = resolvePolicyForRef(repoRoot, targetRef, options);

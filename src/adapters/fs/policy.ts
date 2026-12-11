@@ -7,6 +7,7 @@ import { validateOwlGatePolicy, validateOwlGatePolicyOverlay, type ContractValid
 import { findForbiddenRepoDelegationKeys, isValidIanaTimezone } from "../../kernel/delegation.js";
 import { resolveCrossFamilyConfig } from "../../kernel/policy.js";
 import { detectDelegationRelaxation, detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
+import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
 import { isSameFsPath, resolvePrimaryRepoRoot } from "../git/index.js";
 import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "./l2-rules.js";
 import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset.js";
@@ -22,7 +23,7 @@ export const DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_le
 export type PolicyLayerSource = "default" | "global" | "repo";
 export interface PolicyLayers { readonly global?: string; readonly repo?: string; }
 export interface PolicyLayerRawOverride { readonly raw: string; readonly path: string; }
-export interface LoadPolicyOptions { readonly globalPolicyPath?: string | null; readonly ignoreGlobal?: boolean; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly defaultPolicyOverride?: PolicyLayerRawOverride; readonly repoPolicyOverride?: PolicyLayerRawOverride | null; readonly allowHistoricalPolicyFields?: boolean; }
+export interface LoadPolicyOptions { readonly globalPolicyPath?: string | null; readonly ignoreGlobal?: boolean; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly defaultPolicyOverride?: PolicyLayerRawOverride; readonly repoPolicyOverride?: PolicyLayerRawOverride | null; }
 export interface PolicyFieldIssue { readonly path: string; readonly keyword: string; readonly message: string; }
 export interface PolicyGlobalWarning {
   readonly path: string;
@@ -42,51 +43,10 @@ export type HookPolicyResolution =
 type LoadErr = Extract<PolicyLoadResult, { ok: false }>;
 type OverlayParseResult = { readonly ok: true; readonly overlay: OwlGatePolicyOverlay; readonly sha256: string } | { readonly ok: false; readonly err: LoadErr };
 
-const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isValidFamily = (v: unknown): v is "prefer_cross" | "require_cross" | "any" => v === "prefer_cross" || v === "require_cross" || v === "any";
-export type RetiredPolicyKey = "review.reviewer_family" | "enforce";
-export const isRetiredReviewerFamilyIssue = (issue: PolicyFieldIssue): boolean =>
-  issue.path === "/review" && issue.keyword === "additionalProperties" && issue.message.includes('"reviewer_family"');
-export const isRetiredEnforceIssue = (issue: PolicyFieldIssue): boolean =>
-  issue.path === "/" && issue.keyword === "additionalProperties" && issue.message.includes('"enforce"');
-export function findRetiredPolicyKeyIssue(issues: readonly PolicyFieldIssue[]): RetiredPolicyKey | null {
-  if (issues.some(isRetiredReviewerFamilyIssue)) return "review.reviewer_family";
-  if (issues.some(isRetiredEnforceIssue)) return "enforce";
-  return null;
-}
-export function formatRetiredPolicyKeyHint(key: RetiredPolicyKey, filePath: string): string {
-  return key === "enforce"
-    ? `Retired key \`enforce\` was removed; manually delete the \`enforce\` line from ${filePath} (local gating is now always enabled; use \`owlgate review --skip --reason "<reason>"\` for one-off bypasses).`
-    : `Migrate \`review.reviewer_family\` to \`cross_family.reviewer\` in ${filePath}.`;
-}
-function normalizeHistoricalPolicyFields(parsed: unknown): unknown {
-  if (!isPlainObj(parsed)) return parsed;
-  let out: Record<string, unknown> = parsed;
-  if ("enforce" in out && typeof out["enforce"] === "boolean") {
-    out = { ...out };
-    delete out["enforce"];
-  }
-  if (isPlainObj(out["review"])) {
-    const legacy = out["review"]["reviewer_family"];
-    if (isValidFamily(legacy)) {
-      const rev = { ...out["review"] };
-      delete rev["reviewer_family"];
-      out = out === parsed ? { ...out } : out;
-      if (Object.keys(rev).length > 0) out["review"] = rev;
-      else delete out["review"];
-      const cf = isPlainObj(out["cross_family"]) ? { ...out["cross_family"] } : {};
-      if (cf["reviewer"] === undefined) cf["reviewer"] = legacy;
-      out["cross_family"] = cf;
-    }
-  }
-  return out;
-}
 const formatIssues = (issues: readonly ContractValidationIssue[]): string => issues.map((i) => `${i.path}: ${i.message}`).join("; ");
-function formatPolicyValidationError(prefix: string, filePath: string, issues: readonly ContractValidationIssue[]): string {
-  const base = `${prefix} ${filePath}: ${formatIssues(issues)}`;
-  const retired = findRetiredPolicyKeyIssue(issues);
-  return retired ? `${base} (${formatRetiredPolicyKeyHint(retired, filePath)})` : base;
-}
+const formatPolicyValidationError = (prefix: string, filePath: string, issues: readonly ContractValidationIssue[]): string =>
+  `${prefix} ${filePath}: ${formatIssues(issues)}`;
 export const resolveEffectiveRepoPolicyRoot = (repoRoot: string): string => existsSync(join(repoRoot, POLICY_REL_PATH)) ? repoRoot : (resolvePrimaryRepoRoot(repoRoot) ?? repoRoot);
 export const resolveEffectiveRepoPolicyPath = (repoRoot: string): string => join(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
 export const getEmbeddedDefaultPolicyRaw = (): string | null => typeof __OWLGATE_EMBEDDED_DEFAULT_POLICY__ === "string" ? __OWLGATE_EMBEDDED_DEFAULT_POLICY__ : null;
@@ -151,13 +111,10 @@ const validateParsedOverlay = (parsed: unknown, sha256: string, filePath: string
   return { ok: true, overlay: checked.value, sha256 };
 };
 
-const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo", allowHistoricalPolicyFields = false): OverlayParseResult => {
+const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult => {
   const y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(allowHistoricalPolicyFields ? normalizeHistoricalPolicyFields(y.parsed) : y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+  return y.ok ? validateParsedOverlay(y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
 };
-export function parsePolicyOverlayRaw(raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult {
-  return parseOverlayRaw(raw, filePath, source, false);
-}
 export function parsePolicyOverlayFile(filePath: string, source: "global" | "repo"): OverlayParseResult {
   const y = readYaml(filePath, source);
   return y.ok ? validateParsedOverlay(y.parsed, y.sha256, filePath, source) : y;
@@ -242,8 +199,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     }
   }
   if (!defYaml.ok) return defYaml.err;
-  const defParsed = options?.allowHistoricalPolicyFields && options?.defaultPolicyOverride ? normalizeHistoricalPolicyFields(defYaml.parsed) : defYaml.parsed;
-  const defChecked = validateOwlGatePolicy(defParsed);
+  const defChecked = validateOwlGatePolicy(defYaml.parsed);
   if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
   const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src: Record<string, unknown> | undefined, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => src?.[k] !== undefined).map((k) => [k, src![k]]));
@@ -285,7 +241,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   }
   let inheritedFromPrimary = false, repoParsed: OverlayParseResult | null = null, repoPath = "";
   if (options?.repoPolicyOverride !== undefined) {
-    if (options.repoPolicyOverride !== null) { repoPath = options.repoPolicyOverride.path; repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo", Boolean(options.allowHistoricalPolicyFields)); }
+    if (options.repoPolicyOverride !== null) { repoPath = options.repoPolicyOverride.path; repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo"); }
   } else {
     const effRoot = resolveEffectiveRepoPolicyRoot(repoRoot); repoPath = join(effRoot, POLICY_REL_PATH); inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot);
     if (existsSync(repoPath)) repoParsed = parsePolicyOverlayFile(repoPath, "repo");
@@ -349,7 +305,7 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
   return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, errorDetail: cur.error, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
 }
 
-function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
+export function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
   const dedupe = <T,>(base: readonly T[], add: readonly T[], keyFn: (x: T) => string): readonly T[] => {
     const seen = new Set(base.map(keyFn));
     const out = [...base];

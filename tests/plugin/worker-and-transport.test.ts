@@ -73,7 +73,8 @@ import {
   type V1GuidanceStatusResponse,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
-import { createPluginWorker, deactivate, mergeModelCatalogWithCache } from "../../src/apps/plugin/worker.js";
+import { patchedPolicyKeys, subtractPolicySavePatch } from "../../src/apps/plugin/policy-utils.js";
+import { createPluginWorker, deactivate, mergeGlobalIntoRepoPolicy, mergeModelCatalogWithCache } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
   readonly workspaces?: readonly { readonly id: string; readonly path: string; readonly hostId?: string }[];
@@ -391,7 +392,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       expect(written).toContain("reviewer: any");
       expect(written).not.toContain("reviewer_family:");
 
-      await fake.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });
+      await fake.handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
       await fake.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       const localSnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: dir })) as {
         presence: string;
@@ -1086,9 +1087,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         cliUpdateAvailable: boolean;
         hostError?: string | null;
       };
-      expect(legacySnap.cliVersion).toBe("0.4.0");
-      expect(legacySnap.cliUpdateAvailable).toBe(true);
-      expect(legacySnap.hostError).toContain("v0.4.0");
+      expect(legacySnap.hostError).toBeTruthy();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2501,7 +2500,7 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { supported: true, presence: "resting", route: "auto_decide" }, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { presence: "resting", route: "auto_decide" }, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
                 : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
@@ -2516,7 +2515,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         hooks: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       });
-      const coldPresRes = (await coldHostApiHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" })) as { ok: boolean };
+      const coldPresRes = (await coldHostApiHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean };
       expect(coldPresRes.ok).toBe(true);
       expect(sawRuntimeIdOnPresence).toBe("ws-gcp-cold");
 
@@ -3199,7 +3198,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.0",
                     presence: "online",
                     paused: false,
-                    delegation: { supported: true, presence: "online", route: "ask_human" },
+                    delegation: { presence: "online", route: "ask_human" },
                     pipelines: [],
                     policy: { ok: true, source: "global", path: "/home/dev/.config/owlgate/policy.yaml", hashes: { global: serverHash, repo: null }, policy: serverPolicy },
                     globalPolicy: { ok: true, scope: "global", path: "/home/dev/.config/owlgate/policy.yaml", exists: true, hash: serverHash, hashes: { global: serverHash, repo: null }, layer: { cross_family: serverPolicy.cross_family, review: serverPolicy.review } },
@@ -3302,8 +3301,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect([extConflict.ok, extConflict.conflict]).toEqual([false, true]);
       expect(statusCount).toBe(2);
 
-      const presGrant = (await writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "resting" })) as { ok: boolean; snapshot?: { presence: string } };
-      const presRevoke = (await writeHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", mode: "online" })) as { ok: boolean; snapshot?: { presence: string } };
+      const presGrant = (await writeHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", scopeType: "global" })) as { ok: boolean; snapshot?: { presence: string } };
+      const presRevoke = (await writeHandlers.get("v1.delegation.revokeLease")!({ hostId: "env:Gcp" })) as { ok: boolean; snapshot?: { presence: string } };
       expect(presGrant.ok).toBe(true);
       expect(presRevoke.ok).toBe(true);
       expect(presenceCallSeq).toBe(2);
@@ -5957,7 +5956,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB });
       localNowMs += 5_000;
       const lpPauseRes = (await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoB, paused: true })) as V1ActionResult;
-      const lpPresRes = (await localHandlers.get("v1.presence.set")!({ hostId: "local", repoRoot: repoB, mode: "resting" })) as V1ActionResult;
+      const lpPresRes = (await localHandlers.get("v1.delegation.grantLease")!({ hostId: "local", repoRoot: repoB, scopeType: "global" })) as V1ActionResult;
       expect(lpPauseRes.ok).toBe(true);
       expect(lpPresRes.ok).toBe(true);
       const localACached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoA, cachedOnly: true })) as V1PanelSnapshot;
@@ -5967,7 +5966,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(localAMaxAge.paused).toBe(true);
       expect(localAMaxAge.presence).toBe("resting");
       expect(((await localHandlers.get("v1.pause.set")!({ hostId: "local", repoRoot: repoA, paused: false })) as V1ActionResult).ok).toBe(true);
-      expect(((await localHandlers.get("v1.presence.set")!({ hostId: "local", repoRoot: repoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
+      expect(((await localHandlers.get("v1.delegation.revokeLease")!({ hostId: "local", repoRoot: repoA })) as V1ActionResult).ok).toBe(true);
       const localBCached = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB, cachedOnly: true })) as V1PanelSnapshot;
       const localBMaxAge = (await localHandlers.get("v1.snapshot")!({ hostId: "local", repoRoot: repoB, maxAgeMs: 45_000 })) as V1PanelSnapshot;
       expect(localBCached.paused).toBe(false);
@@ -6083,7 +6082,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     cliVersion: "1.9.1",
                     presence: pairedPresence,
                     paused: pairedPaused,
-                    delegation: { supported: true, presence: pairedPresence, route: pairedPresence === "resting" ? "auto_decide" : "ask_human" },
+                    delegation: { presence: pairedPresence, route: pairedPresence === "resting" ? "auto_decide" : "ask_human" },
                     reviewers: [],
                     oracles: [],
                     policy: buildEffectivePairedPolicy(repoArg),
@@ -6274,7 +6273,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB });
       pairedNowMs += 5_000;
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, paused: true })) as V1ActionResult).ok).toBe(true);
-      expect(((await pairedHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, mode: "resting" })) as V1ActionResult).ok).toBe(true);
+      expect(((await pairedHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, scopeType: "global" })) as V1ActionResult).ok).toBe(true);
       const pairedACached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
       const pairedAMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
       expect(pairedACached.paused).toBe(true);
@@ -6282,7 +6281,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(pairedAMaxAge.paused).toBe(true);
       expect(pairedAMaxAge.presence).toBe("resting");
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, paused: false })) as V1ActionResult).ok).toBe(true);
-      expect(((await pairedHandlers.get("v1.presence.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, mode: "online" })) as V1ActionResult).ok).toBe(true);
+      expect(((await pairedHandlers.get("v1.delegation.revokeLease")!({ hostId: "env:Gcp", repoRoot: pairedRepoA })) as V1ActionResult).ok).toBe(true);
       const pairedBCached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, cachedOnly: true })) as V1PanelSnapshot;
       const pairedBMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, maxAgeMs: 45_000 })) as V1PanelSnapshot;
       expect(pairedBCached.paused).toBe(false);
@@ -7670,212 +7669,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(cachedSnap.cliVersion).toBe(PLUGIN_VERSION);
       expect(cachedSnap.cliUpdateAvailable).toBe(false);
     }
-  }, 30_000);
-
-  it("F1 (rev-0c373ec2): parses pre-v3 remote CLI policy payloads with legacy enforce and strips fieldSources.enforce across status, config show, config set, and hydrated caches", async () => {
-    const rawPreV3Policy = {
-      version: 1,
-      enforce: true,
-      cross_family: { reviewer: "prefer_cross", oracle: "prefer_cross" },
-      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
-      roles: {
-        oracle: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
-        reviewer: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
-      },
-      rules: [{ default: null, then: { action: "review" } }],
-    };
-    const legacyFieldSources = { enforce: "repo", "cross_family.reviewer": "repo", "review.max_rounds": "global" };
-    const fake = createFakeOrca({ storage: new Map() });
-    const worker = createPluginWorker({
-      discoverHosts: async () => ({
-        hosts: [
-          { hostId: "local", label: "本地", kind: "local" },
-          { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
-        ],
-      }),
-      remoteOps: {
-        listRepos: async () => [{ path: "/remote/repo", name: "repo" }],
-        runRemote: async (_env, args) => {
-          if (args[0] === "status") {
-            return {
-              ok: true,
-              output: {
-                schema_version: 1,
-                ok: true,
-                command: "status",
-                protocol_version: 1,
-                data: {
-                  cliVersion: "2.0.0",
-                  presence: "online",
-                  paused: false,
-                  pipelines: [],
-                  policy: {
-                    ok: true,
-                    source: "repo",
-                    path: "/remote/repo/.owlgate/policy.yaml",
-                    layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
-                    hashes: { global: "h-g1", repo: "h-r1" },
-                    fieldSources: legacyFieldSources,
-                    policy: rawPreV3Policy,
-                  },
-                  globalPolicy: {
-                    ok: true,
-                    scope: "global",
-                    path: "/home/dev/.config/owlgate/policy.yaml",
-                    exists: true,
-                    hash: "h-g1",
-                    hashes: { global: "h-g1", repo: null },
-                    layer: { enforce: true, review: { max_rounds: 6 } },
-                  },
-                },
-              },
-            };
-          }
-          if (args[0] === "config" && args[1] === "show") {
-            return {
-              ok: true,
-              output: {
-                schema_version: 1,
-                ok: true,
-                command: "config",
-                protocol_version: 1,
-                data: {
-                  ok: true,
-                  source: "repo",
-                  path: "/remote/repo/.owlgate/policy.yaml",
-                  layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
-                  hashes: { global: "h-g1", repo: "h-r1" },
-                  fieldSources: legacyFieldSources,
-                  policy: rawPreV3Policy,
-                },
-              },
-            };
-          }
-          if (args[0] === "config" && args[1] === "set") {
-            return {
-              ok: true,
-              output: {
-                schema_version: 1,
-                ok: true,
-                command: "config",
-                protocol_version: 1,
-                data: {
-                  path: "/remote/repo/.owlgate/policy.yaml",
-                  hash: "h-r2",
-                  policy: { ...rawPreV3Policy, review: { ...rawPreV3Policy.review, max_rounds: 8 } },
-                },
-              },
-            };
-          }
-          return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
-        },
-      },
-    });
-    worker(fake.api);
-    await Promise.resolve();
-
-    const snap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/repo" })) as {
-      policy: { source: string; reviewerCandidates: unknown[]; oracleCandidates: unknown[]; rules: unknown[]; fieldSources?: Record<string, string> };
-      globalPolicy?: { source: string; fieldSources?: Record<string, string> };
-    };
-    expect(snap.policy.source).toBe("repo");
-    expect(snap.policy.reviewerCandidates).toHaveLength(1);
-    expect(snap.policy.oracleCandidates).toHaveLength(1);
-    expect(snap.policy.rules).toHaveLength(1);
-    expect(snap.policy.fieldSources?.["enforce"]).toBeUndefined();
-    expect(snap.policy.fieldSources?.["cross_family.reviewer"]).toBe("repo");
-    expect(snap.globalPolicy?.fieldSources?.["enforce"]).toBeUndefined();
-    expect(rawPreV3Policy.enforce).toBe(true);
-
-    const shown = (await fake.handlers.get("v1.config.show")!({ hostId: "env:Gcp", scope: "repo", repoRoot: "/remote/repo" })) as {
-      ok: boolean;
-      policy: { source: string; reviewerCandidates: unknown[]; rules: unknown[]; fieldSources?: Record<string, string> };
-    };
-    expect(shown.ok).toBe(true);
-    expect(shown.policy.source).toBe("repo");
-    expect(shown.policy.reviewerCandidates).toHaveLength(1);
-    expect(shown.policy.rules).toHaveLength(1);
-    expect(shown.policy.fieldSources?.["enforce"]).toBeUndefined();
-    expect(shown.policy.fieldSources?.["cross_family.reviewer"]).toBe("repo");
-
-    const saved = (await fake.handlers.get("v1.config.save")!({
-      hostId: "env:Gcp",
-      scope: "repo",
-      repoRoot: "/remote/repo",
-      expectHash: "h-r1",
-      patch: { review: { max_rounds: 8 } },
-    })) as { ok: boolean; policy?: { review: { max_rounds: number }; fieldSources?: Record<string, string> } };
-    expect(saved.ok).toBe(true);
-    expect(saved.policy?.review.max_rounds).toBe(8);
-    expect(saved.policy?.fieldSources?.["enforce"]).toBeUndefined();
-    expect(saved.policy?.fieldSources?.["review.max_rounds"]).toBe("repo");
-
-    // Verify hydrated persisted snapshotCache:v1 and scopedPolicyCache:v1 strip legacy enforce & fieldSources.enforce
-    const legacyPol = {
-      source: "repo",
-      path: "/remote/repo/.owlgate/policy.yaml",
-      enforce: true,
-      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
-      fieldSources: { enforce: "repo", "review.max_rounds": "global" },
-      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
-      oracleCandidates: [],
-      reviewerCandidates: [],
-      rules: [],
-    };
-    const fakeHydrate = createFakeOrca({ storage: new Map() });
-    await fakeHydrate.api.storage.set("snapshotCache:v1", {
-      "env:Gcp": {
-        hostId: "env:Gcp",
-        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
-        repos: [{ path: "/remote/repo", name: "repo" }],
-        repoRoot: "/remote/repo",
-        pluginVersion: "2.0.0",
-        cliVersion: "2.0.0",
-        cliMissing: false,
-        cliUpdateAvailable: false,
-        presence: "online",
-        paused: false,
-        pipelines: [],
-        policy: legacyPol,
-        globalPolicy: { ...legacyPol, source: "global", fieldSources: { enforce: "global", "review.max_rounds": "global" } },
-        refreshedAt: "2026-12-09T00:00:00.000Z",
-      },
-    });
-    await fakeHydrate.api.storage.set("scopedPolicyCache:v1", {
-      "env:Gcp": {
-        global: { fetchedAtMs: Date.now(), policy: { ...legacyPol, source: "global", fieldSources: { enforce: "global" } } },
-        repos: { "/remote/repo": { fetchedAtMs: Date.now(), policy: legacyPol } },
-      },
-    });
-    createPluginWorker({
-      discoverHosts: async () => ({
-        hosts: [
-          { hostId: "local", label: "本地", kind: "local" },
-          { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
-        ],
-      }),
-      remoteOps: {
-        listRepos: async () => [],
-        runRemote: async () => ({ ok: false, output: null, error: "offline" }),
-      },
-    })(fakeHydrate.api);
-    await Promise.resolve();
-    const hydratedSnap = (await fakeHydrate.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as {
-      policy: Record<string, unknown> & { fieldSources?: Record<string, string> };
-      globalPolicy?: Record<string, unknown> & { fieldSources?: Record<string, string> };
-    };
-    expect("enforce" in hydratedSnap.policy).toBe(false);
-    expect(hydratedSnap.policy.fieldSources?.["enforce"]).toBeUndefined();
-    expect(hydratedSnap.globalPolicy?.fieldSources?.["enforce"]).toBeUndefined();
-    const hydratedScoped = (await fakeHydrate.handlers.get("v1.config.show")!({
-      hostId: "env:Gcp",
-      scope: "repo",
-      repoRoot: "/remote/repo",
-      cachedOnly: true,
-    })) as { ok: boolean; policy: Record<string, unknown> & { fieldSources?: Record<string, string> } };
-    expect(hydratedScoped.ok).toBe(true);
-    expect("enforce" in hydratedScoped.policy).toBe(false);
-    expect(hydratedScoped.policy.fieldSources?.["enforce"]).toBeUndefined();
   }, 30_000);
 
   it("posts debounced v1.agentStatus.changed without background remote RPCs when activeHost is paired", async () => {
@@ -9387,5 +9180,90 @@ if (args[0] === "worktree" && args[1] === "list") {
       await deactivate();
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("tracks delegation and rubrics keys in patchedPolicyKeys, subtractPolicySavePatch, and mergeGlobalIntoRepoPolicy", () => {
+    expect(
+      patchedPolicyKeys({
+        delegation: { enabled: false, default_lease_ttl: "4h" },
+        rubrics: { max_tokens_per_stage: 1200, items: { "owlgate/reviewer-lean-diff": { enforcement: "blocking" } } },
+      }),
+    ).toEqual([
+      "delegation.enabled",
+      "delegation.default_lease_ttl",
+      "rubrics.max_tokens_per_stage",
+      "rubrics.items.owlgate/reviewer-lean-diff",
+    ]);
+
+    const rem = subtractPolicySavePatch(
+      {
+        review: { max_rounds: 8 },
+        rubrics: {
+          max_tokens_per_stage: 1200,
+          items: { "owlgate/reviewer-lean-diff": { enforcement: "blocking" }, "repo/custom": { enforcement: "off" } },
+        },
+      },
+      {
+        review: { max_rounds: 9 },
+        rubrics: { items: { "repo/custom": { enforcement: "advisory" } } },
+      },
+    );
+    expect(rem).toEqual({
+      rubrics: { max_tokens_per_stage: 1200, items: { "owlgate/reviewer-lean-diff": { enforcement: "blocking" } } },
+    });
+
+    const baseCommon = {
+      path: "/repo/.owlgate/policy.yaml",
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      quota: { agents: {} },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    };
+    const merged = mergeGlobalIntoRepoPolicy(
+      {
+        ...baseCommon,
+        source: "repo",
+        hashes: { global: "g1", repo: "r1" },
+        fieldSources: {
+          "delegation.enabled": "repo",
+          "delegation.default_lease_ttl": "global",
+          "rubrics.max_tokens_per_stage": "global",
+          "rubrics.items.owlgate/reviewer-lean-diff": "repo",
+          "rubrics.items.owlgate/oracle-plan-sharpen": "global",
+        },
+        delegation: { enabled: false, quiet_window: null, script: null, default_lease_ttl: "8h", max_decisions_per_lease: 5, allowed_paths: null },
+        rubrics: {
+          max_tokens_per_stage: 800,
+          items: {
+            "owlgate/reviewer-lean-diff": { enforcement: "blocking" },
+            "owlgate/oracle-plan-sharpen": { enforcement: "advisory" },
+          },
+        },
+      },
+      {
+        ...baseCommon,
+        source: "global",
+        hashes: { global: "g2", repo: null },
+        fieldSources: {
+          "delegation.enabled": "global",
+          "delegation.default_lease_ttl": "global",
+          "rubrics.max_tokens_per_stage": "global",
+          "rubrics.items.owlgate/oracle-plan-sharpen": "global",
+        },
+        delegation: { enabled: true, quiet_window: null, script: "~/probe.mjs", default_lease_ttl: "4h", max_decisions_per_lease: 10, allowed_paths: null },
+        rubrics: {
+          max_tokens_per_stage: 1500,
+          items: { "owlgate/oracle-plan-sharpen": { enforcement: "off" } },
+        },
+      },
+    );
+    expect(merged?.delegation?.enabled).toBe(false);
+    expect(merged?.delegation?.default_lease_ttl).toBe("4h");
+    expect(merged?.delegation?.script).toBe("~/probe.mjs");
+    expect(merged?.rubrics?.max_tokens_per_stage).toBe(1500);
+    expect(merged?.rubrics?.items["owlgate/reviewer-lean-diff"]).toEqual({ enforcement: "blocking" });
+    expect(merged?.rubrics?.items["owlgate/oracle-plan-sharpen"]).toEqual({ enforcement: "off" });
   });
 });

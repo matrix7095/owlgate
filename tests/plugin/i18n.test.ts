@@ -13,6 +13,7 @@ import { formatGateNotification } from "../../src/apps/plugin/hook.js";
 import {
   formatLocalHostLabel,
   formatRelativeTimeCompact,
+  m,
   normalizeLocale,
   resolveLocale,
   shouldUseNativeRelativeTime,
@@ -110,6 +111,13 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(formatRelativeTimeCompact(now - 2 * 86_400_000, "en", now)).toBe("2d ago");
     expect(formatRelativeTimeCompact(now - 2 * 86_400_000, "zh-CN", now)).toBe("2天前");
     expect(formatRelativeTimeCompact(now - 30_000, "en", now)).toBe("just now");
+
+    // Generated i18n runtime edge cases: omitted opts fallback, unknown locale fallback, undefined param preservation
+    expect(m.common_local()).toBe("Local");
+    expect(m.common_local({}, { locale: "fr-FR" as "en" })).toBe("Local");
+    expect(m.common_local({}, { locale: "zh-CN" })).toBe("本地");
+    expect(m.settings_override_count({ count: 3 }, { locale: "en" })).toContain("3");
+    expect(m.settings_override_count({ count: undefined as unknown as number }, { locale: "en" })).not.toContain("undefined");
   });
 
   it("renders English UI when env.locale is en-US, allows switching to zh-CN via Language Select, and syncs v1.setLocale (Oracle P5)", async () => {
@@ -1097,7 +1105,6 @@ if (args[0] === "worktree" && args[1] === "list") {
               paused: false,
               pipelines: [],
               delegation: {
-                supported: true,
                 presence: "resting",
                 route: "auto_decide",
                 reason: "Active lease lease-99 (remaining budget 4/5)",

@@ -240,3 +240,12 @@ export function createStarterRubricFile(
     return { ok: false, error: `Failed to create rubric template ${filePath}: ${err instanceof Error ? err.message : String(err)}` };
   }
 }
+
+export function formatRubricCatalogViews(docs: readonly RubricDocument[]) {
+  return docs.map((d) => ({
+    id: d.id, namespace: d.namespace, version: d.version, description: d.description,
+    roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
+    estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
+    preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
+  }));
+}

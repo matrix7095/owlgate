@@ -3,6 +3,7 @@ import {
   Image, Input, List, ListItem, plugin, read, RelativeTime, Row, Select, Separator, set, Skeleton,
   Stack, Switch, Text, type Atom, type IconName, type OrcaNode, type OrcaTextNode, type PanelContext, type ReadonlyAtom,
 } from "orca";
+import { compareSemver } from "../../kernel/utils.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type {
   GuidanceAgentState, GuidanceStatusPayload, HostOptionView, ModelOptionView, PipelineStepView,
@@ -35,6 +36,11 @@ import {
   formatLocalHostLabel, formatRelativeTimeCompact, isLocalePreference, m, resolveLocale, shouldUseNativeRelativeTime,
   type LocalePreference, type SupportedLocale,
 } from "./i18n/index.js";
+import {
+  AGENT_LABELS, flipGuidanceStatusEnabled as applyOptimisticGuidanceEnabled, isValidPanelSnap as isValidCachedSnap,
+  isValidPolicySummary, KNOWN_AGENTS, mergePolicySavePatch as mergePatchForPanel, normRepoPathKey as normalizeScopePath,
+  patchedPolicyKeys, subtractPolicySavePatch as subtractPatch,
+} from "./policy-utils.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
 export { normalizeWorktreePath };
@@ -42,28 +48,6 @@ export { normalizeWorktreePath };
 type PanelTab = "timeline" | "settings";
 type SettingsTab = "review" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
-
-const SEMVER_LOCAL_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
-
-function compareSemverLocal(a: string, b: string): number {
-  const ma = SEMVER_LOCAL_RE.exec(a.trim()), mb = SEMVER_LOCAL_RE.exec(b.trim());
-  if (!ma || !mb) return a.localeCompare(b);
-  for (let i = 1; i <= 3; i += 1) { const d = Number.parseInt(ma[i]!, 10) - Number.parseInt(mb[i]!, 10); if (d !== 0) return d; }
-  const [pa, pb] = [ma[4] ? ma[4].split(".") : [], mb[4] ? mb[4].split(".") : []];
-  if (pa.length === 0 && pb.length === 0) return 0;
-  if (pa.length === 0) return 1;
-  if (pb.length === 0) return -1;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const [ai, bi] = [pa[i], pb[i]];
-    if (ai === undefined) return -1;
-    if (bi === undefined) return 1;
-    if (ai === bi) continue;
-    const [an, bn] = [/^\d+$/.test(ai), /^\d+$/.test(bi)];
-    if (an && bn) return Number.parseInt(ai, 10) - Number.parseInt(bi, 10);
-    return an ? -1 : bn ? 1 : ai.localeCompare(bi);
-  }
-  return 0;
-}
 type Effort = "low" | "medium" | "high" | "xhigh";
 type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
 type RoleKey = "reviewer" | "oracle";
@@ -83,8 +67,8 @@ interface DraftState {
 }
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
 interface ModelsHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null; }
-interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly unsupported: boolean; readonly error: string | null; }
-interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly fetchedAt: number; readonly unsupported: boolean; }
+interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly error: string | null; }
+interface CachedQuotasEntry { readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly fetchedAt: number; }
 interface ActiveWorktreeView { readonly hostId: string; readonly workspaceId?: string | null; readonly path: string; readonly repoRoot?: string | null; readonly displayName: string; readonly branch?: string | null; }
 interface PanelHostCacheEntry { readonly snapshot: V1PanelSnapshot; readonly liveAtMs: number | null; }
 interface DiagHostState { readonly hostId: string | null; readonly loading: boolean; readonly count: number; readonly warnCount: number; readonly reportText: string; }
@@ -112,8 +96,6 @@ const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 
 const DEFAULT_HOSTS: readonly HostOptionView[] = [{ hostId: "local", label: "Local", kind: "local", reachable: true, stale: false }];
-const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi" };
-const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"] as const;
 const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
 function getFamilyModeOptions(locale: SupportedLocale): readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] {
   return [
@@ -132,18 +114,19 @@ const CARD_BASE = { direction: "column", gap: "xs", border: true, padding: "sm" 
 const PICKER_BOX = { ...CARD_BASE, radius: "sm", background: "card" } as const;
 const RESULT_BOX = { ...CARD_BASE, radius: "sm", background: "muted" } as const;
 const UNINSTALLABLE_GUIDANCE_STATES = new Set<GuidanceAgentState>(["active", "needs_trust", "disabled_by_user", "paused_by_switch"]);
-function getAgentStateBadge(state: GuidanceAgentState, locale: SupportedLocale): { readonly tone: Tone; readonly label: string } {
-  const lo = { locale };
-  switch (state) {
-    case "active": return { tone: "success", label: m.guidance_state_active({}, lo) };
-    case "needs_trust": return { tone: "warning", label: m.guidance_state_needs_trust({}, lo) };
-    case "disabled_by_user": return { tone: "neutral", label: m.guidance_state_disabled_by_user({}, lo) };
-    case "partial": return { tone: "warning", label: m.guidance_state_partial({}, lo) };
-    case "paused_by_switch": return { tone: "neutral", label: m.guidance_state_paused_by_switch({}, lo) };
-    case "not_installed": return { tone: "neutral", label: m.guidance_state_not_installed({}, lo) };
-    case "unsupported": return { tone: "neutral", label: m.guidance_state_unsupported({}, lo) };
-  }
-}
+const AGENT_STATE_BADGES: Readonly<Record<GuidanceAgentState, readonly [Tone, (p: Record<string, never>, o: { locale: SupportedLocale }) => string]>> = {
+  active: ["success", m.guidance_state_active],
+  needs_trust: ["warning", m.guidance_state_needs_trust],
+  disabled_by_user: ["neutral", m.guidance_state_disabled_by_user],
+  partial: ["warning", m.guidance_state_partial],
+  paused_by_switch: ["neutral", m.guidance_state_paused_by_switch],
+  not_installed: ["neutral", m.guidance_state_not_installed],
+  unsupported: ["neutral", m.guidance_state_unsupported],
+};
+const getAgentStateBadge = (state: GuidanceAgentState, locale: SupportedLocale): { readonly tone: Tone; readonly label: string } => {
+  const [tone, fn] = AGENT_STATE_BADGES[state];
+  return { tone, label: fn({}, { locale }) };
+};
 const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
@@ -212,7 +195,7 @@ const configSaveInFlightAtom = atom<number>(0);
 const noticeAtom = atom<NoticeView | null>(null);
 const modelsAtom = atom<readonly ModelOptionView[]>([]);
 const modelsStateAtom = atom<ModelsHostState>({ hostId: null, loading: false, fetchedAt: null, warnings: [], error: null });
-const quotasStateAtom = atom<QuotasHostState>({ hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], unsupported: false, error: null });
+const quotasStateAtom = atom<QuotasHostState>({ hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], error: null });
 const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false, count: 0, warnCount: 0, reportText: "" });
 const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
 const draftAtom = atom<DraftState>(EMPTY_DRAFT);
@@ -233,14 +216,6 @@ function deleteRecordKey<V>(targetAtom: Atom<Record<string, V>>, key: string): v
   if (!Object.prototype.hasOwnProperty.call(cur, key)) return;
   set(targetAtom, Object.fromEntries(Object.entries(cur).filter(([k]) => k !== key)));
 }
-
-const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const isValidPolicySummary = (v: unknown): v is PolicySummaryView =>
-  isPlainObj(v) && typeof v["source"] === "string" && isPlainObj(v["crossFamily"])
-  && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string"
-  && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
-const isValidCachedSnap = (s: V1PanelSnapshot | null | undefined): s is V1PanelSnapshot =>
-  Boolean(s && isValidPolicySummary(s.policy) && (s.globalPolicy === undefined || isValidPolicySummary(s.globalPolicy)));
 
 const mkCache = <V,>(a: Atom<Record<string, V>>, max: number) => ({
   get: (k: string): V | undefined => read(a)[k],
@@ -373,20 +348,6 @@ function overlayHostCacheForRepo(hostId: string, base: V1PanelSnapshot, requeste
     : { ...base, repoRoot: requestedRepo, policy: PLACEHOLDER_REPO_POLICY, overlay: true, policyPlaceholder: true };
 }
 
-function applyOptimisticGuidanceEnabled(prev: GuidanceStatusPayload, enabled: boolean, locale: SupportedLocale): GuidanceStatusPayload {
-  const lo = { locale };
-  return {
-    enabled,
-    agents: prev.agents.map((a) =>
-      a.state === "active" && !enabled
-        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, lo), reasonCode: "paused_by_switch", actionHint: m.guidance_action_hint_paused({}, lo), actionHintCode: "paused_by_switch" }
-        : a.state === "paused_by_switch" && enabled
-          ? { ...a, state: "active", reason: m.guidance_reason_active({}, lo), reasonCode: "active", actionHint: null, actionHintCode: null }
-          : a,
-    ),
-  };
-}
-
 function scheduleDelayedLoading(seq: number, hostId: string): void {
   clearTimer("loading");
   if (isHostSnap(readDisplayedSnapshot(), hostId)) return;
@@ -498,41 +459,6 @@ const sortModels = (list: readonly ModelOptionView[]): ModelOptionView[] =>
 const modelDisplayName = (m: ModelOptionView): string =>
   (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
 
-function mergePatchForPanel(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
-  const mergedQuotaAgents = base.quota?.agents || next.quota?.agents
-    ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
-    : undefined;
-  const mergedDelegation = base.delegation || next.delegation
-    ? { ...(base.delegation ?? {}), ...(next.delegation ?? {}) }
-    : undefined;
-  return {
-    ...base,
-    ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
-    ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
-    ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
-    ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
-    ...(mergedDelegation ? { delegation: mergedDelegation } : {}),
-  };
-}
-
-function omitSubKeys(src: Record<string, unknown> | undefined, sup: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!src) return undefined;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(src)) if (v !== undefined && sup?.[k] === undefined) out[k] = v;
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
-function subtractPatch(failed: PolicySavePatch, supersededBy: PolicySavePatch): PolicySavePatch {
-  const out: Record<string, unknown> = {};
-  for (const key of ["cross_family", "roles", "review", "delegation"] as const) {
-    const rem = omitSubKeys(failed[key] as Record<string, unknown> | undefined, supersededBy[key] as Record<string, unknown> | undefined);
-    if (rem) out[key] = rem;
-  }
-  const remQuota = omitSubKeys(failed.quota?.agents as Record<string, unknown> | undefined, supersededBy.quota?.agents as Record<string, unknown> | undefined);
-  if (remQuota) out["quota"] = { agents: remQuota };
-  return out as PolicySavePatch;
-}
-
 const normCandidates = (
   list: readonly { readonly agent: string; readonly model: string; readonly effort?: string | undefined; readonly enabled?: boolean | undefined }[],
   fallback: Effort,
@@ -573,29 +499,14 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
     oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
-const sanitizePolicyForPanel = (pol: PolicySummaryView): PolicySummaryView => {
-  const raw = pol as unknown as Record<string, unknown>;
-  const hasEnforceField = "enforce" in raw;
-  const hasEnforceSrc = Boolean(pol.fieldSources && "enforce" in pol.fieldSources);
-  if (!hasEnforceField && !hasEnforceSrc) return pol;
-  const next: Record<string, unknown> = { ...raw };
-  delete next["enforce"];
-  if (pol.fieldSources) {
-    const cleanEntries = Object.entries(pol.fieldSources).filter(([k]) => k !== "enforce");
-    if (cleanEntries.length > 0) next["fieldSources"] = Object.fromEntries(cleanEntries);
-    else delete next["fieldSources"];
-  }
-  return next as unknown as PolicySummaryView;
-};
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => {
   set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
   set(customTzModeAtom, false);
 };
 const applyScopedHit = (hostId: string, scopeKey: string, pol: PolicySummaryView, preserveDirty = false): void => {
-  const cleanPol = sanitizePolicyForPanel(pol);
-  set(scopedPolicyAtom, { hostId, scopeKey, policy: cleanPol }); set(scopedLoadingAtom, false);
+  set(scopedPolicyAtom, { hostId, scopeKey, policy: pol }); set(scopedLoadingAtom, false);
   const d = read(draftAtom);
-  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(cleanPol, scopeKey, hostId);
+  if (!(preserveDirty && d.dirty && d.scope === scopeKey)) syncDraftFromPolicy(pol, scopeKey, hostId);
 };
 const scopedCacheKey = (hostId: string, scopeKey: string): string => `${hostId}\0${scopeKey === GLOBAL_SCOPE ? GLOBAL_SCOPE : normalizeScopePath(scopeKey)}`;
 function rememberScopedPolicy(hostId: string, scopeKey: string, policy: PolicySummaryView | undefined, fetchedAtMs = Date.now()): void {
@@ -611,31 +522,19 @@ function invalidateHostRepoScopedCache(hostId: string, exceptScopeKey?: string):
 
 function lookupCachedScopedPolicy(hostId: string, scopeKey: string, snap?: V1PanelSnapshot | null): CachedScopedPolicy | null {
   const cached = read(scopedPolicyCacheAtom)[scopedCacheKey(hostId, scopeKey)];
-  if (cached && isValidPolicySummary(cached.policy)) return { ...cached, policy: sanitizePolicyForPanel(cached.policy) };
+  if (cached && isValidPolicySummary(cached.policy)) return cached;
   if (scopeKey === GLOBAL_SCOPE && isHostSnap(snap, hostId) && snap.globalPolicy && snap.globalPolicy.source !== "error" && isValidPolicySummary(snap.globalPolicy)) {
     const parsedAt = parseSnapMs(snap);
-    return { policy: sanitizePolicyForPanel(snap.globalPolicy), fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
+    return { policy: snap.globalPolicy, fetchedAtMs: Number.isFinite(parsedAt) ? parsedAt : 0 };
   }
   return null;
 }
 
 function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatch, scope: "global" | "repo"): PolicySummaryView {
-  const fieldSources: Record<string, PolicyFieldSource> = {};
-  for (const [k, v] of Object.entries(base.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
+  const fieldSources: Record<string, PolicyFieldSource> = { ...(base.fieldSources ?? {}) };
   const targetSource: PolicyFieldSource = scope === "repo" ? "repo" : "global";
   if (scope === "repo" || base.fieldSources) {
-    const keys = [
-      ...(patch.cross_family?.reviewer !== undefined ? ["cross_family.reviewer"] : []),
-      ...(patch.cross_family?.oracle !== undefined ? ["cross_family.oracle"] : []),
-      ...(patch.roles?.reviewer !== undefined ? ["roles.reviewer"] : []),
-      ...(patch.roles?.oracle !== undefined ? ["roles.oracle"] : []),
-      ...Object.keys(patch.review ?? {}).map((k) => `review.${k}`),
-      ...Object.keys(patch.quota?.agents ?? {}).map((ag) => `quota.agents.${ag}`),
-      ...Object.keys(patch.delegation ?? {}).map((k) => `delegation.${k}`),
-      ...(patch.rubrics?.max_tokens_per_stage !== undefined ? ["rubrics.max_tokens_per_stage"] : []),
-      ...Object.keys(patch.rubrics?.items ?? {}).map((id) => `rubrics.items.${id}`),
-    ];
-    for (const k of keys) fieldSources[k] = targetSource;
+    for (const k of patchedPolicyKeys(patch)) fieldSources[k] = targetSource;
   }
   const nextQuotaAgents = patch.quota?.agents
     ? { ...(base.quota?.agents ?? {}), ...patch.quota.agents }
@@ -747,10 +646,6 @@ const formatLatencySec = (ms: number | null | undefined): string =>
   ms == null || !Number.isFinite(ms) ? "—" : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`;
 const abbreviateHomePath = (p: string): string =>
   p.replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+)(?=\/|$)/, "~").replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
-function normalizeScopePath(p: string): string {
-  const t = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("//") ? t.replace(/\//g, "\\").toLowerCase() : t;
-}
 const sameScopePath = (a: string, b: string): boolean => a === b || normalizeScopePath(a) === normalizeScopePath(b);
 
 function canonicalizeScopeKey(
@@ -925,7 +820,7 @@ async function loadModels(force = false): Promise<void> {
 async function loadQuotas(force = false): Promise<void> {
   const hostId = curHost(), cached = quotasCache.get(hostId);
   if (!force && cached && isFreshAge(cached.fetchedAt, PANEL_QUOTA_TTL_MS)) {
-    set(quotasStateAtom, { hostId, loading: false, fetchedAt: cached.fetchedAt, agents: cached.agents, installedAgents: cached.installedAgents ?? [], unsupported: cached.unsupported, error: null });
+    set(quotasStateAtom, { hostId, loading: false, fetchedAt: cached.fetchedAt, agents: cached.agents, installedAgents: cached.installedAgents ?? [], error: null });
     return;
   }
   const seq = ++seqs.quotas, prev = read(quotasStateAtom);
@@ -934,7 +829,6 @@ async function loadQuotas(force = false): Promise<void> {
     fetchedAt: prev.hostId === hostId ? prev.fetchedAt : (cached?.fetchedAt ?? null),
     agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
     installedAgents: prev.hostId === hostId ? prev.installedAgents : (cached?.installedAgents ?? []),
-    unsupported: prev.hostId === hostId ? prev.unsupported : (cached?.unsupported ?? false),
     error: null,
   });
   try {
@@ -946,17 +840,15 @@ async function loadQuotas(force = false): Promise<void> {
       const installedAgents = Array.isArray(res.installedAgents)
         ? res.installedAgents.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase())
         : [];
-      quotasCache.set(hostId, { agents, installedAgents, fetchedAt, unsupported: false });
-      set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents, installedAgents, unsupported: false, error: null });
+      quotasCache.set(hostId, { agents, installedAgents, fetchedAt });
+      set(quotasStateAtom, { hostId, loading: false, fetchedAt, agents, installedAgents, error: null });
       return;
     }
-    const unsupported = Boolean(res?.unsupported);
-    if (unsupported) quotasCache.set(hostId, { agents: [], installedAgents: [], fetchedAt, unsupported: true });
     set(quotasStateAtom, {
       hostId, loading: false, fetchedAt,
       agents: prev.hostId === hostId ? prev.agents : (cached?.agents ?? []),
       installedAgents: prev.hostId === hostId ? prev.installedAgents : (cached?.installedAgents ?? []),
-      unsupported, error: unsupported ? null : (res?.error ?? m.quota_unavailable({}, { locale: curLocale() })),
+      error: res?.error ?? m.quota_unavailable({}, { locale: curLocale() }),
     });
   } catch (err) {
     if (seq !== seqs.quotas || curHost() !== hostId) return;
@@ -1111,10 +1003,10 @@ function hydrateHostSubCaches(target: string, resetOnMiss: boolean): { readonly 
   const cQuotas = quotasCache.get(target);
   if (cQuotas) {
     if (resetOnMiss || read(quotasStateAtom).hostId !== target) {
-      set(quotasStateAtom, { hostId: target, loading: false, fetchedAt: cQuotas.fetchedAt, agents: cQuotas.agents, installedAgents: cQuotas.installedAgents ?? [], unsupported: cQuotas.unsupported, error: null });
+      set(quotasStateAtom, { hostId: target, loading: false, fetchedAt: cQuotas.fetchedAt, agents: cQuotas.agents, installedAgents: cQuotas.installedAgents ?? [], error: null });
     }
   } else if (resetOnMiss) {
-    set(quotasStateAtom, { hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], unsupported: false, error: null });
+    set(quotasStateAtom, { hostId: null, loading: false, fetchedAt: null, agents: [], installedAgents: [], error: null });
   }
   return { hasModels: Boolean(cModels), hasDiag: Boolean(cDiag) };
 }
@@ -1321,25 +1213,44 @@ async function handleOpenFindingFile(worktreePath: string, file: string, line: n
   } catch (err) { set(noticeAtom, { tone: "warning", text: errMsg(err, m.notice_open_file_failed({}, { locale: curLocale() })) }); }
 }
 
-async function runHostAction(
-  key: string, method: string, payload: Record<string, unknown>, fallbackOk: string,
-  opts: { readonly timeoutMs?: number; readonly busyAtom?: Atom<boolean>; readonly failText?: string; readonly reloadDiagOnHost?: boolean } = {},
+async function runHostAction<T extends V1ActionResult = V1ActionResult>(
+  key: string,
+  method: string,
+  payload: Record<string, unknown>,
+  fallbackOk: string,
+  opts: {
+    readonly timeoutMs?: number;
+    readonly busyAtom?: Atom<boolean>;
+    readonly busyKeyAtom?: Atom<string | null>;
+    readonly failText?: string;
+    readonly reloadDiagOnHost?: boolean;
+    readonly onSuccess?: (res: T) => NoticeView | undefined;
+    readonly onErrorTone?: (errText: string) => Tone;
+    readonly onSettled?: () => void;
+  } = {},
 ): Promise<boolean> {
   const actionHost = curHost(), fail = opts.failText ?? m.common_operation_failed({}, { locale: curLocale() });
-  if (opts.busyAtom) set(opts.busyAtom, true); else set(pendingActionAtom, key);
+  const strAtom = opts.busyKeyAtom ?? pendingActionAtom;
+  if (opts.busyAtom) set(opts.busyAtom, true); else set(strAtom, key);
   set(noticeAtom, null);
   try {
-    const res = await plugin.request<V1ActionResult>(method, { hostId: actionHost, locale: curLocale(), ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
+    const res = await plugin.request<T>(method, { hostId: actionHost, locale: curLocale(), ...payload }, { timeoutMs: opts.timeoutMs ?? REQ_TIMEOUT_MS });
     if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return Boolean(res?.ok); }
     if (res?.snapshot) applySnapshot(res.snapshot, false);
-    set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? fallbackOk } : { tone: "danger", text: res?.error ?? res?.message ?? fail });
-    return Boolean(res?.ok);
+    opts.onSettled?.();
+    if (res?.ok) {
+      set(noticeAtom, opts.onSuccess?.(res) ?? { tone: "success", text: res.message ?? fallbackOk });
+      return true;
+    }
+    const errStr = res?.error ?? res?.message ?? fail;
+    set(noticeAtom, { tone: opts.onErrorTone?.(res?.error ?? "") ?? "danger", text: errStr });
+    return false;
   } catch (err) {
     if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, fail) });
     return false;
   } finally {
     if (opts.busyAtom) set(opts.busyAtom, false);
-    else if (read(pendingActionAtom) === key) set(pendingActionAtom, null);
+    else if (read(strAtom) === key) set(strAtom, null);
     if (opts.reloadDiagOnHost && curHost() === actionHost) void loadDiagnostics();
   }
 }
@@ -1684,8 +1595,8 @@ export default function Panel() {
   const draft = read(draftAtom), picker = read(pickerAtom);
   const repoPath = read(selectedRepoAtom) || snap?.repoRoot || "";
   const targetCliVersion = snap?.pluginVersion ?? null;
-  const cliIsOutdated = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(targetCliVersion, snap.cliVersion) > 0);
-  const cliIsNewer = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemverLocal(snap.cliVersion, targetCliVersion) > 0);
+  const cliIsOutdated = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemver(targetCliVersion, snap.cliVersion) > 0);
+  const cliIsNewer = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemver(snap.cliVersion, targetCliVersion) > 0);
   const isDarkTheme = env?.theme?.colorScheme !== "light";
   const localePref = curLocalePref();
   const locale = resolveLocale(localePref, env?.locale);
@@ -1722,7 +1633,7 @@ export default function Panel() {
   const cliUpgradeReady = Boolean(snap && !isRefreshing && read(liveSnapshotAtom) && (snap.cliMissing || (cliIsOutdated && currentHost?.reachable !== false && !currentHost?.stale)));
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
 
-  const effectivePresence: "online" | "resting" = snap?.delegation?.supported ? snap.delegation.presence : (snap?.presence ?? "online");
+  const effectivePresence: "online" | "resting" = snap?.delegation?.presence ?? snap?.presence ?? "online";
   const activeLease = snap?.delegation?.activeLease ?? null;
   const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
   const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
@@ -2056,8 +1967,8 @@ export default function Panel() {
     void exportViaWorker();
   };
 
-  const runOptimisticHostSwitch = <T extends "online" | "resting" | boolean | WorktreeBadgeConfig>(opts: {
-    readonly method: "v1.presence.set" | "v1.pause.set" | "v1.worktreeBadge.set"; readonly payload: Record<string, unknown>;
+  const runOptimisticHostSwitch = <T extends boolean | WorktreeBadgeConfig>(opts: {
+    readonly method: "v1.pause.set" | "v1.worktreeBadge.set"; readonly payload: Record<string, unknown>;
     readonly value: T; readonly track: SwitchTrack<T>; readonly readField: (s: V1PanelSnapshot) => T;
     readonly patchField: (s: V1PanelSnapshot, v: T) => V1PanelSnapshot; readonly okText: string; readonly failText: string;
   }) => {
@@ -2139,94 +2050,47 @@ export default function Panel() {
     }
   };
   const leasePresets = getLeaseTtlPresets(locale);
-  const handleGrantLease = async () => {
-    const actionHost = curHost();
+  const handleGrantLease = () => {
     const preset = leasePresets.find((p) => p.id === read(leaseTtlPresetAtom)) ?? leasePresets[1]!;
     const chosenScope: "repo" | "global" = read(leaseScopeAtom) === "repo" && repoPath ? "repo" : "global";
-    const syncRemoteHosts = read(leaseSyncRemoteAtom);
-    set(pendingActionAtom, "grant-lease");
-    set(noticeAtom, null);
-    try {
-      const res = await plugin.request<V1DelegationLeaseActionResult>(
-        "v1.delegation.grantLease",
-        {
-          hostId: actionHost,
-          ...(repoPath ? { repoRoot: repoPath } : {}),
-          scopeType: chosenScope,
-          ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
-          ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
-          ...(syncRemoteHosts ? { syncRemoteHosts: true } : {}),
-          locale,
+    return runHostAction<V1DelegationLeaseActionResult>(
+      "grant-lease", "v1.delegation.grantLease",
+      {
+        ...(repoPath ? { repoRoot: repoPath } : {}),
+        scopeType: chosenScope,
+        ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
+        ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
+        ...(read(leaseSyncRemoteAtom) ? { syncRemoteHosts: true } : {}),
+      },
+      m.delegation_granted({}, lo),
+      {
+        failText: m.delegation_grant_failed({}, lo),
+        onSuccess: (res) => {
+          set(leaseDrawerOpenAtom, false);
+          return res.skippedHosts && res.skippedHosts.length > 0
+            ? {
+                tone: "warning",
+                title: m.delegation_granted_partial_title({ count: String(res.skippedHosts.length) }, lo),
+                text: res.skippedHosts.map((s) => `${s.label}: ${s.reason}`).join("; "),
+              }
+            : undefined;
         },
-        { timeoutMs: REQ_TIMEOUT_MS },
-      );
-      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
-      if (res?.snapshot) applySnapshot(res.snapshot, false);
-      if (res?.ok) {
-        set(leaseDrawerOpenAtom, false);
-        if (res.skippedHosts && res.skippedHosts.length > 0) {
-          set(noticeAtom, {
-            tone: "warning",
-            title: m.delegation_granted_partial_title({ count: String(res.skippedHosts.length) }, lo),
-            text: res.skippedHosts.map((s) => `${s.label}: ${s.reason}`).join("; "),
-          });
-        } else {
-          set(noticeAtom, { tone: "success", text: res.message ?? m.delegation_granted({}, lo) });
-        }
-      } else {
-        set(noticeAtom, { tone: "danger", text: res?.error ?? res?.message ?? m.delegation_grant_failed({}, lo) });
-      }
-    } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_grant_failed({}, lo)) });
-    } finally {
-      if (read(pendingActionAtom) === "grant-lease") set(pendingActionAtom, null);
-    }
+      },
+    );
   };
-  const handleRevokeLease = async () => {
-    const actionHost = curHost();
-    set(pendingActionAtom, "revoke-lease");
-    set(noticeAtom, null);
-    try {
-      const res = await plugin.request<V1ActionResult>(
-        "v1.delegation.revokeLease",
-        { hostId: actionHost, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
-        { timeoutMs: REQ_TIMEOUT_MS },
-      );
-      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
-      if (res?.snapshot) applySnapshot(res.snapshot, false);
-      set(leaseDrawerOpenAtom, false);
-      set(noticeAtom, res?.ok ? { tone: "success", text: res.message ?? m.delegation_revoked({}, lo) } : { tone: "danger", text: res?.error ?? res?.message ?? m.delegation_revoke_failed({}, lo) });
-    } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_revoke_failed({}, lo)) });
-    } finally {
-      if (read(pendingActionAtom) === "revoke-lease") set(pendingActionAtom, null);
-    }
-  };
-  const handleReviewDecision = async (caseId: string, action: "accept" | "rollback") => {
-    const actionHost = curHost();
-    set(reviewingCaseIdAtom, caseId);
-    set(noticeAtom, null);
-    try {
-      const res = await plugin.request<V1ActionResult>(
-        "v1.delegation.reviewDecision",
-        { hostId: actionHost, caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}), locale },
-        { timeoutMs: REQ_TIMEOUT_MS },
-      );
-      if (curHost() !== actionHost) { if (res?.snapshot) applySnapshot(res.snapshot, true); return; }
-      if (res?.snapshot) applySnapshot(res.snapshot, false);
-      const errStr = res?.error ?? "";
-      set(noticeAtom, res?.ok
-        ? { tone: "success", text: res.message ?? (action === "accept" ? m.delegation_review_accept_ok({}, lo) : m.delegation_review_rollback_ok({}, lo)) }
-        : {
-          tone: errStr.includes("需人工执行") || /manual (?:execution|rollback|compensation)/i.test(errStr) ? "warning" : "danger",
-          text: res?.error ?? res?.message ?? m.delegation_review_failed({}, lo),
-        });
-    } catch (err) {
-      if (curHost() === actionHost) set(noticeAtom, { tone: "danger", text: errMsg(err, m.delegation_review_failed({}, lo)) });
-    } finally {
-      if (read(reviewingCaseIdAtom) === caseId) set(reviewingCaseIdAtom, null);
-    }
-  };
+  const handleRevokeLease = () => runHostAction(
+    "revoke-lease", "v1.delegation.revokeLease", repoPath ? { repoRoot: repoPath } : {}, m.delegation_revoked({}, lo),
+    { failText: m.delegation_revoke_failed({}, lo), onSettled: () => set(leaseDrawerOpenAtom, false) },
+  );
+  const handleReviewDecision = (caseId: string, action: "accept" | "rollback") => runHostAction(
+    caseId, "v1.delegation.reviewDecision", { caseId, action, ...(repoPath ? { repoRoot: repoPath } : {}) },
+    action === "accept" ? m.delegation_review_accept_ok({}, lo) : m.delegation_review_rollback_ok({}, lo),
+    {
+      busyKeyAtom: reviewingCaseIdAtom,
+      failText: m.delegation_review_failed({}, lo),
+      onErrorTone: (errStr) => (errStr.includes("需人工执行") || /manual (?:execution|rollback|compensation)/i.test(errStr) ? "warning" : "danger"),
+    },
+  );
   const handleSetWorktreeBadge = (patch: { readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle }) => {
     const cur = snap?.worktreeBadge ?? DEFAULT_BADGE_CFG;
     const nextCfg: WorktreeBadgeConfig = {
@@ -2808,7 +2672,7 @@ export default function Panel() {
     const quotaLoading = qState.hostId === hostId && qState.loading && quotaSnapshots.length === 0;
     const quotaUnavailable = Boolean(
       !hostReady || isStaleSnapshot
-      || (qState.hostId === hostId && !qState.loading && (qState.unsupported || Boolean(qState.error)) && quotaSnapshots.length === 0),
+      || (qState.hostId === hostId && !qState.loading && Boolean(qState.error) && quotaSnapshots.length === 0),
     );
     const discoveredAgents = Array.from(new Set(models.map((m) => m.agent.trim().toLowerCase()).filter(Boolean)));
     const liveOkQuotaAgents = quotaSnapshots.filter((s) => s.status === "ok").map((s) => s.agent.trim().toLowerCase()).filter(Boolean);
@@ -2871,7 +2735,7 @@ export default function Panel() {
     const activeRepoDisplayName = currentRepoOption ? stripRepoName(currentRepoOption.label) : null;
     const switchableWorkspaceRepo = !isGlobalScope && workspaceRepoOption && !sameScopePath(workspaceRepoOption.value, scopeKey)
       ? { value: workspaceRepoOption.value, name: stripRepoName(workspaceRepoOption.label) } : null;
-    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([k, src]) => k !== "enforce" && src === "repo").map(([k]) => k);
+    const overriddenKeys = isGlobalScope ? [] : Object.entries(activePol?.fieldSources ?? {}).filter(([, src]) => src === "repo").map(([k]) => k);
     const switchScopeSegment = (nextScope: string) => {
       if (nextScope === scopeKey) return;
       if (isDirty) set(pendingScopeAtom, nextScope);
@@ -3134,24 +2998,17 @@ export default function Panel() {
                 let scriptStatusText = m.delegation_script_unconfigured({}, lo);
                 let scriptStatusTone: Tone = "neutral";
                 if (curScript) {
+                  const activeProbe = testMatches && scriptTest.ok !== null ? scriptTest : snapProbe;
                   if (testMatches && scriptTest.testing) {
                     scriptStatusText = m.delegation_script_testing({}, lo);
-                  } else if (testMatches && scriptTest.ok === true) {
+                  } else if (activeProbe?.ok === true && (testMatches || activeProbe.state)) {
                     scriptStatusTone = "success";
-                    scriptStatusText = scriptTest.reason
-                      ? m.delegation_script_ok_reason({ state: stateLabel(scriptTest.state), reason: scriptTest.reason }, lo)
-                      : m.delegation_script_ok({ state: stateLabel(scriptTest.state) }, lo);
-                  } else if (testMatches && scriptTest.ok === false) {
+                    scriptStatusText = activeProbe.reason
+                      ? m.delegation_script_ok_reason({ state: stateLabel(activeProbe.state), reason: activeProbe.reason }, lo)
+                      : m.delegation_script_ok({ state: stateLabel(activeProbe.state) }, lo);
+                  } else if (activeProbe?.ok === false && (testMatches || activeProbe.error)) {
                     scriptStatusTone = "warning";
-                    scriptStatusText = m.delegation_script_err({ detail: scriptTest.error ?? m.delegation_script_err_fallback({}, lo) }, lo);
-                  } else if (snapProbe && snapProbe.ok && snapProbe.state) {
-                    scriptStatusTone = "success";
-                    scriptStatusText = snapProbe.reason
-                      ? m.delegation_script_ok_reason({ state: stateLabel(snapProbe.state), reason: snapProbe.reason }, lo)
-                      : m.delegation_script_ok({ state: stateLabel(snapProbe.state) }, lo);
-                  } else if (snapProbe && !snapProbe.ok && snapProbe.error) {
-                    scriptStatusTone = "warning";
-                    scriptStatusText = m.delegation_script_err({ detail: snapProbe.error }, lo);
+                    scriptStatusText = m.delegation_script_err({ detail: activeProbe.error ?? m.delegation_script_err_fallback({}, lo) }, lo);
                   } else {
                     scriptStatusText = m.delegation_script_untested({}, lo);
                   }

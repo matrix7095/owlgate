@@ -9,6 +9,7 @@ import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } fr
 import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.js";
 import { resolveRubricsConfig } from "../../kernel/rubrics.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
+import { isPlainObject } from "../../kernel/utils.js";
 import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
 export type WritablePolicyScope = "global" | "repo";
@@ -20,7 +21,6 @@ interface BaseWriteInput { readonly repoRoot?: string | null; readonly scope: Wr
 type WriteErr = Extract<PolicyWriteResult, { ok: false }>;
 type PreparedLayer = { readonly ok: true; readonly overlay: OwlGatePolicyOverlay; readonly yaml: string; readonly hash: string };
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 const fail = (code: PolicyWriteErrorCode, error: string): WriteErr => ({ ok: false, code, error });
 const tryChmod = (p: string, mode: number | null): void => { if (mode !== null) try { chmodSync(p, mode); } catch {} };

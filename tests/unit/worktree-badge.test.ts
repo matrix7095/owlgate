@@ -13,8 +13,8 @@ import {
   refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig, settleWorktreeBadge,
 } from "../../src/apps/cli/worktree-badge-service.js";
 import {
-  applyWorktreeBadgePrefix, computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
-  formatWorkerTerminalTitle, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
+  computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent,
+  formatDecoratedWorktreeDisplay, formatWorkerTerminalTitle, formatWorktreeBadgePrefix, parseWorktreeBadgeConfig,
   stripManagedWorktreeBadgePrefix, type WorktreeBadgeLease,
 } from "../../src/kernel/worktree-badge.js";
 import type { OrcaPort, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../src/ports/orca.js";
@@ -141,7 +141,7 @@ describe("worktree badge kernel & lease lifecycle", () => {
     expect(stripManagedWorktreeBadgePrefix("💡 Feat live")).toBe("Feat live");
     expect(stripManagedWorktreeBadgePrefix("🔦 💡 [审R2] [Rev R2] ◎ Feat live")).toBe("Feat live");
     expect(stripManagedWorktreeBadgePrefix("[方案] [Plan] [决策] [人工] Alpha")).toBe("Alpha");
-    expect(applyWorktreeBadgePrefix("💡 Feat live", "review", "emoji", 2)).toBe("🔦 Feat live");
+    expect(formatDecoratedWorktreeDisplay(stripManagedWorktreeBadgePrefix("💡 Feat live"), "review", "emoji", 2).decoratedDisplayName).toBe("🔦 Feat live");
     expect(parseWorktreeBadgeConfig(null)).toEqual({ enabled: true, style: "emoji" });
     expect(parseWorktreeBadgeConfig("{bad json")).toEqual({ enabled: true, style: "emoji" });
 
@@ -377,7 +377,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
           forgeWrites.push(input);
           return { ok: true };
         },
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
@@ -776,7 +775,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
           if (failFirstPending && forgeWrites.length === 1) return { ok: false, message: "transient 503" };
           return { ok: true };
         },
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };
@@ -883,7 +881,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const forge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true }),
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: false, manualSteps: [] }),
         getPullRequest: async () => null,
       };

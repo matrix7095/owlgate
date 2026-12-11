@@ -61,9 +61,7 @@ export function handleCheckPush(
           msg,
           1,
           isPolicyErr
-            ? (msg.includes("`enforce`")
-              ? "Manually delete the `enforce` line from .owlgate/policy.yaml"
-              : "Migrate `review.reviewer_family` to `cross_family.reviewer` in .owlgate/policy.yaml")
+            ? "owlgate policy test"
             : 'owlgate review --skip --reason "<reason>"',
           { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
         ),

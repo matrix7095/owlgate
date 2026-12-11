@@ -2003,7 +2003,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           }
           return { ok: true };
         },
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };

@@ -820,7 +820,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(coldPresenceRest.output.data?.["presence"]).toBe("resting");
       clearDelegationProbeCache();
       const coldSnapRest = await buildV1PanelSnapshot(fakeOrca as never, { repoRoot: repoDir, v1DbPath: dbPath });
-      expect(coldSnapRest.delegation?.supported).toBe(true);
+      expect(coldSnapRest.delegation?.presence).toBe("online");
 
       // Flip script to online inside an always-matching quiet window
       writeFileSync(trustedProbe, 'console.log("online");\n', "utf8");

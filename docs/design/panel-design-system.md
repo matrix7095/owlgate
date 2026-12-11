@@ -161,7 +161,7 @@ OwlGate 是 Orca 里的**安静检查器**。用户把审查交给 AI，不需�
 ## 8. 文案与双语规范（`en` / `zh-CN`）
 
 - 面板与 Orca 插件 worker 支持 `en` 与 `zh-CN`（默认跟随 Orca `env.locale`，可在「主机与系统 / Host & System」手动切换；偏好仅保存在插件本地存储，不写入 `.owlgate/policy.yaml`）。
-- 短句，不用感叹号；所有面板与插件文案统一维护在 `messages/en.json` 与 `messages/zh-CN.json`（经 Paraglide 编译为 `src/apps/plugin/i18n/generated/`）。
+- 短句，不用感叹号；所有面板与插件文案统一维护在 `messages/en.json` 与 `messages/zh-CN.json`（经 `tools/compile-i18n.ts` 编译为 `src/apps/plugin/i18n/generated/`）。
 - **CLI 与 kernel 输出全英文**；CLI 写入的工作区文字前缀（`--style text`：`[Plan]`、`[Rev R2]`、`[Decide]`、`[Arb]`、`[Human]`）与终端标题（`OwlGate · ...`）固定使用英文（默认 `emoji` 样式语言无关）。
 - **状态词固定**（同一个状态不换说法）：
 

@@ -19,7 +19,6 @@ export interface CliOutput {
     };
   };
   warnings?: string[];
-  next_cursor?: string;
 }
 
 // Source: contracts/schemas/oracle-conclusion.schema.json
@@ -31,7 +30,6 @@ export interface OracleConclusion {
   confidence?: "high" | "medium" | "low" | null;
   rationale?: string | null;
   compensation?: null | OracleCompensation;
-  points?: string[];
   findings?: OraclePlanFinding[];
   resolved_prior_ids?: string[];
   rulings?: OracleRuling[];

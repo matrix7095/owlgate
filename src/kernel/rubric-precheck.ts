@@ -1,5 +1,5 @@
 import { assertNever } from "./assert-never.js";
-import { formatNewCommentPrecheckSection, scanUnifiedDiffNewComments, type NewCommentScanResult } from "./comment-scan.js";
+import { extractDiffPath, formatNewCommentPrecheckSection, scanUnifiedDiffNewComments, type NewCommentScanResult } from "./comment-scan.js";
 import { isGeneratedArtifactPath } from "./policy.js";
 import type { GlobMatcher } from "./risk.js";
 import type { RubricDocument, RubricNamespace, RubricPrecheck, RubricStage } from "./rubrics.js";
@@ -64,16 +64,6 @@ export interface EvaluateRubricPrechecksResult {
 }
 
 const normPath = (p: string): string => p.replace(/^\/+/, "").replace(/\\/g, "/").trim();
-
-function extractDiffPath(section: string): string | null {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line === "+++ /dev/null") return null;
-  }
-  return null;
-}
 
 export function countUnifiedDiffAddedLines(unifiedDiff: string): number {
   if (!unifiedDiff || !unifiedDiff.includes("diff --git ")) return 0;

@@ -8,12 +8,16 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
+import { compareSemver, normalizeVersion } from "../../kernel/utils.js";
 import { stripManagedWorktreeBadgePrefix } from "../../kernel/worktree-badge.js";
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { hasHostMethod } from "./host-capabilities.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
+import { normRepoPathKey } from "./policy-utils.js";
 import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
+
+export { compareSemver, normalizeVersion, normRepoPathKey };
 
 export const DEFAULT_RELEASE_TAG = "v3.4.2";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
@@ -21,7 +25,6 @@ export const DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 export const HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
-const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
 const ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const FALLBACK_GATE_AGENTS = ["claude", "codex"] as const;
@@ -124,31 +127,6 @@ export function withHappyEyeballsEnv(baseEnv: NodeJS.ProcessEnv = process.env): 
   return /(?:^|\s)--network-family-autoselection-attempt-timeout(?:=|\s|$)/.test(existing)
     ? baseEnv
     : { ...baseEnv, NODE_OPTIONS: existing ? `${existing} ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` : HAPPY_EYEBALLS_TIMEOUT_FLAG };
-}
-
-export function normalizeVersion(raw: string | null | undefined): string | null {
-  const t = raw?.trim() ?? "";
-  return VERSION_RE.test(t) ? (t.startsWith("v") ? t.slice(1) : t) : null;
-}
-
-export function compareSemver(a: string, b: string): number {
-  const [ma, mb] = [VERSION_RE.exec(a.trim()), VERSION_RE.exec(b.trim())];
-  if (!ma || !mb) return a.localeCompare(b);
-  for (let i = 1; i <= 3; i += 1) { const diff = Number.parseInt(ma[i]!, 10) - Number.parseInt(mb[i]!, 10); if (diff !== 0) return diff; }
-  const [pa, pb] = [ma[4], mb[4]];
-  if (!pa || !pb) return pa ? -1 : pb ? 1 : 0;
-  const [partsA, partsB] = [pa.split("."), pb.split(".")];
-  for (let i = 0; i < Math.max(partsA.length, partsB.length); i += 1) {
-    const [xa, xb] = [partsA[i], partsB[i]];
-    if (xa === undefined) return -1;
-    if (xb === undefined) return 1;
-    const [na, nb] = [/^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null, /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null];
-    if (na !== null && nb !== null) { if (na !== nb) return na - nb; }
-    else if (na !== null) return -1;
-    else if (nb !== null) return 1;
-    else { const cmp = xa.localeCompare(xb); if (cmp !== 0) return cmp; }
-  }
-  return 0;
 }
 
 const resolvePluginRoot = (): string => { const c = fileURLToPath(import.meta.url); return c.endsWith(".ts") ? resolve(dirname(c), "..", "..", "..") : resolve(dirname(c), ".."); };
@@ -619,11 +597,6 @@ export async function discoverOrcaCliHostsAsync(orcaBin = resolveOrcaCliBin(), o
   } catch (err) {
     return { hosts: [], error: extractExecErrorDetail(err) };
   }
-}
-
-export function normRepoPathKey(p: string): string {
-  const t = p.replace(/[\\/]+$/, "");
-  return /^[A-Za-z]:[\\/]/.test(t) || t.startsWith("\\\\") || t.startsWith("//") ? t.replace(/\//g, "\\").toLowerCase() : t;
 }
 
 function disambiguateRepoNames(items: readonly RepoOptionView[]): RepoOptionView[] {

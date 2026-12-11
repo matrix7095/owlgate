@@ -144,17 +144,6 @@ export function stripManagedWorktreeBadgePrefix(displayName: string): string {
   return out;
 }
 
-export function applyWorktreeBadgePrefix(
-  baseName: string,
-  stage: WorktreeBadgeStage,
-  style: WorktreeBadgeStyle,
-  round?: number,
-): string {
-  const cleanBase = stripManagedWorktreeBadgePrefix(baseName).trim();
-  const prefix = formatWorktreeBadgePrefix(stage, style, round);
-  return cleanBase ? `${prefix} ${cleanBase}` : prefix;
-}
-
 export function formatDecoratedWorktreeDisplay(
   originalDisplayName: string,
   stage: WorktreeBadgeStage,

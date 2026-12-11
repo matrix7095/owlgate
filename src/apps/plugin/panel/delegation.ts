@@ -1,3 +1,4 @@
+import { isValidIanaTimezone } from "../../../kernel/delegation.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type {
   DelegationSnapshotView,
@@ -32,8 +33,6 @@ export function getLeaseTtlPresets(locale: SupportedLocale = DEFAULT_LOCALE): re
   ];
 }
 
-export const LEASE_TTL_PRESETS: readonly LeaseTtlPreset[] = getLeaseTtlPresets("en");
-
 export const DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai";
 
 export const CUSTOM_TIMEZONE_OPTION = "__custom__";
@@ -49,42 +48,40 @@ export interface DelegationTimezoneOption {
   readonly label: string;
 }
 
-export const DELEGATION_TIMEZONE_PRESETS: readonly DelegationTimezonePreset[] = [
-  { value: "Asia/Shanghai", city: "上海 / 北京", cityEn: "Shanghai / Beijing" },
-  { value: "Asia/Hong_Kong", city: "香港", cityEn: "Hong Kong" },
-  { value: "Asia/Taipei", city: "台北", cityEn: "Taipei" },
-  { value: "Asia/Singapore", city: "新加坡", cityEn: "Singapore" },
-  { value: "Asia/Tokyo", city: "东京", cityEn: "Tokyo" },
-  { value: "Asia/Seoul", city: "首尔", cityEn: "Seoul" },
-  { value: "Australia/Sydney", city: "悉尼", cityEn: "Sydney" },
-  { value: "Pacific/Auckland", city: "奥克兰", cityEn: "Auckland" },
-  { value: "Asia/Kolkata", city: "印度", cityEn: "India" },
-  { value: "Asia/Dubai", city: "迪拜", cityEn: "Dubai" },
-  { value: "Europe/London", city: "伦敦", cityEn: "London" },
-  { value: "Europe/Berlin", city: "柏林", cityEn: "Berlin" },
-  { value: "Europe/Paris", city: "巴黎", cityEn: "Paris" },
-  { value: "America/New_York", city: "纽约", cityEn: "New York" },
-  { value: "America/Chicago", city: "芝加哥", cityEn: "Chicago" },
-  { value: "America/Denver", city: "丹佛", cityEn: "Denver" },
-  { value: "America/Los_Angeles", city: "洛杉矶", cityEn: "Los Angeles" },
-  { value: "America/Vancouver", city: "温哥华", cityEn: "Vancouver" },
-  { value: "America/Toronto", city: "多伦多", cityEn: "Toronto" },
-  { value: "UTC", city: "UTC", cityEn: "UTC" },
-];
+export const DELEGATION_TIMEZONE_PRESETS: readonly DelegationTimezonePreset[] = (
+  [
+    ["Asia/Shanghai", "上海 / 北京", "Shanghai / Beijing"],
+    ["Asia/Hong_Kong", "香港", "Hong Kong"],
+    ["Asia/Taipei", "台北", "Taipei"],
+    ["Asia/Singapore", "新加坡", "Singapore"],
+    ["Asia/Tokyo", "东京", "Tokyo"],
+    ["Asia/Seoul", "首尔", "Seoul"],
+    ["Australia/Sydney", "悉尼", "Sydney"],
+    ["Pacific/Auckland", "奥克兰", "Auckland"],
+    ["Asia/Kolkata", "印度", "India"],
+    ["Asia/Dubai", "迪拜", "Dubai"],
+    ["Europe/London", "伦敦", "London"],
+    ["Europe/Berlin", "柏林", "Berlin"],
+    ["Europe/Paris", "巴黎", "Paris"],
+    ["America/New_York", "纽约", "New York"],
+    ["America/Chicago", "芝加哥", "Chicago"],
+    ["America/Denver", "丹佛", "Denver"],
+    ["America/Los_Angeles", "洛杉矶", "Los Angeles"],
+    ["America/Vancouver", "温哥华", "Vancouver"],
+    ["America/Toronto", "多伦多", "Toronto"],
+    ["UTC", "UTC", "UTC"],
+  ] as const
+).map(([value, city, cityEn]) => ({ value, city, cityEn }));
 
 export function formatTimezoneOffsetLabel(tz: string, now: Date = new Date()): string | null {
   const trimmed = tz.trim();
   if (!trimmed) return null;
   try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: trimmed,
-      timeZoneName: "shortOffset",
-    }).formatToParts(now);
-    const raw = parts.find((p) => p.type === "timeZoneName")?.value?.trim();
+    const raw = new Intl.DateTimeFormat("en-US", { timeZone: trimmed, timeZoneName: "shortOffset" })
+      .formatToParts(now)
+      .find((p) => p.type === "timeZoneName")?.value?.trim();
     if (!raw) return null;
-    if (raw === "GMT" || raw === "UTC") return "UTC+0";
-    if (raw.startsWith("GMT")) return `UTC${raw.slice(3)}`;
-    return raw;
+    return raw === "GMT" || raw === "UTC" ? "UTC+0" : raw.startsWith("GMT") ? `UTC${raw.slice(3)}` : raw;
   } catch {
     return null;
   }
@@ -111,35 +108,23 @@ export function buildDelegationTimezoneOptions(opts?: {
   const now = opts?.now ?? new Date();
   const seen = new Set<string>();
   const out: DelegationTimezoneOption[] = [];
-
-  const cur = opts?.includeCurrent === false ? "" : (opts?.currentTz?.trim() ?? "");
-  const sys = opts?.systemTz?.trim() ?? "";
-
   const presetValues = new Set(DELEGATION_TIMEZONE_PRESETS.map((p) => p.value));
-
-  if (cur && cur !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(cur)) {
-    const off = formatTimezoneOffsetLabel(cur, now);
-    out.push({ value: cur, label: m.delegation_tz_current({ label: off ? `${off} · ${cur}` : cur }, o) });
-    seen.add(cur);
-  }
-
-  if (sys && sys !== CUSTOM_TIMEZONE_OPTION && !presetValues.has(sys) && !seen.has(sys) && isValidTimezoneClient(sys)) {
-    const off = formatTimezoneOffsetLabel(sys, now);
-    out.push({ value: sys, label: m.delegation_tz_local({ label: off ? `${off} · ${sys}` : sys }, o) });
-    seen.add(sys);
-  }
-
+  const addExtra = (tz: string, fmt: (p: { label: string }, o: { locale: SupportedLocale }) => string, requireValid = false) => {
+    if (!tz || tz === CUSTOM_TIMEZONE_OPTION || presetValues.has(tz) || seen.has(tz)) return;
+    if (requireValid && !isValidTimezoneClient(tz)) return;
+    const off = formatTimezoneOffsetLabel(tz, now);
+    out.push({ value: tz, label: fmt({ label: off ? `${off} · ${tz}` : tz }, o) });
+    seen.add(tz);
+  };
+  addExtra(opts?.includeCurrent === false ? "" : (opts?.currentTz?.trim() ?? ""), m.delegation_tz_current);
+  addExtra(opts?.systemTz?.trim() ?? "", m.delegation_tz_local, true);
   for (const preset of DELEGATION_TIMEZONE_PRESETS) {
     if (seen.has(preset.value)) continue;
     const off = formatTimezoneOffsetLabel(preset.value, now);
     const city = locale === "zh-CN" ? preset.city : preset.cityEn;
-    out.push({
-      value: preset.value,
-      label: off ? `${off} · ${city}` : `${city} (${preset.value})`,
-    });
+    out.push({ value: preset.value, label: off ? `${off} · ${city}` : `${city} (${preset.value})` });
     seen.add(preset.value);
   }
-
   out.push({ value: CUSTOM_TIMEZONE_OPTION, label: m.delegation_custom_tz_option({}, o) });
   return out;
 }
@@ -160,16 +145,7 @@ export const DEFAULT_DELEGATION_DRAFT: DelegationDraftState = {
 
 const QUIET_WINDOW_RE = /^(\d{1,2}):(\d{2})\s*[-–—~]\s*(\d{1,2}):(\d{2})$/;
 
-export function isValidTimezoneClient(tz: string): boolean {
-  const trimmed = tz.trim();
-  if (!trimmed) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).format(new Date(0));
-    return true;
-  } catch {
-    return false;
-  }
-}
+export const isValidTimezoneClient = isValidIanaTimezone;
 
 export function normalizeDelegationDraft(raw: PolicyDelegationView | undefined): DelegationDraftState {
   if (!raw || typeof raw !== "object") return DEFAULT_DELEGATION_DRAFT;

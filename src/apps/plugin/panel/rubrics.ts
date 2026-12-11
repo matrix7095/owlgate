@@ -1,36 +1,24 @@
+import {
+  DEFAULT_MAX_TOKENS_PER_STAGE, resolveRubricsConfig, type RubricEnforcement,
+} from "../../../kernel/rubrics.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type { PolicyRubricItemView, PolicyRubricsView, RubricCatalogItemView } from "../v1-panel-service.js";
 
-export type RubricEnforcement = "off" | "advisory" | "blocking";
+export type { RubricEnforcement };
 
 export interface RubricsDraftState {
   readonly maxTokensPerStage: number;
   readonly items: Readonly<Record<string, PolicyRubricItemView>>;
 }
 
-export const DEFAULT_RUBRICS_MAX_TOKENS = 800;
+export const DEFAULT_RUBRICS_MAX_TOKENS = DEFAULT_MAX_TOKENS_PER_STAGE;
 export const DEFAULT_RUBRICS_DRAFT: RubricsDraftState = {
   maxTokensPerStage: DEFAULT_RUBRICS_MAX_TOKENS,
   items: {},
 };
 
-export function normalizeRubricsDraft(raw: PolicyRubricsView | undefined): RubricsDraftState {
-  if (!raw || typeof raw !== "object") return DEFAULT_RUBRICS_DRAFT;
-  const maxTokensPerStage = typeof raw.max_tokens_per_stage === "number" && Number.isInteger(raw.max_tokens_per_stage) && raw.max_tokens_per_stage >= 100
-    ? raw.max_tokens_per_stage
-    : DEFAULT_RUBRICS_MAX_TOKENS;
-  const items: Record<string, PolicyRubricItemView> = {};
-  if (raw.items && typeof raw.items === "object") {
-    for (const [id, entry] of Object.entries(raw.items)) {
-      if (!entry || typeof entry !== "object") continue;
-      items[id] = {
-        ...(entry.enforcement === "off" || entry.enforcement === "advisory" || entry.enforcement === "blocking" ? { enforcement: entry.enforcement } : {}),
-        ...(Array.isArray(entry.paths) && entry.paths.length > 0 ? { paths: [...entry.paths] } : {}),
-      };
-    }
-  }
-  return { maxTokensPerStage, items };
-}
+export const normalizeRubricsDraft = (raw: PolicyRubricsView | undefined): RubricsDraftState =>
+  raw && typeof raw === "object" ? resolveRubricsConfig({ rubrics: raw }) : DEFAULT_RUBRICS_DRAFT;
 
 export function getEffectiveRubricEnforcement(draft: RubricsDraftState, item: Pick<RubricCatalogItemView, "id" | "defaultEnforcement">): RubricEnforcement {
   return draft.items[item.id]?.enforcement ?? item.defaultEnforcement;
@@ -159,32 +147,28 @@ export function findDuplicateCustomRubricSlugs(
   return dupes;
 }
 
+const BUILTIN_RUBRIC_COPY: Readonly<Record<string, readonly [(p: Record<string, never>, o: { locale: SupportedLocale }) => string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string]>> = {
+  "owlgate/reviewer-lean-diff": [m.rubrics_builtin_lean_diff_title, m.rubrics_builtin_lean_diff_desc],
+  "owlgate/reviewer-new-comments": [m.rubrics_builtin_new_comments_title, m.rubrics_builtin_new_comments_desc],
+  "owlgate/oracle-plan-sharpen": [m.rubrics_builtin_plan_sharpen_title, m.rubrics_builtin_plan_sharpen_desc],
+  "owlgate/oracle-decide-premortem": [m.rubrics_builtin_decide_premortem_title, m.rubrics_builtin_decide_premortem_desc],
+};
+
 export function formatRubricDisplay(
   item: Pick<RubricCatalogItemView, "id" | "namespace" | "description">,
   locale: SupportedLocale = DEFAULT_LOCALE,
   duplicateCustomSlugs?: ReadonlySet<string>,
 ): RubricDisplayCopy {
   const o = { locale };
-  switch (item.id) {
-    case "owlgate/reviewer-lean-diff":
-      return { title: m.rubrics_builtin_lean_diff_title({}, o), description: m.rubrics_builtin_lean_diff_desc({}, o) };
-    case "owlgate/reviewer-new-comments":
-      return { title: m.rubrics_builtin_new_comments_title({}, o), description: m.rubrics_builtin_new_comments_desc({}, o) };
-    case "owlgate/oracle-plan-sharpen":
-      return { title: m.rubrics_builtin_plan_sharpen_title({}, o), description: m.rubrics_builtin_plan_sharpen_desc({}, o) };
-    case "owlgate/oracle-decide-premortem":
-      return { title: m.rubrics_builtin_decide_premortem_title({}, o), description: m.rubrics_builtin_decide_premortem_desc({}, o) };
-    default: {
-      const stripped = item.id.replace(/^(?:owlgate|repo|user)\//, "") || item.id;
-      const needsSourceSuffix = item.namespace !== "owlgate" && Boolean(duplicateCustomSlugs?.has(stripped));
-      const sourceSuffix = item.namespace === "user"
-        ? m.rubrics_source_global({}, o)
-        : m.rubrics_source_repo({}, o);
-      const title = needsSourceSuffix ? `${stripped} · ${sourceSuffix}` : stripped;
-      const description = item.description.trim() || item.id;
-      return { title, description };
-    }
-  }
+  const builtin = BUILTIN_RUBRIC_COPY[item.id];
+  if (builtin) return { title: builtin[0]({}, o), description: builtin[1]({}, o) };
+  const stripped = item.id.replace(/^(?:owlgate|repo|user)\//, "") || item.id;
+  const needsSuffix = item.namespace !== "owlgate" && Boolean(duplicateCustomSlugs?.has(stripped));
+  const suffix = item.namespace === "user" ? m.rubrics_source_global({}, o) : m.rubrics_source_repo({}, o);
+  return {
+    title: needsSuffix ? `${stripped} · ${suffix}` : stripped,
+    description: item.description.trim() || item.id,
+  };
 }
 
 export interface GroupedRubricsCatalog {

@@ -11,12 +11,12 @@ import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
-import { formatPolicyRuleZh } from "../../src/apps/plugin/policy-format.js";
+import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
+import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
 import {
   buildV1PanelSnapshot,
   jumpToV1Session,
-  SESSION_MISSING_MESSAGE,
   type PipelineGroupState,
   type PipelineStepView,
   type PolicySummaryView,
@@ -587,13 +587,13 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     expect(rMiss).toEqual({
       ok: false,
       mode: "workspace_fallback",
-      message: SESSION_MISSING_MESSAGE,
+      message: m.worker_session_missing({}, { locale: "en" }),
     });
     const openCall = calls.find((c) => c.method === "workspace.open");
     expect(openCall?.params).toEqual({ workspaceId: "ws-wt-2" });
     expect(
       calls.some(
-        (c) => c.method === "notifications.show" && c.params?.["body"] === SESSION_MISSING_MESSAGE,
+        (c) => c.method === "notifications.show" && c.params?.["body"] === m.worker_session_missing({}, { locale: "en" }),
       ),
     ).toBe(true);
   });
@@ -763,7 +763,7 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
     });
     expect(resB.ok).toBe(true);
     expect(resB.mode).toBe("workspace_focused");
-    expect(resB.message).not.toBe(SESSION_MISSING_MESSAGE);
+    expect(resB.message).not.toBe(m.worker_session_missing({}, { locale: "en" }));
     expect(
       callsB.some((c) => c.method === "workspace.open" && c.params?.["workspaceId"] === "identity:wt2:local:run-2"),
     ).toBe(true);
@@ -803,16 +803,16 @@ describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3
 
 describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / System) panel rendering", () => {
   it("formats policy rules in plain Chinese and deduplicates model catalog warnings", () => {
-    expect(formatPolicyRuleZh({ when: { risk: "L2" }, then: { action: "human" } })).toEqual({
+    expect(formatPolicyRule({ when: { risk: "L2" }, then: { action: "human" } }, "zh-CN")).toEqual({
       title: "高风险改动（L2 红线）",
       actionLabel: "人工确认",
       actionTone: "warning",
     });
     expect(
-      formatPolicyRuleZh({
+      formatPolicyRule({
         when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true },
         then: { action: "skip" },
-      }),
+      }, "zh-CN"),
     ).toEqual({
       title: "仅改动文档或变更记录",
       subtitle: "docs/** · **/*.md · .changeset/**",
@@ -820,10 +820,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       actionTone: "neutral",
     });
     expect(
-      formatPolicyRuleZh({
+      formatPolicyRule({
         when: { paths: ["src/kernel/**", "schemas/**"] },
         then: { action: "review", effort: "xhigh" },
-      }),
+      }, "zh-CN"),
     ).toEqual({
       title: "涉及关键路径",
       subtitle: "src/kernel/** · schemas/**",
@@ -831,16 +831,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       actionTone: "accent",
     });
     expect(
-      formatPolicyRuleZh({
+      formatPolicyRule({
         when: { lines_changed: ">800" },
         then: { action: "review", effort: "xhigh" },
-      }),
+      }, "zh-CN"),
     ).toEqual({
       title: "单次改动超过 800 行",
       actionLabel: "深度审查 · xhigh",
       actionTone: "accent",
     });
-    expect(formatPolicyRuleZh({ default: true, then: { action: "review" } })).toEqual({
+    expect(formatPolicyRule({ default: true, then: { action: "review" } }, "zh-CN")).toEqual({
       title: "其余代码改动（兜底）",
       actionLabel: "标准审查",
       actionTone: "success",
@@ -1043,7 +1043,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         diagClearCalls.push(payload);
         return { ok: true };
       },
-      "v1.jump": () => ({ ok: false, mode: "workspace_fallback", message: SESSION_MISSING_MESSAGE }),
+      "v1.jump": () => ({ ok: false, mode: "workspace_fallback", message: m.worker_session_missing({}, { locale: "en" }) }),
       "v1.policyTest": () => ({
         ok: true,
         action: "review",
@@ -1199,7 +1199,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(jumpStepBtn).toBeDefined();
     await (jumpStepBtn!.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
-    expect(collectText(Panel())).toContain(SESSION_MISSING_MESSAGE);
+    expect(collectText(Panel())).toContain(m.worker_session_missing({}, { locale: "en" }));
     const dismissBtn = findNodes(Panel(), (n) => n.type === "Button" && collectText(n).includes("关闭"))[0];
     expect(dismissBtn).toBeDefined();
     (dismissBtn!.props["onPress"] as () => void)();
@@ -2065,12 +2065,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       const resolver = new LocalTranscriptTokenResolver(home);
       expect(
-        resolver.resolveCaseRoundTokens(wt, [
+        resolver.resolveCaseRoundTranscripts(wt, [
           { agent: "claude", startedAt: startIso, endedAt: "2026-12-08T10:02:00.000Z", sessionId: null, terminalHandle: null },
         ]).caseTokens,
       ).toBe(4_000);
       expect(
-        resolver.resolveCaseRoundTokens(wt, [
+        resolver.resolveCaseRoundTranscripts(wt, [
           { agent: "codex", startedAt: startIso, endedAt: "2026-12-08T10:02:00.000Z", sessionId: null, terminalHandle: null },
         ]).caseTokens,
       ).toBe(42_500);
@@ -6796,7 +6796,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         orcaDispatchId: null,
         terminalHandle: null,
         sessionId: "sess-ora-p",
-        result: JSON.stringify({ result: "APPROVE", points: ["优先 points[0] 结论", "次要说明"] }),
+        result: JSON.stringify({ result: "APPROVE", findings: [{ id: "P1", severity: "minor", section: null, claim: "结构化 findings[0] 结论", acceptance_criteria: null, prior_id: null }] }),
         startedAt: "2026-12-08T01:00:00.000Z",
         endedAt: "2026-12-08T01:03:00.000Z",
       });
@@ -6933,7 +6933,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         }),
       );
       expect(data.oracles.find((o) => o["caseId"] === "ora-points")).toEqual(
-        expect.objectContaining({ round: 2, summary: "优先 points[0] 结论" }),
+        expect.objectContaining({ round: 2, summary: "结构化 findings[0] 结论" }),
       );
       expect(data.oracles.find((o) => o["caseId"] === "ora-finding")).toEqual(
         expect.objectContaining({ round: 1, summary: "缺少幂等键与回放保护" }),
@@ -6953,7 +6953,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       );
       expect(snap.pipelines[0]!.totals.open).toBe(3);
       const oraStep = snap.pipelines[0]!.steps.find((s) => s.caseId === "ora-points");
-      expect(oraStep).toEqual(expect.objectContaining({ round: 2, summary: "优先 points[0] 结论" }));
+      expect(oraStep).toEqual(expect.objectContaining({ round: 2, summary: "结构化 findings[0] 结论" }));
 
       const outdatedRemote = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
@@ -9948,108 +9948,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(newerTxt).toContain("v1.11.0（高于插件 v1.10.4）");
     expect(newerTxt).not.toContain("版本过旧");
     expect(newerTxt).not.toContain("升级至 v1.10.4");
-  });
-
-  it("F1 (rev-0c373ec2): ignores legacy fieldSources.enforce in snapshots and persisted panel cache so phantom overrides are never counted or sent to v1.config.unset", async () => {
-    const basePol = {
-      source: "repo" as const,
-      path: "/remote/repo/.owlgate/policy.yaml",
-      layers: { global: "/home/dev/.config/owlgate/policy.yaml", repo: "/remote/repo/.owlgate/policy.yaml" },
-      hashes: { global: "h-g1", repo: "h-r1" },
-      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
-      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
-      oracleCandidates: [{ agent: "claude", model: "claude-opus-5-5", effort: "xhigh" }],
-      reviewerCandidates: [{ agent: "codex", model: "gpt-6.2-astra", effort: "high" }],
-      rules: [],
-    };
-    const mkSnap = (fieldSources: Record<string, "default" | "global" | "repo">): V1PanelSnapshot => ({
-      hostId: "env:Gcp",
-      hosts: [
-        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
-        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
-      ],
-      repos: [{ path: "/remote/repo", name: "repo", hasOverride: true }],
-      repoRoot: "/remote/repo",
-      pluginVersion: "2.0.0",
-      cliVersion: "2.0.0",
-      cliMissing: false,
-      cliUpdateAvailable: false,
-      presence: "online",
-      paused: false,
-      pipelines: [],
-      policy: { ...basePol, fieldSources } as unknown as PolicySummaryView,
-      globalPolicy: { ...basePol, source: "global", fieldSources: { enforce: "global", "cross_family.reviewer": "global" } } as unknown as PolicySummaryView,
-      lastSuccessAt: "2026-12-09T00:00:00.000Z",
-      refreshedAt: "2026-12-09T00:00:00.000Z",
-    });
-
-    // Case A: only legacy fieldSources.enforce is "repo" (plus persisted panel cache containing it) -> 0 overrides, no unset button
-    const enforceOnlySnap = mkSnap({ enforce: "repo", "cross_family.reviewer": "global" });
-    const hOnly = loadV1PanelHarness(
-      {
-        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/remote/repo", repoRoot: "/remote/repo", worktreePath: "/remote/repo" }),
-        "v1.snapshot": () => enforceOnlySnap,
-        "v1.config.show": () => ({ ok: true, scope: "repo", policy: enforceOnlySnap.policy }),
-        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
-        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
-      },
-      {
-        initialStorage: {
-          activeHost: "env:Gcp",
-          panelTab: "settings",
-          settingsTab: "review",
-          settingsScope: "/remote/repo",
-          followWorkspace: false,
-          "panel.scopedPolicyCache": {
-            "env:Gcp\0/remote/repo": { fetchedAtMs: Date.now(), policy: enforceOnlySnap.policy },
-          },
-        },
-      },
-    );
-    hOnly.setup({ subscriptions: [] });
-    for (let i = 0; i < 8; i += 1) await Promise.resolve();
-    const onlyTree = hOnly.Panel();
-    const onlyTxt = collectText(onlyTree);
-    expect(onlyTxt).toContain("当前仓库全部继承全局默认");
-    expect(onlyTxt).not.toContain("本仓库覆盖");
-    expect(findNodes(onlyTree, (n) => n.type === "Button" && collectText(n).includes("清除覆盖"))).toHaveLength(0);
-
-    // Case B: both legacy enforce and real cross_family.reviewer are "repo" -> count is 1 and "清除覆盖" only unsets cross_family.reviewer
-    const mixedSnap = mkSnap({ enforce: "repo", "cross_family.reviewer": "repo", "review.max_rounds": "global" });
-    const unsetCalls: Array<{ keys?: readonly string[] }> = [];
-    const hMixed = loadV1PanelHarness(
-      {
-        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/remote/repo", repoRoot: "/remote/repo", worktreePath: "/remote/repo" }),
-        "v1.snapshot": () => mixedSnap,
-        "v1.config.show": () => ({ ok: true, scope: "repo", policy: mixedSnap.policy }),
-        "v1.config.unset": (p) => {
-          unsetCalls.push(p as { keys?: readonly string[] });
-          return { ok: true, policy: { ...basePol, fieldSources: { "cross_family.reviewer": "global", "review.max_rounds": "global" } }, snapshot: mixedSnap };
-        },
-        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
-        "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
-      },
-      {
-        initialStorage: {
-          activeHost: "env:Gcp",
-          panelTab: "settings",
-          settingsTab: "review",
-          settingsScope: "/remote/repo",
-          followWorkspace: false,
-        },
-      },
-    );
-    hMixed.setup({ subscriptions: [] });
-    for (let i = 0; i < 8; i += 1) await Promise.resolve();
-    const mixedTree = hMixed.Panel();
-    const mixedTxt = collectText(mixedTree);
-    expect(mixedTxt).toContain("本仓库覆盖 1 项");
-    const clearBtn = findNodes(mixedTree, (n) => n.type === "Button" && collectText(n).includes("清除覆盖"))[0];
-    expect(clearBtn).toBeDefined();
-    (clearBtn!.props["onPress"] as () => void)();
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
-    expect(unsetCalls).toHaveLength(1);
-    expect(unsetCalls[0]?.keys).toEqual(["cross_family.reviewer"]);
   });
 
   it("refreshes visible paired-host panel on v1.agentStatus.changed with rate-limit/deferral and adapts keep-alive polling for timeline, settings, and running gates", async () => {

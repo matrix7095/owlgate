@@ -419,6 +419,12 @@ export async function handleOracle(
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
   const timeoutRaw = stringFlag(args.flags, "timeout"), timeoutOverride = timeoutRaw ? Number.parseFloat(timeoutRaw) : undefined;
   const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({ agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily });
+  const resolveOracleStageRubrics = (stage: "plan" | "decide", sha: string | null, policy: OwlGatePolicy, round: number, glob = new PicomatchGlobMatcher()) => {
+    const baseRef = sha ? resolveReviewBaseDetails(repoRoot, sha, undefined, branch).baseSha : null;
+    const basePol = baseRef ? loadPolicyForRef(repoRoot, baseRef, ctx.env ? { env: ctx.env } : undefined) : null;
+    const catalog = loadRubricCatalog({ repoRoot, repoMode: baseRef ? "git_ref" : "none", gitRef: baseRef, ...(ctx.env ? { env: ctx.env } : {}) });
+    return resolveEffectiveRubrics({ policy: basePol?.ok ? basePol.policy : policy, catalog: catalog.docs, role: "oracle", stage, round }, glob);
+  };
 
   try {
     if (sub === "plan") {
@@ -467,22 +473,7 @@ export async function handleOracle(
         createdAt: reusableCase?.createdAt ?? new Date().toISOString(),
       });
       const template = loadOracleTemplate(repoRoot, "oracle-plan.md");
-      const trustedBaseRef = headSha ? resolveReviewBaseDetails(repoRoot, headSha, undefined, branch).baseSha : null;
-      const basePolForPlan = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, ctx.env ? { env: ctx.env } : undefined) : null;
-      const planRubricPolicy = basePolForPlan?.ok ? basePolForPlan.policy : policy;
-      const planCatalog = loadRubricCatalog({
-        repoRoot,
-        repoMode: trustedBaseRef ? "git_ref" : "none",
-        gitRef: trustedBaseRef,
-        ...(ctx.env ? { env: ctx.env } : {}),
-      });
-      const planRubrics = resolveEffectiveRubrics({
-        policy: planRubricPolicy,
-        catalog: planCatalog.docs,
-        role: "oracle",
-        stage: "plan",
-        round,
-      }, new PicomatchGlobMatcher());
+      const planRubrics = resolveOracleStageRubrics("plan", headSha, policy, round);
       const planPromptHash = hashPromptTemplate(planRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${planRubrics.fingerprintSource}` : template);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
@@ -504,10 +495,13 @@ export async function handleOracle(
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
-      const conclusion = capped.conclusion, findings = conclusion.findings ?? [], points = conclusion.points ?? [];
+      const conclusion = capped.conclusion, findings = conclusion.findings ?? [];
       const softLanded = conclusion.result === "REVISE" && round >= planMaxRounds, approved = conclusion.result === "APPROVE" || softLanded;
       const effectiveResult = approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
+      const rubricDowngradeNotes = capped.downgraded.length > 0
+        ? [`Downgraded ${capped.downgraded.length} advisory rubric finding(s) from blocker to major: ${capped.downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`]
+        : [];
 
       persistPlanFindings(store, caseId, round, conclusion, approved && !softLanded);
       const endIso = new Date().toISOString();
@@ -524,14 +518,15 @@ export async function handleOracle(
       store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
 
-      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, points });
+      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, notes: rubricDowngradeNotes });
       const nextHint = !approved ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const head = `${effectiveResult} (${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
         exitCode: approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
-          findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded, points, ...pickFields(pick),
+          findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
+          ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...pickFields(pick),
         }).output,
         plainText: `${head}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };
@@ -596,22 +591,7 @@ export async function handleOracle(
       try { preBaseSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
       const caseRec = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "running", round: 1, baseSha: preBaseSha, planPath: optAbs });
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
-      const decideBaseRef = preBaseSha ? resolveReviewBaseDetails(repoRoot, preBaseSha, undefined, branch).baseSha : null;
-      const decideBasePol = decideBaseRef ? loadPolicyForRef(repoRoot, decideBaseRef, ctx.env ? { env: ctx.env } : undefined) : null;
-      const decideRubricPolicy = decideBasePol?.ok ? decideBasePol.policy : policy;
-      const decideCatalog = loadRubricCatalog({
-        repoRoot,
-        repoMode: decideBaseRef ? "git_ref" : "none",
-        gitRef: decideBaseRef,
-        ...(ctx.env ? { env: ctx.env } : {}),
-      });
-      const decideRubrics = resolveEffectiveRubrics({
-        policy: decideRubricPolicy,
-        catalog: decideCatalog.docs,
-        role: "oracle",
-        stage: "decide",
-        round: 1,
-      }, glob);
+      const decideRubrics = resolveOracleStageRubrics("decide", preBaseSha, policy, 1, glob);
       const decidePromptHash = hashPromptTemplate(decideRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${decideRubrics.fingerprintSource}` : template);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",

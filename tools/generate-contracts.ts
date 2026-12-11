@@ -3,23 +3,17 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import AjvModule from "ajv";
-import standaloneCodeModule from "ajv/dist/standalone/index.js";
-import * as esbuild from "esbuild";
 import { compile } from "json-schema-to-typescript";
 import ts from "typescript";
 
 interface AjvLike {
-  addSchema(schema: Record<string, unknown>, key: string): void;
+  compile(schema: Record<string, unknown>): unknown;
 }
 type AjvConstructor = new (opts: Record<string, unknown>) => AjvLike;
-type StandaloneCodeFn = (ajv: AjvLike, map: Record<string, string>) => string;
 
 const Ajv =
   ((AjvModule as unknown as { default?: AjvConstructor }).default ??
     (AjvModule as unknown as AjvConstructor));
-const standaloneCode =
-  ((standaloneCodeModule as unknown as { default?: StandaloneCodeFn }).default ??
-    (standaloneCodeModule as unknown as StandaloneCodeFn));
 
 const ROOT = resolve(import.meta.dirname, "..");
 const SCHEMAS_DIR = join(ROOT, "contracts", "schemas");
@@ -30,6 +24,283 @@ const HEADER = [
   "// DO NOT EDIT BY HAND. Run `npm run contracts:generate` instead.",
   "",
 ].join("\n");
+
+const SUPPORTED_SCHEMA_KEYWORDS = new Set([
+  "$schema", "$id", "title", "description", "definitions", "$ref",
+  "type", "const", "enum", "required", "properties", "additionalProperties",
+  "dependencies", "minProperties", "propertyNames", "items", "minItems",
+  "minLength", "maxLength", "minimum", "maximum", "pattern", "oneOf", "anyOf",
+]);
+
+const VALID_SCHEMA_TYPES = new Set(["null", "boolean", "string", "number", "integer", "array", "object"]);
+const SUPPORTED_REF_RE = /^#\/definitions\/[^/~]+$/;
+const NUMERIC_KEYWORDS = new Set(["minLength", "maxLength", "minimum", "maximum", "minItems", "minProperties"]);
+
+const isPlainSchemaObj = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+export function assertSupportedSchemaKeywords(
+  node: unknown,
+  schemaFile: string,
+  path = "#",
+  rootDefs?: Readonly<Record<string, unknown>>,
+): void {
+  if (!isPlainSchemaObj(node)) {
+    throw new Error(`Unsupported non-object schema in ${schemaFile} at ${path}. Extend tools/generate-contracts.ts before using it.`);
+  }
+  const defs = rootDefs ?? (isPlainSchemaObj(node["definitions"]) ? node["definitions"] : undefined);
+  for (const [k, v] of Object.entries(node)) {
+    if (!SUPPORTED_SCHEMA_KEYWORDS.has(k)) {
+      throw new Error(`Unsupported JSON Schema keyword "${k}" in ${schemaFile} at ${path}. Extend tools/generate-contracts.ts before using it.`);
+    }
+    if (k === "$ref") {
+      if (typeof v !== "string" || !SUPPORTED_REF_RE.test(v)) {
+        throw new Error(`Unsupported $ref "${String(v)}" in ${schemaFile} at ${path}. Only flat "#/definitions/<name>" refs are supported.`);
+      }
+      const targetName = v.slice("#/definitions/".length);
+      if (!defs || !Object.prototype.hasOwnProperty.call(defs, targetName)) {
+        throw new Error(`Unresolved $ref "${v}" in ${schemaFile} at ${path}.`);
+      }
+    } else if (k === "type") {
+      const types = Array.isArray(v) ? v : [v];
+      if (types.length === 0 || !types.every((t) => typeof t === "string" && VALID_SCHEMA_TYPES.has(t))) {
+        throw new Error(`Unsupported "type" value in ${schemaFile} at ${path}.`);
+      }
+    } else if (k === "properties" || k === "definitions") {
+      if (!isPlainSchemaObj(v)) {
+        throw new Error(`Invalid "${k}" value in ${schemaFile} at ${path}: expected object.`);
+      }
+      for (const [subKey, subSchema] of Object.entries(v)) {
+        assertSupportedSchemaKeywords(subSchema, schemaFile, `${path}/${k}/${subKey}`, defs);
+      }
+    } else if (k === "dependencies") {
+      if (!isPlainSchemaObj(v)) {
+        throw new Error(`Invalid "dependencies" value in ${schemaFile} at ${path}: expected object.`);
+      }
+      for (const [subKey, subVal] of Object.entries(v)) {
+        if (Array.isArray(subVal)) {
+          if (!subVal.every((s) => typeof s === "string")) {
+            throw new Error(`Invalid array dependency "${subKey}" in ${schemaFile} at ${path}.`);
+          }
+        } else {
+          assertSupportedSchemaKeywords(subVal, schemaFile, `${path}/dependencies/${subKey}`, defs);
+        }
+      }
+    } else if (k === "oneOf" || k === "anyOf") {
+      if (!Array.isArray(v) || v.length === 0) {
+        throw new Error(`Invalid "${k}" value in ${schemaFile} at ${path}: expected non-empty array.`);
+      }
+      v.forEach((branch, idx) => assertSupportedSchemaKeywords(branch, schemaFile, `${path}/${k}/${idx}`, defs));
+    } else if (k === "items" || k === "propertyNames") {
+      assertSupportedSchemaKeywords(v, schemaFile, `${path}/${k}`, defs);
+    } else if (k === "additionalProperties") {
+      if (typeof v !== "boolean") {
+        assertSupportedSchemaKeywords(v, schemaFile, `${path}/additionalProperties`, defs);
+      }
+    } else if (k === "required") {
+      if (!Array.isArray(v) || !v.every((s) => typeof s === "string")) {
+        throw new Error(`Invalid "required" value in ${schemaFile} at ${path}: expected string[].`);
+      }
+    } else if (k === "enum") {
+      if (!Array.isArray(v)) {
+        throw new Error(`Invalid "enum" value in ${schemaFile} at ${path}: expected array.`);
+      }
+    } else if (k === "pattern") {
+      if (typeof v !== "string") {
+        throw new Error(`Invalid "pattern" value in ${schemaFile} at ${path}: expected string.`);
+      }
+      try { new RegExp(v, "u"); } catch (err) {
+        throw new Error(`Invalid Unicode regex pattern "${v}" in ${schemaFile} at ${path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (NUMERIC_KEYWORDS.has(k)) {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        throw new Error(`Invalid "${k}" value in ${schemaFile} at ${path}: expected finite number.`);
+      }
+    }
+  }
+}
+
+function stripMetadata(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(stripMetadata);
+  if (!isPlainSchemaObj(node)) return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "$schema" || k === "$id" || k === "title" || k === "description") continue;
+    if (k === "const" || k === "enum") {
+      out[k] = v;
+    } else if (k === "properties" || k === "definitions") {
+      const mapped: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) mapped[pk] = stripMetadata(pv);
+      out[k] = mapped;
+    } else if (k === "dependencies") {
+      const mapped: Record<string, unknown> = {};
+      for (const [dk, dv] of Object.entries(v as Record<string, unknown>)) mapped[dk] = Array.isArray(dv) ? dv : stripMetadata(dv);
+      out[k] = mapped;
+    } else {
+      out[k] = stripMetadata(v);
+    }
+  }
+  return out;
+}
+
+const VALIDATOR_ENGINE_SOURCE = `const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const esc = (s) => String(s).replace(/~/g, "~0").replace(/\\//g, "~1");
+const rxCache = new Map();
+const getRx = (pat) => {
+  let r = rxCache.get(pat);
+  if (!r) { r = new RegExp(pat, "u"); rxCache.set(pat, r); }
+  return r;
+};
+function deepEq(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEq(x, b[i]));
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => hasOwn(b, k) && deepEq(a[k], b[k]));
+}
+function matchType(v, t) {
+  if (t === "null") return v === null;
+  if (t === "boolean") return typeof v === "boolean";
+  if (t === "string") return typeof v === "string";
+  if (t === "number") return typeof v === "number" && Number.isFinite(v);
+  if (t === "integer") return typeof v === "number" && Number.isInteger(v);
+  if (t === "array") return Array.isArray(v);
+  if (t === "object") return isObj(v);
+  return false;
+}
+function resolveRef(root, ref) {
+  if (!ref.startsWith("#/definitions/")) throw new Error("Unsupported $ref: " + ref);
+  const name = ref.slice("#/definitions/".length);
+  const target = root.definitions && hasOwn(root.definitions, name) ? root.definitions[name] : null;
+  if (!target) throw new Error("Missing $ref target: " + ref);
+  return target;
+}
+function checkNode(root, s, v, ip, sp, errs) {
+  if (s.$ref) { checkNode(root, resolveRef(root, s.$ref), v, ip, s.$ref, errs); return; }
+  if (s.type !== undefined) {
+    const types = Array.isArray(s.type) ? s.type : [s.type];
+    if (!types.some((t) => matchType(v, t))) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + types.join(",") });
+      return;
+    }
+  }
+  if (hasOwn(s, "const") && !deepEq(v, s.const)) {
+    errs.push({ instancePath: ip, schemaPath: sp + "/const", keyword: "const", params: { allowedValue: s.const }, message: "must be equal to constant" });
+  }
+  if (s.enum && !s.enum.some((e) => deepEq(v, e))) {
+    errs.push({ instancePath: ip, schemaPath: sp + "/enum", keyword: "enum", params: { allowedValues: s.enum }, message: "must be equal to one of the allowed values" });
+  }
+  if (typeof v === "string") {
+    if (s.minLength !== undefined && [...v].length < s.minLength) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" });
+    }
+    if (s.maxLength !== undefined && [...v].length > s.maxLength) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" });
+    }
+    if (s.pattern !== undefined && !getRx(s.pattern).test(v)) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/pattern", keyword: "pattern", params: { pattern: s.pattern }, message: 'must match pattern "' + s.pattern + '"' });
+    }
+  } else if (typeof v === "number") {
+    if (s.minimum !== undefined && v < s.minimum) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/minimum", keyword: "minimum", params: { comparison: ">=", limit: s.minimum }, message: "must be >= " + s.minimum });
+    }
+    if (s.maximum !== undefined && v > s.maximum) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/maximum", keyword: "maximum", params: { comparison: "<=", limit: s.maximum }, message: "must be <= " + s.maximum });
+    }
+  } else if (Array.isArray(v)) {
+    if (s.minItems !== undefined && v.length < s.minItems) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/minItems", keyword: "minItems", params: { limit: s.minItems }, message: "must NOT have fewer than " + s.minItems + " items" });
+    }
+    if (s.items && isObj(s.items)) {
+      for (let i = 0; i < v.length; i += 1) checkNode(root, s.items, v[i], ip + "/" + i, sp + "/items", errs);
+    }
+  } else if (isObj(v)) {
+    const keys = Object.keys(v);
+    if (s.minProperties !== undefined && keys.length < s.minProperties) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/minProperties", keyword: "minProperties", params: { limit: s.minProperties }, message: "must NOT have fewer than " + s.minProperties + " properties" });
+    }
+    if (s.required) {
+      for (const req of s.required) {
+        if (!hasOwn(v, req) || v[req] === undefined) {
+          errs.push({ instancePath: ip, schemaPath: sp + "/required", keyword: "required", params: { missingProperty: req }, message: "must have required property '" + req + "'" });
+        }
+      }
+    }
+    if (s.dependencies) {
+      for (const [prop, dep] of Object.entries(s.dependencies)) {
+        if (!hasOwn(v, prop) || v[prop] === undefined) continue;
+        if (Array.isArray(dep)) {
+          for (const req of dep) {
+            if (!hasOwn(v, req) || v[req] === undefined) {
+              errs.push({ instancePath: ip, schemaPath: sp + "/dependencies", keyword: "dependencies", params: { property: prop, missingProperty: req, depsCount: dep.length, deps: dep.join(", ") }, message: "must have property " + req + " when property " + prop + " is present" });
+            }
+          }
+        } else if (isObj(dep)) {
+          checkNode(root, dep, v, ip, sp + "/dependencies/" + esc(prop), errs);
+        }
+      }
+    }
+    if (s.propertyNames) {
+      for (const k of keys) {
+        const sub = [];
+        checkNode(root, s.propertyNames, k, ip, sp + "/propertyNames", sub);
+        if (sub.length > 0) {
+          errs.push(...sub, { instancePath: ip, schemaPath: sp + "/propertyNames", keyword: "propertyNames", params: { propertyName: k }, message: "property name must be valid" });
+        }
+      }
+    }
+    for (const k of keys) {
+      if (s.properties && hasOwn(s.properties, k)) {
+        if (v[k] !== undefined) {
+          checkNode(root, s.properties[k], v[k], ip + "/" + esc(k), sp + "/properties/" + esc(k), errs);
+        }
+      } else if (s.additionalProperties === false) {
+        errs.push({ instancePath: ip, schemaPath: sp + "/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: k }, message: "must NOT have additional properties" });
+      } else if (isObj(s.additionalProperties)) {
+        checkNode(root, s.additionalProperties, v[k], ip + "/" + esc(k), sp + "/additionalProperties", errs);
+      }
+    }
+  }
+  if (s.anyOf) {
+    const branchErrs = [];
+    let matched = false;
+    for (let i = 0; i < s.anyOf.length; i += 1) {
+      const sub = [];
+      checkNode(root, s.anyOf[i], v, ip, sp + "/anyOf/" + i, sub);
+      if (sub.length === 0) { matched = true; break; }
+      branchErrs.push(...sub);
+    }
+    if (!matched) {
+      errs.push(...branchErrs, { instancePath: ip, schemaPath: sp + "/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" });
+    }
+  }
+  if (s.oneOf) {
+    const passing = [];
+    const branchErrs = [];
+    for (let i = 0; i < s.oneOf.length; i += 1) {
+      const sub = [];
+      checkNode(root, s.oneOf[i], v, ip, sp + "/oneOf/" + i, sub);
+      if (sub.length === 0) passing.push(i);
+      else branchErrs.push(...sub);
+    }
+    if (passing.length !== 1) {
+      if (passing.length === 0) errs.push(...branchErrs);
+      errs.push({ instancePath: ip, schemaPath: sp + "/oneOf", keyword: "oneOf", params: { passingSchemas: passing.length > 1 ? passing : null }, message: "must match exactly one schema in oneOf" });
+    }
+  }
+}
+function createValidator(schema) {
+  function validate(data) {
+    const errs = [];
+    checkNode(schema, schema, data, "", "#", errs);
+    validate.errors = errs.length > 0 ? errs : null;
+    return errs.length === 0;
+  }
+  validate.errors = null;
+  return validate;
+}`;
 
 interface SchemaEntry {
   file: string;
@@ -47,11 +318,7 @@ function toExportNames(file: string, schema: Record<string, unknown>): {
   const key = file.replace(/\.schema\.json$/, "");
   const title = typeof schema["title"] === "string" ? schema["title"] : key;
   const typeName = title.replace(/[^A-Za-z0-9]/g, "");
-  return {
-    key,
-    typeName,
-    validatorName: `validate${typeName}`,
-  };
+  return { key, typeName, validatorName: `validate${typeName}` };
 }
 
 export async function buildContractArtifacts(
@@ -72,6 +339,13 @@ export async function buildContractArtifacts(
     return { file, ...names, schema };
   });
 
+  // Enforce strict Ajv schema compilation AND our supported-keyword allowlist at codegen time.
+  const ajv = new Ajv({ allErrors: true, strict: true });
+  for (const entry of entries) {
+    assertSupportedSchemaKeywords(entry.schema, entry.file);
+    ajv.compile(entry.schema);
+  }
+
   const typeChunks: string[] = [HEADER];
   for (const entry of entries) {
     const compiled = await compile(entry.schema, entry.typeName, {
@@ -79,51 +353,16 @@ export async function buildContractArtifacts(
       additionalProperties: false,
       strictIndexSignatures: true,
       enableConstEnums: false,
-      style: {
-        singleQuote: false,
-        semi: true,
-      },
+      style: { singleQuote: false, semi: true },
     });
     typeChunks.push(`// Source: contracts/schemas/${entry.file}\n${compiled.trim()}\n`);
   }
   const typesSource = `${typeChunks.join("\n").trimEnd()}\n`;
 
-  const ajv = new Ajv({
-    allErrors: true,
-    strict: true,
-    code: {
-      source: true,
-      esm: true,
-    },
-  });
-
-  const exportMap: Record<string, string> = {};
-  for (const entry of entries) {
-    const id = typeof entry.schema["$id"] === "string" ? entry.schema["$id"] : entry.file;
-    ajv.addSchema(entry.schema, id);
-    exportMap[entry.validatorName] = id;
-  }
-
-  const rawValidators = standaloneCode(ajv, exportMap);
-  const bundled = await esbuild.build({
-    stdin: {
-      contents: rawValidators,
-      resolveDir: ROOT,
-      loader: "js",
-    },
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    packages: "bundle",
-    target: "es2024",
-    write: false,
-  });
-  const bundledCode = bundled.outputFiles[0]?.text;
-  if (!bundledCode) {
-    throw new Error("esbuild produced no output for standalone validators");
-  }
-  const validatorsSource = `${HEADER}${bundledCode.trimEnd()}\n`;
-
+  const validatorExports = entries.map(
+    (e) => `export const ${e.validatorName} = createValidator(${JSON.stringify(stripMetadata(e.schema))});`,
+  );
+  const validatorsSource = `${HEADER}${VALIDATOR_ENGINE_SOURCE}\n${validatorExports.join("\n")}\n`;
   const runtimeImportViolations = findExternalImports(validatorsSource);
 
   const dtsLines: string[] = [
@@ -143,12 +382,8 @@ export async function buildContractArtifacts(
     "  errors?: RawValidationError[] | null;",
     "}",
     "",
+    ...entries.map((e) => `export declare const ${e.validatorName}: RawValidator<${e.typeName}>;`),
   ];
-  for (const entry of entries) {
-    dtsLines.push(
-      `export declare const ${entry.validatorName}: RawValidator<${entry.typeName}>;`,
-    );
-  }
   const dtsSource = `${dtsLines.join("\n")}\n`;
 
   const indexLines: string[] = [
@@ -233,25 +468,15 @@ export function findExternalImports(source: string): string[] {
   const violations: string[] = [];
 
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       violations.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       violations.push(node.moduleSpecifier.text);
     } else if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const arg = node.arguments[0];
         violations.push(arg && ts.isStringLiteral(arg) ? arg.text : "<dynamic-import>");
-      } else if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "require"
-      ) {
+      } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
         const arg = node.arguments[0];
         violations.push(arg && ts.isStringLiteral(arg) ? arg.text : "<dynamic-require>");
       }
@@ -268,12 +493,8 @@ async function main(): Promise<void> {
   const { files, runtimeImportViolations } = await buildContractArtifacts();
 
   if (runtimeImportViolations.length > 0) {
-    console.error(
-      "ERROR: Generated standalone validators import runtime packages (forbidden by 4.5):",
-    );
-    for (const v of runtimeImportViolations) {
-      console.error(`  - ${v}`);
-    }
+    console.error("ERROR: Generated standalone validators import runtime packages (forbidden by 4.5):");
+    for (const v of runtimeImportViolations) console.error(`  - ${v}`);
     process.exit(1);
   }
 
@@ -282,33 +503,21 @@ async function main(): Promise<void> {
     for (const [name, expected] of files) {
       const fullPath = join(OUT_DIR, name);
       let actual: string | null = null;
-      try {
-        actual = readFileSync(fullPath, "utf8");
-      } catch {
-        actual = null;
-      }
-      if (actual !== expected) {
-        diffs.push(name);
-      }
+      try { actual = readFileSync(fullPath, "utf8"); } catch { actual = null; }
+      if (actual !== expected) diffs.push(name);
     }
     if (diffs.length > 0) {
       console.error("ERROR: Generated contract files in src/contracts/ are out of date:");
-      for (const name of diffs) {
-        console.error(`  - src/contracts/${name}`);
-      }
+      for (const name of diffs) console.error(`  - src/contracts/${name}`);
       console.error("Run `npm run contracts:generate` and commit the result.");
       process.exit(1);
     }
-    console.log(
-      `OK: src/contracts/ matches contracts/schemas/ (${files.size} files, 0 runtime imports).`,
-    );
+    console.log(`OK: src/contracts/ matches contracts/schemas/ (${files.size} files, 0 runtime imports).`);
     return;
   }
 
   mkdirSync(OUT_DIR, { recursive: true });
-  for (const [name, content] of files) {
-    writeFileSync(join(OUT_DIR, name), content, "utf8");
-  }
+  for (const [name, content] of files) writeFileSync(join(OUT_DIR, name), content, "utf8");
   console.log(`Generated ${files.size} files in src/contracts/ (0 runtime imports).`);
 }
 

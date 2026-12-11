@@ -305,17 +305,22 @@ export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {
   appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, {
     kind: "plan", result: "APPROVE | REVISE",
     findings: [{ id: "P1", severity: "blocker | major | minor", section: "Exact Markdown heading text (or null if plan-wide)", claim: "Concise architectural issue or advisory note", acceptance_criteria: "Exact verifiable revision condition and all affected components (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null, rubric_id: null }],
-    resolved_prior_ids: [], points: ["Optional one-line summary notes"],
+    resolved_prior_ids: [],
   }, 'Rules: `result` MUST be `"REVISE"` iff at least one finding has `severity: "blocker"`; if only `major`/`minor` or `findings` is empty, `result` MUST be `"APPROVE"`. Every `blocker` MUST provide non-empty `acceptance_criteria`. Copy the exact Markdown heading text into `section` (or `null` if plan-wide). Set `rubric_id` ONLY when a finding comes specifically from an active rubric (leave `null` for core defects).');
   return `${lines.filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n")}\n`;
 }
 
-export function formatPlanFindingsForDisplay(findings: readonly OraclePlanFinding[], options?: { readonly softLanded?: boolean; readonly points?: readonly string[] }): string {
-  if (findings.length === 0) return (options?.points ?? []).map((p) => `- ${p}`).join("\n");
+export function formatPlanFindingsForDisplay(
+  findings: readonly OraclePlanFinding[],
+  options?: { readonly softLanded?: boolean; readonly notes?: readonly string[] },
+): string {
+  const noteLines = (options?.notes ?? []).map((n) => `- ${n}`);
+  if (findings.length === 0) return noteLines.join("\n");
   const blockers = findings.filter((f) => f.severity === "blocker"), nonBlockers = findings.filter((f) => f.severity !== "blocker"), sections: string[] = [];
   const fmt = (f: OraclePlanFinding, withCriteria: boolean) => `  - [${f.id}] (${f.severity})${f.section ? ` [${f.section}]` : ""}: ${f.claim}${withCriteria && f.acceptance_criteria?.trim() ? `\n    acceptance_criteria: ${f.acceptance_criteria.trim()}` : ""}`;
   if (blockers.length > 0) sections.push(options?.softLanded ? "Advisory watchpoints (unresolved at round cap — auto soft-landed; review during coding & forwarded to owlgate review):" : "Blockers (address ONLY these before re-running `owlgate oracle plan`):", ...blockers.map((f) => fmt(f, true)));
   if (nonBlockers.length > 0) sections.push(...(sections.length > 0 ? [""] : []), blockers.length > 0 && !options?.softLanded ? "Non-blocking notes (major/minor — DO NOT expand the plan to chase these; keep edits scoped to blockers):" : "Non-blocking advisory notes (major/minor — optional reference during implementation):", ...nonBlockers.map((f) => fmt(f, false)));
+  if (noteLines.length > 0) sections.push("", ...noteLines);
   return sections.join("\n");
 }
 

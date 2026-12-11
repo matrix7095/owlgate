@@ -3,7 +3,7 @@ import { stringify as stringifyYaml } from "yaml";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { applyPolicyPatch, promotePolicyKeys, setPolicyKey, unsetPolicyKeys, type PolicyWriteResult, type WritablePolicyScope } from "../../../adapters/fs/policy-writer.js";
-import { createStarterRubricFile, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
+import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isSameFsPath, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -103,12 +103,7 @@ export async function handleConfig(
     const warnings = [...loaded.warnings, ...cat.warnings];
     const redundantRepoKeys = resolvedRepoRoot ? detectRedundantRepoKeys(resolvedRepoRoot, loaded.layers, ctx.env) : [];
     if (redundantRepoKeys.length) warnings.push(`Repo policy keys duplicate lower layers and can be removed to inherit: owlgate config unset --scope repo ${redundantRepoKeys.join(" ")}`);
-    const rubricsCatalog = cat.docs.map((d) => ({
-      id: d.id, namespace: d.namespace, version: d.version, description: d.description,
-      roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
-      estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
-      preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
-    }));
+    const rubricsCatalog = formatRubricCatalogViews(cat.docs);
     return {
       ...okOutput("config", {
         scope: "effective", source: loaded.source, path: loaded.path, layers: loaded.layers,

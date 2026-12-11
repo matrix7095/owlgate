@@ -66,7 +66,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { supported: true, presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -204,7 +204,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
-      delegation: { supported: true, presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+      delegation: { presence: "online", route: "ask_human", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
       paused: false,
       pipelines: [],
       policy: BASE_POLICY,
@@ -222,7 +222,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
             ...snap,
             presence: "resting",
             delegation: {
-              supported: true,
               presence: "resting",
               route: "auto_decide",
               enabled: true,
@@ -316,7 +315,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(collectText(h.Panel())).toContain("运行中");
   });
 
-  it("blocks lease grant & legacy presence resting to old remote CLI lacking delegation.supported (Oracle P2)", async () => {
+  it("drops legacy v1.presence.set RPC and surfaces remote lease errors without calling bare presence", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-p2-worker-"));
     const remoteCmds: string[][] = [];
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
@@ -333,25 +332,25 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           listRepos: async () => [{ path: "/srv/app", name: "app" }],
           runRemote: async (_env, args) => {
             remoteCmds.push([...args]);
-            if (args[0] === "status") {
-              return {
-                ok: true,
-                output: {
-                  schema_version: 1,
-                  ok: true,
-                  command: "status",
-                  protocol_version: 1,
-                  data: {
-                    cliVersion: "3.0.0",
-                    presence: "online",
-                    paused: false,
-                    pipelines: [],
-                    policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
-                  },
-                },
-              };
+            if (args[0] === "presence" && args[1] === "resting") {
+              return { ok: false, output: null, error: "unknown flag --for; upgrade remote owlgate CLI" };
             }
-            return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "unknown", protocol_version: 1, data: {} } };
+            return {
+              ok: true,
+              output: {
+                schema_version: 1,
+                ok: true,
+                command: args[0] ?? "status",
+                protocol_version: 1,
+                data: {
+                  cliVersion: "3.0.0",
+                  presence: "online",
+                  paused: false,
+                  pipelines: [],
+                  policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+                },
+              },
+            };
           },
         },
       })({
@@ -362,25 +361,16 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // 1. Direct grantLease to old remote CLI -> fails closed, sends ZERO presence resting
+      expect(handlers.has("v1.presence.set")).toBe(false);
+
       const directRes = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "env:OldGcp",
         scopeType: "global",
         forDuration: "2h",
       })) as V1DelegationLeaseActionResult;
       expect(directRes.ok).toBe(false);
-      expect(directRes.skippedHosts?.[0]?.hostId).toBe("env:OldGcp");
-      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+      expect(directRes.error).toContain("upgrade remote owlgate CLI");
 
-      // 2. Legacy v1.presence.set resting to old remote CLI -> also blocked, ZERO presence resting
-      const legacyRes = (await handlers.get("v1.presence.set")!({
-        hostId: "env:OldGcp",
-        mode: "resting",
-      })) as V1DelegationLeaseActionResult;
-      expect(legacyRes.ok).toBe(false);
-      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
-
-      // 3. Local grantLease with syncRemoteHosts=true -> succeeds locally, skips OldGcp with visible warning
       const syncRes = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
         scopeType: "global",
@@ -390,7 +380,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(syncRes.ok).toBe(true);
       expect(syncRes.skippedHosts).toHaveLength(1);
       expect(syncRes.skippedHosts?.[0]?.label).toBe("OldGcp");
-      expect(remoteCmds.some((c) => c[0] === "presence")).toBe(false);
+      expect(remoteCmds.every((c) => c[0] !== "presence" || c.includes("--for"))).toBe(true);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -442,7 +432,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                     presence: "online", paused: false,
                     // Stale historical pipeline entry at /srv/owlgate claiming matrix7095/owlgate despite changed live origin!
                     pipelines: isChanged ? [{ worktreePath: "/srv/owlgate", repo: "matrix7095/owlgate", branch: "main", updatedAt: "2026-12-01T00:00:00Z", state: "pass", totals: { durationMs: 0, tokens: 0, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [] }] : [],
-                    delegation: { supported: true, presence: "online", route: "default_online" },
+                    delegation: { presence: "online", route: "default_online" },
                     policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
                   },
                 },

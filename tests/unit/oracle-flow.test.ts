@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
@@ -115,7 +115,6 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
         statuses.push(s);
         return { ok: true };
       },
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -168,9 +167,10 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
             "utf8",
           );
         } else if (nextOracleMode === "plan_approve") {
+          expect(specText).not.toContain('"points"');
           writeFileSync(
             conclusionPath,
-            JSON.stringify({ kind: "plan", result: "APPROVE", points: ["Looks solid"] }),
+            JSON.stringify({ kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] }),
             "utf8",
           );
         } else if (nextOracleMode === "decide_bad_then_good") {
@@ -414,17 +414,23 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     );
     expect(approveWithBlocker.ok).toBe(false);
 
-    const legacyRevise = validateOracleConclusionSemantics(
+    const strayPointsRevise = validateOracleConclusionSemantics(
       { kind: "plan", result: "REVISE", points: ["Fix this"] },
       { kind: "plan" },
     );
-    expect(legacyRevise.ok).toBe(false);
+    expect(strayPointsRevise.ok).toBe(false);
 
-    const legacyApprove = validateOracleConclusionSemantics(
+    const strayPointsApprove = validateOracleConclusionSemantics(
       { kind: "plan", result: "APPROVE", points: ["Looks good"] },
       { kind: "plan" },
     );
-    expect(legacyApprove.ok).toBe(true);
+    expect(strayPointsApprove.ok).toBe(false);
+
+    const cleanApprove = validateOracleConclusionSemantics(
+      { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] },
+      { kind: "plan" },
+    );
+    expect(cleanApprove.ok).toBe(true);
 
     const hydrated = hydratePriorPlanBlockerAcceptanceCriteria(
       {
@@ -661,7 +667,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -983,7 +988,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -1442,7 +1446,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const fakeForge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true, state: "success", context: "owlgate/review" }),
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
@@ -1538,6 +1541,43 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(arbSpec).toContain("export const x = 2;");
       expect(arbSpec).not.toContain("BUNDLE_NOISE");
       expect(arbSpec).toContain("Omitted generated artifact diff(s): app.bundle.mjs");
+
+      // Regression: stray legacy "points" in oracle plan conclusion fails closed and recovers via structured retry.
+      const retryPlan = join(stateDir, "stray-points-plan.md");
+      writeFileSync(retryPlan, "# Plan\n\n## Design\n- Test stray points retry.\n", "utf8");
+      let strayAttempt = 0;
+      const retrySpecs: string[] = [];
+      const retryCtx = {
+        ...ctx,
+        orca: {
+          ...ctx.orca,
+          workerStart: async (req: OrcaWorkerStartRequest) => {
+            const spec = readFileSync(req.specPath, "utf8");
+            retrySpecs.push(spec);
+            const conc = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+            mkdirSync(dirname(conc), { recursive: true });
+            strayAttempt += 1;
+            writeFileSync(
+              conc,
+              JSON.stringify(
+                strayAttempt === 1
+                  ? { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [], points: ["legacy stray field"] }
+                  : { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] },
+              ),
+              "utf8",
+            );
+            return {
+              status: "ready" as const, recoverableStartUnknown: false, runId: `run_stray_${strayAttempt}`,
+              taskId: `task_stray_${strayAttempt}`, dispatchId: `ctx_stray_${strayAttempt}`,
+              terminal: `term_stray_${strayAttempt}`, state: "ready" as const, keptOpen: true, notes: ["ready"],
+            };
+          },
+        },
+      };
+      const strayRes = await runCli(["oracle", "plan", retryPlan, "--json"], retryCtx);
+      expect(strayRes.exitCode).toBe(0);
+      expect(strayAttempt).toBe(2);
+      expect(retrySpecs[1]).toContain("additionalProperty");
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

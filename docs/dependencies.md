@@ -16,8 +16,6 @@ Node.js `>= 24.0.0` built-ins cover SQLite (`node:sqlite`), SHA-256 (`node:crypt
 | Package | Pinned Version | Purpose |
 |---|---|---|
 | `@changesets/cli` | `3.1.0` | Changeset authoring, semantic versioning, and major-bump checks. |
-| `@inlang/paraglide-js` | `3.5.1` | Build-time i18n compiler generating zero-dependency typed ESM message modules in `src/apps/plugin/i18n/generated/`. |
-| `@inlang/plugin-message-format` | `4.6.4` | Local Inlang message-format plugin for offline deterministic `messages/{locale}.json` compilation. |
 | `@stryker-mutator/core` | `10.1.1` | Mutation testing on `kernel/policy`, `kernel/risk`, and `kernel/review-loop`. |
 | `@stryker-mutator/vitest-runner` | `10.1.1` | Vitest adapter for Stryker mutation runs. |
 | `@types/node` | `26.6.11` | TypeScript declarations for Node 24/26 built-ins including `node:sqlite`. |

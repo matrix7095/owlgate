@@ -2,6 +2,7 @@ export { buildOpenCodeGuidancePluginSource, inspectOpenCodePluginSource, OWLGATE
 export { buildPiGuidanceExtensionSource, inspectPiExtensionSource, OWLGATE_PI_EXTENSION_FILENAME, OWLGATE_PI_EXTENSION_MARKER } from "./pi-guidance-extension.js";
 
 export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode" | "pi";
+import { isPlainObject } from "./utils.js";
 export type GuidanceClient = "claude" | "codex" | "agy" | "opencode" | "pi";
 export type GuidanceEvent = "session_start" | "turn_start";
 export type GuidanceAgentState = "active" | "paused_by_switch" | "not_installed" | "partial" | "needs_trust" | "disabled_by_user" | "unsupported";
@@ -65,7 +66,6 @@ export const isActiveOwlgateHookCommand = (cmd: unknown): boolean => typeof cmd 
 export const isRemovedOwlgateHookCommand = (cmd: unknown): boolean => typeof cmd === "string" && cmd.includes(OWLGATE_REMOVED_MARKER);
 export const isAnyOwlgateHookCommand = (cmd: unknown): boolean => isActiveOwlgateHookCommand(cmd) || isRemovedOwlgateHookCommand(cmd);
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const cloneJson = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const isOwlgateHandler = (h: unknown, pred: (cmd: unknown) => boolean): h is Record<string, unknown> => isPlainObject(h) && pred(h["command"]);
 const groupHas = (g: unknown, pred: (cmd: unknown) => boolean): boolean => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].some((h) => isOwlgateHandler(h, pred));
@@ -281,11 +281,6 @@ export function formatCodexTrustReceipt(r: CodexTrustReceipt): string[] {
   for (const k of r.disabled) lines.push(`Codex hook explicitly disabled (not auto-enabled): ${k}`);
   return lines;
 }
-
-export const guidanceActionMessage = (label: string, receipt: CodexTrustReceipt | null, warnings: readonly string[]): string => {
-  const detail = receipt ? formatCodexTrustReceipt(receipt).join("; ") : (warnings[0] ?? "");
-  return detail ? `${label} (${detail})` : label;
-};
 
 export function parseCodexTrustReceipt(raw: unknown): CodexTrustReceipt | null {
   if (!isPlainObject(raw)) return null;

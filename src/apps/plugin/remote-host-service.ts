@@ -1,5 +1,6 @@
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import type { ActiveDelegationLeaseView, DelegationScriptProbeResult } from "../../kernel/delegation.js";
+import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
 import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type { DelegationDecisionRecord } from "../../ports/store.js";
@@ -9,11 +10,12 @@ import {
 } from "./orca-env.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
+import { cleanPolicyFieldSources } from "./policy-utils.js";
 import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
   type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
-  type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type RubricCatalogItemView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
+  type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type RubricCatalogItemView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
 const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
@@ -55,7 +57,6 @@ export function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: r
 const asStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length > 0 ? v : null);
 const asNumOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const asCount = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
-const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const mapObjList = <T,>(raw: unknown, fn: (r: Record<string, unknown>) => T | null): T[] =>
   (Array.isArray(raw) ? raw : []).filter(isPlainObj).map(fn).filter((x): x is T => x !== null);
 const strArr = (v: unknown): readonly string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : []);
@@ -142,17 +143,12 @@ const parsePolicyLayers = (raw: unknown): { readonly global?: string | null; rea
   const repo = typeof raw["repo"] === "string" || raw["repo"] === null ? (raw["repo"] as string | null) : undefined;
   return global === undefined && repo === undefined ? undefined : { ...(global !== undefined ? { global } : {}), ...(repo !== undefined ? { repo } : {}) };
 };
-const parseFieldSources = (raw: unknown): Readonly<Record<string, PolicyFieldSource>> | undefined => {
-  if (!isPlainObj(raw)) return undefined;
-  const entries = Object.entries(raw).filter(([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo"));
-  return entries.length > 0 ? (Object.fromEntries(entries) as Record<string, PolicyFieldSource>) : undefined;
-};
 const parseLayerHashes = (raw: unknown): { readonly global: string | null; readonly repo: string | null } | undefined =>
   isPlainObj(raw) ? { global: typeof raw["global"] === "string" ? raw["global"] : null, repo: typeof raw["repo"] === "string" ? raw["repo"] : null } : undefined;
 
 function parsePolicyPayload(raw: unknown): PolicySummaryView | null {
   if (!isPlainObj(raw)) return null;
-  const [path, layers, fieldSources, hashes] = [asStr(raw["path"]) ?? ".owlgate/policy.yaml", parsePolicyLayers(raw["layers"]), parseFieldSources(raw["fieldSources"]), parseLayerHashes(raw["hashes"])];
+  const [path, layers, fieldSources, hashes] = [asStr(raw["path"]) ?? ".owlgate/policy.yaml", parsePolicyLayers(raw["layers"]), cleanPolicyFieldSources(raw["fieldSources"]), parseLayerHashes(raw["hashes"])];
   if (raw["ok"] === false) {
     const errRepoLayer = layers?.repo ?? (raw["source"] === "repo" ? (asStr(raw["path"]) ?? undefined) : undefined);
     const errLayers = errRepoLayer ? { ...(layers ?? {}), repo: errRepoLayer } : layers;
@@ -170,28 +166,23 @@ function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
   return mergeScopedPolicyOverlays(isPlainObj(raw["layer"]) ? raw["layer"] : {}, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
 }
 
-async function probeRemoteVersion(runRemote: (envName: string, args: readonly string[]) => Promise<RemoteCliResult>, envName: string, hostId: string, ops?: RemoteHostOps): Promise<string | null> {
-  const verRes = await runRemote(envName, ["version"]).catch((err) => { ops?.onDiag?.("warn", "remote.version", hostId, `version probe failed: ${err instanceof Error ? err.message : String(err)}`); return null; });
-  return verRes?.ok && verRes.output?.data ? normalizeVersion(asStr(verRes.output.data["version"])) : null;
+function parseRemoteLease(raw: unknown): ActiveDelegationLeaseView | null {
+  if (!isPlainObj(raw) || typeof raw["leaseId"] !== "string" || typeof raw["expiresAt"] !== "string") return null;
+  return {
+    leaseId: raw["leaseId"],
+    scopeType: raw["scopeType"] === "repo" ? "repo" : "global",
+    repo: asStr(raw["repo"]),
+    maxDecisions: asNumOrNull(raw["maxDecisions"]) ?? 5,
+    usedDecisions: asNumOrNull(raw["usedDecisions"]) ?? 0,
+    grantedAt: asStr(raw["grantedAt"]) ?? "",
+    expiresAt: raw["expiresAt"],
+  };
 }
 
-function mapRemoteDelegation(raw: unknown, fallbackPresence: "online" | "resting"): DelegationSnapshotView {
-  if (!isPlainObj(raw) || raw["supported"] !== true) {
-    return { supported: false, presence: fallbackPresence, route: "legacy" };
-  }
+function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
+  if (!isPlainObj(raw) || typeof raw["presence"] !== "string") return null;
   const presence: "online" | "resting" = raw["presence"] === "resting" ? "resting" : "online";
-  const rawLease = isPlainObj(raw["activeLease"]) ? raw["activeLease"] : null;
-  const activeLease: ActiveDelegationLeaseView | null = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string"
-    ? {
-      leaseId: rawLease["leaseId"],
-      scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
-      repo: asStr(rawLease["repo"]),
-      maxDecisions: asNumOrNull(rawLease["maxDecisions"]) ?? 5,
-      usedDecisions: asNumOrNull(rawLease["usedDecisions"]) ?? 0,
-      grantedAt: asStr(rawLease["grantedAt"]) ?? "",
-      expiresAt: rawLease["expiresAt"],
-    }
-    : null;
+  const activeLease = parseRemoteLease(raw["activeLease"]);
   const rawProbe = isPlainObj(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
   const scriptProbe: DelegationScriptProbeResult | null = rawProbe
     ? {
@@ -220,7 +211,6 @@ function mapRemoteDelegation(raw: unknown, fallbackPresence: "online" | "resting
     ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) as Record<string, string | number>
     : null;
   return {
-    supported: true,
     presence,
     route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
     ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
@@ -302,8 +292,7 @@ export async function buildPairedEnvSnapshot(
 
   if (!statusRes.ok || !statusRes.output?.data) {
     const cliMissing = Boolean(statusRes.cliMissing);
-    let cliVersion = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
-    if (!cliMissing && !cliVersion && statusRes.output !== null) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
+    const cliVersion = normalizeVersion(asStr(statusRes.output?.data?.["cliVersion"]));
     const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
     const errText = cliUpdateAvailable ? `Remote host ${envName} CLI is outdated (v${cliVersion}); upgrade to v${PLUGIN_VERSION}.` : (statusRes.error ?? m.worker_host_unreachable({ envName }, { locale: options.ops?.locale ?? DEFAULT_LOCALE }));
     return {
@@ -316,9 +305,8 @@ export async function buildPairedEnvSnapshot(
   const data = statusRes.output.data;
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
   const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
-  let cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
+  const cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
-  if (!cliVersion) cliVersion = await probeRemoteVersion(runRemote, envName, options.hostId, options.ops);
 
   const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? pipelines[0]?.worktreePath ?? null;
@@ -393,8 +381,10 @@ export async function buildPairedEnvSnapshot(
   }
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const rawPresence: "online" | "resting" = data["presence"] === "resting" ? "resting" : "online";
-  const delegation = mapRemoteDelegation(data["delegation"], rawPresence);
-  const hostError = !hasRemotePipelines ? `Remote host ${envName} CLI is outdated${cliVersion ? ` (v${cliVersion})` : ""} and lacks pipeline data; upgrade to v${PLUGIN_VERSION}.` : null;
+  const delegation = mapRemoteDelegation(data["delegation"]);
+  const hostError = !hasRemotePipelines
+    ? `Remote host ${envName} CLI is outdated${cliVersion ? ` (v${cliVersion})` : ""} and lacks pipeline data; upgrade to v${PLUGIN_VERSION}.`
+    : null;
 
   const rawBadge = data["worktreeBadge"];
   const worktreeBadge: WorktreeBadgeConfig = rawBadge && typeof rawBadge === "object" && !Array.isArray(rawBadge)
@@ -409,7 +399,7 @@ export async function buildPairedEnvSnapshot(
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
-    presence: delegation.presence, delegation, paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
+    presence: delegation ? delegation.presence : rawPresence, ...(delegation ? { delegation } : {}), paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
     ...(worktreeDiff ? { worktreeDiff } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}),
     ...(rubricsCatalog ? { rubricsCatalog } : {}),
@@ -494,7 +484,6 @@ const runRemoteSimpleCmd = async (envName: string, args: readonly string[], fail
   const res = await defaultRunRemote(ops)(envName, args);
   return res.ok ? { ok: true } : { ok: false, error: res.error ?? failMsg };
 };
-export const setRemotePresence = (envName: string, mode: "online" | "resting", ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, ["presence", mode], "Failed to toggle delegation presence", ops);
 export const setRemotePaused = (envName: string, paused: boolean, ops: RemoteHostOps = {}) => runRemoteSimpleCmd(envName, [paused ? "pause" : "resume"], "Failed to toggle pause state", ops);
 export async function setRemoteWorktreeBadge(
   envName: string,
@@ -507,7 +496,7 @@ export async function setRemoteWorktreeBadge(
   const res = await defaultRunRemote(ops)(envName, args);
   if (res.ok) return { ok: true };
   const msg = res.output?.error?.message ?? res.error ?? "";
-  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "badge"') || msg.includes('Unknown command "badge"')) {
+  if (res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('Unknown command "badge"')) {
     return { ok: false, error: `Remote ${envName} CLI is outdated; upgrade CLI below to use worktree status badges.` };
   }
   return { ok: false, error: msg || m.notice_badge_failed({}, { locale: ops.locale ?? DEFAULT_LOCALE }) };
@@ -530,19 +519,7 @@ export async function grantRemoteDelegationLease(
   ];
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${envName}` };
-  const rawLease = isPlainObj(res.output?.data?.["lease"]) ? res.output!.data!["lease"] as Record<string, unknown> : null;
-  const lease: ActiveDelegationLeaseView | null = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string"
-    ? {
-      leaseId: rawLease["leaseId"],
-      scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
-      repo: asStr(rawLease["repo"]),
-      maxDecisions: asNumOrNull(rawLease["maxDecisions"]) ?? 5,
-      usedDecisions: asNumOrNull(rawLease["usedDecisions"]) ?? 0,
-      grantedAt: asStr(rawLease["grantedAt"]) ?? "",
-      expiresAt: rawLease["expiresAt"],
-    }
-    : null;
-  return { ok: true, lease };
+  return { ok: true, lease: parseRemoteLease(res.output?.data?.["lease"]) };
 }
 
 export const revokeRemoteDelegationLease = (envName: string, repoRoot?: string | null, ops: RemoteHostOps = {}) =>
@@ -567,69 +544,38 @@ export async function testRemoteDelegationScript(
   };
 }
 
-function localizeDecisionManualReason(
-  data: Record<string, unknown>,
-  locale: SupportedLocale,
-): string {
+const DECISION_MANUAL_REASONS: readonly [
+  string,
+  readonly string[],
+  RegExp,
+  (v: readonly string[], o: { locale: SupportedLocale }) => string,
+][] = [
+  ["no_direct_shell", [], /^Model-generated commands or manual steps are never executed directly in a shell$/, (_v, o) => m.worker_decision_reason_no_direct_shell({}, o)],
+  ["base_sha_mismatch", ["recorded", "baseline"], /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/, ([recorded = "", baseline = ""], o) => m.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o)],
+  ["repo_mismatch", ["current", "expected"], /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/, ([current = "", expected = ""], o) => m.worker_decision_reason_repo_mismatch({ current, expected }, o)],
+  ["worktree_unverified", ["worktree"], /^Unable to verify repository ownership for worktree (.+)$/, ([worktree = ""], o) => m.worker_decision_reason_worktree_unverified({ worktree }, o)],
+  ["branch_mismatch", ["current", "expected"], /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/, ([current = "", expected = ""], o) => m.worker_decision_reason_branch_mismatch({ current, expected }, o)],
+  ["missing_attribution_trailer", ["count", "baseSha7", "caseId"], /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/, ([count = "", baseSha7 = "", caseId = ""], o) => m.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o)],
+  ["revert_conflict", ["commits", "detail"], /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/, ([commits = "", detail = ""], o) => m.worker_decision_reason_revert_conflict({ commits, detail }, o)],
+];
+
+function localizeDecisionManualReason(data: Record<string, unknown>, locale: SupportedLocale): string {
   const o = { locale };
   const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
   const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
   const params = isPlainObj(data["reasonParams"]) ? data["reasonParams"] : null;
-  const pStr = (k: string): string => {
-    const v = params?.[k];
-    return typeof v === "string" || typeof v === "number" ? String(v) : "";
-  };
   if (code) {
-    switch (code) {
-      case "no_direct_shell": return m.worker_decision_reason_no_direct_shell({}, o);
-      case "base_sha_mismatch": {
-        const recorded = pStr("recorded"), baseline = pStr("baseline");
-        if (recorded && baseline) return m.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o);
-        break;
-      }
-      case "repo_mismatch": {
-        const current = pStr("current"), expected = pStr("expected");
-        if (current && expected) return m.worker_decision_reason_repo_mismatch({ current, expected }, o);
-        break;
-      }
-      case "worktree_unverified": {
-        const worktree = pStr("worktree");
-        if (worktree) return m.worker_decision_reason_worktree_unverified({ worktree }, o);
-        break;
-      }
-      case "branch_mismatch": {
-        const current = pStr("current"), expected = pStr("expected");
-        if (current && expected) return m.worker_decision_reason_branch_mismatch({ current, expected }, o);
-        break;
-      }
-      case "missing_attribution_trailer": {
-        const count = pStr("count"), baseSha7 = pStr("baseSha7"), caseId = pStr("caseId");
-        if (count && baseSha7 && caseId) return m.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o);
-        break;
-      }
-      case "revert_conflict": {
-        const commits = pStr("commits"), detail = pStr("detail");
-        if (commits && detail) return m.worker_decision_reason_revert_conflict({ commits, detail }, o);
-        break;
-      }
+    const entry = DECISION_MANUAL_REASONS.find(([c]) => c === code);
+    if (entry) {
+      const vals = entry[1].map((k) => { const v = params?.[k]; return typeof v === "string" || typeof v === "number" ? String(v) : ""; });
+      if (vals.every(Boolean)) return entry[3](vals, o);
     }
   }
   if (!raw) return "";
-  if (raw === "Model-generated commands or manual steps are never executed directly in a shell") {
-    return m.worker_decision_reason_no_direct_shell({}, o);
+  for (const [, , re, fmt] of DECISION_MANUAL_REASONS) {
+    const hit = re.exec(raw);
+    if (hit) return fmt(hit.slice(1), o);
   }
-  const shaMatch = /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/.exec(raw);
-  if (shaMatch) return m.worker_decision_reason_base_sha_mismatch({ recorded: shaMatch[1]!, baseline: shaMatch[2]! }, o);
-  const repoMatch = /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/.exec(raw);
-  if (repoMatch) return m.worker_decision_reason_repo_mismatch({ current: repoMatch[1]!, expected: repoMatch[2]! }, o);
-  const wtMatch = /^Unable to verify repository ownership for worktree (.+)$/.exec(raw);
-  if (wtMatch) return m.worker_decision_reason_worktree_unverified({ worktree: wtMatch[1]! }, o);
-  const branchMatch = /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/.exec(raw);
-  if (branchMatch) return m.worker_decision_reason_branch_mismatch({ current: branchMatch[1]!, expected: branchMatch[2]! }, o);
-  const trailerMatch = /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/.exec(raw);
-  if (trailerMatch) return m.worker_decision_reason_missing_trailer({ count: trailerMatch[1]!, baseSha7: trailerMatch[2]!, caseId: trailerMatch[3]! }, o);
-  const conflictMatch = /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/.exec(raw);
-  if (conflictMatch) return m.worker_decision_reason_revert_conflict({ commits: conflictMatch[1]!, detail: conflictMatch[2]! }, o);
   return raw;
 }
 
@@ -702,10 +648,10 @@ export async function reviewRemoteDelegationDecision(
 export async function loadRemoteQuotas(
   envName: string,
   ops: RemoteHostOps = {},
-): Promise<{ readonly ok: boolean; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string }> {
+): Promise<{ readonly ok: boolean; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents?: readonly string[]; readonly fetchedAt?: string; readonly error?: string }> {
   const res = await defaultRunRemote(ops)(envName, ["quotas"]);
   if (res.output?.error?.code === "UNKNOWN_COMMAND") {
-    return { ok: false, agents: [], unsupported: true };
+    return { ok: false, agents: [], error: `Remote host ${envName} CLI is outdated; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.` };
   }
   if (!res.ok || !res.output?.data) {
     return { ok: false, agents: [], error: res.error ?? `Failed to load quotas from remote ${envName}` };
@@ -775,7 +721,7 @@ function parseGuidanceStatusData(data: Record<string, unknown>): GuidanceStatusP
 
 const formatRemoteGuidanceError = (envName: string, res: RemoteCliResult, fallback: string, locale: SupportedLocale = DEFAULT_LOCALE): string => {
   const msg = res.output?.error?.message ?? res.error ?? "";
-  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('未知命令 "guidance"') || msg.includes('Unknown command "guidance"')
+  return res.output?.error?.code === "UNKNOWN_COMMAND" || msg.includes('Unknown command "guidance"')
     ? m.worker_remote_guidance_outdated({ envName }, { locale })
     : msg || fallback;
 };

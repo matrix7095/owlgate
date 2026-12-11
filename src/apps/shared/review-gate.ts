@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import { parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import {
-  findRetiredPolicyKeyIssue, isDelegationRelaxationOnlyError, loadBundledL2Rules, loadTrustedBaselineL2Rules,
-  resolvePolicyForHook, type RetiredPolicyKey,
+  isDelegationRelaxationOnlyError, loadBundledL2Rules, loadTrustedBaselineL2Rules,
+  mergeL2RuleSetsMonotonic, resolvePolicyForHook,
 } from "../../adapters/fs/policy.js";
 import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
@@ -29,7 +29,6 @@ export interface ReviewGateInput {
 export type GateNoticeItem =
   | { readonly kind: "invalid_layer"; readonly layer: "global" | "primary_repo"; readonly path: string; readonly error: string }
   | { readonly kind: "relaxed_layer"; readonly layer: "global" | "primary_repo"; readonly path: string; readonly relaxations: readonly string[] }
-  | { readonly kind: "retired_key"; readonly path: string; readonly key: RetiredPolicyKey }
   | { readonly kind: "delegation_conflict"; readonly blocking: boolean; readonly error: string }
   | { readonly kind: "invalid_policy_allow"; readonly error: string; readonly includeTestHint?: boolean }
   | { readonly kind: "clean_sync_carry_forward"; readonly caseId: string; readonly sha7: string };
@@ -45,12 +44,6 @@ export interface ReviewGateResult {
 
 const denyMsg = (headSha: string) =>
   `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`;
-const retiredKeyDenyMsg = (policyPath: string | undefined, key: RetiredPolicyKey) => {
-  const p = policyPath ?? ".owlgate/policy.yaml";
-  return key === "enforce"
-    ? `owlgate: Policy file ${p} uses retired key \`enforce\` (blocked). Remove that line and re-run review (or skip once with \`owlgate review --skip --reason "<reason>"\`).`
-    : `owlgate: Policy file ${p} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`;
-};
 
 function buildGlobalNotice(
   p: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
@@ -82,24 +75,6 @@ function buildGlobalNotice(
   return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0]! : "owlgate: Policy warnings (multi-layer)", notifyBody: bodies.join("\n"), notifyItems: items };
 }
 
-function mergeL2Monotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
-  const dedupe = <T,>(base: readonly T[], add: readonly T[], keyFn: (x: T) => string): readonly T[] => {
-    const seen = new Set(base.map(keyFn));
-    const out = [...base];
-    for (const item of add) {
-      const k = keyFn(item);
-      if (!seen.has(k)) { seen.add(k); out.push(item); }
-    }
-    return out;
-  };
-  return {
-    version: 1,
-    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
-    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
-    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`),
-  };
-}
-
 function loadPackagedOrEmptyL2(): L2RuleSet {
   try { return loadTrustedBaselineL2Rules(); } catch { return EMPTY_L2; }
 }
@@ -111,7 +86,7 @@ function loadL2RulesForGate(repoRoot: string, headSha: string, useTarget: boolea
   const baseline = loadPackagedOrEmptyL2();
   const entry = readGitFileAtRef(repoRoot, headSha, "policy/l2-rules.yaml");
   if (entry.status !== "found") return { l2Rules: baseline, relaxed: entry.status === "broken" };
-  try { return { l2Rules: mergeL2Monotonic(baseline, parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`)), relaxed: false }; }
+  try { return { l2Rules: mergeL2RuleSetsMonotonic(baseline, parseL2RulesYaml(entry.raw, `${headSha.slice(0, 7)}:policy/l2-rules.yaml`)), relaxed: false }; }
   catch { return { l2Rules: baseline, relaxed: true }; }
 }
 
@@ -132,97 +107,79 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
 
     let hookPol: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
     let forcedDelegationConflictRelaxed = false;
-    let delegationConflictNotice: { readonly notifyTitle: string; readonly notifyBody: string; readonly notifyItems: readonly GateNoticeItem[] } | null = null;
-    if (useTarget) {
-      const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
-      if (!refPol.ok) {
-        const retiredKey = findRetiredPolicyKeyIssue(refPol.issues ?? []);
-        if (retiredKey) {
-          const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
-          return {
-            decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg,
-            notifyTitle: "owlgate: Policy contains retired key (blocked)", notifyBody: msg,
-            notifyItems: [{ kind: "retired_key", path: refPol.path ?? ".owlgate/policy.yaml", key: retiredKey }],
-            elapsedMs: elapsed(),
-          };
+    let delegationConflictNotice: {
+      readonly notifyTitle: string;
+      readonly notifyBody: string;
+      readonly notifyItems: readonly GateNoticeItem[];
+    } | null = null;
+    const failedPolicy = (() => {
+      if (useTarget) {
+        const refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
+        if (refPol.ok) {
+          hookPol = refPol.hook;
+          return null;
         }
-        if (isDelegationRelaxationOnlyError(refPol.issues ?? [])) {
-          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
-          if (fallback.passThrough) {
-            return {
-              decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha),
-              notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)", notifyBody: refPol.error,
-              notifyItems: [{ kind: "delegation_conflict", blocking: true, error: refPol.error }],
-              elapsedMs: elapsed(),
-            };
-          }
-          hookPol = fallback;
-          forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = {
-            notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)",
-            notifyBody: refPol.error,
-            notifyItems: [{ kind: "delegation_conflict", blocking: false, error: refPol.error }],
-          };
-        } else {
-          return {
-            decision: "allow", reason: "policy_config_error",
-            notifyTitle: "owlgate: Invalid policy config (allowed through)", notifyBody: refPol.error,
-            notifyItems: [{ kind: "invalid_policy_allow", error: refPol.error, includeTestHint: false }],
-            elapsedMs: elapsed(),
-          };
-        }
-      } else {
-        hookPol = refPol.hook;
-        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
-          forcedDelegationConflictRelaxed = true;
-        }
+        return {
+          issues: refPol.issues ?? [],
+          notifyTitle: "owlgate: Invalid policy config (allowed through)",
+          notifyBody: refPol.error,
+          errorDetail: refPol.error,
+          includeTestHint: false,
+        };
       }
-    } else {
       const res = resolvePolicyForHook(repoRoot, policyOpts);
-      if (res.passThrough) {
-        const retiredKey = findRetiredPolicyKeyIssue(res.issues);
-        if (retiredKey) {
-          const msg = retiredKeyDenyMsg(res.path, retiredKey);
-          return {
-            decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg,
-            notifyTitle: "owlgate: Policy contains retired key (blocked)", notifyBody: msg,
-            notifyItems: [{ kind: "retired_key", path: res.path ?? ".owlgate/policy.yaml", key: retiredKey }],
-            elapsedMs: elapsed(),
-          };
-        }
-        if (isDelegationRelaxationOnlyError(res.issues)) {
-          const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
-          if (fallback.passThrough) {
-            return {
-              decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha),
-              notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)", notifyBody: res.notifyBody,
-              notifyItems: [{ kind: "delegation_conflict", blocking: true, error: res.errorDetail ?? res.notifyBody }],
-              elapsedMs: elapsed(),
-            };
-          }
-          hookPol = fallback;
-          forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = {
-            notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)",
-            notifyBody: res.notifyBody,
-            notifyItems: [{ kind: "delegation_conflict", blocking: false, error: res.errorDetail ?? res.notifyBody }],
-          };
-        } else {
-          return {
-            decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody,
-            notifyItems: [{ kind: "invalid_policy_allow", error: res.errorDetail ?? res.notifyBody, includeTestHint: Boolean(res.errorDetail) }],
-            elapsedMs: elapsed(),
-          };
-        }
-      } else {
+      if (!res.passThrough) {
         hookPol = res;
-        if (hookPol.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol.inheritedRepoWarning.issues)) {
-          forcedDelegationConflictRelaxed = true;
-        }
+        return null;
       }
+      return {
+        issues: res.issues,
+        notifyTitle: res.notifyTitle,
+        notifyBody: res.notifyBody,
+        errorDetail: res.errorDetail ?? res.notifyBody,
+        includeTestHint: Boolean(res.errorDetail),
+      };
+    })();
+    if (failedPolicy) {
+      if (!isDelegationRelaxationOnlyError(failedPolicy.issues)) {
+        return {
+          decision: "allow",
+          reason: "policy_config_error",
+          notifyTitle: failedPolicy.notifyTitle,
+          notifyBody: failedPolicy.notifyBody,
+          notifyItems: [{
+            kind: "invalid_policy_allow",
+            error: failedPolicy.errorDetail,
+            includeTestHint: failedPolicy.includeTestHint,
+          }],
+          elapsedMs: elapsed(),
+        };
+      }
+      const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
+      if (fallback.passThrough) {
+        return {
+          decision: "deny",
+          reason: "unreviewed_head",
+          headSha,
+          denyMessage: denyMsg(headSha),
+          notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)",
+          notifyBody: failedPolicy.notifyBody,
+          notifyItems: [{ kind: "delegation_conflict", blocking: true, error: failedPolicy.errorDetail }],
+          elapsedMs: elapsed(),
+        };
+      }
+      hookPol = fallback;
+      forcedDelegationConflictRelaxed = true;
+      delegationConflictNotice = {
+        notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)",
+        notifyBody: failedPolicy.notifyBody,
+        notifyItems: [{ kind: "delegation_conflict", blocking: false, error: failedPolicy.errorDetail }],
+      };
+    } else if (hookPol!.inheritedRepoWarning && isDelegationRelaxationOnlyError(hookPol!.inheritedRepoWarning.issues)) {
+      forcedDelegationConflictRelaxed = true;
     }
-    const effectivePolicy = hookPol.policy;
-    const baseGlobalNotice = buildGlobalNotice(hookPol);
+    const effectivePolicy = hookPol!.policy;
+    const baseGlobalNotice = buildGlobalNotice(hookPol!);
     const globalNotice = delegationConflictNotice
       ? baseGlobalNotice
         ? {
