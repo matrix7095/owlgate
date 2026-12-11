@@ -1060,8 +1060,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const modelIconPath = panelExports["modelIconPath"] as (a: string, m: string, dark: boolean) => string | null;
     for (const [agent, model] of [
       ["claude", "claude-opus-5-5"],
+      ["other", "opus-4"],
       ["codex", "gpt-6.2-astra"],
+      ["other", "o3-mini"],
       ["antigravity", "gemini-3.5-pro"],
+      ["other", "gemini-2.5-pro"],
       ["opencode", "deepseek-r1"],
       ["opencode", "qwen-3"],
       ["opencode", "grok-3"],
@@ -1072,10 +1075,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     ] as const) {
       for (const isDark of [true, false]) {
         const iconPath = modelIconPath(agent, model, isDark);
-        expect(iconPath, `${agent}/${model} dark=${String(isDark)}`).toBeTruthy();
-        expect(existsSync(join(process.cwd(), iconPath!)), iconPath!).toBe(true);
+        expect(iconPath, `${agent}/${model} dark=${String(isDark)}`).toMatch(/^assets\/icons\/[a-z0-9-]+\.png$/);
+        const abs = join(process.cwd(), iconPath!);
+        expect(existsSync(abs), iconPath!).toBe(true);
+        expect(readFileSync(abs).length, `non-empty ${iconPath!}`).toBeGreaterThan(0);
       }
     }
+    expect(modelIconPath("unknown", "mystery-model", true)).toBeNull();
+    expect(modelIconPath("unknown", "mystery-model", false)).toBeNull();
 
     setup({ subscriptions: [] });
     await Promise.resolve();

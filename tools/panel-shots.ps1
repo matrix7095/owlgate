@@ -5,10 +5,16 @@ param(
   [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
   [string]$Views = 'timeline_worktree,timeline_worktree_empty,timeline_project,timeline_host,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
-  [string]$Widths = '360,480'
+  [string]$Widths = '360,480',
+  [int]$MaxAttempts = 5
 )
 $ErrorActionPreference = 'Continue'
 $log = "$Out\run.log"
+$validatorScript = Join-Path $PSScriptRoot 'validate-panel-shot.mjs'
+$hasValidator = Test-Path -LiteralPath $validatorScript
+$acceptedHashes = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$retryDelaysMs = @(1200, 1800, 2400, 3000)
+$hadFailure = $false
 if ((Test-Path $Out) -and (Get-ChildItem -Force $Out | Select-Object -First 1)) { Write-Error "$Out is not empty; pass a new -Out folder"; exit 2 }
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type @'
@@ -77,14 +83,13 @@ try {
   if ($Mode -eq 'live') {
     foreach ($i in 1..5) { $j = (& orca plugin shot $Plugin --panel owlgate --out "$Out\warmup.png" --json | Out-String); if ($j -match '"ok": true') { break }; Start-Sleep 2 }
     Remove-Item "$Out\warmup.png" -EA SilentlyContinue
-  } else {
-    $firstView = $Views.Split(',')[0]
-    if ($firstView) {
-      [void](& orca plugin shot '.' --panel owlgate --scenario $firstView --theme dark --width 360 --out "$Out\warmup.png" --json | Out-String)
-      Remove-Item "$Out\warmup.png" -EA SilentlyContinue
-    }
   }
-  foreach ($v in $Views.Split(',')) { foreach ($t in $Themes.Split(',')) { foreach ($w in $Widths.Split(',')) {
+  $viewList = @($Views.Split(',') | Where-Object { $_ })
+  $themeList = @($Themes.Split(',') | Where-Object { $_ })
+  $widthList = @($Widths.Split(',') | Where-Object { $_ })
+  $shotResults = [ordered]@{}
+  $runOneShot = {
+    param([string]$v, [string]$t, [string]$w, [int]$maxTries)
     $f = "$Out\$v-$t-$w.png"
     if ($Mode -eq 'scenario') {
       $a = @('plugin', 'shot', '.', '--panel', 'owlgate', '--scenario', $v, '--theme', $t, '--width', $w, '--out', $f, '--json')
@@ -92,11 +97,105 @@ try {
       $a = @('plugin', 'shot', $Plugin, '--panel', 'owlgate', '--theme', $t, '--width', $w, '--out', $f, '--json')
       if ($acts[$v]) { $a += @('--act', $acts[$v]) }
     }
-    $j = (& orca @a | Out-String) -replace '\s+', ' '
-    "$v $t $w -> $(if (Test-Path $f) {'ok'} else {'missing'}) $($j.Substring(0, [Math]::Min(320, $j.Length)))" | Out-File $log -Append
-    if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 600 }
-  } } }
+    $passed = $false
+    $lastReason = 'unknown'
+    $lastJson = ''
+    $finalAttempt = 0
+    for ($attempt = 1; $attempt -le $maxTries; $attempt++) {
+      $finalAttempt = $attempt
+      if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -EA SilentlyContinue }
+      $raw = (& orca @a | Out-String)
+      $shotRc = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+      $lastJson = ($raw -replace '\s+', ' ').Trim()
+      $parsed = $null
+      try { $parsed = $raw | ConvertFrom-Json } catch { $parsed = $null }
+
+      $reason = $null
+      if (-not (Test-Path -LiteralPath $f)) {
+        $reason = 'missing_file'
+      } elseif ($shotRc -ne 0) {
+        $reason = "orca_exit_$shotRc"
+      } elseif ($null -eq $parsed -or $parsed.ok -ne $true -or $null -eq $parsed.result) {
+        $reason = 'shot_json_not_ok'
+      } elseif ($parsed.result.settled -ne $true) {
+        $reason = 'not_settled'
+      } elseif ($parsed.result.themeApplied -ne $true) {
+        $reason = 'theme_not_applied'
+      } elseif ($null -eq $parsed.result.errors -or @($parsed.result.errors).Count -gt 0) {
+        $reason = "shot_errors_$(if ($null -eq $parsed.result.errors) { 'null' } else { @($parsed.result.errors).Count })"
+      } elseif ($Mode -eq 'scenario' -and $hasValidator) {
+        $vRaw = (& node $validatorScript $f $t $w | Out-String)
+        $vParsed = $null
+        try { $vParsed = $vRaw | ConvertFrom-Json } catch { $vParsed = $null }
+        if ($null -eq $vParsed -or $vParsed.ok -ne $true) {
+          $reason = if ($vParsed -and $vParsed.reason) { [string]$vParsed.reason } else { 'validator_failed' }
+        } elseif ($vParsed.sha256 -and $acceptedHashes.Contains([string]$vParsed.sha256)) {
+          $reason = 'duplicate_frame_hash'
+        } elseif ($vParsed.sha256) {
+          [void]$acceptedHashes.Add([string]$vParsed.sha256)
+        }
+      }
+
+      if ($null -eq $reason) {
+        $passed = $true
+        break
+      }
+      $lastReason = $reason
+      if ($attempt -lt $maxTries) {
+        $delayIdx = [Math]::Min($attempt - 1, $retryDelaysMs.Count - 1)
+        Start-Sleep -Milliseconds $retryDelaysMs[$delayIdx]
+      }
+    }
+    return @{ passed = $passed; reason = $lastReason; json = $lastJson; attempts = $finalAttempt; file = $f }
+  }
+
+  $firstPassMax = [Math]::Min(2, $MaxAttempts)
+  $secondPassMax = [Math]::Max(0, $MaxAttempts - $firstPassMax)
+  $deferred = [System.Collections.ArrayList]::new()
+
+  foreach ($t in $themeList) {
+    if ($Mode -eq 'scenario' -and $viewList.Count -gt 0) {
+      [void](& orca plugin shot '.' --panel owlgate --scenario $viewList[0] --theme $t --width $widthList[0] --out "$Out\warmup-$t.png" --json | Out-String)
+      Remove-Item -LiteralPath "$Out\warmup-$t.png" -Force -EA SilentlyContinue
+      Start-Sleep -Milliseconds 1000
+    }
+    foreach ($v in $viewList) { foreach ($w in $widthList) {
+      $key = "$v|$t|$w"
+      $res = & $runOneShot $v $t $w $firstPassMax
+      $shotResults[$key] = $res
+      if (-not $res.passed -and $secondPassMax -gt 0) {
+        [void]$deferred.Add(@($v, $t, $w, $key, $res.attempts))
+      }
+      if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 1000 }
+    } }
+  }
+
+  # Second sweep for any stuck frames after Orca's compositor has moved through other views
+  foreach ($item in $deferred) {
+    $v = $item[0]; $t = $item[1]; $w = $item[2]; $key = $item[3]; $prevAttempts = [int]$item[4]
+    Start-Sleep -Milliseconds 1200
+    $res = & $runOneShot $v $t $w $secondPassMax
+    $res.attempts = $prevAttempts + [int]$res.attempts
+    $shotResults[$key] = $res
+    if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 1000 }
+  }
+
+  foreach ($key in $shotResults.Keys) {
+    $parts = $key.Split('|')
+    $v = $parts[0]; $t = $parts[1]; $w = $parts[2]
+    $res = $shotResults[$key]
+    if ($res.passed) {
+      "$v $t $w -> ok (attempt $($res.attempts)) $($res.json)" | Out-File $log -Append
+    } elseif (-not (Test-Path -LiteralPath $res.file)) {
+      $hadFailure = $true
+      "$v $t $w -> missing ($($res.reason)) $($res.json)" | Out-File $log -Append
+    } else {
+      $hadFailure = $true
+      "$v $t $w -> invalid ($($res.reason); attempts $($res.attempts)) $($res.json)" | Out-File $log -Append
+    }
+  }
 } finally {
   foreach ($h in $wins) { $p = $saved[$h]; [void][W]::SetWindowPlacement($h, [ref]$p) }
   "restored" | Out-File $log -Append
 }
+if ($hadFailure) { exit 42 }

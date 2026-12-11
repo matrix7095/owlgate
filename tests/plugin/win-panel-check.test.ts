@@ -2,7 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { validatePanelShotPng } from "../../tools/validate-panel-shot.mjs";
 
 const REPO_ROOT = process.cwd();
 const SCRIPT_PATH = join(REPO_ROOT, "tools/win-panel-check.sh");
@@ -325,4 +327,105 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
       }
     },
   );
+
+  it("recovers run.log on invalid-frame partial capture and includes timeline_worktree_empty_en in EN defaults", () => {
+    const scriptText = readFileSync(SCRIPT_PATH, "utf8");
+    expect(scriptText).toContain("timeline_worktree_empty_en");
+
+    const parent = mkdtempSync(join(tmpdir(), "owlgate-invalid-out-"));
+    const outDir = join(parent, "shots-invalid");
+    const fixture = makeFixtureTarball({
+      "settings_policy-dark-360.png": "BAD-FRAME",
+      "run.log": "mode: scenario | windows minimized: 1\nsettings_policy dark 360 -> invalid (corner_mismatch; attempts 4) {\"ok\":true}\nrestored\n",
+    });
+    const fake = makeFakeSshBin({ mode: "partial", fixtureTar: fixture.tarPath });
+    try {
+      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const res = spawnSync(
+        "bash",
+        [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", outDir],
+        { cwd: REPO_ROOT, env, encoding: "utf8" },
+      );
+      expect(res.status).toBe(1);
+      expect(readFileSync(join(outDir, "run.log"), "utf8")).toContain("-> invalid");
+      expect(res.stderr).toContain("-> invalid");
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+      rmSync(fixture.dir, { recursive: true, force: true });
+      rmSync(fake.binDir, { recursive: true, force: true });
+    }
+  });
+});
+
+function buildSolidPng(
+  width: number,
+  height: number,
+  fill: readonly [number, number, number],
+  overridePixel?: { readonly x: number; readonly y: number; readonly rgb: readonly [number, number, number] },
+): Buffer {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf: Buffer): number => {
+    let c = 0xffffffff;
+    for (const byte of buf) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, "ascii");
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const stride = width * 3;
+  const raw = Buffer.alloc(height * (stride + 1));
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0;
+    for (let x = 0; x < width; x++) {
+      const rgb = overridePixel && overridePixel.x === x && overridePixel.y === y ? overridePixel.rgb : fill;
+      const off = y * (stride + 1) + 1 + x * 3;
+      raw[off] = rgb[0];
+      raw[off + 1] = rgb[1];
+      raw[off + 2] = rgb[2];
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+describe("tools/validate-panel-shot.mjs frame validator", () => {
+  it("accepts clean dark/light panel PNGs and rejects wrong theme, border bleed, and short width", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-png-validator-"));
+    try {
+      const darkOk = join(dir, "dark-ok.png");
+      const lightOk = join(dir, "light-ok.png");
+      const bleed = join(dir, "bleed.png");
+      writeFileSync(darkOk, buildSolidPng(360, 200, [23, 23, 23]));
+      writeFileSync(lightOk, buildSolidPng(360, 200, [250, 250, 250]));
+      writeFileSync(bleed, buildSolidPng(480, 200, [23, 23, 23], { x: 400, y: 2, rgb: [10, 14, 20] }));
+
+      expect(validatePanelShotPng(darkOk, "dark", 360).ok).toBe(true);
+      expect(validatePanelShotPng(lightOk, "light", 360).ok).toBe(true);
+      expect(validatePanelShotPng(darkOk, "light", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("light_canvas_too_dark") });
+      expect(validatePanelShotPng(lightOk, "dark", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("dark_canvas_too_bright") });
+      expect(validatePanelShotPng(darkOk, "dark", 480)).toMatchObject({ ok: false, reason: expect.stringContaining("width_below_expected") });
+      expect(validatePanelShotPng(bleed, "dark", 480)).toMatchObject({ ok: false, reason: expect.stringContaining("top_edge_nonuniform") });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

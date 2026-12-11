@@ -13,6 +13,7 @@ const KNOWN_BASELINE_SCENARIOS: readonly string[] = [
   "timeline_worktree",
   "timeline_worktree_en",
   "timeline_worktree_empty",
+  "timeline_worktree_empty_en",
   "timeline_project",
   "timeline_project_en",
   "timeline_host",

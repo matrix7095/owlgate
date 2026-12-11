@@ -242,8 +242,12 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
   };
 };
 
-const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) =>
-  ({ storage, requests: baseRequests(snap, extra) });
+const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) => {
+  const enExtra = storage["panel.locale"] === "en" && (!extra || !("v1.policyTest" in extra))
+    ? { "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: "src/** changed", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true } }
+    : undefined;
+  return { storage, requests: baseRequests(snap, enExtra ? { ...enExtra, ...extra } : extra) };
+};
 
 const POPULATED_SNAPSHOT_EN: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT,
@@ -298,6 +302,9 @@ export default defineCheck({
   timeline_worktree: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT),
   timeline_worktree_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
   timeline_worktree_empty: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT, {
+    "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
+  }),
+  timeline_worktree_empty_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT_EN, {
     "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
   }),
   timeline_project: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT),

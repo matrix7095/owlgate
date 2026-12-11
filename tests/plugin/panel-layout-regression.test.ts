@@ -15,6 +15,7 @@ const KNOWN_SCENARIO_NAMES = [
   "timeline_worktree",
   "timeline_worktree_en",
   "timeline_worktree_empty",
+  "timeline_worktree_empty_en",
   "timeline_project",
   "timeline_project_en",
   "timeline_host",
@@ -700,6 +701,85 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       expect(collectText(offlineTree)).toContain("Gcp");
     } finally {
       hOffline.dispose();
+    }
+  });
+
+  it("renders high-contrast accent active segmented tabs, accent current badge, and bordered neutral step chips", async () => {
+    const lo = { locale: "zh-CN" as const };
+
+    // 1. Timeline scope switcher (worktree active) + delegation lease drawer scope Segmented
+    const hWt = mountScenario(scenarios["timeline_worktree"]!, { colorScheme: "light" });
+    try {
+      hWt.setup();
+      await hWt.flush();
+      const wtTree = hWt.render("contrast:timeline-worktree");
+      const wtTab = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.scope_worktree({}, lo), "active worktree tab");
+      const projTab = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.scope_project({}, lo), "inactive project tab");
+      expect(wtTab.props["variant"]).toBe("solid");
+      expect(wtTab.props["tone"]).toBe("accent");
+      expect(projTab.props["variant"]).toBe("ghost");
+      expect(projTab.props["tone"]).toBe("neutral");
+
+      // Open delegation lease drawer and check its scope Segmented buttons
+      const delegateBtn = mustFind(wtTree, (n) => n.type === "Button" && collectText(n) === m.delegation_footer_btn({}, lo), "delegate drawer button");
+      hWt.press(delegateBtn);
+      await hWt.flush();
+      const drawerTree = hWt.render("contrast:delegation-drawer");
+      const globalLeaseBtn = mustFind(drawerTree, (n) => n.type === "Button" && collectText(n) === m.delegation_scope_global({}, lo), "global lease scope");
+      const repoLeaseBtn = mustFind(drawerTree, (n) => n.type === "Button" && collectText(n) === m.delegation_scope_repo({}, lo), "repo lease scope");
+      expect(repoLeaseBtn.props["variant"]).toBe("solid");
+      expect(repoLeaseBtn.props["tone"]).toBe("accent");
+      expect(globalLeaseBtn.props["variant"]).toBe("ghost");
+      expect(globalLeaseBtn.props["tone"]).toBe("neutral");
+    } finally {
+      hWt.dispose();
+    }
+
+    // 2. Project scope active card: accent Current badge + bordered neutral card chips (never accent for status)
+    const hProj = mountScenario(scenarios["timeline_project"]!, { colorScheme: "light" });
+    try {
+      hProj.setup();
+      await hProj.flush();
+      const projTree = hProj.render("contrast:timeline-project");
+      const currentBadge = mustFind(projTree, (n) => n.type === "Badge" && collectText(n) === m.common_current({}, lo), "current worktree badge");
+      expect(currentBadge.props["tone"]).toBe("accent");
+
+      const neutralStepBoxes = findNodes(
+        projTree,
+        (n) => n.type === "Box" && n.props["background"] === "card" && n.props["border"] === true && /R3|R2|R1/.test(collectText(n)),
+      );
+      expect(neutralStepBoxes.length).toBeGreaterThanOrEqual(2);
+      for (const box of neutralStepBoxes) {
+        const innerText = findNodes(box, (n) => n.type === "Text")[0];
+        expect(innerText?.props["tone"]).toBe("neutral");
+      }
+      const successStepBadges = findNodes(projTree, (n) => n.type === "Badge" && n.props["tone"] === "success");
+      expect(successStepBadges.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      hProj.dispose();
+    }
+
+    // 3. Settings tabs, repo/global scope, and expanded rubric enforcement Segmented controls
+    const hSet = mountScenario(scenarios["settings_policy"]!, { colorScheme: "dark" });
+    try {
+      hSet.setup();
+      await hSet.flush();
+      const setTree = hSet.render("contrast:settings-policy");
+      const policyTab = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_tab_policy({}, lo), "active policy tab");
+      const systemTab = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_tab_system({}, lo), "inactive system tab");
+      expect(policyTab.props["variant"]).toBe("solid");
+      expect(policyTab.props["tone"]).toBe("accent");
+      expect(systemTab.props["variant"]).toBe("ghost");
+      expect(systemTab.props["tone"]).toBe("neutral");
+
+      const repoScopeBtn = mustFind(setTree, (n) => n.type === "Button" && collectText(n).startsWith("本仓库"), "active repo scope");
+      const globalScopeBtn = mustFind(setTree, (n) => n.type === "Button" && collectText(n) === m.settings_global_default({}, lo), "inactive global scope");
+      expect(repoScopeBtn.props["variant"]).toBe("solid");
+      expect(repoScopeBtn.props["tone"]).toBe("accent");
+      expect(globalScopeBtn.props["variant"]).toBe("ghost");
+      expect(globalScopeBtn.props["tone"]).toBe("neutral");
+    } finally {
+      hSet.dispose();
     }
   });
 });
