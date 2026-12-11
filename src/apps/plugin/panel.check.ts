@@ -69,36 +69,41 @@ const mkPipe = (
   totals: WorktreePipelineView["totals"], steps: readonly PipelineStepView[], findings: readonly FindingView[] = [],
 ): WorktreePipelineView => ({ worktreePath, repo, branch, updatedAt, state, totals, steps, findings });
 
+const nowDate = new Date();
+const START_OF_LOCAL_TODAY_MS = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+const FIXTURE_ANCHOR_MS = Math.max(nowDate.getTime(), START_OF_LOCAL_TODAY_MS + 90 * 60_000);
+const todayIso = (minutesAgo: number): string => new Date(FIXTURE_ANCHOR_MS - minutesAgo * 60_000).toISOString();
+
 const mkSamplePipelines = (en: boolean): readonly WorktreePipelineView[] => [
   mkPipe(
-    "/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
+    "/repo/ratfish", "/repo", "fix/panel-host-cache", todayIso(0.5), "running",
     { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
     [
       mkStep(
         "rev-001#3", en ? "Review R3" : "审查 R3", 3, "running", "RUNNING",
         en ? "Checking 2 remaining items" : "核对剩余 2 项问题",
-        "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
+        todayIso(1.7), null, 72_000, 300_000,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "9f3e2a1000000"),
         { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true },
       ),
       mkStep(
         "rev-001#2", en ? "Review R2" : "审查 R2", 2, "block", "BLOCK",
         en ? "1 fixed, 2 left" : "修 1 剩 2",
-        "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
+        todayIso(10), todayIso(6.8), 192_000, null,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "7a1b2c3000000"),
         { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
       ),
       mkStep(
         "rev-001#1", en ? "Review R1" : "审查 R1", 1, "block", "BLOCK",
         en ? "3 issues found" : "发现 3 项问题",
-        "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
+        todayIso(16), todayIso(11.2), 289_000, 5_100_000,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "614a79b000000"),
         { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
       ),
       mkStep(
         "plan-001#1", en ? "Plan" : "方案", 1, "approve", "APPROVE",
         en ? "1 advisory watchpoint" : "附 1 条观察项",
-        "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
+        todayIso(22), todayIso(17.4), 276_000, 2_200_000,
         mkTrig("plan-panel-cache.md", null, null, "manual"),
         { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" },
       ),
@@ -110,23 +115,23 @@ const mkSamplePipelines = (en: boolean): readonly WorktreePipelineView[] => [
     ],
   ),
   mkPipe(
-    "/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
+    "/repo/amphipod", "/repo", "feat/opencode-guidance", todayIso(8), "pass",
     { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
     [mkStep(
       "rev-002#3", en ? "Review R3" : "审查 R3", 3, "pass", "PASS",
       en ? "All issues verified fixed" : "全部问题确认修复",
-      "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
+      todayIso(12), todayIso(8), 240_000, 2_400_000,
       mkTrig(en ? "Default review" : "默认审查", "abc1234000000"),
       { resolved: ["G1", "G2"], sessionId: "sess-amp-3" },
     )],
   ),
   mkPipe(
-    "/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
+    "/other/krill", "/other", "fix/sync-race", todayIso(40), "human",
     { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
     [mkStep(
       "rev-003#3", en ? "Review R3" : "审查 R3", 3, "human", "ESCALATE_HUMAN",
       en ? "No agreement after 3 rounds" : "3 轮未达成一致",
-      "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
+      todayIso(49), todayIso(40), 540_000, 3_100_000,
       mkTrig(en ? "High-risk L2 change" : "L2 高风险改动", "deadbee000000", 0),
       { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" },
     )],
@@ -165,7 +170,7 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
     { id: "owlgate/oracle-decide-premortem", namespace: "owlgate", version: 1, description: "Run a quick pre-mortem before committing to a decision", roles: ["oracle"], stages: ["decide"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 125, sourcePath: "policy/rubrics/oracle-decide-premortem.md", hasPrecheck: false, preview: "### Pre-mortem" },
     { id: "repo/adr-discipline", namespace: "repo", version: 1, description: "Require ADRs for port or contract changes", roles: ["oracle", "reviewer"], stages: ["plan", "review"], paths: ["src/ports/**", "contracts/schemas/**"], defaultEnforcement: "advisory", estimatedTokens: 110, sourcePath: ".owlgate/rubrics/adr-discipline.md", hasPrecheck: false, preview: "### ADR Discipline" },
   ],
-  refreshedAt: "2026-12-08T02:30:00.000Z",
+  refreshedAt: todayIso(0),
 };
 const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
@@ -174,7 +179,7 @@ const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
 const OFFLINE_SNAPSHOT: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT, hostId: "env:Gcp",
   hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
-  connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: "2026-12-08T02:15:00.000Z", hostError: "连接 Gcp 超时",
+  connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: todayIso(15), hostError: "连接 Gcp 超时",
 };
 
 const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }, hintCode?: string | null) => ({
@@ -272,8 +277,8 @@ const mkDelegationActiveScenario = (en: boolean) => mkScenario(
         repo: "matrix7095/owlgate",
         maxDecisions: 5,
         usedDecisions: 1,
-        grantedAt: "2026-12-08T01:00:00.000Z",
-        expiresAt: "2026-12-08T05:00:00.000Z",
+        grantedAt: todayIso(90),
+        expiresAt: todayIso(-150),
       },
       remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
       remainingBudget: 4,
@@ -291,7 +296,7 @@ const mkDelegationActiveScenario = (en: boolean) => mkScenario(
           compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
           reviewStatus: "pending",
           reviewedAt: null,
-          createdAt: "2026-12-08T02:10:00.000Z",
+          createdAt: todayIso(20),
         },
       ],
     },

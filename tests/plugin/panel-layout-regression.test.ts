@@ -1,7 +1,10 @@
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/delegation.js";
-import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { formatCompactStepPill, formatTotalsInline, shortBranchLabel } from "../../src/apps/plugin/panel/format.js";
+import type { PipelineStepView, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { assertDesignSystemInvariants, serializePanelStructure } from "./helpers/orca-layout-validator.js";
 import {
   collectText,
   findNodes,
@@ -73,14 +76,16 @@ describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenario
   for (const theme of ["dark", "light"] as const) {
     describe(`theme=${theme}`, () => {
       it.each(scenarioEntries)(
-        "renders scenario %s with zero Orca 1.4.304 refusals or warnings",
+        "renders scenario %s with zero Orca 1.4.304 refusals, warnings, or design-system violations (R-21/R-22)",
         async (name, scenario) => {
+          const locale = typeof scenario.storage?.["panel.locale"] === "string" && scenario.storage["panel.locale"] === "en" ? "en" : "zh-CN";
           const h = mountScenario(scenario, { colorScheme: theme });
           try {
             h.setup();
             await h.flush();
             const tree = h.render(`scenario:${name}:${theme}`);
             expect(collectText(tree).trim().length).toBeGreaterThan(0);
+            assertDesignSystemInvariants(tree, `scenario:${name}:${theme}`, { locale });
           } finally {
             h.dispose();
           }
@@ -781,5 +786,138 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     } finally {
       hSet.dispose();
     }
+  });
+
+  it("matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22)", async () => {
+    const coreNames = [
+      "timeline_worktree",
+      "timeline_worktree_empty_en",
+      "timeline_project",
+      "timeline_host_en",
+      "settings_policy",
+      "settings_system_en",
+    ] as const;
+
+    for (const name of coreNames) {
+      const scenario = scenarios[name]!;
+      const locale = scenario.storage?.["panel.locale"] === "en" ? "en" : "zh-CN";
+      const h = mountScenario(scenario, { colorScheme: "light" });
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`snapshot:${name}`);
+        assertDesignSystemInvariants(tree, `snapshot:${name}`, { locale });
+        const serialized = serializePanelStructure(tree);
+        expect(serialized).toMatchSnapshot(name);
+        if (name === "timeline_project" || name === "timeline_host_en") {
+          // Non-drifting today timestamps must populate real KPI totals instead of "—"
+          expect(collectText(tree)).toMatch(/\d+m\d+s/);
+          expect(collectText(tree)).toMatch(/\d+\.\d+M tok/);
+        }
+      } finally {
+        h.dispose();
+      }
+    }
+  });
+
+  it("handles 40%-expanded pseudolocalized long text without layout refusals or missing truncation", async () => {
+    const expand40 = (s: string) => `[${s} ${"x".repeat(Math.max(8, Math.ceil(s.length * 0.4)))}]`;
+    const baseSnap = scenarios["timeline_worktree_en"]!.requests!["v1.snapshot"] as V1PanelSnapshot;
+    const expandedSnap: V1PanelSnapshot = {
+      ...baseSnap,
+      pipelines: (baseSnap.pipelines ?? []).map((p) => ({
+        ...p,
+        branch: expand40(p.branch ?? "feature/long-branch-name"),
+        steps: p.steps.map((st) => ({
+          ...st,
+          model: expand40(st.model ?? "gpt-6.2-astra"),
+          summary: st.summary ? expand40(st.summary) : st.summary,
+        })),
+      })),
+    };
+    const h = mountPanel({
+      requests: {
+        ...scenarios["timeline_worktree_en"]!.requests,
+        "v1.snapshot": () => expandedSnap,
+      },
+      initialStorage: { "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" },
+      locale: "en",
+      colorScheme: "light",
+    });
+    try {
+      h.setup();
+      await h.flush();
+      const tree = h.render("pseudoloc:timeline_worktree");
+      assertDesignSystemInvariants(tree, "pseudoloc:timeline_worktree", { locale: "en" });
+      const truncatedTexts = findNodes(tree, (n) => n.type === "Text" && n.props["truncate"] === true);
+      expect(truncatedTexts.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("satisfies fast-check property invariants for branch labels, totals, and step pills (R-22)", () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 40 }).filter((s) => !s.includes("/") && s.trim().length > 0),
+        fc.constantFrom("matrix7095", "feat", "fix", "chore", "user"),
+        (leaf, prefix) => {
+          const short = shortBranchLabel(`${prefix}/${leaf}`);
+          expect(short).not.toContain("undefined");
+          expect(short).not.toContain("NaN");
+          const deduped = short && short.toLowerCase() === leaf.toLowerCase() ? "" : short;
+          expect(deduped.toLowerCase()).not.toBe(leaf.toLowerCase());
+        },
+      ),
+      { numRuns: 50 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 5_000_000 }),
+        fc.integer({ min: 0, max: 50_000_000 }),
+        fc.integer({ min: 0, max: 50 }),
+        fc.integer({ min: 0, max: 50 }),
+        fc.constantFrom("zh-CN" as const, "en" as const),
+        (durationMs, tokens, open, resolved, locale) => {
+          const line = formatTotalsInline(
+            { durationMs, tokens, findings: open + resolved, resolved, open, blockers: open + resolved, blockersResolved: resolved, blockersOpen: open, advisories: 0 },
+            [],
+            [],
+            locale,
+          );
+          expect(line).not.toContain("undefined");
+          expect(line).not.toContain("NaN");
+          if (locale === "en") expect(line).not.toMatch(/[\u4e00-\u9fff]/);
+        },
+      ),
+      { numRuns: 50 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 12 }),
+        fc.constantFrom("running" as const, "block" as const, "pass" as const, "approve" as const, "revise" as const, "human" as const),
+        fc.constantFrom("zh-CN" as const, "en" as const),
+        (round, verdict, locale) => {
+          const step: PipelineStepView = {
+            key: `rev#${round}`, caseId: "rev", role: "reviewer", kind: "review", label: `R${round}`,
+            round, agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+            startedAt: new Date().toISOString(), endedAt: null, durationMs: 1000, tokens: 1000,
+            verdict, conclusion: verdict.toUpperCase(), summary: null,
+            trigger: { kind: "push", ruleIndex: null, reason: "src/** changed", headSha: null },
+            raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false,
+          };
+          const pill = formatCompactStepPill(step, locale);
+          expect(pill.label.length).toBeGreaterThan(0);
+          expect(pill.label).not.toContain("undefined");
+          expect(pill.label).not.toContain("NaN");
+          expect(pill.tone).not.toBe("accent");
+          if (verdict === "block") expect(pill.tone).toBe("neutral");
+          if (locale === "en") expect(pill.label).not.toMatch(/[\u4e00-\u9fff]/);
+        },
+      ),
+      { numRuns: 50 },
+    );
   });
 });

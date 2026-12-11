@@ -6,7 +6,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 WIN_HOST="${OWLGATE_WIN_HOST:-Administrator@10.10.10.200}"
 DO_SHOTS=0
+USE_CHANGED=0
+CHANGED_BASE="origin/main"
 LOCALE="zh-CN"
+LOCALE_EXPLICIT=0
 VIEWS=""
 OUT_DIR=""
 
@@ -23,8 +26,10 @@ to a unique %TEMP%\owlgate-panel-check-<ts> directory on WinNAS, runs:
 
 Options:
   --shots                 Capture scenario PNGs via tools/panel-shots.ps1 and copy back
-  --locale <zh-CN|en>     Locale for --shots (default: zh-CN)
-  --views <csv>           Comma-separated scenario names for --shots
+  --changed               Select only scenario views affected by changes vs --base (TurboSnap-style)
+  --base <git-ref>        Base git ref for --changed (default: origin/main)
+  --locale <zh-CN|en>     Locale for --shots (default: zh-CN; optional filter when used with --changed)
+  --views <csv>           Comma-separated scenario names for --shots (mutually exclusive with --changed)
   --out <local-dir>       Local output directory for --shots artifacts (default: temp dir)
   --host <user@host>      Override WinNAS SSH target (default: $OWLGATE_WIN_HOST or Administrator@10.10.10.200)
   -h, --help              Show this help
@@ -37,9 +42,19 @@ while [[ $# -gt 0 ]]; do
       DO_SHOTS=1
       shift
       ;;
+    --changed)
+      USE_CHANGED=1
+      shift
+      ;;
+    --base)
+      [[ $# -ge 2 ]] || { echo "ERROR: --base requires an argument" >&2; exit 2; }
+      CHANGED_BASE="$2"
+      shift 2
+      ;;
     --locale)
       [[ $# -ge 2 ]] || { echo "ERROR: --locale requires an argument" >&2; exit 2; }
       LOCALE="$2"
+      LOCALE_EXPLICIT=1
       shift 2
       ;;
     --views)
@@ -77,6 +92,31 @@ fi
 if [[ -n "$VIEWS" && ! "$VIEWS" =~ ^[A-Za-z0-9_,.-]+$ ]]; then
   echo "ERROR: --views contains invalid characters: '${VIEWS}'" >&2
   exit 2
+fi
+
+if [[ -n "$VIEWS" && "$USE_CHANGED" -eq 1 ]]; then
+  echo "ERROR: --views and --changed are mutually exclusive." >&2
+  exit 2
+fi
+
+if [[ "$USE_CHANGED" -eq 1 && "$DO_SHOTS" -eq 1 ]]; then
+  RESOLVE_LOCALE="all"
+  if [[ "$LOCALE_EXPLICIT" -eq 1 ]]; then
+    RESOLVE_LOCALE="$LOCALE"
+  fi
+  RESOLVED_JSON="$(node "${REPO_ROOT}/tools/resolve-changed-panel-views.mjs" --base "$CHANGED_BASE" --locale "$RESOLVE_LOCALE" --cwd "$REPO_ROOT")"
+  RESOLVED_SKIP="$(node -e 'const j = JSON.parse(process.argv[1]); process.stdout.write(j.skip ? "1" : "0");' "$RESOLVED_JSON")"
+  RESOLVED_VIEWS="$(node -e 'const j = JSON.parse(process.argv[1]); process.stdout.write((j.views || []).join(","));' "$RESOLVED_JSON")"
+  RESOLVED_REASONS="$(node -e 'const j = JSON.parse(process.argv[1]); process.stdout.write((j.reasons || []).join("; "));' "$RESOLVED_JSON")"
+  echo "[win-panel-check] --changed (${CHANGED_BASE}): ${RESOLVED_REASONS}"
+  if [[ "$RESOLVED_SKIP" == "1" || -z "$RESOLVED_VIEWS" ]]; then
+    echo "[win-panel-check] No impacted panel scenarios to capture; skipping --shots."
+    echo "[win-panel-check] SHOTS_STATUS=skipped"
+    DO_SHOTS=0
+  else
+    VIEWS="$RESOLVED_VIEWS"
+    echo "[win-panel-check] Targeted scenario views: ${VIEWS}"
+  fi
 fi
 
 if [[ "$DO_SHOTS" -eq 1 && -z "$VIEWS" && "$LOCALE" == "en" ]]; then

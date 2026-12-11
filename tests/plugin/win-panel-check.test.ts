@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { resolveChangedPanelTargets } from "../../tools/resolve-changed-panel-views.mjs";
 import { validatePanelShotPng } from "../../tools/validate-panel-shot.mjs";
 
 const REPO_ROOT = process.cwd();
@@ -526,8 +527,10 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
         { cwd: REPO_ROOT, env: { ...baseEnv, FAKE_ORCA_MODE: "valid" }, encoding: "utf8" },
       );
       expect(okRun.status, okRun.stderr).toBe(0);
-      expect(readFileSync(join(outValid, "run.log"), "utf8")).toContain("timeline_worktree dark 360 -> ok");
-      expect(readFileSync(join(outValid, "run.log"), "utf8")).toContain("timeline_worktree dark 480 -> ok");
+      const okLog = readFileSync(join(outValid, "run.log"), "utf8");
+      expect(okLog).toContain("timeline_worktree dark 360 -> ok");
+      expect(okLog).toContain("timeline_worktree dark 480 -> ok");
+      expect(okLog).toContain("summary: passed=2/2 first_attempt=2 retried=0 failed=0 flake_rate=0%");
 
       // 2. Bad border frame is rejected with exit 42
       const badRun = spawnSync(
@@ -559,4 +562,59 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("tools/resolve-changed-panel-views.mjs selective visual regression mapping", () => {
+  it("maps narrow sub-modules to targeted scenarios, skips non-UI edits, and fails closed on shared plugin files", () => {
+    expect(resolveChangedPanelTargets(["docs/guide/foo.md", "src/apps/cli/commands/status-report-cmd.ts"])).toMatchObject({
+      skip: true,
+      views: [],
+    });
+
+    const timelineOnly = resolveChangedPanelTargets(["src/apps/plugin/panel/timeline.tsx"]);
+    expect(timelineOnly.skip).toBe(false);
+    expect(timelineOnly.fullRebuild).toBe(false);
+    expect(timelineOnly.views).toEqual([
+      "timeline_worktree",
+      "timeline_worktree_en",
+      "timeline_worktree_empty",
+      "timeline_worktree_empty_en",
+      "timeline_project",
+      "timeline_project_en",
+      "timeline_host",
+      "timeline_host_en",
+    ]);
+
+    const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/rubrics.ts"], { locale: "en" });
+    expect(rubricsEn.views).toEqual(["settings_policy_en"]);
+
+    const enCatalogOnly = resolveChangedPanelTargets(["messages/en.json"]);
+    expect(enCatalogOnly.locales).toEqual(["en"]);
+    expect(enCatalogOnly.views.every((v) => v.endsWith("_en"))).toBe(true);
+    expect(resolveChangedPanelTargets(["messages/en.json"], { locale: "zh-CN" }).skip).toBe(true);
+
+    // Fail-closed: any unmapped plugin/shared file triggers full visual rebuild
+    for (const unmapped of [
+      "src/apps/plugin/policy-format.ts",
+      "src/apps/plugin/worker.ts",
+      "src/apps/plugin/v1-panel-service.ts",
+      "src/apps/plugin/panel.tsx",
+      "src/apps/plugin/i18n/generated/messages.js",
+      "orca-plugin.json",
+    ]) {
+      const res = resolveChangedPanelTargets([unmapped]);
+      expect(res.skip, unmapped).toBe(false);
+      expect(res.fullRebuild, unmapped).toBe(true);
+      expect(res.views.length, unmapped).toBe(12);
+    }
+  });
+
+  it.skipIf(!CAN_RUN_BASH)("rejects mutually exclusive --changed and --views flags in win-panel-check.sh", () => {
+    const res = spawnSync("bash", [SCRIPT_PATH, "--shots", "--changed", "--views", "settings_policy"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain("--views and --changed are mutually exclusive");
+  });
 });

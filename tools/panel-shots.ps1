@@ -262,20 +262,31 @@ try {
     if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 1000 }
   }
 
+  $passedCount = 0
+  $firstAttemptCount = 0
+  $retriedCount = 0
+  $failedCount = 0
   foreach ($key in $shotResults.Keys) {
     $parts = $key.Split('|')
     $v = $parts[0]; $t = $parts[1]; $w = $parts[2]
     $res = $shotResults[$key]
     if ($res.passed) {
+      $passedCount += 1
+      if ([int]$res.attempts -eq 1) { $firstAttemptCount += 1 } else { $retriedCount += 1 }
       "$v $t $w -> ok (attempt $($res.attempts)) $($res.json)" | Out-File $log -Append
     } elseif (-not (Test-Path -LiteralPath $res.file)) {
       $hadFailure = $true
+      $failedCount += 1
       "$v $t $w -> missing ($($res.reason)) $($res.json)" | Out-File $log -Append
     } else {
       $hadFailure = $true
+      $failedCount += 1
       "$v $t $w -> invalid ($($res.reason); attempts $($res.attempts)) $($res.json)" | Out-File $log -Append
     }
   }
+  $totalShots = $shotResults.Count
+  $flakePct = if ($totalShots -gt 0) { [Math]::Round((($retriedCount + $failedCount) * 100.0) / $totalShots, 1) } else { 0 }
+  "summary: passed=$passedCount/$totalShots first_attempt=$firstAttemptCount retried=$retriedCount failed=$failedCount flake_rate=$flakePct%" | Out-File $log -Append
 } finally {
   foreach ($h in $wins) { $p = $saved[$h]; [void][W]::SetWindowPlacement($h, [ref]$p) }
   "restored" | Out-File $log -Append
