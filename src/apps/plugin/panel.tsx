@@ -14,7 +14,7 @@ import type {
   V1OpenFileResponse, V1PanelSnapshot, V1PingResult, V1QuotasListResponse, V1WorkspaceHostResponse,
   WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "./v1-panel-service.js";
-import { TimelineView, type TimelineScope } from "./panel/timeline.js";
+import { Chip, Segmented, TimelineView, type TimelineScope } from "./panel/timeline.js";
 import { formatGuidanceAgentActionHint, formatGuidanceAgentReason, formatTokensCompact } from "./panel/format.js";
 import {
   buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, DEFAULT_DELEGATION_DRAFT,
@@ -1464,25 +1464,6 @@ const GhostIcon = (p: { readonly icon: IconName; readonly label: string; readonl
   <IconButton icon={p.icon} label={p.label} tooltip={p.tooltip ?? p.label} size={p.size ?? "xs"} variant="ghost" {...(p.disabled !== undefined ? { disabled: p.disabled } : {})} onPress={p.onPress} />;
 const BrandIcon = (p: { readonly src: string | null; readonly size?: number }) => !p.src ? null :
   <Box width={p.size ?? 16} height={p.size ?? 16} shrink={false} align="center" justify="center"><Image src={p.src} alt="" size="full" fit="contain" /></Box>;
-function Chip(p: { readonly tone?: Tone; readonly label: string; readonly pill?: boolean }) {
-  const tone = p.tone ?? "neutral", isNeutral = tone === "neutral";
-  return (
-    <Box
-      direction="row"
-      align="center"
-      shrink={false}
-      paddingX={p.pill ? "sm" : "xs"}
-      paddingY="none"
-      radius={p.pill ? "full" : "sm"}
-      border={isNeutral ? true : tone}
-      background={isNeutral ? "muted" : tone}
-    >
-      <Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>
-        {p.label}
-      </Text>
-    </Box>
-  );
-}
 const StatusPill = (p: { readonly tone: Tone; readonly label: string }) => <Chip {...p} pill />;
 const Muted = (p: { readonly truncate?: boolean; readonly children?: OrcaNode }) => <Text size="xs" muted {...(p.truncate ? { truncate: true } : {})}>{p.children}</Text>;
 const Btn = (p: {
@@ -1548,11 +1529,6 @@ const IconTitleRow = (p: {
     </Grow>
     {p.right ?? null}
   </SplitRow>
-);
-const Segmented = (p: { readonly columns?: 2 | 3; readonly items: readonly { readonly id: string; readonly label: string; readonly active: boolean; readonly disabled?: boolean; readonly onPress: () => void }[] }) => (
-  <Box columns={p.columns ?? 2} gap="xs" padding="xs" radius="md" background="muted">
-    {p.items.map((it) => <Button key={it.id} variant={it.active ? "solid" : "ghost"} tone="neutral" size="xs" {...(it.disabled !== undefined ? { disabled: it.disabled } : {})} onPress={it.onPress}>{it.label}</Button>)}
-  </Box>
 );
 
 export function setup(ctx: PanelContext): void {

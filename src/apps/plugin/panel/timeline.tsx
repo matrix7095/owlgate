@@ -55,6 +55,44 @@ const SplitRow = ({ children }: { readonly children?: OrcaNode }) => <Row align=
 const HRow = ({ gap = "xs", wrap, children }: { readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: OrcaNode }) => (
   <Row align="center" gap={gap} {...(wrap ? { wrap: true } : {})}>{children}</Row>
 );
+export function Chip(p: { readonly tone?: PanelTone; readonly label: string; readonly pill?: boolean; readonly background?: "muted" | "card" }) {
+  const tone = p.tone ?? "neutral", isNeutral = tone === "neutral";
+  return (
+    <Box
+      direction="row"
+      align="center"
+      shrink={false}
+      paddingX={p.pill ? "sm" : "xs"}
+      paddingY="none"
+      radius={p.pill ? "full" : "sm"}
+      border={isNeutral ? true : tone}
+      background={isNeutral ? (p.background ?? "muted") : tone}
+    >
+      <Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>
+        {p.label}
+      </Text>
+    </Box>
+  );
+}
+export const Segmented = (p: {
+  readonly columns?: 2 | 3;
+  readonly items: readonly { readonly id: string; readonly label: string; readonly active: boolean; readonly disabled?: boolean; readonly onPress: () => void }[];
+}) => (
+  <Box columns={p.columns ?? 2} gap="xs" padding="xs" radius="md" background="muted">
+    {p.items.map((it) => (
+      <Button
+        key={it.id}
+        variant={it.active ? "solid" : "ghost"}
+        tone={it.active ? "accent" : "neutral"}
+        size="xs"
+        {...(it.disabled !== undefined ? { disabled: it.disabled } : {})}
+        onPress={it.onPress}
+      >
+        {it.label}
+      </Button>
+    ))}
+  </Box>
+);
 const RelTime = ({ at, locale, localePref = "auto" }: { readonly at: string; readonly locale: SupportedLocale; readonly localePref?: LocalePreference }) => {
   const ms = Date.parse(at);
   if (!Number.isFinite(ms)) return <Text size="xs" muted>—</Text>;
@@ -334,7 +372,8 @@ export function TimelineView({
   const currentPipeline = targetNorm ? (pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === targetNorm) ?? null) : null;
   const targetIsActiveWt = Boolean(targetNorm && hostMatchesActiveWt && normalizeWorktreePath(activeWt!.path) === targetNorm);
   const displayWtName = (targetIsActiveWt ? worktreeLeafLabel(activeWt!.path) || activeWt!.displayName : worktreeLeafLabel(targetWorktreePath)) || worktreeLeafLabel(snap.repoRoot) || hostLabel;
-  const displayWtBranch = shortBranchLabel(currentPipeline?.branch ?? (targetIsActiveWt ? activeWt!.branch : null));
+  const rawWtBranch = shortBranchLabel(currentPipeline?.branch ?? (targetIsActiveWt ? activeWt!.branch : null));
+  const displayWtBranch = rawWtBranch && rawWtBranch.toLowerCase() === displayWtName.toLowerCase() ? "" : rawWtBranch;
 
   const currentProjectInfo = currentPipeline
     ? resolveProjectKeyForPipeline(currentPipeline, repos, locale)
@@ -503,7 +542,7 @@ export function TimelineView({
                           <HRow gap="sm">
                             <Text size="xs" tone={pTone}>●</Text>
                             <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
-                            {isCurrent ? <Badge tone="neutral">{m.common_current({}, o)}</Badge> : null}
+                            {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
                             {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
                           </HRow>
                         </Grow>
@@ -511,7 +550,12 @@ export function TimelineView({
                       </SplitRow>
                       <HRow wrap>
                         <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
-                        {p.steps.slice(0, 4).map((st, pi) => { const pill = formatCompactStepPill(st, locale); return <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>; })}
+                        {p.steps.slice(0, 4).map((st, pi) => {
+                          const pill = formatCompactStepPill(st, locale);
+                          return pill.tone === "neutral"
+                            ? <Chip key={pi} tone="neutral" background="card" pill label={pill.label} />
+                            : <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>;
+                        })}
                       </HRow>
                       <Text size="xs" muted truncate>{p.steps.length === 0 ? m.status_idle({}, o) : formatTotalsInline(p.totals, p.findings, p.steps, locale)}</Text>
                     </Stack>
@@ -597,11 +641,15 @@ export function TimelineView({
 
   return (
     <Stack gap="sm">
-      <Box columns={3} gap="xs" padding="xs" radius="md" background="muted">
-        {getScopeTabs(locale).map(([id, label]) => (
-          <Button key={id} variant={scope === id ? "solid" : "ghost"} tone="neutral" size="xs" onPress={() => onScopeChange(id)}>{label}</Button>
-        ))}
-      </Box>
+      <Segmented
+        columns={3}
+        items={getScopeTabs(locale).map(([id, label]) => ({
+          id,
+          label,
+          active: scope === id,
+          onPress: () => onScopeChange(id),
+        }))}
+      />
       {scope === "project" ? renderProjectScope() : scope === "host" ? renderHostScope() : renderWorktreeScope()}
     </Stack>
   );

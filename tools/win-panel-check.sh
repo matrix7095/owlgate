@@ -80,7 +80,7 @@ if [[ -n "$VIEWS" && ! "$VIEWS" =~ ^[A-Za-z0-9_,.-]+$ ]]; then
 fi
 
 if [[ "$DO_SHOTS" -eq 1 && -z "$VIEWS" && "$LOCALE" == "en" ]]; then
-  VIEWS="timeline_worktree_en,timeline_project_en,timeline_host_en,settings_policy_en,settings_system_en"
+  VIEWS="timeline_worktree_en,timeline_worktree_empty_en,timeline_project_en,timeline_host_en,settings_policy_en,settings_system_en"
 fi
 
 assert_out_dir_empty() {
@@ -517,8 +517,10 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
           throw "orca terminal create did not return a terminal handle: $createdRaw"
         }
 
+        $viewCount = if ($Views) { @($Views.Split(',') | Where-Object { $_ }).Count } else { 6 }
+        $waitTimeoutMs = [Math]::Max(360000, [Math]::Min(900000, $viewCount * 4 * 25000))
         try {
-          $waitRaw = (& orca terminal wait --terminal $termHandle --for exit --timeout-ms 180000 --json | Out-String)
+          $waitRaw = (& orca terminal wait --terminal $termHandle --for exit --timeout-ms $waitTimeoutMs --json | Out-String)
           if ($LASTEXITCODE -ne 0) {
             throw "orca terminal wait failed (exit $LASTEXITCODE): $waitRaw"
           }
@@ -534,7 +536,7 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
           throw "panel-shots.ps1 did not write exit status from Orca desktop session"
         }
         $sessionRc = [int]((Get-Content -LiteralPath $sessionExitFile -Raw).Trim())
-        if ($sessionRc -ne 0) {
+        if ($sessionRc -ne 0 -and $sessionRc -ne 42) {
           throw "panel-shots.ps1 failed in Orca desktop session (exit $sessionRc)"
         }
       } else {
@@ -543,7 +545,7 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
           $shotArgs += @('-Views', $Views)
         }
         & pwsh @shotArgs
-        if ($LASTEXITCODE -ne 0) {
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 42) {
           throw "panel-shots.ps1 failed (exit $LASTEXITCODE)"
         }
       }
@@ -553,12 +555,12 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
       if (-not (Test-Path -LiteralPath $runLog)) {
         throw "panel-shots.ps1 did not produce run.log"
       }
-      $missingLines = @(Get-Content -LiteralPath $runLog | Where-Object { $_ -match '-> missing' })
-      if ($pngs.Count -eq 0 -or $missingLines.Count -gt 0) {
+      $failedLines = @(Get-Content -LiteralPath $runLog | Where-Object { $_ -match '-> (missing|invalid)' })
+      if ($pngs.Count -eq 0 -or $failedLines.Count -gt 0) {
         $shotsHadMissing = $true
-        Write-Warning "Shot capture incomplete: $($pngs.Count) PNG(s), $($missingLines.Count) missing entry(ies)."
+        Write-Warning "Shot capture incomplete: $($pngs.Count) PNG(s), $($failedLines.Count) missing/invalid entry(ies)."
       } else {
-        Write-Host "PASS: Captured $($pngs.Count) scenario PNG(s)."
+        Write-Host "PASS: Captured $($pngs.Count) validated scenario PNG(s)."
       }
       & tar.exe -czf $shotsTar -C $shotsDir .
       if ($LASTEXITCODE -ne 0) {
