@@ -400,12 +400,13 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       execFileSync("git", ["commit", "-q", "-m", "toggle flag\n\nOwlGate-Decision: dec-local-git"], { cwd: gitRepoDir });
       const attributedSha7 = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: gitRepoDir, encoding: "utf8" }).trim();
 
-      // Fake orca CLI binary for paired installCliOnPairedEnv exercised through worker v1.installCli
+      // Fake orca CLI binary for paired installCliOnPairedEnv exercised through worker v1.installCli (POSIX)
       const fakeOrcaBin = join(tmpDir, "fake-orca.mjs");
       const fakeStateFile = join(tmpDir, "fake-orca-state.json");
-      writeFileSync(
-        fakeOrcaBin,
-        `#!${process.execPath}
+      if (process.platform !== "win32") {
+        writeFileSync(
+          fakeOrcaBin,
+          `#!${process.execPath}
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const statePath = ${JSON.stringify(fakeStateFile)};
@@ -431,9 +432,10 @@ if (args[0] === "worktree" && args[1] === "list") {
   console.log(JSON.stringify({ ok: true }));
 }
 `,
-        { encoding: "utf8", mode: 0o755 },
-      );
-      chmodSync(fakeOrcaBin, 0o755);
+          { encoding: "utf8", mode: 0o755 },
+        );
+        chmodSync(fakeOrcaBin, 0o755);
+      }
 
       const dbPath = join(tmpDir, "v1.sqlite");
       const store = new SqliteV1Store(dbPath);
@@ -808,18 +810,27 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(conflictZh?.error).toContain("Revert app.ts change");
 
       // Paired v1.installCli exercised through worker in both en and zh-CN
-      const installEn = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "en" })) as { ok: boolean; message?: string };
-      expect(installEn.ok).toBe(true);
-      expect(installEn.message).toContain("Gcp");
-      expect(installEn.message).toContain(`v${PLUGIN_VERSION}`);
-      expect(installEn.message).toContain("CLI synced to bundled");
-      expect(installEn.message).not.toMatch(/[\u4e00-\u9fff]/);
+      if (process.platform !== "win32") {
+        const installEn = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "en" })) as { ok: boolean; message?: string };
+        expect(installEn.ok).toBe(true);
+        expect(installEn.message).toContain("Gcp");
+        expect(installEn.message).toContain(`v${PLUGIN_VERSION}`);
+        expect(installEn.message).toContain("CLI synced to bundled");
+        expect(installEn.message).not.toMatch(/[\u4e00-\u9fff]/);
 
-      const installZh = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "zh-CN" })) as { ok: boolean; message?: string };
-      expect(installZh.ok).toBe(true);
-      expect(installZh.message).toContain("Gcp");
-      expect(installZh.message).toContain(`v${PLUGIN_VERSION}`);
-      expect(installZh.message).toContain("CLI 已同步为插件内置版本");
+        const installZh = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "zh-CN" })) as { ok: boolean; message?: string };
+        expect(installZh.ok).toBe(true);
+        expect(installZh.message).toContain("Gcp");
+        expect(installZh.message).toContain(`v${PLUGIN_VERSION}`);
+        expect(installZh.message).toContain("CLI 已同步为插件内置版本");
+      } else {
+        const installEn = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "en" })) as { ok: boolean; error?: string };
+        expect(installEn.ok).toBe(false);
+        expect(installEn.error).toContain("No usable workspace found on Gcp");
+        const installZh = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "zh-CN" })) as { ok: boolean; error?: string };
+        expect(installZh.ok).toBe(false);
+        expect(installZh.error).toContain("主机 Gcp 上未找到可用工作区");
+      }
 
       // Paired v1.guidance.action localizes CodexTrustReceipt while CLI formatCodexTrustReceipt stays English
       const guidanceEn = (await handlers.get("v1.guidance.action")!({
