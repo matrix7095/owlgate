@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **Node.js >= 24.0.0** (uses built-in `node:sqlite`)
-- **Orca >= 1.4.292** with at least one installed coding agent (`claude`, `codex`, `opencode`, or `antigravity`)
+- **Orca >= 1.4.292** with at least one installed coding agent (`claude`, `codex`, `opencode`, `pi`, or `antigravity`)
 - Run `owlgate review` and `owlgate oracle` from **inside an Orca terminal** (`ORCA_TERMINAL_HANDLE` set)
 
 ## 1. Initialize a Repository

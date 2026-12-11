@@ -1,10 +1,10 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
-import { normalizeWorktreePath } from "./path.js";
+import { expandLeadingTilde, normalizeWorktreePath } from "./path.js";
 
-const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
+const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, PI_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
 const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
 const UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
@@ -35,7 +35,7 @@ function readSliceUtf8(filePath: string, offset: number, len: number): string {
   finally { closeSync(fd); }
 }
 
-interface IndexedFile { readonly path: string; readonly startMs: number; readonly mtimeMs: number; readonly size: number; readonly cwdNorm?: string; readonly sessionId?: string; }
+interface IndexedFile { readonly path: string; readonly startMs: number; readonly mtimeMs: number; readonly size: number; readonly cwdNorm?: string; readonly requireCwdMatch?: boolean; readonly sessionId?: string; }
 interface AgyDirEntry { readonly convId: string; readonly transcriptPath: string; readonly createdMs: number; readonly mtimeMs: number; }
 
 function extractClaudeSessionId(fp: string, head: string): string | undefined {
@@ -49,6 +49,63 @@ function extractCodexSessionId(fp: string, head: string): string | undefined {
   const m = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
   if (m?.[1]?.trim()) return m[1].trim();
   return UUID_TAIL_RE.exec(fp)?.[1];
+}
+
+function parsePiHeader(fp: string, head: string): { readonly sessionId?: string; readonly timestampMs: number; readonly cwdNorm?: string } {
+  const firstLine = head.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine) {
+    try {
+      const parsed = JSON.parse(firstLine) as { readonly type?: unknown; readonly id?: unknown; readonly timestamp?: unknown; readonly cwd?: unknown };
+      if (parsed && typeof parsed === "object" && parsed.type === "session") {
+        const sessionId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : undefined;
+        const timestampMs = typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : Number.NaN;
+        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? normalizeWorktreePath(parsed.cwd) : undefined;
+        return { ...(sessionId ? { sessionId } : {}), timestampMs, ...(cwdNorm ? { cwdNorm } : {}) };
+      }
+    } catch {}
+  }
+  const base = fp.split(/[\\/]/).pop() ?? "";
+  const m = /_([^_]+)\.jsonl$/.exec(base);
+  const fallbackId = m?.[1]?.trim() || (base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : undefined);
+  return { ...(fallbackId ? { sessionId: fallbackId } : {}), timestampMs: Number.NaN };
+}
+
+function sumPiUsageObj(u: unknown): number {
+  if (!u || typeof u !== "object" || Array.isArray(u)) return 0;
+  const rec = u as Record<string, unknown>;
+  const tot = rec["totalTokens"];
+  if (typeof tot === "number" && Number.isFinite(tot) && tot > 0) return Math.round(tot);
+  const parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] === "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
+  return parts > 0 ? Math.round(parts) : 0;
+}
+
+function parsePiUsageTokens(filePath: string): number | null {
+  try {
+    const byEntryId = new Map<string, number>();
+    let total = 0;
+    for (const line of readFileSync(filePath, "utf8").split("\n")) {
+      if (!line.includes('"usage"')) continue;
+      let parsed: {
+        readonly type?: unknown;
+        readonly id?: unknown;
+        readonly usage?: unknown;
+        readonly message?: { readonly role?: unknown; readonly usage?: unknown };
+      };
+      try { parsed = JSON.parse(line) as typeof parsed; } catch { continue; }
+      let tokens = 0;
+      if (parsed.type === "message") {
+        if (parsed.message?.role === "assistant") tokens = sumPiUsageObj(parsed.message.usage);
+      } else if (parsed.type === "usage" || parsed.type === "compaction" || parsed.type === "branch_summary") {
+        tokens = sumPiUsageObj(parsed.usage);
+      }
+      if (tokens <= 0) continue;
+      const entryId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
+      if (entryId) byEntryId.set(entryId, Math.max(byEntryId.get(entryId) ?? 0, tokens));
+      else total += tokens;
+    }
+    for (const v of byEntryId.values()) total += v;
+    return total > 0 ? total : null;
+  } catch { return null; }
 }
 
 function collectRoundNeedles(r: TranscriptRoundInput): readonly string[] {
@@ -121,13 +178,18 @@ function parseCodexUsageTokens(filePath: string, size: number): number | null {
 
 export class LocalTranscriptTokenResolver {
   private readonly homeDir: string;
+  private readonly env: Readonly<Record<string, string | undefined>>;
   private readonly claudeDirCache = new Map<string, readonly IndexedFile[]>();
   private readonly codexDateCache = new Map<string, readonly IndexedFile[]>();
+  private readonly piDirCache = new Map<string, readonly IndexedFile[]>();
   private readonly tokenCache = new Map<string, number | null>();
   private readonly prefixCache = new Map<string, string>();
   private agyDirsCache: readonly AgyDirEntry[] | null = null;
 
-  constructor(homeDir = homedir()) { this.homeDir = homeDir; }
+  constructor(homeDir = homedir(), env: Readonly<Record<string, string | undefined>> = process.env) {
+    this.homeDir = homeDir;
+    this.env = env;
+  }
 
   private readPrefixCached(filePath: string, maxBytes: number): string {
     const key = `${filePath}\0${maxBytes}`;
@@ -176,6 +238,50 @@ export class LocalTranscriptTokenResolver {
     return out;
   }
 
+  private listPiFiles(worktreePath: string): readonly IndexedFile[] {
+    const resolvedWt = /^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/")
+      ? worktreePath.replace(/[\\/]+$/, "") || worktreePath
+      : resolve(worktreePath);
+    const encoded = `--${resolvedWt.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+    const cached = this.piDirCache.get(encoded);
+    if (cached) return cached;
+    const dirs: { readonly dir: string; readonly requireCwdMatch: boolean }[] = [];
+    const seenDirs = new Set<string>();
+    const addDir = (d: string | undefined, requireCwdMatch: boolean) => {
+      const t = d?.trim();
+      if (!t || seenDirs.has(t)) return;
+      seenDirs.add(t);
+      dirs.push({ dir: t, requireCwdMatch });
+    };
+    const rawSessionDir = this.env["PI_CODING_AGENT_SESSION_DIR"]?.trim();
+    const rawAgentDir = this.env["PI_CODING_AGENT_DIR"]?.trim();
+    const envSessionDir = rawSessionDir ? expandLeadingTilde(rawSessionDir, this.homeDir) : undefined;
+    const envAgentDir = rawAgentDir ? expandLeadingTilde(rawAgentDir, this.homeDir) : undefined;
+    const defaultDirs = new Set([
+      ...(envAgentDir ? [join(envAgentDir, "sessions", encoded)] : []),
+      join(this.homeDir, ".pi", "agent", "sessions", encoded),
+    ]);
+    if (envSessionDir) addDir(envSessionDir, !defaultDirs.has(envSessionDir));
+    if (envAgentDir) addDir(join(envAgentDir, "sessions", encoded), false);
+    addDir(join(this.homeDir, ".pi", "agent", "sessions", encoded), false);
+    const seenFiles = new Set<string>();
+    const out: IndexedFile[] = [];
+    for (const { dir, requireCwdMatch } of dirs) {
+      const items = scanJsonlDir(dir, (path, st, head) => {
+        if (seenFiles.has(path)) return null;
+        seenFiles.add(path);
+        const hdr = parsePiHeader(path, head);
+        const ts = Number.isFinite(hdr.timestampMs) ? hdr.timestampMs : st.birthtimeMs;
+        return Number.isFinite(ts)
+          ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...(hdr.cwdNorm ? { cwdNorm: hdr.cwdNorm } : {}), ...(requireCwdMatch ? { requireCwdMatch: true } : {}), ...(hdr.sessionId ? { sessionId: hdr.sessionId } : {}) }
+          : null;
+      });
+      out.push(...items);
+    }
+    this.piDirCache.set(encoded, out);
+    return out;
+  }
+
   private listAgyBrainDirs(): readonly AgyDirEntry[] {
     if (this.agyDirsCache !== null) return this.agyDirsCache;
     const brainRoot = join(this.homeDir, ".gemini", "antigravity-cli", "brain");
@@ -220,15 +326,15 @@ export class LocalTranscriptTokenResolver {
     return null;
   }
 
-  private getFileTokens(agent: "claude" | "codex", filePath: string, size = 0): number | null {
+  private getFileTokens(agent: "claude" | "codex" | "pi", filePath: string, size = 0): number | null {
     if (this.tokenCache.has(filePath)) return this.tokenCache.get(filePath) ?? null;
-    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : parseCodexUsageTokens(filePath, size);
+    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, size) : parsePiUsageTokens(filePath);
     this.tokenCache.set(filePath, val);
     return val;
   }
 
   private matchTranscriptFile(
-    agent: "claude" | "codex",
+    agent: "claude" | "codex" | "pi",
     files: readonly IndexedFile[],
     r: TranscriptRoundInput,
     startMs: number,
@@ -241,7 +347,7 @@ export class LocalTranscriptTokenResolver {
       if (exact) return { file: exact, verifiedSessionId: stored };
     }
     const needles = collectRoundNeedles(r);
-    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
+    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : agent === "pi" ? PI_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
     const inWindow = files
       .filter((f) => accept(f) && Math.abs(f.startMs - startMs) < MATCH_WINDOW_MS)
       .sort((a, b) => {
@@ -292,7 +398,7 @@ export class LocalTranscriptTokenResolver {
         roundSessionIds.push(agyId);
         continue;
       }
-      if (ag !== "claude" && ag !== "codex") {
+      if (ag !== "claude" && ag !== "codex" && ag !== "pi") {
         roundTokens.push(null);
         roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null);
         continue;
@@ -305,10 +411,14 @@ export class LocalTranscriptTokenResolver {
       }
       const files = ag === "claude"
         ? this.listClaudeFiles(worktreePath)
-        : [0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
+        : ag === "pi"
+          ? this.listPiFiles(worktreePath)
+          : [0, -86_400_000, 86_400_000].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
       const accept = ag === "claude"
         ? (f: IndexedFile) => f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000)
-        : (f: IndexedFile) => f.cwdNorm === targetNorm;
+        : ag === "pi"
+          ? (f: IndexedFile) => (f.requireCwdMatch ? f.cwdNorm === targetNorm : (f.cwdNorm ? f.cwdNorm === targetNorm : true)) && f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000)
+          : (f: IndexedFile) => f.cwdNorm === targetNorm;
       const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
       const resolvedSid = verifiedSessionId;
       if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);

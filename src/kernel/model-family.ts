@@ -1,4 +1,4 @@
-export const SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
+export const SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"] as const;
 export type SupportedGateAgent = (typeof SUPPORTED_GATE_AGENTS)[number];
 const SUPPORTED_GATE_AGENT_SET: ReadonlySet<string> = new Set(SUPPORTED_GATE_AGENTS);
 export const isSupportedGateAgent = (agent: string): agent is SupportedGateAgent => SUPPORTED_GATE_AGENT_SET.has(agent);

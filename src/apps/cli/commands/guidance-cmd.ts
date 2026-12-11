@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { CliOutput } from "../../../contracts/index.js";
 import {
-  discoverAntigravityHookPaths, discoverClaudeSettingsPaths, discoverCodexHookLocations, discoverOpenCodePluginPaths,
+  discoverAntigravityHookPaths, discoverClaudeSettingsPaths, discoverCodexHookLocations, discoverOpenCodePluginPaths, discoverPiExtensionPaths,
   inspectClientGuidanceHooks, installClientGuidanceHooks, trustInstalledCodexHooks, uninstallClientGuidanceHooks,
   type ClientHooksOptions,
 } from "../../../adapters/fs/client-hooks.js";
@@ -20,7 +20,7 @@ import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { withV1Store } from "./review-helpers.js";
 
-const DISPLAY_NAMES: Readonly<Record<GuidanceAgentId, string>> = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode" };
+const DISPLAY_NAMES: Readonly<Record<GuidanceAgentId, string>> = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode", pi: "Pi" };
 const STATE_LABELS: Readonly<Record<GuidanceAgentStatus["state"], string>> = {
   active: "active", paused_by_switch: "paused", not_installed: "not installed",
   partial: "partial", needs_trust: "needs trust", disabled_by_user: "disabled", unsupported: "unsupported",
@@ -71,6 +71,7 @@ function discoverInstalledAgents(opts?: GuidanceRuntimeOptions): readonly { read
     ...(discoverAntigravityHookPaths(opts).length ? [{ id: "antigravity", name: DISPLAY_NAMES.antigravity }] : []),
     ...(discoverCodexHookLocations(opts).present ? [{ id: "codex", name: DISPLAY_NAMES.codex }] : []),
     ...(discoverOpenCodePluginPaths(opts).length ? [{ id: "opencode", name: DISPLAY_NAMES.opencode }] : []),
+    ...(discoverPiExtensionPaths(opts).length ? [{ id: "pi", name: DISPLAY_NAMES.pi }] : []),
   ];
 }
 
@@ -131,5 +132,5 @@ export async function handleGuidance(
       [...(updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : []), ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []), ...warnings.map((w) => `Note: ${w}`)],
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
 }

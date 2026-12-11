@@ -17,7 +17,7 @@ const COMMON_BRANCH_PREFIXES = new Set([
   "feat", "fix", "chore", "docs", "refactor", "test", "perf", "ci", "build", "release", "hotfix", "bugfix", "style",
 ]);
 const AGENT_DISPLAY: Readonly<Record<string, string>> = {
-  claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor",
+  claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi", gemini: "Gemini", cursor: "Cursor",
 };
 const SEVERITY_TONE: Readonly<Record<FindingView["severity"], PanelTone>> = { blocker: "danger", major: "warning", minor: "neutral" };
 
