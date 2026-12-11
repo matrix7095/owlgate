@@ -86,8 +86,8 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
     // Smoke check declarative precheck on shipped owlgate/reviewer-lean-diff:
     // Small source diff + large rebuilt bundle skips owlgate/reviewer-lean-diff (min_added_lines: 15)
     const tinyDiffWithBundle = [
-      "diff --git a/src/app.ts b/src/app.ts",
-      "+++ b/src/app.ts",
+      "diff --git a/src/ports/store.ts b/src/ports/store.ts",
+      "+++ b/src/ports/store.ts",
       "@@ -1,1 +1,4 @@",
       "+export const a = 1;",
       "+export const b = 2;",
@@ -97,24 +97,43 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       "@@ -1,1 +1,60 @@",
       ...Array.from({ length: 59 }, (_, i) => `+const bundleLine${i} = ${i};`),
     ].join("\n");
-    const precheckRes = evaluateRubricPrechecks({
+    const withAdrPrecheck = evaluateRubricPrechecks({
       docs: full.docs,
       stage: "review",
       unifiedDiff: tinyDiffWithBundle,
-      companionPaths: ["src/app.ts"],
+      companionPaths: ["src/ports/store.ts", "docs/adr/0011-smoke.md"],
     }, glob);
     const skippedReview = resolveEffectiveRubrics({
       policy: undefined,
       catalog: full.docs,
       role: "reviewer",
       stage: "review",
-      changedPaths: ["src/app.ts"],
+      changedPaths: ["src/ports/store.ts", "docs/adr/0011-smoke.md"],
       round: 1,
-      precheckSkippedIds: precheckRes.skippedIds,
-      precheckSections: precheckRes.sections,
+      precheckSkippedIds: withAdrPrecheck.skippedIds,
+      precheckSections: withAdrPrecheck.sections,
     }, glob);
     expect(skippedReview.active).toHaveLength(0);
     expect(skippedReview.totalTokens).toBe(0);
     expect(skippedReview.skipped.some((s) => s.doc.id === "owlgate/reviewer-lean-diff" && s.skipReason === "precheck_no_hits")).toBe(true);
+    expect(skippedReview.skipped.some((s) => s.doc.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
+
+    const withoutAdrPrecheck = evaluateRubricPrechecks({
+      docs: full.docs,
+      stage: "review",
+      unifiedDiff: tinyDiffWithBundle,
+      companionPaths: ["src/ports/store.ts"],
+    }, glob);
+    const activeAdrReview = resolveEffectiveRubrics({
+      policy: undefined,
+      catalog: full.docs,
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/ports/store.ts"],
+      round: 1,
+      precheckSkippedIds: withoutAdrPrecheck.skippedIds,
+      precheckSections: withoutAdrPrecheck.sections,
+    }, glob);
+    expect(activeAdrReview.active.map((a) => a.doc.id)).toEqual(["repo/adr-discipline"]);
   });
 });

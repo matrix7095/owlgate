@@ -6,6 +6,9 @@ roles: [oracle, reviewer]
 stages: [plan, review]
 paths: ["src/ports/**", "contracts/schemas/**", "policy/l2-rules.yaml"]
 default_enforcement: advisory
+precheck:
+  kind: missing_companion_path
+  globs: ["docs/adr/*.md"]
 ---
 
 ### ADR Discipline Rubric (R-16)
