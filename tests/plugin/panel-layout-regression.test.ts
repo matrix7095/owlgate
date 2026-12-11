@@ -1,0 +1,700 @@
+import { describe, expect, it, vi } from "vitest";
+import { m } from "../../src/apps/plugin/i18n/index.js";
+import { CUSTOM_TIMEZONE_OPTION } from "../../src/apps/plugin/panel/delegation.js";
+import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import {
+  collectText,
+  findNodes,
+  loadPanelCheckScenarios,
+  mountPanel,
+  type PanelCheckScenario,
+  type VNode,
+} from "./helpers/panel-harness.js";
+
+const KNOWN_SCENARIO_NAMES = [
+  "timeline_worktree",
+  "timeline_worktree_en",
+  "timeline_worktree_empty",
+  "timeline_project",
+  "timeline_project_en",
+  "timeline_host",
+  "timeline_host_en",
+  "settings_policy",
+  "settings_policy_en",
+  "settings_system",
+  "settings_system_en",
+  "cli_missing",
+  "offline",
+  "delegation_active",
+  "delegation_active_en",
+] as const;
+
+const scenarios = loadPanelCheckScenarios();
+const scenarioEntries = Object.entries(scenarios);
+
+function mountScenario(
+  scenario: PanelCheckScenario,
+  overrides: {
+    readonly colorScheme?: "dark" | "light";
+    readonly locale?: string;
+    readonly storage?: Record<string, unknown>;
+    readonly requests?: Record<string, unknown>;
+  } = {},
+) {
+  const mergedStorage = { ...(scenario.storage ?? {}), ...(overrides.storage ?? {}) };
+  const locale = overrides.locale
+    ?? (typeof mergedStorage["panel.locale"] === "string" ? mergedStorage["panel.locale"] : "zh-CN");
+  const mergedRequests = { ...(scenario.requests ?? {}), ...(overrides.requests ?? {}) };
+  return mountPanel({
+    requests: mergedRequests,
+    initialStorage: mergedStorage,
+    locale,
+    colorScheme: overrides.colorScheme ?? "dark",
+  });
+}
+
+function mustFind(tree: unknown, pred: (n: VNode) => boolean, description: string): VNode {
+  const found = findNodes(tree, pred)[0];
+  if (!found) {
+    throw new Error(`Expected to find node (${description}) in rendered panel tree`);
+  }
+  return found;
+}
+
+describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenarios (R-21)", () => {
+  it("exports a superset of all 15 known panel.check.ts scenarios", () => {
+    const exportedNames = new Set(Object.keys(scenarios));
+    for (const expected of KNOWN_SCENARIO_NAMES) {
+      expect(exportedNames.has(expected), `missing scenario "${expected}" in panel.check.ts`).toBe(true);
+    }
+  });
+
+  for (const theme of ["dark", "light"] as const) {
+    describe(`theme=${theme}`, () => {
+      it.each(scenarioEntries)(
+        "renders scenario %s with zero Orca 1.4.304 refusals or warnings",
+        async (name, scenario) => {
+          const h = mountScenario(scenario, { colorScheme: theme });
+          try {
+            h.setup();
+            await h.flush();
+            const tree = h.render(`scenario:${name}:${theme}`);
+            expect(collectText(tree).trim().length).toBeGreaterThan(0);
+          } finally {
+            h.dispose();
+          }
+        },
+      );
+    });
+  }
+});
+
+describe("Orca 1.4.304 declarative layout regression — interactive click-through (R-21)", () => {
+  it("validates Timeline scopes (worktree -> step expand -> project -> worktree select -> host -> empty -> delegation_active)", async () => {
+    const lo = { locale: "zh-CN" as const };
+    const h = mountScenario(scenarios["timeline_worktree"]!);
+    try {
+      h.setup();
+      await h.flush();
+      let tree = h.render("timeline:worktree:initial");
+
+      // Expand steps rev-001#3, rev-001#1, and plan-001#1
+      for (const labelPart of ["审查 R3", "审查 R1", "方案"]) {
+        const stepRow = mustFind(
+          tree,
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes(labelPart),
+          `step ListItem containing "${labelPart}"`,
+        );
+        h.press(stepRow);
+        await h.flush();
+        tree = h.render(`timeline:worktree:expand:${labelPart}`);
+      }
+      expect(collectText(tree)).toContain("plan-panel-cache.md");
+
+      // Switch to Project scope and select a different worktree (amphipod)
+      const projectBtn = mustFind(
+        tree,
+        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_project({}, lo),
+        "Project scope tab",
+      );
+      h.press(projectBtn);
+      await h.flush();
+      tree = h.render("timeline:project");
+      expect(collectText(tree)).toContain("amphipod");
+
+      const amphipodRow = mustFind(
+        tree,
+        (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("amphipod"),
+        "amphipod worktree ListItem",
+      );
+      h.press(amphipodRow);
+      await h.flush();
+      tree = h.render("timeline:worktree:selected-amphipod");
+      expect(collectText(tree)).toContain("feat/opencode-guidance");
+
+      // Switch to Host scope
+      const hostBtn = mustFind(
+        tree,
+        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_host({}, lo),
+        "Host scope tab",
+      );
+      h.press(hostBtn);
+      await h.flush();
+      tree = h.render("timeline:host");
+      expect(collectText(tree)).toContain("matrix-memory");
+    } finally {
+      h.dispose();
+    }
+
+    // Empty worktree state
+    const hEmpty = mountScenario(scenarios["timeline_worktree_empty"]!);
+    try {
+      hEmpty.setup();
+      await hEmpty.flush();
+      const emptyTree = hEmpty.render("timeline:worktree:empty");
+      expect(collectText(emptyTree)).toContain("rorqual");
+    } finally {
+      hEmpty.dispose();
+    }
+
+    // Active delegation with pending decisions accept & rollback controls
+    const reviewCalls: unknown[] = [];
+    const hDel = mountScenario(scenarios["delegation_active"]!, {
+      requests: {
+        "v1.delegation.reviewDecision": (p: unknown) => {
+          reviewCalls.push(p);
+          return { ok: true, message: "OK", snapshot: scenarios["delegation_active"]!.requests!["v1.snapshot"] };
+        },
+      },
+    });
+    try {
+      hDel.setup();
+      await hDel.flush();
+      let tree = hDel.render("timeline:delegation_active:initial");
+      const acceptBtn = mustFind(
+        tree,
+        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_accept({}, lo),
+        "Accept decision button",
+      );
+      const rollbackBtn = mustFind(
+        tree,
+        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_rollback({}, lo),
+        "Rollback decision button",
+      );
+      hDel.press(acceptBtn);
+      await hDel.flush();
+      tree = hDel.render("timeline:delegation_active:after-accept");
+      hDel.press(rollbackBtn);
+      await hDel.flush();
+      hDel.render("timeline:delegation_active:after-rollback");
+      expect(reviewCalls).toHaveLength(2);
+    } finally {
+      hDel.dispose();
+    }
+  });
+
+  for (const locale of ["zh-CN", "en"] as const) {
+    it(`validates Settings Review / Policy click-through (${locale}, repo & global scopes)`, async () => {
+      const lo = { locale };
+      const baseScenarioName = locale === "zh-CN" ? "settings_policy" : "settings_policy_en";
+      const baseScenario = scenarios[baseScenarioName]!;
+      const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+      const activeLeaseSnap: V1PanelSnapshot = {
+        ...baseSnap,
+        presence: "resting",
+        delegation: {
+          supported: true,
+          presence: "resting",
+          route: "auto_decide",
+          enabled: true,
+          activeLease: {
+            leaseId: "lease-reg-1",
+            scopeType: "global",
+            repo: null,
+            maxDecisions: 5,
+            usedDecisions: 0,
+            grantedAt: "2026-12-10T01:00:00.000Z",
+            expiresAt: "2026-12-10T05:00:00.000Z",
+          },
+          remainingLeaseMs: 4 * 3_600_000,
+          remainingBudget: 5,
+          scriptProbe: null,
+          pendingDecisions: [],
+        },
+      };
+      let currentSnap: V1PanelSnapshot = baseSnap;
+
+      const h = mountScenario(baseScenario, {
+        requests: {
+          "v1.snapshot": () => currentSnap,
+          "v1.config.show": (p: unknown) => ({
+            ok: true,
+            scope: (p as { scope?: string })?.scope ?? "repo",
+            policy: currentSnap.policy,
+            rubricsCatalog: currentSnap.rubricsCatalog,
+          }),
+          "v1.delegation.grantLease": () => {
+            currentSnap = activeLeaseSnap;
+            return { ok: true, message: "Granted", snapshot: activeLeaseSnap };
+          },
+          "v1.delegation.revokeLease": () => {
+            currentSnap = baseSnap;
+            return { ok: true, message: "Revoked", snapshot: baseSnap };
+          },
+        },
+      });
+      try {
+        h.setup();
+        await h.flush();
+        let tree = h.render(`policy:${locale}:repo:initial`);
+
+        // 1. Model picker: open Reviewer primary candidate -> search -> switch agent tab -> pick model -> switch effort -> close
+        const candListItem = mustFind(
+          tree,
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("GPT-6.2-Astra"),
+          "Reviewer primary candidate ListItem",
+        );
+        h.press(candListItem);
+        await h.flush();
+        tree = h.render(`policy:${locale}:picker:open`);
+
+        const searchInput = mustFind(
+          tree,
+          (n) => n.type === "Input" && n.props["type"] === "search",
+          "Model picker search input",
+        );
+        h.change(searchInput, "Gemini");
+        tree = h.render(`policy:${locale}:picker:search`);
+
+        const claudeTab = mustFind(
+          tree,
+          (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === "Claude",
+          "Claude agent tab in model picker",
+        );
+        h.press(claudeTab);
+        tree = h.render(`policy:${locale}:picker:agent-tab`);
+
+        const claudeModelItem = mustFind(
+          tree,
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("Claude Opus 5.5"),
+          "Claude Opus model option",
+        );
+        h.press(claudeModelItem);
+        tree = h.render(`policy:${locale}:picker:picked-model`);
+
+        const effortBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === "xhigh",
+          "xhigh effort button",
+        );
+        h.press(effortBtn);
+        tree = h.render(`policy:${locale}:picker:effort`);
+
+        const closePickerBtn = mustFind(
+          tree,
+          (n) => n.type === "IconButton" && n.props["icon"] === "close" && typeof n.props["onPress"] === "function",
+          "Close model picker IconButton",
+        );
+        h.press(closePickerBtn);
+        tree = h.render(`policy:${locale}:picker:closed`);
+
+        // Open Oracle candidate picker briefly to validate Oracle role picker too
+        const oracleList = mustFind(
+          tree,
+          (n) => n.type === "List" && String(n.props["label"] ?? "").includes("Oracle"),
+          "Oracle candidate List",
+        );
+        const oracleCandItem = mustFind(
+          oracleList,
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function",
+          "Oracle primary candidate ListItem",
+        );
+        h.press(oracleCandItem);
+        tree = h.render(`policy:${locale}:oracle-picker:open`);
+        const closeOracleBtn = mustFind(
+          tree,
+          (n) => n.type === "IconButton" && n.props["icon"] === "close" && typeof n.props["onPress"] === "function",
+          "Close Oracle picker IconButton",
+        );
+        h.press(closeOracleBtn);
+        tree = h.render(`policy:${locale}:oracle-picker:closed`);
+
+        // 2. Rubrics collapsible: expand ListItem -> toggle Switch -> toggle Advisory/Blocking -> open "+ New rubric template" -> cancel
+        const rubricsTitle = m.rubrics_title({}, lo);
+        let rubricsCol = mustFind(
+          tree,
+          (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle,
+          "Rubrics Collapsible",
+        );
+        const rubricRow = mustFind(
+          rubricsCol,
+          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("new-comments"),
+          "Rubric row ListItem",
+        );
+        h.press(rubricRow);
+        tree = h.render(`policy:${locale}:rubrics:row-expanded`);
+
+        rubricsCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle, "Rubrics Collapsible");
+        const rubricSwitch = mustFind(rubricsCol, (n) => n.type === "Switch", "Rubric toggle Switch");
+        h.change(rubricSwitch, false);
+        tree = h.render(`policy:${locale}:rubrics:switch-off`);
+        rubricsCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle, "Rubrics Collapsible");
+        h.change(mustFind(rubricsCol, (n) => n.type === "Switch", "Rubric toggle Switch"), true);
+        tree = h.render(`policy:${locale}:rubrics:switch-on`);
+
+        rubricsCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle, "Rubrics Collapsible");
+        const blockingBtn = mustFind(
+          rubricsCol,
+          (n) => n.type === "Button" && collectText(n) === m.rubrics_enforcement_blocking({}, lo),
+          "Blocking enforcement button",
+        );
+        h.press(blockingBtn);
+        tree = h.render(`policy:${locale}:rubrics:blocking`);
+
+        const newRubricBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.rubrics_new_template({}, lo),
+          "New rubric template button",
+        );
+        h.press(newRubricBtn);
+        tree = h.render(`policy:${locale}:rubrics:new-open`);
+
+        const cancelBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.common_cancel({}, lo),
+          "Cancel new rubric button",
+        );
+        h.press(cancelBtn);
+        tree = h.render(`policy:${locale}:rubrics:new-cancelled`);
+
+        // 3. Quota floor dual selects & Loop inputs
+        const quotaTitle = m.quota_section_title({}, lo);
+        const quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
+        const quotaSelects = findNodes(quotaCol, (n) => n.type === "Select");
+        expect(quotaSelects.length).toBeGreaterThanOrEqual(2);
+        h.change(quotaSelects[0]!, "10");
+        tree = h.render(`policy:${locale}:quota:changed`);
+
+        const loopTitle = m.settings_loop_title({}, lo);
+        const loopCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === loopTitle, "Loop Collapsible");
+        const loopInputs = findNodes(loopCol, (n) => n.type === "Input");
+        expect(loopInputs.length).toBeGreaterThanOrEqual(2);
+        h.change(loopInputs[0]!, "4");
+        tree = h.render(`policy:${locale}:loop:changed`);
+
+        // Discard draft before switching to Global scope
+        const undoBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.common_undo({}, lo),
+          "Undo/Discard draft button",
+        );
+        h.press(undoBtn);
+        tree = h.render(`policy:${locale}:undo`);
+
+        // 4. Switch to Global scope -> Delegation collapsible (custom tz, script demo, test script) + lease drawer (TTL/scope/grant/revoke)
+        const globalScopeBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.settings_global_default({}, lo),
+          "Global scope segment button",
+        );
+        h.press(globalScopeBtn);
+        await h.flush();
+        tree = h.render(`policy:${locale}:global:initial`);
+
+        const delTitle = m.delegation_section_title({}, lo);
+        let delCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === delTitle, "Delegation Collapsible");
+        const tzSelect = mustFind(delCol, (n) => n.type === "Select", "Timezone Select");
+        h.change(tzSelect, CUSTOM_TIMEZONE_OPTION);
+        tree = h.render(`policy:${locale}:delegation:custom-tz`);
+
+        delCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === delTitle, "Delegation Collapsible");
+        const demoBtn = mustFind(
+          delCol,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_demo_show({}, lo),
+          "Script demo toggle button",
+        );
+        h.press(demoBtn);
+        tree = h.render(`policy:${locale}:delegation:script-demo`);
+
+        delCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === delTitle, "Delegation Collapsible");
+        const holidayBtn = mustFind(
+          delCol,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_demo_holiday_label({}, lo),
+          "Holiday demo preset button",
+        );
+        h.press(holidayBtn);
+        tree = h.render(`policy:${locale}:delegation:script-demo-holiday`);
+
+        delCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === delTitle, "Delegation Collapsible");
+        const fillPathBtn = mustFind(
+          delCol,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_fill_path({}, lo),
+          "Fill script demo path button",
+        );
+        h.press(fillPathBtn);
+        tree = h.render(`policy:${locale}:delegation:demo-filled`);
+
+        delCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === delTitle, "Delegation Collapsible");
+        const testScriptBtn = mustFind(
+          delCol,
+          (n) => n.type === "Button" && collectText(n) === m.common_test({}, lo),
+          "Test delegation script button",
+        );
+        h.press(testScriptBtn);
+        await h.flush();
+        tree = h.render(`policy:${locale}:delegation:script-tested`);
+
+        // Footer lease drawer open -> pick TTL -> pick scope -> grant -> revoke
+        const openLeaseBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_footer_btn({}, lo),
+          "Footer lease drawer toggle button",
+        );
+        h.press(openLeaseBtn);
+        tree = h.render(`policy:${locale}:lease-drawer:open`);
+
+        const ttlBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_ttl_8h({}, lo),
+          "8h TTL preset button",
+        );
+        h.press(ttlBtn);
+        tree = h.render(`policy:${locale}:lease-drawer:ttl`);
+
+        const leaseGlobalScopeBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_scope_global({}, lo),
+          "Global lease scope button",
+        );
+        h.press(leaseGlobalScopeBtn);
+        tree = h.render(`policy:${locale}:lease-drawer:scope`);
+
+        const grantBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_grant_btn({}, lo),
+          "Grant lease button",
+        );
+        h.press(grantBtn);
+        await h.flush();
+        tree = h.render(`policy:${locale}:lease-drawer:granted`);
+
+        const revokeBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.delegation_footer_revoke({}, lo),
+          "Revoke lease button",
+        );
+        h.press(revokeBtn);
+        await h.flush();
+        h.render(`policy:${locale}:lease-drawer:revoked`);
+      } finally {
+        h.dispose();
+      }
+
+      // Remote host degradation in Rubrics (read-only local-only notice)
+      const remoteSnap: V1PanelSnapshot = {
+        ...baseSnap,
+        hostId: "env:Gcp",
+        connection: "Paired Gcp",
+      };
+      const hRemote = mountScenario(baseScenario, {
+        storage: { activeHost: "env:Gcp" },
+        requests: {
+          "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-remote", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
+          "v1.snapshot": remoteSnap,
+          "v1.config.show": { ok: true, scope: "repo", policy: remoteSnap.policy, rubricsCatalog: remoteSnap.rubricsCatalog },
+        },
+      });
+      try {
+        hRemote.setup();
+        await hRemote.flush();
+        const remoteTree = hRemote.render(`policy:${locale}:remote-rubrics`);
+        expect(collectText(remoteTree)).toContain(m.rubrics_remote_local_only({}, lo));
+      } finally {
+        hRemote.dispose();
+      }
+    });
+  }
+
+  for (const locale of ["zh-CN", "en"] as const) {
+    it(`validates Settings Host & System click-through (${locale}: ping, follow, locale, badge+info, guidance, diagnostics)`, async () => {
+      const lo = { locale };
+      const scenarioName = locale === "zh-CN" ? "settings_system" : "settings_system_en";
+      const baseScenario = scenarios[scenarioName]!;
+      const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+      const remoteSnap: V1PanelSnapshot = {
+        ...baseSnap,
+        hostId: "env:Gcp",
+        connection: "Paired Gcp",
+      };
+
+      const h = mountScenario(baseScenario, {
+        storage: { activeHost: "env:Gcp" },
+        requests: {
+          "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
+          "v1.snapshot": remoteSnap,
+        },
+      });
+      try {
+        h.setup();
+        await h.flush();
+        let tree = h.render(`system:${locale}:initial`);
+
+        // 1. Ping button (available on remote paired host)
+        const pingBtn = mustFind(
+          tree,
+          (n) => n.type === "Button" && collectText(n) === m.system_conn_ping({}, lo),
+          "Ping button",
+        );
+        h.press(pingBtn);
+        await h.flush();
+        tree = h.render(`system:${locale}:after-ping`);
+
+        // 2. Follow workspace switch
+        const followSwitch = mustFind(
+          tree,
+          (n) => n.type === "Switch" && n.props["label"] === m.system_follow_workspace({}, lo),
+          "Follow workspace Switch",
+        );
+        h.change(followSwitch, false);
+        tree = h.render(`system:${locale}:follow-off`);
+
+        // 3. Worktree badge info icon toggle + badge switch
+        const infoBtn = mustFind(
+          tree,
+          (n) => n.type === "IconButton" && n.props["icon"] === "info" && typeof n.props["onPress"] === "function",
+          "Worktree badge info IconButton",
+        );
+        h.press(infoBtn);
+        tree = h.render(`system:${locale}:badge-info-open`);
+
+        const badgeSwitch = mustFind(
+          tree,
+          (n) => n.type === "Switch" && n.props["label"] === m.common_on({}, lo),
+          "Worktree badge Switch",
+        );
+        h.change(badgeSwitch, false);
+        await h.flush();
+        tree = h.render(`system:${locale}:badge-toggled`);
+
+        // 4. Agent guidance refresh + install
+        const guidanceRefresh = findNodes(
+          tree,
+          (n) => n.type === "IconButton" && n.props["icon"] === "refresh" && typeof n.props["onPress"] === "function",
+        )[0];
+        if (guidanceRefresh) {
+          h.press(guidanceRefresh);
+          await h.flush();
+          tree = h.render(`system:${locale}:guidance-refreshed`);
+        }
+
+        const guidanceInstall = findNodes(
+          tree,
+          (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.common_install({}, lo),
+        )[0];
+        if (guidanceInstall) {
+          h.press(guidanceInstall);
+          await h.flush();
+          tree = h.render(`system:${locale}:guidance-installed`);
+        }
+
+        // 5. Diagnostics CodeView + copy + export + clear
+        const diagCol = mustFind(
+          tree,
+          (n) => n.type === "Collapsible" && n.props["title"] === m.system_diag_title({}, lo),
+          "Diagnostics Collapsible",
+        );
+        expect(findNodes(diagCol, (n) => n.type === "CodeView")).toHaveLength(1);
+
+        const copyBtn = mustFind(
+          diagCol,
+          (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo),
+          "Diagnostics copy button",
+        );
+        h.press(copyBtn);
+        await h.flush();
+        tree = h.render(`system:${locale}:diag-copied`);
+
+        const exportBtn = mustFind(
+          diagCol,
+          (n) => n.type === "Button" && collectText(n) === m.common_export({}, lo),
+          "Diagnostics export button",
+        );
+        h.press(exportBtn);
+        await h.flush();
+        tree = h.render(`system:${locale}:diag-exported`);
+
+        const clearBtn = mustFind(
+          diagCol,
+          (n) => n.type === "IconButton" && n.props["icon"] === "delete",
+          "Diagnostics clear IconButton",
+        );
+        h.press(clearBtn);
+        await h.flush();
+        tree = h.render(`system:${locale}:diag-cleared`);
+
+        // 6. Language Select toggle
+        const langSelect = mustFind(
+          tree,
+          (n) => n.type === "Select" && n.props["label"] === m.lang_label({}, lo),
+          "Language Select",
+        );
+        h.change(langSelect, locale === "zh-CN" ? "en" : "zh-CN");
+        await h.flush();
+        h.render(`system:${locale}:locale-switched`);
+      } finally {
+        h.dispose();
+      }
+    });
+  }
+
+  it("validates initial loading (Skeleton before snapshot resolves), cli_missing, and offline degraded states", async () => {
+    // 1. Initial loading Skeleton before snapshot resolves (after LOADING_INDICATOR_DELAY_MS = 150ms)
+    vi.useFakeTimers();
+    let resolveSnap!: (v: unknown) => void;
+    const pendingSnap = new Promise((r) => {
+      resolveSnap = r;
+    });
+    const hLoad = mountPanel({
+      requests: {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo/ratfish", displayName: "ratfish", branch: "main" }),
+        "v1.snapshot": (p: unknown) => ((p as { cachedOnly?: boolean } | undefined)?.cachedOnly ? null : pendingSnap),
+      },
+      locale: "zh-CN",
+      initialStorage: { panelTab: "timeline", listScope: "worktree", activeHost: "local" },
+    });
+    try {
+      hLoad.setup();
+      await vi.advanceTimersByTimeAsync(200);
+      const loadingTree = hLoad.render("edge:loading-skeleton");
+      expect(findNodes(loadingTree, (n) => n.type === "Skeleton").length).toBeGreaterThan(0);
+      resolveSnap(scenarios["timeline_worktree"]!.requests!["v1.snapshot"]);
+      await hLoad.flush();
+      hLoad.render("edge:loaded-after-skeleton");
+    } finally {
+      hLoad.dispose();
+      vi.useRealTimers();
+    }
+
+    // 2. cli_missing
+    const hMissing = mountScenario(scenarios["cli_missing"]!);
+    try {
+      hMissing.setup();
+      await hMissing.flush();
+      const missingTree = hMissing.render("edge:cli_missing");
+      expect(collectText(missingTree)).toContain("WinNas");
+    } finally {
+      hMissing.dispose();
+    }
+
+    // 3. offline (stale snapshot banner)
+    const hOffline = mountScenario(scenarios["offline"]!);
+    try {
+      hOffline.setup();
+      await hOffline.flush();
+      const offlineTree = hOffline.render("edge:offline");
+      expect(collectText(offlineTree)).toContain("Gcp");
+    } finally {
+      hOffline.dispose();
+    }
+  });
+});

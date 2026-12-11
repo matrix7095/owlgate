@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildSync } from "esbuild";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -34,129 +33,19 @@ import type { PolicySummaryView, V1PanelSnapshot } from "../../src/apps/plugin/v
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { formatCodexTrustReceipt, summarizeAgentGuidanceStatus } from "../../src/kernel/guidance.js";
-
-interface VNode {
-  readonly type: unknown;
-  readonly props: Record<string, unknown>;
-}
-
-let cachedPanelCode: string | null = null;
-function getPanelCode(): string {
-  if (cachedPanelCode) return cachedPanelCode;
-  const out = buildSync({
-    entryPoints: [join(process.cwd(), "src/apps/plugin/panel.tsx")],
-    bundle: true,
-    write: false,
-    format: "cjs",
-    platform: "node",
-    jsx: "automatic",
-    external: ["orca", "react/jsx-runtime"],
-  });
-  cachedPanelCode = out.outputFiles[0]!.text;
-  return cachedPanelCode;
-}
-
-function collectText(node: unknown): string {
-  if (node == null || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(collectText).filter(Boolean).join(" ");
-  if (typeof node === "object" && "type" in (node as Record<string, unknown>)) {
-    const vn = node as VNode;
-    if (typeof vn.type === "function") {
-      return collectText((vn.type as (p: Record<string, unknown>) => unknown)(vn.props ?? {}));
-    }
-    const parts: string[] = [];
-    for (const k of ["title", "label", "description"]) {
-      if (typeof vn.props?.[k] === "string" && vn.props[k]) parts.push(vn.props[k] as string);
-    }
-    const ch = collectText(vn.props?.["children"]);
-    if (ch) parts.push(ch);
-    return parts.join(" ");
-  }
-  return "";
-}
-
-function findNodes(node: unknown, pred: (n: VNode) => boolean, out: VNode[] = []): VNode[] {
-  if (!node || typeof node !== "object") return out;
-  if (Array.isArray(node)) {
-    for (const item of node) findNodes(item, pred, out);
-    return out;
-  }
-  if ("type" in (node as Record<string, unknown>)) {
-    const vn = node as VNode;
-    if (typeof vn.type === "function") {
-      findNodes((vn.type as (p: Record<string, unknown>) => unknown)(vn.props ?? {}), pred, out);
-      return out;
-    }
-    if (pred(vn)) out.push(vn);
-    if (vn.props?.["children"] !== undefined) findNodes(vn.props["children"], pred, out);
-  }
-  return out;
-}
+import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";
 
 function mountPanelWithEnv(
   envLocale: string,
   requests: Record<string, (payload?: unknown) => unknown>,
   initialStorage: Record<string, unknown> = {},
 ) {
-  const storage = new Map<string, unknown>(Object.entries(initialStorage));
-  const pluginStore = new Map<string, unknown>();
-  const fakeOrca = {
-    atom: <T,>(kOrInit: unknown, init?: T, opts?: { readonly persist?: string }) => {
-      const persist = typeof kOrInit === "string" ? opts?.persist : undefined;
-      let val: unknown = init === undefined ? kOrInit : init;
-      if (typeof kOrInit === "string") {
-        if (persist === "plugin" && pluginStore.has(kOrInit)) val = structuredClone(pluginStore.get(kOrInit));
-        else if (persist !== "plugin" && storage.has(kOrInit)) val = structuredClone(storage.get(kOrInit));
-      }
-      return { value: val, key: typeof kOrInit === "string" ? kOrInit : undefined, persist };
-    },
-    read: <T,>(a: { value: T }) => a.value,
-    set: <T,>(a: { value: T; key?: string; persist?: string }, v: T) => {
-      a.value = v;
-      if (a.key) {
-        if (a.persist === "plugin") pluginStore.set(a.key, structuredClone(v));
-        else if (a.persist === "storage") storage.set(a.key, structuredClone(v));
-      }
-    },
-    env: { locale: envLocale, theme: { colorScheme: "dark" }, client: "desktop" },
-    plugin: {
-      request: async (method: string, payload?: unknown) => requests[method]?.(payload) ?? null,
-      on: () => ({ dispose() {} }),
-    },
-    Badge: "Badge", Box: "Box", Button: "Button", Callout: "Callout", Card: "Card", Code: "Code",
-    CodeView: "CodeView", Collapsible: "Collapsible", EmptyState: "EmptyState", Field: "Field",
-    Heading: "Heading", IconButton: "IconButton", Image: "Image", Input: "Input", KeyValue: "KeyValue",
-    List: "List", ListItem: "ListItem", RelativeTime: "RelativeTime", Row: "Row", Select: "Select",
-    Separator: "Separator", Skeleton: "Skeleton", Spinner: "Spinner", Stack: "Stack", Switch: "Switch",
-    Tab: "Tab", Tabs: "Tabs", Text: "Text", Toolbar: "Toolbar",
-  };
-  const jsxRuntime = {
-    jsx: (type: unknown, props: Record<string, unknown>) => ({ type, props: props ?? {} }),
-    jsxs: (type: unknown, props: Record<string, unknown>) => ({ type, props: props ?? {} }),
-    Fragment: ({ children }: { children?: unknown }) => children,
-  };
-  const mod = { exports: {} as Record<string, unknown> };
-  const fn = new Function("require", "module", "exports", getPanelCode());
-  fn(
-    (id: string) => {
-      if (id === "orca") return fakeOrca;
-      if (id === "react/jsx-runtime") return jsxRuntime;
-      throw new Error(`Unexpected require: ${id}`);
-    },
-    mod,
-    mod.exports,
-  );
+  const h = mountSharedPanel({ requests, locale: envLocale, initialStorage });
   return {
-    Panel: mod.exports["default"] as () => unknown,
-    setup: mod.exports["setup"] as (ctx: { subscriptions: unknown[] }) => void,
-    storage,
+    ...h,
+    Panel: () => h.render(`i18n:${envLocale}`),
   };
 }
-
-const flush = async () => {
-  for (let i = 0; i < 10; i += 1) await Promise.resolve();
-};
 
 const BASE_POLICY: PolicySummaryView = {
   source: "global",

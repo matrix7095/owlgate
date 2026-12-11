@@ -141,332 +141,696 @@ declare module "orca/worker" {
   }
 }
 
+// Synced with Orca 1.4.304 catalog v4 official typings, tightened with OrcaTextNode
+// for text-only components (Button, Badge, Link, Code) and Leaf (children?: never).
 declare module "orca" {
-  export interface Disposable {
-    dispose(): void;
-  }
-  export interface ReadonlyAtom<T> {
-    readonly __atom: T;
-  }
-  export interface Atom<T> extends ReadonlyAtom<T> {}
-  export interface PanelContext {
-    readonly visible: ReadonlyAtom<boolean>;
-    readonly subscriptions: Disposable[];
-    readonly signal?: AbortSignal;
-    readonly panel?: { readonly id: string };
-  }
+  export type OrcaElement = { readonly $$typeof: symbol };
+  export type OrcaTextNode =
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | readonly OrcaTextNode[];
+  export type OrcaNode =
+    | OrcaElement
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | readonly OrcaNode[];
+  export type OrcaComponent<P> = (props: P) => OrcaNode;
+  export type ReadonlyAtom<T> = { readonly __orcaAtom: T };
+  export type Atom<T> = ReadonlyAtom<T> & { readonly __orcaWritable: true };
+  export type Disposable = { dispose(): void };
+  export type Theme = { readonly colorScheme: "light" | "dark" };
+  export type JsonValue =
+    | string
+    | number
+    | boolean
+    | null
+    | JsonValue[]
+    | { [key: string]: JsonValue };
+
+  export const Fragment: unique symbol;
+  export function h(type: unknown, props: object | null, ...children: OrcaNode[]): OrcaElement;
+
+  export type PersistScope = "memory" | "plugin" | "workspace" | "storage";
+  export type AtomOptions<T> = {
+    readonly persist?: PersistScope;
+    readonly version?: number;
+    readonly migrate?: (stored: JsonValue, fromVersion: number) => T;
+  };
   export function atom<T>(initial: T): Atom<T>;
-  export function atom<T>(
-    key: string,
-    initial: T,
-    opts?: {
-      readonly persist?: "memory" | "plugin" | "workspace" | "storage";
-      readonly version?: number;
-      readonly migrate?: (stored: unknown, fromVersion: number) => T;
-    },
-  ): Atom<T>;
-  export function derived<T>(fn: () => T): ReadonlyAtom<T>;
-  export function read<T>(a: ReadonlyAtom<T>): T;
-  export function set<T>(a: Atom<T>, value: T): void;
-  export function update<T>(a: Atom<T>, fn: (prev: T) => T): void;
-  export const api: { readonly major: number; readonly minor: number };
+  export function atom<T>(key: string, initial: T, options?: AtomOptions<T>): Atom<T>;
+  export function derived<T>(compute: () => T): ReadonlyAtom<T>;
+  export function read<T>(atom: ReadonlyAtom<T>): T;
+  export function set<T>(atom: Atom<T>, value: T): void;
+  export function update<T>(atom: Atom<T>, updater: (previous: T) => T): void;
+  export function mount(component: () => OrcaNode): void;
+
+  export type PanelContext = {
+    readonly subscriptions: Disposable[];
+    readonly signal: AbortSignal;
+    readonly visible: ReadonlyAtom<boolean>;
+    readonly panel: { readonly id: string };
+  };
+  export type PanelSetup = (ctx: PanelContext) => void | (() => void);
+
+  export type HostCallOptions = { readonly signal?: AbortSignal; readonly timeoutMs?: number };
+  export type HostError = Error & { code: string; retryable: boolean; retryAfterMs?: number };
+  export type HostMethods = {
+    "workspace.readContext": {
+      params: Record<string, never> | undefined;
+      result: { workspaceId?: string; branch: string; displayName: string; terminals: { id: string; title?: string }[] } | null;
+    };
+    "notifications.show": { params: { title: string; body?: string }; result: { delivered: boolean } };
+    "storage.get": { params: { key: string }; result: { value: JsonValue } };
+    "storage.set": { params: { key: string; value: JsonValue }; result: { ok: true } };
+    "storage.delete": { params: { key: string }; result: { ok: true } };
+    "storage.keys": { params: Record<string, never> | undefined; result: { keys: string[] } };
+    "secrets.get": { params: { key: string }; result: { value: string | null } };
+    "secrets.set": { params: { key: string; value: string }; result: { ok: true } };
+    "secrets.delete": { params: { key: string }; result: { ok: true } };
+    "secrets.protection": { params: Record<string, never> | undefined; result: { status: "os-keyring" | "unavailable" } };
+    "settings.get": { params: Record<string, never> | undefined; result: { settings: Record<string, JsonValue> } };
+    "settings.set": { params: { key: string; value: JsonValue }; result: { ok: true } };
+    "shell.openExternal": { params: { url: string }; result: { opened: boolean; reason?: "cancelled" | "consent-unavailable" } };
+    "files.saveAs": { params: { suggestedName?: string; mimeType?: string; data: string | ArrayBuffer }; result: { status: "saved" | "cancelled" } };
+    "plugin.request": { params: { name: string; input?: JsonValue; timeoutMs?: number }; result: { output: JsonValue } };
+    "agents.list": {
+      params: { workspaceId?: string } | undefined;
+      result: {
+        agents: {
+          terminalId: string | null;
+          title: string | null;
+          agent: string | null;
+          state: "working" | "blocked" | "waiting" | "done";
+          stateStartedAt: number;
+          sessionId?: string | null;
+          task?: { title: string } | null;
+        }[];
+      };
+    };
+    "events.subscribe": {
+      params: { event: "workspace.created" | "workspace.removed" | "agent.status.changed" | "workspace.changed" | "editor.typography.changed" };
+      result: { ok: true };
+    };
+    "editor.readTypography": {
+      params: Record<string, never> | undefined;
+      result: {
+        fontFamily: string;
+        cssFontFamily: string;
+        fontSize: number;
+        fontWeight: string;
+        lineHeight: number;
+        fontLigatures: boolean;
+        wordWrap: "on" | "off";
+        minimap: boolean;
+      };
+    };
+  };
+  export type PluginEvents = {
+    "workspace.created": { workspaceId: string; workspaceListId?: string; kind: "worktree" | "folder"; path: string; branch: string };
+    "workspace.removed": { workspaceId: string; workspaceListId?: string; kind: "worktree" | "folder"; path: string };
+    "agent.status.changed": {
+      workspaceId: string | null;
+      workspaceListId?: string;
+      paneKey: string;
+      terminalId?: string;
+      title?: string;
+      state: "working" | "blocked" | "waiting" | "done";
+      receivedAt: number;
+      mainAgent?: {
+        state: "working" | "blocked" | "waiting" | "done";
+        outcome?: "success" | "failure" | "cancellation" | "superseded" | "interruption" | "unconfirmed";
+        stateStartedAt: number;
+      };
+      sessionId?: string;
+    };
+    "workspace.changed": {
+      context: { workspaceId?: string; branch: string; displayName: string; terminals: { id: string; title?: string }[] } | null;
+    };
+    "editor.typography.changed": {
+      fontFamily: string;
+      cssFontFamily: string;
+      fontSize: number;
+      fontWeight: string;
+      lineHeight: number;
+      fontLigatures: boolean;
+      wordWrap: "on" | "off";
+      minimap: boolean;
+    };
+  };
+  export type HostMethod = keyof HostMethods;
   export const host: {
-    call(method: string, params?: Record<string, unknown>): Promise<unknown>;
-    has?(method: string): boolean;
+    call<K extends HostMethod>(
+      method: K,
+      ...args: Record<string, never> extends HostMethods[K]["params"]
+        ? [params?: HostMethods[K]["params"], options?: HostCallOptions]
+        : [params: HostMethods[K]["params"], options?: HostCallOptions]
+    ): Promise<HostMethods[K]["result"]>;
+    has(method: string): boolean;
+  };
+  export const api: { readonly major: number; readonly minor: number };
+  export const env: {
+    readonly locale: string;
+    readonly theme: Theme;
+    readonly client: "desktop";
   };
   export const ui: {
     readonly catalog: number;
-    has?(component: string): boolean;
+    has(component: string, prop?: string): boolean;
   };
-  export function on(event: string, cb: (payload: unknown) => void): Disposable;
+
   export const shell: {
-    openExternal(url: string): Promise<void>;
+    openExternal(url: string): Promise<HostMethods["shell.openExternal"]["result"]>;
   };
-  export const env: {
-    readonly locale: string;
-    readonly theme: { readonly colorScheme: "light" | "dark" };
-    readonly client: "desktop";
+  export const files: {
+    saveAs(options: HostMethods["files.saveAs"]["params"]): Promise<HostMethods["files.saveAs"]["result"]>;
   };
-  export const plugin: {
-    request<Res = unknown>(method: string, payload?: unknown, opts?: { readonly timeoutMs?: number }): Promise<Res>;
-    on(event: string, cb: (payload: unknown) => void): Disposable;
-  };
-  export type OrcaGap = "none" | "xs" | "sm" | "md" | "lg";
-  export type OrcaTone = "neutral" | "accent" | "success" | "warning" | "danger";
-  export type OrcaAlign = "start" | "center" | "end" | "stretch" | "baseline";
-  export type OrcaJustify = "start" | "center" | "end" | "between" | "around";
-  export type OrcaRadius = "none" | "sm" | "md" | "lg" | "full";
-  export type OrcaPress = () => void | Promise<void>;
+  export type OrcaEvents = {
+    theme: { colorScheme: "light" | "dark" };
+  } & PluginEvents;
+  export function on<E extends keyof OrcaEvents>(
+    event: E,
+    handler: (payload: OrcaEvents[E]) => void,
+  ): Disposable;
 
-  export interface OrcaCommonProps {
-    readonly key?: string | number;
-    readonly testId?: string;
-    readonly children?: unknown;
+  export interface PluginRequests {}
+  export interface PluginPanelEvents {}
+  export type PluginRequestInput<K extends keyof PluginRequests> = PluginRequests[K] extends {
+    input: infer I;
   }
-
-  export interface StackProps extends OrcaCommonProps {
-    readonly gap?: OrcaGap;
-    readonly align?: "start" | "center" | "end" | "stretch";
+    ? I
+    : undefined;
+  export type PluginRequestOutput<K extends keyof PluginRequests> = PluginRequests[K] extends {
+    output: infer O;
   }
+    ? O
+    : null;
+  export type PluginRequestOptions = { readonly signal?: AbortSignal; readonly timeoutMs?: number };
+  export type PluginRequestArgs<K extends keyof PluginRequests> =
+    undefined extends PluginRequestInput<K>
+      ? [input?: PluginRequestInput<K>, options?: PluginRequestOptions]
+      : [input: PluginRequestInput<K>, options?: PluginRequestOptions];
+  export type Undeclared<N extends string, Declared> = N extends keyof Declared ? never : N;
+  export type PluginBridgeApi = {
+    request<K extends keyof PluginRequests>(
+      name: K,
+      ...args: PluginRequestArgs<K>
+    ): Promise<PluginRequestOutput<K>>;
+    request<Res = unknown>(
+      name: string,
+      input?: unknown,
+      options?: PluginRequestOptions,
+    ): Promise<Res>;
+    on<K extends keyof PluginPanelEvents>(
+      event: K,
+      handler: (payload: PluginPanelEvents[K]) => void,
+    ): Disposable;
+    on(event: string, handler: (payload: unknown) => void): Disposable;
+  };
+  export type DataChange = { readonly key: string };
+  export type StorageApi = {
+    get(key: string): Promise<JsonValue | null>;
+    set(key: string, value: JsonValue): Promise<void>;
+    delete(key: string): Promise<void>;
+    keys(): Promise<string[]>;
+    onDidChange(listener: (change: DataChange) => void): Disposable;
+  };
+  export type SettingsApi = {
+    get(): Promise<Record<string, JsonValue>>;
+    get(key: string): Promise<JsonValue | undefined>;
+    set(key: string, value: JsonValue): Promise<void>;
+    onDidChange(listener: (change: DataChange) => void): Disposable;
+  };
+  export type SecretsApi = {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
+  export const plugin: PluginBridgeApi;
+  export const storage: StorageApi;
+  export const settings: SettingsApi;
+  export const secrets: SecretsApi;
 
-  export interface RowProps extends OrcaCommonProps {
-    readonly gap?: OrcaGap;
-    readonly align?: OrcaAlign;
-    readonly justify?: OrcaJustify;
+  export type Gap = "none" | "xs" | "sm" | "md" | "lg";
+  export type Align = "start" | "center" | "end" | "stretch";
+  export type Justify = "start" | "center" | "end" | "between";
+  export type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
+  export type Size = "xs" | "sm" | "md";
+  export type Variant = "solid" | "outline" | "ghost";
+  export type Press = () => unknown;
+  export type IconName =
+    | "activity"
+    | "bar-chart-3"
+    | "bell"
+    | "blocks"
+    | "book"
+    | "bot"
+    | "bug"
+    | "calendar"
+    | "cloud"
+    | "code"
+    | "database"
+    | "file-text"
+    | "flag"
+    | "folder"
+    | "gauge"
+    | "globe"
+    | "hammer"
+    | "layers"
+    | "lightbulb"
+    | "package"
+    | "plug"
+    | "puzzle"
+    | "rocket"
+    | "star"
+    | "terminal"
+    | "wrench"
+    | "zap"
+    | "add"
+    | "remove"
+    | "delete"
+    | "edit"
+    | "refresh"
+    | "search"
+    | "settings"
+    | "check"
+    | "close"
+    | "info"
+    | "warning"
+    | "error"
+    | "open-external"
+    | "copy"
+    | "download"
+    | "upload"
+    | "play"
+    | "pause"
+    | "stop"
+    | "more"
+    | "expand"
+    | "collapse"
+    | "next"
+    | "filter"
+    | "branch"
+    | "file"
+    | "agent"
+    | "link";
+
+  export type WithChildren = { readonly children?: OrcaNode };
+  export type WithTextChildren = { readonly children?: OrcaTextNode };
+  export type Leaf = { readonly children?: never };
+  export type MaxHeight = "sm" | "md" | "lg" | "none";
+  export type BoxLength = number | `${number}%`;
+
+  export type StackProps = WithChildren & { readonly gap?: Gap; readonly align?: Align };
+  export type RowProps = WithChildren & {
+    readonly gap?: Gap;
+    readonly align?: Align;
+    readonly justify?: Justify;
     readonly wrap?: boolean;
-  }
-
-  export interface BoxProps extends OrcaCommonProps {
-    readonly direction?: "row" | "column";
-    readonly gap?: OrcaGap;
-    readonly padding?: OrcaGap;
-    readonly paddingX?: OrcaGap;
-    readonly paddingY?: OrcaGap;
-    readonly margin?: OrcaGap;
-    readonly align?: OrcaAlign;
-    readonly justify?: OrcaJustify;
-    readonly wrap?: boolean;
-    readonly grow?: boolean;
-    readonly shrink?: boolean;
-    readonly width?: number | string;
-    readonly height?: number | string;
-    readonly minWidth?: number | string;
-    readonly maxWidth?: number | string;
-    readonly maxHeight?: number | string;
-    readonly minHeight?: number | string;
-    readonly columns?: 1 | 2 | 3 | 4 | 5 | 6;
-    readonly scroll?: "x" | "y" | "both";
-    readonly border?: boolean | OrcaTone;
-    readonly radius?: OrcaRadius;
-    readonly background?: "none" | "card" | "muted" | OrcaTone;
-  }
-
-  export interface HeadingProps extends OrcaCommonProps {
-    readonly level?: 1 | 2 | 3;
-  }
-
-  export interface TextProps extends OrcaCommonProps {
-    readonly size?: "xs" | "sm" | "md";
-    readonly weight?: "regular" | "medium" | "semibold";
-    readonly tone?: OrcaTone;
+  };
+  export type TextProps = WithChildren & {
+    readonly tone?: Tone;
     readonly muted?: boolean;
+    readonly size?: Size;
+    readonly weight?: "regular" | "medium" | "semibold";
     readonly truncate?: boolean;
-  }
-
-  export interface BadgeProps extends OrcaCommonProps {
-    readonly tone?: OrcaTone;
-  }
-
-  export interface ButtonProps extends OrcaCommonProps {
-    readonly variant?: "solid" | "outline" | "ghost";
-    readonly tone?: OrcaTone;
-    readonly size?: "xs" | "sm" | "md";
-    readonly icon?: string;
-    readonly disabled?: boolean;
+  };
+  export type HeadingProps = WithChildren & { readonly level?: 1 | 2 | 3 };
+  export type ButtonProps = WithTextChildren & {
+    readonly variant?: Variant;
+    readonly tone?: Tone;
+    readonly size?: Size;
+    readonly icon?: IconName;
     readonly tooltip?: string;
-    readonly onPress?: OrcaPress;
-  }
-
-  export interface TabsProps extends OrcaCommonProps {
-    readonly value?: string;
-    readonly defaultValue?: string;
-    readonly label?: string;
-    readonly onChange?: (value: string) => void;
-  }
-
-  export interface TabProps extends OrcaCommonProps {
-    readonly value: string;
-    readonly label: string;
-    readonly icon?: string;
     readonly disabled?: boolean;
-  }
-
-  export interface CalloutProps extends OrcaCommonProps {
-    readonly tone?: OrcaTone;
-    readonly title?: string;
-  }
-
-  export interface ListProps extends OrcaCommonProps {
-    readonly label?: string;
-  }
-
-  export interface ListItemProps extends OrcaCommonProps {
+    readonly onPress?: Press;
+  };
+  export type IconButtonProps = Leaf & {
+    readonly icon: IconName;
+    readonly label: string;
+    readonly tooltip?: string;
+    readonly variant?: Variant;
+    readonly tone?: Tone;
+    readonly size?: Size;
+    readonly disabled?: boolean;
+    readonly onPress?: Press;
+  };
+  export type BadgeProps = WithTextChildren & { readonly tone?: Tone };
+  export type CardProps = WithChildren & { readonly title?: string; readonly description?: string };
+  export type ListProps = WithChildren & { readonly label?: string };
+  export type ListItemProps = WithChildren & {
     readonly title?: string;
     readonly description?: string;
-    readonly icon?: string;
+    readonly icon?: IconName;
     readonly current?: boolean;
     readonly disabled?: boolean;
-    readonly onPress?: OrcaPress;
-  }
-
-  export interface EmptyStateProps extends OrcaCommonProps {
-    readonly title: string;
-    readonly description?: string;
-    readonly icon?: string;
-  }
-
-  export interface SpinnerProps extends OrcaCommonProps {
-    readonly label?: string;
-    readonly labelHidden?: boolean;
-    readonly size?: "xs" | "sm" | "md";
-  }
-
-  export interface SeparatorProps {
-    readonly key?: string | number;
-    readonly orientation?: "horizontal" | "vertical";
-  }
-
-  export interface IconButtonProps extends OrcaCommonProps {
-    readonly icon: string;
-    readonly label: string;
-    readonly tooltip?: string;
-    readonly variant?: "solid" | "outline" | "ghost";
-    readonly tone?: OrcaTone;
-    readonly size?: "xs" | "sm" | "md";
-    readonly disabled?: boolean;
-    readonly onPress?: OrcaPress;
-  }
-
-  export interface SelectOption {
-    readonly value: string;
-    readonly label: string;
-    readonly disabled?: boolean;
-  }
-
-  export interface SelectProps extends OrcaCommonProps {
+    readonly onPress?: Press;
+  };
+  export type InputProps = Leaf & {
     readonly label: string;
     readonly labelHidden?: boolean;
     readonly value?: string;
+    readonly defaultValue?: string;
+    readonly placeholder?: string;
+    readonly type?: "text" | "search" | "password";
+    readonly maxLength?: number;
+    readonly invalid?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (value: string) => void;
+    readonly onSubmit?: (value: string) => void;
+  };
+  export type SwitchProps = Leaf & {
+    readonly label: string;
+    readonly checked?: boolean;
+    readonly defaultChecked?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (checked: boolean) => void;
+  };
+  export type SelectOption = {
+    readonly value: string;
+    readonly label: string;
+    readonly disabled?: boolean;
+  };
+  export type SelectProps = Leaf & {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly value?: string;
+    readonly defaultValue?: string;
     readonly placeholder?: string;
     readonly options: readonly SelectOption[];
     readonly disabled?: boolean;
     readonly onChange?: (value: string) => void;
-  }
-
-  export interface SwitchProps extends OrcaCommonProps {
-    readonly label: string;
-    readonly checked?: boolean;
-    readonly disabled?: boolean;
-    readonly onChange?: (checked: boolean) => void;
-  }
-
-  export interface InputProps extends OrcaCommonProps {
-    readonly label: string;
-    readonly labelHidden?: boolean;
-    readonly type?: "text" | "search" | "number" | "password";
-    readonly value?: string;
-    readonly placeholder?: string;
-    readonly disabled?: boolean;
-    readonly onChange?: (value: string) => void;
-  }
-
-  export interface ImageProps extends OrcaCommonProps {
-    readonly src: string;
-    readonly alt: string;
-    readonly size?: "xs" | "sm" | "md" | "lg" | "full";
-    readonly fit?: "contain" | "cover" | "fill" | "none" | "scale-down";
-  }
-
-  export interface KeyValueItem {
-    readonly label: string;
-    readonly value: string;
-    readonly code?: boolean;
-  }
-
-  export interface KeyValueProps extends OrcaCommonProps {
-    readonly items: readonly KeyValueItem[];
-  }
-
-  export interface CollapsibleProps extends OrcaCommonProps {
+  };
+  export type SeparatorProps = Leaf & { readonly orientation?: "horizontal" | "vertical" };
+  export type ProgressProps = Leaf & { readonly label: string; readonly labelHidden?: boolean; readonly value?: number };
+  export type SpinnerProps = Leaf & { readonly label: string; readonly labelHidden?: boolean };
+  export type EmptyStateProps = WithChildren & {
     readonly title: string;
     readonly description?: string;
-    readonly defaultOpen?: boolean;
-  }
+    readonly icon?: IconName;
+  };
+  export type LinkProps = WithTextChildren & { readonly href?: string; readonly onPress?: Press };
+  export type CodeProps = WithTextChildren & { readonly block?: boolean };
 
-  export interface RelativeTimeProps {
-    readonly key?: string | number;
-    readonly at: number;
-    readonly format?: "long" | "short" | "duration";
-    readonly tone?: OrcaTone;
-    readonly muted?: boolean;
-  }
-
-  export interface SkeletonProps {
-    readonly key?: string | number;
-    readonly shape?: "text" | "block" | "circle";
-    readonly lines?: number;
-    readonly label?: string;
-  }
-
-  export interface FieldProps extends OrcaCommonProps {
+  export type TextareaProps = Leaf & {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly value?: string;
+    readonly defaultValue?: string;
+    readonly placeholder?: string;
+    readonly rows?: number;
+    readonly maxLength?: number;
+    readonly invalid?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (value: string) => void;
+    readonly onSubmit?: (value: string) => void;
+  };
+  export type CheckboxProps = Leaf & {
+    readonly label: string;
+    readonly description?: string;
+    readonly checked?: boolean;
+    readonly defaultChecked?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (checked: boolean) => void;
+  };
+  export type RadioOption = {
+    readonly value: string;
+    readonly label: string;
+    readonly description?: string;
+    readonly disabled?: boolean;
+  };
+  export type RadioGroupProps = Leaf & {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly value?: string;
+    readonly defaultValue?: string;
+    readonly options: readonly RadioOption[];
+    readonly orientation?: "vertical" | "horizontal";
+    readonly disabled?: boolean;
+    readonly onChange?: (value: string) => void;
+  };
+  export type SliderProps = Leaf & {
+    readonly label: string;
+    readonly labelHidden?: boolean;
+    readonly value?: number;
+    readonly defaultValue?: number;
+    readonly min?: number;
+    readonly max?: number;
+    readonly step?: number;
+    readonly showValue?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (value: number) => void;
+  };
+  export type FieldProps = WithChildren & {
     readonly label: string;
     readonly description?: string;
     readonly error?: string;
     readonly required?: boolean;
-  }
-
-  export interface ToolbarProps extends OrcaCommonProps {
+  };
+  export type TabsProps = WithChildren & {
     readonly label: string;
-    readonly gap?: OrcaGap;
-  }
-
-  export interface LinkProps extends OrcaCommonProps {
-    readonly href: string;
+    readonly value?: string;
+    readonly defaultValue?: string;
+    readonly onChange?: (value: string) => void;
+  };
+  export type TabProps = WithChildren & {
+    readonly value: string;
+    readonly label: string;
+    readonly icon?: IconName;
+    readonly disabled?: boolean;
+  };
+  export type CollapsibleProps = WithChildren & {
+    readonly title: string;
+    readonly description?: string;
+    readonly open?: boolean;
+    readonly defaultOpen?: boolean;
+    readonly disabled?: boolean;
+    readonly onChange?: (open: boolean) => void;
+  };
+  export type ToolbarProps = WithChildren & { readonly label: string; readonly gap?: Gap };
+  export type GridProps = WithChildren & {
+    readonly columns?: 1 | 2 | 3 | 4 | 5 | 6;
+    readonly minItemWidth?: "xs" | "sm" | "md" | "lg";
+    readonly gap?: Gap;
+  };
+  export type CalloutProps = WithChildren & { readonly tone?: Tone; readonly title?: string; readonly icon?: IconName };
+  export type SkeletonProps = Leaf & {
+    readonly shape?: "text" | "block" | "circle";
+    readonly lines?: number;
     readonly label?: string;
-    readonly tone?: OrcaTone;
-  }
+  };
+  export type BoxProps = WithChildren & {
+    readonly direction?: "row" | "column";
+    readonly gap?: Gap;
+    readonly padding?: Gap;
+    readonly paddingX?: Gap;
+    readonly paddingY?: Gap;
+    readonly margin?: Gap;
+    readonly align?: Align;
+    readonly justify?: Justify;
+    readonly wrap?: boolean;
+    readonly grow?: boolean;
+    readonly shrink?: boolean;
+    readonly width?: BoxLength;
+    readonly height?: BoxLength;
+    readonly minWidth?: BoxLength;
+    readonly minHeight?: BoxLength;
+    readonly maxWidth?: BoxLength;
+    readonly maxHeight?: BoxLength;
+    readonly columns?: 1 | 2 | 3 | 4 | 5 | 6;
+    readonly scroll?: "x" | "y" | "both";
+    readonly border?: boolean | Tone;
+    readonly radius?: "none" | "sm" | "md" | "lg" | "full";
+    readonly background?: "none" | "muted" | "card" | Tone;
+  };
 
-  export interface MarkdownProps extends OrcaCommonProps {
-    readonly content: string;
-  }
-
-  export function Stack(props: StackProps): unknown;
-  export function Row(props: RowProps): unknown;
-  export function Box(props: BoxProps): unknown;
-  export function Grid(props: Record<string, unknown>): unknown;
-  export function Heading(props: HeadingProps): unknown;
-  export function Text(props: TextProps): unknown;
-  export function Code(props: Record<string, unknown>): unknown;
-  export function Badge(props: BadgeProps): unknown;
-  export function Button(props: ButtonProps): unknown;
-  export function IconButton(props: IconButtonProps): unknown;
-  export function Image(props: ImageProps): unknown;
-  export function Input(props: InputProps): unknown;
-  export function Switch(props: SwitchProps): unknown;
-  export function Select(props: SelectProps): unknown;
-  export function Slider(props: Record<string, unknown>): unknown;
-  export function Tabs(props: TabsProps): unknown;
-  export function Tab(props: TabProps): unknown;
-  export function Card(props: Record<string, unknown>): unknown;
-  export function Callout(props: CalloutProps): unknown;
-  export interface CodeViewProps extends OrcaCommonProps {
+  export type TableColumn = {
+    readonly key: string;
+    readonly label: string;
+    readonly align?: "start" | "center" | "end";
+    readonly width?: "auto" | "xs" | "sm" | "md" | "lg";
+    readonly minWidth?: "auto" | "xs" | "sm" | "md";
+    readonly hideBelow?: "sm" | "md";
+    readonly sortable?: boolean;
+  };
+  export type RelativeTimeFormat = "long" | "short" | "duration";
+  export type RelativeTimeCell = { readonly type: "relative"; readonly at: number; readonly format?: RelativeTimeFormat };
+  export type TableCell = string | number | boolean | null | RelativeTimeCell;
+  export type TableRow = { readonly key: string; readonly cells: Record<string, TableCell>; readonly disabled?: boolean };
+  export type TableSort = { readonly column: string; readonly direction: "asc" | "desc" };
+  export type TableProps = Leaf & {
+    readonly label: string;
+    readonly columns: readonly TableColumn[];
+    readonly rows: readonly TableRow[];
+    readonly sort?: TableSort;
+    readonly selectionMode?: "none" | "single" | "multiple";
+    readonly selected?: readonly string[];
+    readonly defaultSelected?: readonly string[];
+    readonly hasMore?: boolean;
+    readonly loading?: boolean;
+    readonly emptyText?: string;
+    readonly maxHeight?: MaxHeight;
+    readonly onSortChange?: (sort: TableSort) => void;
+    readonly onSelectionChange?: (selection: { keys: string[] }) => void;
+    readonly onRowAction?: (row: { key: string }) => void;
+    readonly onLoadMore?: () => void;
+  };
+  export type TreeItem = {
+    readonly key: string;
+    readonly label: string;
+    readonly description?: string;
+    readonly icon?: IconName;
+    readonly disabled?: boolean;
+    readonly hasChildren?: boolean;
+    readonly children?: readonly TreeItem[];
+  };
+  export type TreeProps = Leaf & {
+    readonly label: string;
+    readonly items: readonly TreeItem[];
+    readonly selected?: string;
+    readonly defaultSelected?: string;
+    readonly expanded?: readonly string[];
+    readonly defaultExpanded?: readonly string[];
+    readonly maxHeight?: MaxHeight;
+    readonly onSelect?: (item: { key: string }) => void;
+    readonly onToggle?: (item: { key: string; expanded: boolean }) => void;
+    readonly onAction?: (item: { key: string }) => void;
+  };
+  export type MarkdownProps = Leaf & { readonly content: string };
+  export type CodeViewProps = Leaf & {
     readonly code: string;
     readonly language?: string;
-    readonly maxHeight?: "xs" | "sm" | "md" | "lg";
+    readonly label?: string;
+    readonly lineNumbers?: boolean;
     readonly wrap?: boolean;
-  }
-
-  export function CodeView(props: CodeViewProps): unknown;
-  export function Collapsible(props: CollapsibleProps): unknown;
-  export function KeyValue(props: KeyValueProps): unknown;
-  export function List(props: ListProps): unknown;
-  export function ListItem(props: ListItemProps): unknown;
-  export function EmptyState(props: EmptyStateProps): unknown;
-  export function Spinner(props: SpinnerProps): unknown;
-  export function Skeleton(props: SkeletonProps): unknown;
-  export function RelativeTime(props: RelativeTimeProps): unknown;
-  export function Field(props: FieldProps): unknown;
-  export function Toolbar(props: ToolbarProps): unknown;
-  export function Separator(props: SeparatorProps): unknown;
-  export function Link(props: LinkProps): unknown;
-  export function Markdown(props: MarkdownProps): unknown;
-  export const files: {
-    saveAs(options: {
-      readonly suggestedName?: string;
-      readonly mimeType?: string;
-      readonly data: string | ArrayBuffer;
-    }): Promise<{ readonly status: "saved" | "cancelled" }>;
+    readonly maxHeight?: MaxHeight;
   };
+  export type ImageProps = Leaf & {
+    readonly src: string;
+    readonly alt: string;
+    readonly size?: "xs" | "sm" | "md" | "lg" | "full";
+    readonly fit?: "contain" | "cover";
+    readonly rounded?: boolean;
+  };
+  export type KeyValueItem = {
+    readonly label: string;
+    readonly value: string | number | boolean | null;
+    readonly tone?: Tone;
+    readonly code?: boolean;
+  };
+  export type KeyValueProps = Leaf & { readonly label?: string; readonly items: readonly KeyValueItem[] };
+  export type RelativeTimeProps = Leaf & {
+    readonly at: number;
+    readonly format?: RelativeTimeFormat;
+    readonly tone?: Tone;
+    readonly muted?: boolean;
+  };
+
+  export const Stack: OrcaComponent<StackProps>;
+  export const Row: OrcaComponent<RowProps>;
+  export const Text: OrcaComponent<TextProps>;
+  export const Heading: OrcaComponent<HeadingProps>;
+  export const Button: OrcaComponent<ButtonProps>;
+  export const IconButton: OrcaComponent<IconButtonProps>;
+  export const Badge: OrcaComponent<BadgeProps>;
+  export const Card: OrcaComponent<CardProps>;
+  export const List: OrcaComponent<ListProps>;
+  export const ListItem: OrcaComponent<ListItemProps>;
+  export const Input: OrcaComponent<InputProps>;
+  export const Switch: OrcaComponent<SwitchProps>;
+  export const Select: OrcaComponent<SelectProps>;
+  export const Separator: OrcaComponent<SeparatorProps>;
+  export const Progress: OrcaComponent<ProgressProps>;
+  export const Spinner: OrcaComponent<SpinnerProps>;
+  export const EmptyState: OrcaComponent<EmptyStateProps>;
+  export const Link: OrcaComponent<LinkProps>;
+  export const Code: OrcaComponent<CodeProps>;
+  export const Textarea: OrcaComponent<TextareaProps>;
+  export const Checkbox: OrcaComponent<CheckboxProps>;
+  export const RadioGroup: OrcaComponent<RadioGroupProps>;
+  export const Slider: OrcaComponent<SliderProps>;
+  export const Field: OrcaComponent<FieldProps>;
+  export const Tabs: OrcaComponent<TabsProps>;
+  export const Tab: OrcaComponent<TabProps>;
+  export const Collapsible: OrcaComponent<CollapsibleProps>;
+  export const Toolbar: OrcaComponent<ToolbarProps>;
+  export const Grid: OrcaComponent<GridProps>;
+  export const Callout: OrcaComponent<CalloutProps>;
+  export const Skeleton: OrcaComponent<SkeletonProps>;
+  export const Box: OrcaComponent<BoxProps>;
+  export const RelativeTime: OrcaComponent<RelativeTimeProps>;
+  export const Table: OrcaComponent<TableProps>;
+  export const Tree: OrcaComponent<TreeProps>;
+  export const Markdown: OrcaComponent<MarkdownProps>;
+  export const CodeView: OrcaComponent<CodeViewProps>;
+  export const Image: OrcaComponent<ImageProps>;
+  export const KeyValue: OrcaComponent<KeyValueProps>;
+
+  export type ComponentName =
+    | "Stack"
+    | "Row"
+    | "Text"
+    | "Heading"
+    | "Button"
+    | "IconButton"
+    | "Badge"
+    | "Card"
+    | "List"
+    | "ListItem"
+    | "Input"
+    | "Switch"
+    | "Select"
+    | "Separator"
+    | "Progress"
+    | "Spinner"
+    | "EmptyState"
+    | "Link"
+    | "Code"
+    | "Textarea"
+    | "Checkbox"
+    | "RadioGroup"
+    | "Slider"
+    | "Field"
+    | "Tabs"
+    | "Tab"
+    | "Collapsible"
+    | "Toolbar"
+    | "Grid"
+    | "Table"
+    | "Tree"
+    | "Markdown"
+    | "CodeView"
+    | "Image"
+    | "KeyValue"
+    | "Callout"
+    | "Skeleton"
+    | "RelativeTime"
+    | "Box";
+}
+
+declare module "orca/jsx-runtime" {
+  import type { OrcaElement, OrcaNode } from "orca";
+  export { Fragment } from "orca";
+  export function jsx(type: unknown, props: object, key?: string | number): OrcaElement;
+  export function jsxs(type: unknown, props: object, key?: string | number): OrcaElement;
+  export namespace JSX {
+    type Element = OrcaElement;
+    type ElementType = (props: never) => OrcaNode;
+    type ElementChildrenAttribute = { children: unknown };
+    type IntrinsicAttributes = { key?: string | number };
+    type IntrinsicElements = {};
+  }
+}
+
+declare module "orca/jsx-dev-runtime" {
+  import type { OrcaElement } from "orca";
+  export { Fragment, JSX } from "orca/jsx-runtime";
+  export function jsxDEV(type: unknown, props: object, key?: string | number): OrcaElement;
 }
 
 declare module "orca/testing" {
@@ -479,4 +843,14 @@ declare module "orca/testing" {
       }
     >,
   >(scenarios: S): S;
+}
+
+// Ambient JSX namespace for tsconfig.json `jsx: "preserve"` so `tsc --noEmit`
+// typechecks Orca component props, children policies, and forbids DOM tags.
+declare namespace JSX {
+  type Element = import("orca").OrcaElement;
+  type ElementType = (props: never) => import("orca").OrcaNode;
+  type ElementChildrenAttribute = { children: unknown };
+  type IntrinsicAttributes = { key?: string | number };
+  type IntrinsicElements = {};
 }
