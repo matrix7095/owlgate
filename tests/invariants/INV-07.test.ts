@@ -315,6 +315,7 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
         ["config", "set", "review.max_rounds", "5", "--json"],
         ["config", "unset", "review.max_rounds", "--json"],
         ["config", "promote", "review.max_rounds", "--json"],
+        ["config", "rubric-init", "my-check", "--json"],
       ]) {
         const res = await runCli(cfgArgs, { cwd: repoDir, v1DbPath: dbPath, env: liveEnv });
         expect(res.exitCode, cfgArgs.join(" ")).toBe(2);

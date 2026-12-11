@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
+import { loadBuiltinRubrics, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
+import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
+import { resolveEffectiveRubrics } from "../../src/kernel/rubrics.js";
+
+const glob = new PicomatchGlobMatcher();
+
+const SEEDED_DIFF_CASES: readonly { readonly id: string; readonly expectedHit: boolean; readonly diff: string }[] = [
+  { id: "pos-ts-redundant", expectedHit: true, diff: "diff --git a/src/a.ts b/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n+// increment counter by one\n+count += 1;\n" },
+  { id: "pos-ts-excuse", expectedHit: true, diff: "diff --git a/src/b.ts b/src/b.ts\n+++ b/src/b.ts\n@@ -1,1 +1,2 @@\n+// shortcut: linear scan until 10k users\n+items.find(Boolean);\n" },
+  { id: "pos-py-todo", expectedHit: true, diff: "diff --git a/a.py b/a.py\n+++ b/a.py\n@@ -1,1 +1,2 @@\n+# TODO: remove temporary workaround\n+x = 1\n" },
+  { id: "pos-sh-obsolete", expectedHit: true, diff: "diff --git a/run.sh b/run.sh\n+++ b/run.sh\n@@ -1,1 +1,2 @@\n+# Old v0.1 fallback\n+echo ok\n" },
+  { id: "pos-css-block", expectedHit: true, diff: "diff --git a/app.css b/app.css\n+++ b/app.css\n@@ -1,1 +1,2 @@\n+/* hack for old safari */\n+.box { display: flex; }\n" },
+  { id: "pos-ts-inline-trailing", expectedHit: true, diff: "diff --git a/src/c.ts b/src/c.ts\n+++ b/src/c.ts\n@@ -1,1 +1,2 @@\n+const n = 42; // magic number\n" },
+  { id: "neg-clean-ts", expectedHit: false, diff: "diff --git a/src/clean.ts b/src/clean.ts\n+++ b/src/clean.ts\n@@ -1,1 +1,2 @@\n+export const sum = (a: number, b: number) => a + b;\n" },
+  { id: "neg-eslint-directive", expectedHit: false, diff: "diff --git a/src/lint.ts b/src/lint.ts\n+++ b/src/lint.ts\n@@ -1,1 +1,2 @@\n+// eslint-disable-next-line @typescript-eslint/no-explicit-any\n+const x: any = 1;\n" },
+  { id: "neg-py-docstring-shebang", expectedHit: false, diff: 'diff --git a/tool.py b/tool.py\n+++ b/tool.py\n@@ -0,0 +1,3 @@\n+#!/usr/bin/env python3\n+"""Helpful module docstring."""\n+val = 1  # type: ignore\n' },
+  { id: "neg-url-in-string", expectedHit: false, diff: 'diff --git a/src/url.ts b/src/url.ts\n+++ b/src/url.ts\n@@ -1,1 +1,2 @@\n+const endpoint = "https://api.example.com//v1";\n' },
+  { id: "neg-context-only-comment", expectedHit: false, diff: "diff --git a/src/ctx.ts b/src/ctx.ts\n+++ b/src/ctx.ts\n@@ -1,3 +1,4 @@\n // existing untouched comment\n const a = 1;\n+const b = 2;\n" },
+  { id: "neg-markdown-file", expectedHit: false, diff: "diff --git a/docs/guide.md b/docs/guide.md\n+++ b/docs/guide.md\n@@ -0,0 +1,2 @@\n+# Heading\n+Body\n" },
+];
+
+describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", () => {
+  it("achieves 100% precision and recall on the 12-case deterministic comment precheck smoke suite", () => {
+    expect(SEEDED_DIFF_CASES).toHaveLength(12);
+    for (const tc of SEEDED_DIFF_CASES) {
+      const scan = scanUnifiedDiffNewComments(tc.diff);
+      expect(scan.totalHits > 0, `Case ${tc.id} expectedHit=${tc.expectedHit}`).toBe(tc.expectedHit);
+    }
+  });
+
+  it("loads all 4 built-in rubrics + dogfooding repo/adr-discipline within token budget without leaking skill trigger names", () => {
+    const builtin = loadBuiltinRubrics();
+    expect(builtin.warnings).toEqual([]);
+    expect(builtin.docs.map((d) => d.id).sort()).toEqual([
+      "owlgate/oracle-decide-premortem",
+      "owlgate/oracle-plan-sharpen",
+      "owlgate/reviewer-lean-diff",
+      "owlgate/reviewer-new-comments",
+    ]);
+
+    const full = loadRubricCatalog({ repoRoot: process.cwd(), repoMode: "worktree", ignoreGlobal: true });
+    expect(full.warnings).toEqual([]);
+    expect(full.docs.some((d) => d.id === "repo/adr-discipline")).toBe(true);
+
+    for (const [role, stage] of [["reviewer", "review"], ["oracle", "plan"], ["oracle", "decide"]] as const) {
+      const res = resolveEffectiveRubrics({
+        policy: undefined,
+        catalog: full.docs,
+        role,
+        stage,
+        ...(stage === "review" ? { changedPaths: ["src/ports/store.ts"] } : {}),
+        round: 1,
+      }, glob);
+      expect(res.overBudget, `${role}/${stage} exceeded token budget`).toBe(false);
+      expect(res.renderedSection).not.toMatch(/\b(?:ponytail|delete-comment|poteto|pstack)\b/i);
+    }
+  });
+});

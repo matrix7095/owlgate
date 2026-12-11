@@ -71,6 +71,9 @@
         },
         "prior_id": {
           "type": ["string", "null"]
+        },
+        "rubric_id": {
+          "type": ["string", "null"]
         }
       }
     }

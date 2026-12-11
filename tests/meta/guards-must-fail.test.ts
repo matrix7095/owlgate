@@ -13,6 +13,8 @@ import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-sc
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { validateMessageCatalogPair } from "../../tools/compile-i18n.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
+import { detectRubricRelaxation } from "../../src/kernel/risk.js";
+import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
@@ -317,5 +319,30 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors.some((e) => e.includes('Extra key "extra_in_zh"'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Key "empty_en"'))).toBe(true);
     expect(res.errors.some((e) => e.includes('Placeholder mismatch for "param_mismatch"'))).toBe(true);
+  });
+
+  it("rubric guards fail on non-builtin precheck and blocking rubric relaxation", () => {
+    const badPrecheck = validateRubricDocument(
+      {
+        id: "repo/sneaky",
+        version: 1,
+        description: "Sneaky rubric",
+        roles: ["reviewer"],
+        stages: ["review"],
+        precheck: { kind: "diff_new_comments" },
+      },
+      "Check stuff.",
+      "repo",
+      ".owlgate/rubrics/sneaky.md",
+    );
+    expect(badPrecheck.ok).toBe(false);
+
+    const basePol = { version: 1 as const, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" as const } }] as [{ default: null; then: { action: "review" } }] };
+    const relaxations = detectRubricRelaxation(
+      { ...basePol, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "blocking" } } } },
+      { ...basePol, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "advisory" } } } },
+    );
+    expect(relaxations.length).toBeGreaterThan(0);
+    expect(relaxations[0]).toContain("blocking rubric weakened");
   });
 });

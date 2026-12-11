@@ -53,7 +53,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var define_OWLGATE_EMBEDDED_ASSETS_default;
 var init_define_OWLGATE_EMBEDDED_ASSETS = __esm({
   "<define:__OWLGATE_EMBEDDED_ASSETS__>"() {
-    define_OWLGATE_EMBEDDED_ASSETS_default = { "policy/default.yaml": 'version: 1\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n', "policy/l2-rules.yaml": 'version: 1\npath_globs:\n  - id: L2-PATH-MIGRATIONS\n    pattern: "**/migrations/**"\n    reason: Database migrations require explicit human sign-off.\n  - id: L2-PATH-AUTH\n    pattern: "auth/**"\n    reason: Authentication and authorization paths are L2 protected.\n  - id: L2-PATH-BILLING\n    pattern: "billing/**"\n    reason: Billing and payment code requires human approval.\n  - id: L2-PATH-SQL\n    pattern: "**/*.sql"\n    reason: Raw SQL files can alter schemas or data irreversibly.\n  - id: L2-PATH-POLICY-L2\n    pattern: "policy/l2-rules.yaml"\n    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).\n  - id: L2-PATH-SECRETS\n    pattern: "**/{.env,.env.*,*.pem,*.key}"\n    reason: Secret and key files require explicit human handling.\n\ncommand_patterns:\n  - id: L2-CMD-FORCE-PUSH-DEFAULT\n    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"\n    reason: Force pushing to a default branch is irreversible.\n  - id: L2-CMD-DROP-TABLE\n    regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"\n    reason: Destructive DDL command requires human approval.\n  - id: L2-CMD-RM-ROOT\n    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"\n    reason: Destructive root filesystem removal is forbidden without human approval.\n  - id: L2-CMD-NO-VERIFY\n    regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"\n    reason: Bypassing git pre-push hooks requires human review.\n\nchange_types:\n  - id: L2-TYPE-SCHEMA\n    type: schema_change\n    reason: Persistent schema changes require human approval.\n  - id: L2-TYPE-DATA-DELETE\n    type: data_deletion\n    reason: Destructive data deletion requires human approval.\n  - id: L2-TYPE-EXTERNAL-SEND\n    type: external_send\n    reason: External communications or broadcasts require human approval.\n  - id: L2-TYPE-SECRET-FILE\n    type: secret_file\n    reason: Secret material changes require human approval.\n  - id: L2-TYPE-GATE-RELAXATION\n    type: gate_relaxation\n    reason: Relaxing gate policy, thresholds, or required checks is always L2.\n', "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - A finding may be marked `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\n1. Write valid JSON matching the exact schema in the task spec to the specified conclusion file path, setting `"head_sha"` to the exact 40-character commit SHA being reviewed.\n2. Immediately finish by running the `orca orchestration send --type worker_done --outcome succeeded ...` command from your Orca worker preamble, then stop and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n' };
+    define_OWLGATE_EMBEDDED_ASSETS_default = { "policy/default.yaml": 'version: 1\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n', "policy/l2-rules.yaml": 'version: 1\npath_globs:\n  - id: L2-PATH-MIGRATIONS\n    pattern: "**/migrations/**"\n    reason: Database migrations require explicit human sign-off.\n  - id: L2-PATH-AUTH\n    pattern: "auth/**"\n    reason: Authentication and authorization paths are L2 protected.\n  - id: L2-PATH-BILLING\n    pattern: "billing/**"\n    reason: Billing and payment code requires human approval.\n  - id: L2-PATH-SQL\n    pattern: "**/*.sql"\n    reason: Raw SQL files can alter schemas or data irreversibly.\n  - id: L2-PATH-POLICY-L2\n    pattern: "policy/l2-rules.yaml"\n    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).\n  - id: L2-PATH-RUBRICS\n    pattern: ".owlgate/rubrics/**"\n    reason: Modifying repository rubric files can weaken review criteria and requires human approval.\n  - id: L2-PATH-SECRETS\n    pattern: "**/{.env,.env.*,*.pem,*.key}"\n    reason: Secret and key files require explicit human handling.\n\ncommand_patterns:\n  - id: L2-CMD-FORCE-PUSH-DEFAULT\n    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"\n    reason: Force pushing to a default branch is irreversible.\n  - id: L2-CMD-DROP-TABLE\n    regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"\n    reason: Destructive DDL command requires human approval.\n  - id: L2-CMD-RM-ROOT\n    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"\n    reason: Destructive root filesystem removal is forbidden without human approval.\n  - id: L2-CMD-NO-VERIFY\n    regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"\n    reason: Bypassing git pre-push hooks requires human review.\n\nchange_types:\n  - id: L2-TYPE-SCHEMA\n    type: schema_change\n    reason: Persistent schema changes require human approval.\n  - id: L2-TYPE-DATA-DELETE\n    type: data_deletion\n    reason: Destructive data deletion requires human approval.\n  - id: L2-TYPE-EXTERNAL-SEND\n    type: external_send\n    reason: External communications or broadcasts require human approval.\n  - id: L2-TYPE-SECRET-FILE\n    type: secret_file\n    reason: Secret material changes require human approval.\n  - id: L2-TYPE-GATE-RELAXATION\n    type: gate_relaxation\n    reason: Relaxing gate policy, thresholds, or required checks is always L2.\n', "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - A finding may be marked `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\n1. Write valid JSON matching the exact schema in the task spec to the specified conclusion file path, setting `"head_sha"` to the exact 40-character commit SHA being reviewed.\n2. Immediately finish by running the `orca orchestration send --type worker_done --outcome succeeded ...` command from your Orca worker preamble, then stop and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "policy/rubrics/reviewer-lean-diff.md": '---\nid: owlgate/reviewer-lean-diff\nversion: 1\ndescription: Flag unnecessary complexity, dead code, speculative abstractions, and reinvented helpers in changed lines.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: ponytail-review\n---\n\n### Lean Diff Rubric\nScope strictly to code leanness in `base_sha..head_sha` (leave correctness, security, and data-loss defects to the core Reviewer rules with `rubric_id: null`):\n1. Flag dead code, unused config flags, or speculative abstractions with a single caller.\n2. Flag helpers that duplicate an existing repository utility or standard-library feature (cite the existing path or API).\n3. Flag functions mixing unrelated jobs that should be split by responsibility (never by arbitrary line count).\n4. Require a concrete code path and smaller alternative for every finding; propose deletion or reuse over new layers.\n5. Tag findings raised strictly by this rubric with `rubric_id: "owlgate/reviewer-lean-diff"`. Never ask authors to add workaround comments.\n', "policy/rubrics/reviewer-new-comments.md": '---\nid: owlgate/reviewer-new-comments\nversion: 1\ndescription: Classify newly added non-docstring code comments flagged by the diff precheck into actionable advice.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.css"]\ndefault_enforcement: advisory\nprecheck:\n  kind: diff_new_comments\ninspired_by: delete-comment\n---\n\n### New Comments Rubric\nInspect ONLY the newly added comments listed in the precheck output below (do NOT scan untouched code or modify any files):\n1. Classify each flagged comment into one category:\n   - `redundant`: restates what the code already shows -> advise deleting it.\n   - `obsolete`: refers to outdated behavior, versions, or assumptions -> advise deleting it.\n   - `excuse`: justifies a hack, workaround, `TODO`, `FIXME`, or `shortcut:` -> advise deleting the comment and tracking the debt in an issue.\n   - `decision`: captures a non-obvious architectural, security, or behavioral constraint -> advise moving it to `docs/adr/` and removing the inline comment.\n2. Skip legitimate docstrings, shebangs, and explicit tool directives.\n3. Report concise, read-only findings with `rubric_id: "owlgate/reviewer-new-comments"`; never edit files or open issues directly.\n', "policy/rubrics/oracle-plan-sharpen.md": '---\nid: owlgate/oracle-plan-sharpen\nversion: 1\ndescription: Check pre-coding plans for minimal complete scope, primary-source grounding, and concrete verification.\nroles: [oracle]\nstages: [plan]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: ponytail-and-pstack-sharpen\n---\n\n### Plan Sharpening Rubric\nEvaluate plan quality beyond hard architectural blockers (tag findings raised strictly by this rubric with `rubric_id: "owlgate/oracle-plan-sharpen"`):\n1. Minimal complete scope: challenge speculative abstractions, new flags, or new third-party dependencies when existing repository helpers or standard-library APIs suffice.\n2. Primary-source grounding: verify the plan cites real files, contracts, and sibling callers rather than assumed interfaces.\n3. Objective verification: require concrete, repeatable checks (unit/invariant/eval commands) that prove correctness without relying on manual prose inspection.\n4. Domain blind spots: surface non-obvious operational or failure-path considerations the plan omitted within its stated scope.\n', "policy/rubrics/oracle-decide-premortem.md": '---\nid: owlgate/oracle-decide-premortem\nversion: 1\ndescription: Apply intent restatement, minimal-reversible preference, and pre-mortem rollback checks to L1 proxy decisions.\nroles: [oracle]\nstages: [decide]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: poteto-and-premortem\n---\n\n### Decision Pre-Mortem Rubric\nBefore selecting `DECIDE` on an L1 proxy decision, run three internal checks:\n1. Intent restatement: restate in one sentence what problem the options actually solve; if the underlying intent is ambiguous or options reflect personal product taste, return `ESCALATE_HUMAN`.\n2. Minimal reversible preference: among viable options, prefer the smallest change that reuses existing patterns and avoids brittle one-off patches.\n3. Pre-mortem rollback test: assume the chosen option fails in production and trace the exact step where `compensation` (`git_revert` / `command` / `manual_steps`) could break; if clean rollback cannot be guaranteed, return `ESCALATE_HUMAN`.\n' };
   }
 });
 
@@ -4072,10 +4072,10 @@ var require_resolve_block_map = __commonJS({
       let offset = bm.offset;
       let commentEnd = null;
       for (const collItem of bm.items) {
-        const { start, key, sep, value } = collItem;
+        const { start, key, sep: sep2, value } = collItem;
         const keyProps = resolveProps.resolveProps(start, {
           indicator: "explicit-key-ind",
-          next: key ?? sep?.[0],
+          next: key ?? sep2?.[0],
           offset,
           onError,
           parentIndent: bm.indent,
@@ -4089,7 +4089,7 @@ var require_resolve_block_map = __commonJS({
             else if ("indent" in key && key.indent !== bm.indent)
               onError(offset, "BAD_INDENT", startColMsg);
           }
-          if (!keyProps.anchor && !keyProps.tag && !sep) {
+          if (!keyProps.anchor && !keyProps.tag && !sep2) {
             commentEnd = keyProps.end;
             if (keyProps.comment) {
               if (map.comment)
@@ -4113,7 +4113,7 @@ var require_resolve_block_map = __commonJS({
         ctx.atKey = false;
         if (utilMapIncludes.mapIncludes(ctx, map.items, keyNode))
           onError(keyStart, "DUPLICATE_KEY", "Map keys must be unique");
-        const valueProps = resolveProps.resolveProps(sep ?? [], {
+        const valueProps = resolveProps.resolveProps(sep2 ?? [], {
           indicator: "map-value-ind",
           next: value,
           offset: keyNode.range[2],
@@ -4129,7 +4129,7 @@ var require_resolve_block_map = __commonJS({
             if (ctx.options.strict && keyProps.start < valueProps.found.offset - 1024)
               onError(keyNode.range, "KEY_OVER_1024_CHARS", "The : indicator must be at most 1024 chars after the start of an implicit block mapping key");
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep, null, valueProps, onError);
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : composeEmptyNode(ctx, offset, sep2, null, valueProps, onError);
           if (ctx.schema.compat)
             utilFlowIndentCheck.flowIndentCheck(bm.indent, value, onError);
           offset = valueNode.range[2];
@@ -4222,7 +4222,7 @@ var require_resolve_end = __commonJS({
       let comment = "";
       if (end) {
         let hasSpace = false;
-        let sep = "";
+        let sep2 = "";
         for (const token of end) {
           const { source, type } = token;
           switch (type) {
@@ -4236,13 +4236,13 @@ var require_resolve_end = __commonJS({
               if (!comment)
                 comment = cb;
               else
-                comment += sep + cb;
-              sep = "";
+                comment += sep2 + cb;
+              sep2 = "";
               break;
             }
             case "newline":
               if (comment)
-                sep += source;
+                sep2 += source;
               hasSpace = true;
               break;
             default:
@@ -4286,18 +4286,18 @@ var require_resolve_flow_collection = __commonJS({
       let offset = fc.offset + fc.start.source.length;
       for (let i = 0; i < fc.items.length; ++i) {
         const collItem = fc.items[i];
-        const { start, key, sep, value } = collItem;
+        const { start, key, sep: sep2, value } = collItem;
         const props = resolveProps.resolveProps(start, {
           flow: fcName,
           indicator: "explicit-key-ind",
-          next: key ?? sep?.[0],
+          next: key ?? sep2?.[0],
           offset,
           onError,
           parentIndent: fc.indent,
           startOnNewline: false
         });
         if (!props.found) {
-          if (!props.anchor && !props.tag && !sep && !value) {
+          if (!props.anchor && !props.tag && !sep2 && !value) {
             if (i === 0 && props.comma)
               onError(props.comma, "UNEXPECTED_TOKEN", `Unexpected , in ${fcName}`);
             else if (i < fc.items.length - 1)
@@ -4351,8 +4351,8 @@ var require_resolve_flow_collection = __commonJS({
             }
           }
         }
-        if (!isMap && !sep && !props.found) {
-          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep, null, props, onError);
+        if (!isMap && !sep2 && !props.found) {
+          const valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep2, null, props, onError);
           coll.items.push(valueNode);
           offset = valueNode.range[2];
           if (isBlock(value))
@@ -4364,7 +4364,7 @@ var require_resolve_flow_collection = __commonJS({
           if (isBlock(key))
             onError(keyNode.range, "BLOCK_IN_FLOW", blockMsg);
           ctx.atKey = false;
-          const valueProps = resolveProps.resolveProps(sep ?? [], {
+          const valueProps = resolveProps.resolveProps(sep2 ?? [], {
             flow: fcName,
             indicator: "map-value-ind",
             next: value,
@@ -4375,8 +4375,8 @@ var require_resolve_flow_collection = __commonJS({
           });
           if (valueProps.found) {
             if (!isMap && !props.found && ctx.options.strict) {
-              if (sep)
-                for (const st of sep) {
+              if (sep2)
+                for (const st of sep2) {
                   if (st === valueProps.found)
                     break;
                   if (st.type === "newline") {
@@ -4393,7 +4393,7 @@ var require_resolve_flow_collection = __commonJS({
             else
               onError(valueProps.start, "MISSING_CHAR", `Missing , or : between ${fcName} items`);
           }
-          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep, null, valueProps, onError) : null;
+          const valueNode = value ? composeNode(ctx, value, valueProps, onError) : valueProps.found ? composeEmptyNode(ctx, valueProps.end, sep2, null, valueProps, onError) : null;
           if (valueNode) {
             if (isBlock(value))
               onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg);
@@ -4575,7 +4575,7 @@ var require_resolve_block_scalar = __commonJS({
           chompStart = i + 1;
       }
       let value = "";
-      let sep = "";
+      let sep2 = "";
       let prevMoreIndented = false;
       for (let i = 0; i < contentStart; ++i)
         value += lines[i][0].slice(trimIndent) + "\n";
@@ -4592,24 +4592,24 @@ var require_resolve_block_scalar = __commonJS({
           indent = "";
         }
         if (type === Scalar.Scalar.BLOCK_LITERAL) {
-          value += sep + indent.slice(trimIndent) + content;
-          sep = "\n";
+          value += sep2 + indent.slice(trimIndent) + content;
+          sep2 = "\n";
         } else if (indent.length > trimIndent || content[0] === "	") {
-          if (sep === " ")
-            sep = "\n";
-          else if (!prevMoreIndented && sep === "\n")
-            sep = "\n\n";
-          value += sep + indent.slice(trimIndent) + content;
-          sep = "\n";
+          if (sep2 === " ")
+            sep2 = "\n";
+          else if (!prevMoreIndented && sep2 === "\n")
+            sep2 = "\n\n";
+          value += sep2 + indent.slice(trimIndent) + content;
+          sep2 = "\n";
           prevMoreIndented = true;
         } else if (content === "") {
-          if (sep === "\n")
+          if (sep2 === "\n")
             value += "\n";
           else
-            sep = "\n";
+            sep2 = "\n";
         } else {
-          value += sep + content;
-          sep = " ";
+          value += sep2 + content;
+          sep2 = " ";
           prevMoreIndented = false;
         }
       }
@@ -4793,25 +4793,25 @@ var require_resolve_flow_scalar = __commonJS({
         trimBoth = /^[ \t]+|[ \t]+$/g;
       }
       let res = match[1].replace(trimEnd, "");
-      let sep = " ";
+      let sep2 = " ";
       let pos = line.lastIndex;
       while (match = line.exec(source)) {
         const lm = match[1].replace(trimBoth, "");
         if (lm === "") {
-          if (sep === "\n")
-            res += sep;
+          if (sep2 === "\n")
+            res += sep2;
           else
-            sep = "\n";
+            sep2 = "\n";
         } else {
-          res += sep + lm;
-          sep = " ";
+          res += sep2 + lm;
+          sep2 = " ";
         }
         pos = line.lastIndex;
       }
       const last = /[ \t]*(.*)/sy;
       last.lastIndex = pos;
       match = last.exec(source);
-      return res + sep + (match?.[1] ?? "");
+      return res + sep2 + (match?.[1] ?? "");
     }
     function doubleQuotedValue(source, onError) {
       let res = "";
@@ -5628,14 +5628,14 @@ var require_cst_stringify = __commonJS({
         }
       }
     }
-    function stringifyItem({ start, key, sep, value }) {
+    function stringifyItem({ start, key, sep: sep2, value }) {
       let res = "";
       for (const st of start)
         res += st.source;
       if (key)
         res += stringifyToken(key);
-      if (sep)
-        for (const st of sep)
+      if (sep2)
+        for (const st of sep2)
           res += st.source;
       if (value)
         res += stringifyToken(value);
@@ -6807,18 +6807,18 @@ var require_parser = __commonJS({
         if (this.type === "map-value-ind") {
           const prev = getPrevProps(this.peek(2));
           const start = getFirstKeyStartProps(prev);
-          let sep;
+          let sep2;
           if (scalar.end) {
-            sep = scalar.end;
-            sep.push(this.sourceToken);
+            sep2 = scalar.end;
+            sep2.push(this.sourceToken);
             delete scalar.end;
           } else
-            sep = [this.sourceToken];
+            sep2 = [this.sourceToken];
           const map = {
             type: "block-map",
             offset: scalar.offset,
             indent: scalar.indent,
-            items: [{ start, key: scalar, sep }]
+            items: [{ start, key: scalar, sep: sep2 }]
           };
           this.onKeyLine = true;
           this.stack[this.stack.length - 1] = map;
@@ -6971,15 +6971,15 @@ var require_parser = __commonJS({
                 } else if (isFlowToken(it.key) && !includesToken(it.sep, "newline")) {
                   const start2 = getFirstKeyStartProps(it.start);
                   const key = it.key;
-                  const sep = it.sep;
-                  sep.push(this.sourceToken);
+                  const sep2 = it.sep;
+                  sep2.push(this.sourceToken);
                   delete it.key;
                   delete it.sep;
                   this.stack.push({
                     type: "block-map",
                     offset: this.offset,
                     indent: this.indent,
-                    items: [{ start: start2, key, sep }]
+                    items: [{ start: start2, key, sep: sep2 }]
                   });
                 } else if (start.length > 0) {
                   it.sep = it.sep.concat(start, this.sourceToken);
@@ -7173,13 +7173,13 @@ var require_parser = __commonJS({
             const prev = getPrevProps(parent);
             const start = getFirstKeyStartProps(prev);
             fixFlowSeqItems(fc);
-            const sep = fc.end.splice(1, fc.end.length);
-            sep.push(this.sourceToken);
+            const sep2 = fc.end.splice(1, fc.end.length);
+            sep2.push(this.sourceToken);
             const map = {
               type: "block-map",
               offset: fc.offset,
               indent: fc.indent,
-              items: [{ start, key: fc, sep }]
+              items: [{ start, key: fc, sep: sep2 }]
             };
             this.onKeyLine = true;
             this.stack[this.stack.length - 1] = map;
@@ -7655,8 +7655,8 @@ var require_constants = __commonJS({
       /**
        * Create GLOB_CHARS
        */
-      globChars(win322) {
-        return win322 === true ? WINDOWS_CHARS : POSIX_CHARS;
+      globChars(win323) {
+        return win323 === true ? WINDOWS_CHARS : POSIX_CHARS;
       }
     };
   }
@@ -8589,9 +8589,9 @@ var require_parse = __commonJS({
                 const idx = prev.value.lastIndexOf("[");
                 const pre = prev.value.slice(0, idx);
                 const rest2 = prev.value.slice(idx + 2);
-                const posix2 = POSIX_REGEX_SOURCE[rest2];
-                if (posix2) {
-                  prev.value = pre + posix2;
+                const posix3 = POSIX_REGEX_SOURCE[rest2];
+                if (posix3) {
+                  prev.value = pre + posix3;
                   state.backtrack = true;
                   advance();
                   if (!bos.output && tokens.indexOf(prev) === 1) {
@@ -9109,7 +9109,7 @@ var require_picomatch = __commonJS({
         throw new TypeError("Expected pattern to be a non-empty string");
       }
       const opts = options || {};
-      const posix2 = opts.windows;
+      const posix3 = opts.windows;
       const regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, false, true);
       const state = regex.state;
       delete regex.state;
@@ -9119,8 +9119,8 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       const matcher = (input, returnObject = false) => {
-        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix2 });
-        const result = { glob, state, regex, posix: posix2, input, output, match, isMatch };
+        const { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix3 });
+        const result = { glob, state, regex, posix: posix3, input, output, match, isMatch };
         if (typeof opts.onResult === "function") {
           opts.onResult(result);
         }
@@ -9145,7 +9145,7 @@ var require_picomatch = __commonJS({
       }
       return matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix: posix2 } = {}) => {
+    picomatch2.test = (input, regex, options, { glob, posix: posix3 } = {}) => {
       if (typeof input !== "string") {
         throw new TypeError("Expected input to be a string");
       }
@@ -9153,7 +9153,7 @@ var require_picomatch = __commonJS({
         return { isMatch: false, output: "" };
       }
       const opts = options || {};
-      const format = opts.format || (posix2 ? utils.toPosixSlashes : null);
+      const format = opts.format || (posix3 ? utils.toPosixSlashes : null);
       let match = input === glob;
       let output = match && format ? format(input) : input;
       if (match === false) {
@@ -9162,16 +9162,16 @@ var require_picomatch = __commonJS({
       }
       if (match === false || opts.capture === true) {
         if (opts.matchBase === true || opts.basename === true) {
-          match = picomatch2.matchBase(input, regex, options, posix2);
+          match = picomatch2.matchBase(input, regex, options, posix3);
         } else {
           match = regex.exec(output);
         }
       }
       return { isMatch: Boolean(match), match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix2 = options && options.windows) => {
+    picomatch2.matchBase = (input, glob, options, posix3 = options && options.windows) => {
       const regex = glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options);
-      return regex.test(utils.basename(input, { windows: posix2 }));
+      return regex.test(utils.basename(input, { windows: posix3 }));
     };
     picomatch2.isMatch = (str2, patterns, options) => picomatch2(patterns, options)(str2);
     picomatch2.parse = (pattern, options) => {
@@ -9243,9 +9243,9 @@ var require_picomatch2 = __commonJS({
 
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync17, mkdirSync as mkdirSync7, realpathSync as realpathSync8, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync9, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -9609,8 +9609,9 @@ function validate10(data, { instancePath = "", parentData, parentDataProperty, r
   validate10.errors = vErrors;
   return errors === 0;
 }
+var func7 = Object.prototype.hasOwnProperty;
 var validateOwlGatePolicyOverlay = validate12;
-var schema16 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/OverlayAgentQuotaRule" } } } }, "delegation": { "$ref": "#/definitions/OverlayDelegationPolicy" }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayDelegationQuietWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end", "timezone"], "properties": { "start": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "end": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "timezone": { "type": "string", "minLength": 1 } } }, "OverlayDelegationPolicy": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/OverlayDelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "OverlayAgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
+var schema16 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy-overlay.schema.json", "title": "OwlGatePolicyOverlay", "type": "object", "additionalProperties": false, "properties": { "version": { "const": 1 }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/OverlayRoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/OverlayAgentQuotaRule" } } } }, "delegation": { "$ref": "#/definitions/OverlayDelegationPolicy" }, "rubrics": { "$ref": "#/definitions/OverlayRubricsPolicy" }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/OverlayPolicyRule" } } }, "definitions": { "OverlayDelegationQuietWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end", "timezone"], "properties": { "start": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "end": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "timezone": { "type": "string", "minLength": 1 } } }, "OverlayDelegationPolicy": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/OverlayDelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "OverlayRubricPolicyEntry": { "type": "object", "additionalProperties": false, "properties": { "enforcement": { "type": "string", "enum": ["off", "advisory", "blocking"] }, "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } } }, "OverlayRubricsPolicy": { "type": "object", "additionalProperties": false, "properties": { "max_tokens_per_stage": { "type": "integer", "minimum": 100 }, "items": { "type": "object", "propertyNames": { "pattern": "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, "additionalProperties": { "$ref": "#/definitions/OverlayRubricPolicyEntry" } } } }, "OverlayAgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "OverlayRoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "OverlayRuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "OverlayRuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "OverlayConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/OverlayRuleCondition" }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayDefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } }, "OverlayPolicyRule": { "oneOf": [{ "$ref": "#/definitions/OverlayConditionalPolicyRule" }, { "$ref": "#/definitions/OverlayDefaultPolicyRule" }] } } };
 var schema17 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
 var pattern0 = new RegExp("^[a-z0-9_-]+$", "u");
 var schema20 = { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/OverlayDelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } };
@@ -9901,10 +9902,189 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
   validate13.errors = vErrors;
   return errors === 0;
 }
-var schema24 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
-var schema25 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
-var pattern4 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
-function validate16(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema23 = { "type": "object", "additionalProperties": false, "properties": { "enforcement": { "type": "string", "enum": ["off", "advisory", "blocking"] }, "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } } };
+var pattern4 = new RegExp("^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$", "u");
+function validate15(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    for (const key0 in data) {
+      if (!(key0 === "max_tokens_per_stage" || key0 === "items")) {
+        const err0 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err0];
+        } else {
+          vErrors.push(err0);
+        }
+        errors++;
+      }
+    }
+    if (data.max_tokens_per_stage !== void 0) {
+      let data0 = data.max_tokens_per_stage;
+      if (!(typeof data0 == "number" && (!(data0 % 1) && !isNaN(data0)) && isFinite(data0))) {
+        const err1 = { instancePath: instancePath + "/max_tokens_per_stage", schemaPath: "#/properties/max_tokens_per_stage/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+      if (typeof data0 == "number" && isFinite(data0)) {
+        if (data0 < 100 || isNaN(data0)) {
+          const err2 = { instancePath: instancePath + "/max_tokens_per_stage", schemaPath: "#/properties/max_tokens_per_stage/minimum", keyword: "minimum", params: { comparison: ">=", limit: 100 }, message: "must be >= 100" };
+          if (vErrors === null) {
+            vErrors = [err2];
+          } else {
+            vErrors.push(err2);
+          }
+          errors++;
+        }
+      }
+    }
+    if (data.items !== void 0) {
+      let data1 = data.items;
+      if (data1 && typeof data1 == "object" && !Array.isArray(data1)) {
+        for (const key1 in data1) {
+          const _errs6 = errors;
+          if (typeof key1 === "string") {
+            if (!pattern4.test(key1)) {
+              const err3 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/propertyNames/pattern", keyword: "pattern", params: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, message: 'must match pattern "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$"', propertyName: key1 };
+              if (vErrors === null) {
+                vErrors = [err3];
+              } else {
+                vErrors.push(err3);
+              }
+              errors++;
+            }
+          }
+          var valid1 = _errs6 === errors;
+          if (!valid1) {
+            const err4 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/propertyNames", keyword: "propertyNames", params: { propertyName: key1 }, message: "property name must be valid" };
+            if (vErrors === null) {
+              vErrors = [err4];
+            } else {
+              vErrors.push(err4);
+            }
+            errors++;
+          }
+        }
+        for (const key2 in data1) {
+          let data2 = data1[key2];
+          if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
+            for (const key3 in data2) {
+              if (!(key3 === "enforcement" || key3 === "paths")) {
+                const err5 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/OverlayRubricPolicyEntry/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key3 }, message: "must NOT have additional properties" };
+                if (vErrors === null) {
+                  vErrors = [err5];
+                } else {
+                  vErrors.push(err5);
+                }
+                errors++;
+              }
+            }
+            if (data2.enforcement !== void 0) {
+              let data3 = data2.enforcement;
+              if (typeof data3 !== "string") {
+                const err6 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/enforcement", schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/enforcement/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err6];
+                } else {
+                  vErrors.push(err6);
+                }
+                errors++;
+              }
+              if (!(data3 === "off" || data3 === "advisory" || data3 === "blocking")) {
+                const err7 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/enforcement", schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/enforcement/enum", keyword: "enum", params: { allowedValues: schema23.properties.enforcement.enum }, message: "must be equal to one of the allowed values" };
+                if (vErrors === null) {
+                  vErrors = [err7];
+                } else {
+                  vErrors.push(err7);
+                }
+                errors++;
+              }
+            }
+            if (data2.paths !== void 0) {
+              let data4 = data2.paths;
+              if (Array.isArray(data4)) {
+                if (data4.length < 1) {
+                  const err8 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths", schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/paths/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+                  if (vErrors === null) {
+                    vErrors = [err8];
+                  } else {
+                    vErrors.push(err8);
+                  }
+                  errors++;
+                }
+                const len0 = data4.length;
+                for (let i0 = 0; i0 < len0; i0++) {
+                  let data5 = data4[i0];
+                  if (typeof data5 === "string") {
+                    if (func2(data5) < 1) {
+                      const err9 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths/" + i0, schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/paths/items/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err9];
+                      } else {
+                        vErrors.push(err9);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err10 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths/" + i0, schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/paths/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err10];
+                    } else {
+                      vErrors.push(err10);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err11 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths", schemaPath: "#/definitions/OverlayRubricPolicyEntry/properties/paths/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+                if (vErrors === null) {
+                  vErrors = [err11];
+                } else {
+                  vErrors.push(err11);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err12 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/OverlayRubricPolicyEntry/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            if (vErrors === null) {
+              vErrors = [err12];
+            } else {
+              vErrors.push(err12);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err13 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err13];
+        } else {
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err14 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err14];
+    } else {
+      vErrors.push(err14);
+    }
+    errors++;
+  }
+  validate15.errors = vErrors;
+  return errors === 0;
+}
+var schema26 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema27 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+var pattern5 = new RegExp("^(>=|<=|==|>|<)\\s*\\d+$", "u");
+function validate18(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -10035,7 +10215,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
         if (data0.lines_changed !== void 0) {
           let data4 = data0.lines_changed;
           if (typeof data4 === "string") {
-            if (!pattern4.test(data4)) {
+            if (!pattern5.test(data4)) {
               const err11 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/OverlayRuleCondition/properties/lines_changed/pattern", keyword: "pattern", params: { pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, message: 'must match pattern "^(>=|<=|==|>|<)\\s*\\d+$"' };
               if (vErrors === null) {
                 vErrors = [err11];
@@ -10066,7 +10246,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema24.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/OverlayRuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema26.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -10087,7 +10267,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema24.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/OverlayRuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema26.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -10141,7 +10321,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema25.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema27.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -10162,7 +10342,7 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema27.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -10212,11 +10392,11 @@ function validate16(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate16.errors = vErrors;
+  validate18.errors = vErrors;
   return errors === 0;
 }
-var schema26 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } };
-function validate18(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema28 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/OverlayRuleAction" } } };
+function validate20(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -10252,7 +10432,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema26.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema28.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -10296,7 +10476,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema25.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/OverlayRuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema27.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -10317,7 +10497,7 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema25.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/OverlayRuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema27.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -10367,18 +10547,18 @@ function validate18(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate18.errors = vErrors;
+  validate20.errors = vErrors;
   return errors === 0;
 }
-function validate15(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate17(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
   let valid0 = false;
   let passing0 = null;
   const _errs1 = errors;
-  if (!validate16(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate16.errors : vErrors.concat(validate16.errors);
+  if (!validate18(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate18.errors : vErrors.concat(validate18.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs1 === errors;
@@ -10387,8 +10567,8 @@ function validate15(data, { instancePath = "", parentData, parentDataProperty, r
     passing0 = 0;
   }
   const _errs2 = errors;
-  if (!validate18(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate18.errors : vErrors.concat(validate18.errors);
+  if (!validate20(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate20.errors : vErrors.concat(validate20.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs2 === errors;
@@ -10419,7 +10599,7 @@ function validate15(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
   }
-  validate15.errors = vErrors;
+  validate17.errors = vErrors;
   return errors === 0;
 }
 function validate12(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
@@ -10428,7 +10608,7 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
     for (const key0 in data) {
-      if (!(key0 === "version" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "quota" || key0 === "delegation" || key0 === "rules")) {
+      if (!func7.call(schema16.properties, key0)) {
         const err0 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err0];
@@ -11144,10 +11324,16 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
         errors = vErrors.length;
       }
     }
+    if (data.rubrics !== void 0) {
+      if (!validate15(data.rubrics, { instancePath: instancePath + "/rubrics", parentData: data, parentDataProperty: "rubrics", rootData })) {
+        vErrors = vErrors === null ? validate15.errors : vErrors.concat(validate15.errors);
+        errors = vErrors.length;
+      }
+    }
     if (data.rules !== void 0) {
-      let data31 = data.rules;
-      if (Array.isArray(data31)) {
-        if (data31.length < 1) {
+      let data32 = data.rules;
+      if (Array.isArray(data32)) {
+        if (data32.length < 1) {
           const err63 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
           if (vErrors === null) {
             vErrors = [err63];
@@ -11156,10 +11342,10 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
-        const len2 = data31.length;
+        const len2 = data32.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate15(data31[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data31, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate15.errors : vErrors.concat(validate15.errors);
+          if (!validate17(data32[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data32, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate17.errors : vErrors.concat(validate17.errors);
             errors = vErrors.length;
           }
         }
@@ -11185,11 +11371,11 @@ function validate12(data, { instancePath = "", parentData, parentDataProperty, r
   validate12.errors = vErrors;
   return errors === 0;
 }
-var validateOwlGatePolicy = validate21;
-var schema28 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/AgentQuotaRule" } } } }, "delegation": { "$ref": "#/definitions/DelegationPolicy" }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "DelegationQuietWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end", "timezone"], "properties": { "start": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "end": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "timezone": { "type": "string", "minLength": 1 } } }, "DelegationPolicy": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/DelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "AgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
-var schema29 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
-var schema32 = { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/DelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } };
-function validate22(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var validateOwlGatePolicy = validate23;
+var schema30 = { "$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://owlgate.dev/schemas/policy.schema.json", "title": "OwlGatePolicy", "type": "object", "additionalProperties": false, "required": ["version", "roles", "rules"], "properties": { "version": { "const": 1 }, "cross_family": { "type": "object", "additionalProperties": false, "properties": { "reviewer": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] }, "oracle": { "type": "string", "enum": ["prefer_cross", "require_cross", "any"] } } }, "roles": { "type": "object", "additionalProperties": false, "required": ["oracle", "reviewer"], "properties": { "oracle": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } }, "reviewer": { "type": "array", "items": { "$ref": "#/definitions/RoleCandidate" } } } }, "review": { "type": "object", "additionalProperties": false, "properties": { "arbitrate_after": { "type": "integer", "minimum": 1 }, "max_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_rounds": { "type": "integer", "minimum": 1 }, "rotate_after_tokens": { "type": "integer", "minimum": 1 }, "timeout_minutes": { "type": "integer", "minimum": 1 } } }, "oracle": { "type": "object", "additionalProperties": false, "properties": { "plan_max_rounds": { "type": "integer", "minimum": 1 } } }, "quota": { "type": "object", "additionalProperties": false, "properties": { "agents": { "type": "object", "propertyNames": { "pattern": "^[a-z0-9_-]+$" }, "additionalProperties": { "$ref": "#/definitions/AgentQuotaRule" } } } }, "delegation": { "$ref": "#/definitions/DelegationPolicy" }, "rubrics": { "$ref": "#/definitions/RubricsPolicy" }, "rules": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/PolicyRule" } } }, "definitions": { "DelegationQuietWindow": { "type": "object", "additionalProperties": false, "required": ["start", "end", "timezone"], "properties": { "start": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "end": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$" }, "timezone": { "type": "string", "minLength": 1 } } }, "DelegationPolicy": { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/DelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } }, "RubricPolicyEntry": { "type": "object", "additionalProperties": false, "properties": { "enforcement": { "type": "string", "enum": ["off", "advisory", "blocking"] }, "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } } }, "RubricsPolicy": { "type": "object", "additionalProperties": false, "properties": { "max_tokens_per_stage": { "type": "integer", "minimum": 100 }, "items": { "type": "object", "propertyNames": { "pattern": "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, "additionalProperties": { "$ref": "#/definitions/RubricPolicyEntry" } } } }, "AgentQuotaRule": { "type": "object", "additionalProperties": false, "properties": { "session": { "type": "integer", "minimum": 0, "maximum": 100 }, "weekly": { "type": "integer", "minimum": 0, "maximum": 100 } } }, "RoleCandidate": { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } }, "RuleCondition": { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } }, "RuleAction": { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } }, "ConditionalPolicyRule": { "type": "object", "additionalProperties": false, "required": ["when", "then"], "properties": { "when": { "$ref": "#/definitions/RuleCondition" }, "then": { "$ref": "#/definitions/RuleAction" } } }, "DefaultPolicyRule": { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } }, "PolicyRule": { "oneOf": [{ "$ref": "#/definitions/ConditionalPolicyRule" }, { "$ref": "#/definitions/DefaultPolicyRule" }] } } };
+var schema31 = { "type": "object", "additionalProperties": false, "required": ["agent", "model"], "properties": { "agent": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "enabled": { "type": "boolean" } } };
+var schema34 = { "type": "object", "additionalProperties": false, "properties": { "enabled": { "type": "boolean" }, "quiet_window": { "anyOf": [{ "type": "null" }, { "$ref": "#/definitions/DelegationQuietWindow" }] }, "script": { "type": ["string", "null"] }, "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" }, "max_decisions_per_lease": { "type": "integer", "minimum": 1 }, "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } };
+function validate24(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -11372,7 +11558,7 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.script !== void 0) {
       let data5 = data.script;
       if (typeof data5 !== "string" && data5 !== null) {
-        const err15 = { instancePath: instancePath + "/script", schemaPath: "#/properties/script/type", keyword: "type", params: { type: schema32.properties.script.type }, message: "must be string,null" };
+        const err15 = { instancePath: instancePath + "/script", schemaPath: "#/properties/script/type", keyword: "type", params: { type: schema34.properties.script.type }, message: "must be string,null" };
         if (vErrors === null) {
           vErrors = [err15];
         } else {
@@ -11471,12 +11657,190 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate22.errors = vErrors;
+  validate24.errors = vErrors;
   return errors === 0;
 }
-var schema36 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
-var schema37 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
-function validate25(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema37 = { "type": "object", "additionalProperties": false, "properties": { "enforcement": { "type": "string", "enum": ["off", "advisory", "blocking"] }, "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } } } };
+function validate26(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+  let vErrors = null;
+  let errors = 0;
+  if (data && typeof data == "object" && !Array.isArray(data)) {
+    for (const key0 in data) {
+      if (!(key0 === "max_tokens_per_stage" || key0 === "items")) {
+        const err0 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
+        if (vErrors === null) {
+          vErrors = [err0];
+        } else {
+          vErrors.push(err0);
+        }
+        errors++;
+      }
+    }
+    if (data.max_tokens_per_stage !== void 0) {
+      let data0 = data.max_tokens_per_stage;
+      if (!(typeof data0 == "number" && (!(data0 % 1) && !isNaN(data0)) && isFinite(data0))) {
+        const err1 = { instancePath: instancePath + "/max_tokens_per_stage", schemaPath: "#/properties/max_tokens_per_stage/type", keyword: "type", params: { type: "integer" }, message: "must be integer" };
+        if (vErrors === null) {
+          vErrors = [err1];
+        } else {
+          vErrors.push(err1);
+        }
+        errors++;
+      }
+      if (typeof data0 == "number" && isFinite(data0)) {
+        if (data0 < 100 || isNaN(data0)) {
+          const err2 = { instancePath: instancePath + "/max_tokens_per_stage", schemaPath: "#/properties/max_tokens_per_stage/minimum", keyword: "minimum", params: { comparison: ">=", limit: 100 }, message: "must be >= 100" };
+          if (vErrors === null) {
+            vErrors = [err2];
+          } else {
+            vErrors.push(err2);
+          }
+          errors++;
+        }
+      }
+    }
+    if (data.items !== void 0) {
+      let data1 = data.items;
+      if (data1 && typeof data1 == "object" && !Array.isArray(data1)) {
+        for (const key1 in data1) {
+          const _errs6 = errors;
+          if (typeof key1 === "string") {
+            if (!pattern4.test(key1)) {
+              const err3 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/propertyNames/pattern", keyword: "pattern", params: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, message: 'must match pattern "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$"', propertyName: key1 };
+              if (vErrors === null) {
+                vErrors = [err3];
+              } else {
+                vErrors.push(err3);
+              }
+              errors++;
+            }
+          }
+          var valid1 = _errs6 === errors;
+          if (!valid1) {
+            const err4 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/propertyNames", keyword: "propertyNames", params: { propertyName: key1 }, message: "property name must be valid" };
+            if (vErrors === null) {
+              vErrors = [err4];
+            } else {
+              vErrors.push(err4);
+            }
+            errors++;
+          }
+        }
+        for (const key2 in data1) {
+          let data2 = data1[key2];
+          if (data2 && typeof data2 == "object" && !Array.isArray(data2)) {
+            for (const key3 in data2) {
+              if (!(key3 === "enforcement" || key3 === "paths")) {
+                const err5 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/RubricPolicyEntry/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key3 }, message: "must NOT have additional properties" };
+                if (vErrors === null) {
+                  vErrors = [err5];
+                } else {
+                  vErrors.push(err5);
+                }
+                errors++;
+              }
+            }
+            if (data2.enforcement !== void 0) {
+              let data3 = data2.enforcement;
+              if (typeof data3 !== "string") {
+                const err6 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/enforcement", schemaPath: "#/definitions/RubricPolicyEntry/properties/enforcement/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                if (vErrors === null) {
+                  vErrors = [err6];
+                } else {
+                  vErrors.push(err6);
+                }
+                errors++;
+              }
+              if (!(data3 === "off" || data3 === "advisory" || data3 === "blocking")) {
+                const err7 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/enforcement", schemaPath: "#/definitions/RubricPolicyEntry/properties/enforcement/enum", keyword: "enum", params: { allowedValues: schema37.properties.enforcement.enum }, message: "must be equal to one of the allowed values" };
+                if (vErrors === null) {
+                  vErrors = [err7];
+                } else {
+                  vErrors.push(err7);
+                }
+                errors++;
+              }
+            }
+            if (data2.paths !== void 0) {
+              let data4 = data2.paths;
+              if (Array.isArray(data4)) {
+                if (data4.length < 1) {
+                  const err8 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths", schemaPath: "#/definitions/RubricPolicyEntry/properties/paths/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
+                  if (vErrors === null) {
+                    vErrors = [err8];
+                  } else {
+                    vErrors.push(err8);
+                  }
+                  errors++;
+                }
+                const len0 = data4.length;
+                for (let i0 = 0; i0 < len0; i0++) {
+                  let data5 = data4[i0];
+                  if (typeof data5 === "string") {
+                    if (func2(data5) < 1) {
+                      const err9 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths/" + i0, schemaPath: "#/definitions/RubricPolicyEntry/properties/paths/items/minLength", keyword: "minLength", params: { limit: 1 }, message: "must NOT have fewer than 1 characters" };
+                      if (vErrors === null) {
+                        vErrors = [err9];
+                      } else {
+                        vErrors.push(err9);
+                      }
+                      errors++;
+                    }
+                  } else {
+                    const err10 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths/" + i0, schemaPath: "#/definitions/RubricPolicyEntry/properties/paths/items/type", keyword: "type", params: { type: "string" }, message: "must be string" };
+                    if (vErrors === null) {
+                      vErrors = [err10];
+                    } else {
+                      vErrors.push(err10);
+                    }
+                    errors++;
+                  }
+                }
+              } else {
+                const err11 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1") + "/paths", schemaPath: "#/definitions/RubricPolicyEntry/properties/paths/type", keyword: "type", params: { type: "array" }, message: "must be array" };
+                if (vErrors === null) {
+                  vErrors = [err11];
+                } else {
+                  vErrors.push(err11);
+                }
+                errors++;
+              }
+            }
+          } else {
+            const err12 = { instancePath: instancePath + "/items/" + key2.replace(/~/g, "~0").replace(/\//g, "~1"), schemaPath: "#/definitions/RubricPolicyEntry/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+            if (vErrors === null) {
+              vErrors = [err12];
+            } else {
+              vErrors.push(err12);
+            }
+            errors++;
+          }
+        }
+      } else {
+        const err13 = { instancePath: instancePath + "/items", schemaPath: "#/properties/items/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+        if (vErrors === null) {
+          vErrors = [err13];
+        } else {
+          vErrors.push(err13);
+        }
+        errors++;
+      }
+    }
+  } else {
+    const err14 = { instancePath, schemaPath: "#/type", keyword: "type", params: { type: "object" }, message: "must be object" };
+    if (vErrors === null) {
+      vErrors = [err14];
+    } else {
+      vErrors.push(err14);
+    }
+    errors++;
+  }
+  validate26.errors = vErrors;
+  return errors === 0;
+}
+var schema40 = { "type": "object", "additionalProperties": false, "minProperties": 1, "properties": { "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "only": { "type": "boolean" }, "lines_changed": { "type": "string", "pattern": "^(>=|<=|==|>|<)\\s*\\d+$" }, "risk": { "type": "string", "enum": ["L0", "L1", "L2"] }, "event": { "type": "string", "enum": ["push", "pr_create", "pr_merge", "manual"] } }, "dependencies": { "only": ["paths"] } };
+var schema41 = { "type": "object", "additionalProperties": false, "required": ["action"], "properties": { "action": { "type": "string", "enum": ["review", "skip", "human"] }, "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] }, "model": { "type": "string", "minLength": 1 } } };
+function validate29(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -11607,7 +11971,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
         if (data0.lines_changed !== void 0) {
           let data4 = data0.lines_changed;
           if (typeof data4 === "string") {
-            if (!pattern4.test(data4)) {
+            if (!pattern5.test(data4)) {
               const err11 = { instancePath: instancePath + "/when/lines_changed", schemaPath: "#/definitions/RuleCondition/properties/lines_changed/pattern", keyword: "pattern", params: { pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, message: 'must match pattern "^(>=|<=|==|>|<)\\s*\\d+$"' };
               if (vErrors === null) {
                 vErrors = [err11];
@@ -11638,7 +12002,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data5 === "L0" || data5 === "L1" || data5 === "L2")) {
-            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema36.properties.risk.enum }, message: "must be equal to one of the allowed values" };
+            const err14 = { instancePath: instancePath + "/when/risk", schemaPath: "#/definitions/RuleCondition/properties/risk/enum", keyword: "enum", params: { allowedValues: schema40.properties.risk.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err14];
             } else {
@@ -11659,7 +12023,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data6 === "push" || data6 === "pr_create" || data6 === "pr_merge" || data6 === "manual")) {
-            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema36.properties.event.enum }, message: "must be equal to one of the allowed values" };
+            const err16 = { instancePath: instancePath + "/when/event", schemaPath: "#/definitions/RuleCondition/properties/event/enum", keyword: "enum", params: { allowedValues: schema40.properties.event.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err16];
             } else {
@@ -11713,7 +12077,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data8 === "review" || data8 === "skip" || data8 === "human")) {
-            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema37.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err21 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema41.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err21];
             } else {
@@ -11734,7 +12098,7 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema37.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err23 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema41.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err23];
             } else {
@@ -11784,11 +12148,11 @@ function validate25(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate25.errors = vErrors;
+  validate29.errors = vErrors;
   return errors === 0;
 }
-var schema38 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
-function validate27(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+var schema42 = { "type": "object", "additionalProperties": false, "required": ["default", "then"], "properties": { "default": { "enum": [null, true] }, "then": { "$ref": "#/definitions/RuleAction" } } };
+function validate31(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   if (data && typeof data == "object" && !Array.isArray(data)) {
@@ -11824,7 +12188,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
     if (data.default !== void 0) {
       let data0 = data.default;
       if (!(data0 === null || data0 === true)) {
-        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema38.properties.default.enum }, message: "must be equal to one of the allowed values" };
+        const err3 = { instancePath: instancePath + "/default", schemaPath: "#/properties/default/enum", keyword: "enum", params: { allowedValues: schema42.properties.default.enum }, message: "must be equal to one of the allowed values" };
         if (vErrors === null) {
           vErrors = [err3];
         } else {
@@ -11868,7 +12232,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "review" || data2 === "skip" || data2 === "human")) {
-            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema37.properties.action.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/then/action", schemaPath: "#/definitions/RuleAction/properties/action/enum", keyword: "enum", params: { allowedValues: schema41.properties.action.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -11889,7 +12253,7 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "low" || data3 === "medium" || data3 === "high" || data3 === "xhigh")) {
-            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema37.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/then/effort", schemaPath: "#/definitions/RuleAction/properties/effort/enum", keyword: "enum", params: { allowedValues: schema41.properties.effort.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -11939,18 +12303,18 @@ function validate27(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate27.errors = vErrors;
+  validate31.errors = vErrors;
   return errors === 0;
 }
-function validate24(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate28(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null;
   let errors = 0;
   const _errs0 = errors;
   let valid0 = false;
   let passing0 = null;
   const _errs1 = errors;
-  if (!validate25(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate25.errors : vErrors.concat(validate25.errors);
+  if (!validate29(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate29.errors : vErrors.concat(validate29.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs1 === errors;
@@ -11959,8 +12323,8 @@ function validate24(data, { instancePath = "", parentData, parentDataProperty, r
     passing0 = 0;
   }
   const _errs2 = errors;
-  if (!validate27(data, { instancePath, parentData, parentDataProperty, rootData })) {
-    vErrors = vErrors === null ? validate27.errors : vErrors.concat(validate27.errors);
+  if (!validate31(data, { instancePath, parentData, parentDataProperty, rootData })) {
+    vErrors = vErrors === null ? validate31.errors : vErrors.concat(validate31.errors);
     errors = vErrors.length;
   }
   var _valid0 = _errs2 === errors;
@@ -11991,10 +12355,10 @@ function validate24(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
   }
-  validate24.errors = vErrors;
+  validate28.errors = vErrors;
   return errors === 0;
 }
-function validate21(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
+function validate23(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   ;
   let vErrors = null;
   let errors = 0;
@@ -12027,7 +12391,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       errors++;
     }
     for (const key0 in data) {
-      if (!(key0 === "version" || key0 === "cross_family" || key0 === "roles" || key0 === "review" || key0 === "oracle" || key0 === "quota" || key0 === "delegation" || key0 === "rules")) {
+      if (!func7.call(schema30.properties, key0)) {
         const err3 = { instancePath, schemaPath: "#/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: key0 }, message: "must NOT have additional properties" };
         if (vErrors === null) {
           vErrors = [err3];
@@ -12074,7 +12438,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data2 === "prefer_cross" || data2 === "require_cross" || data2 === "any")) {
-            const err7 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema28.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
+            const err7 = { instancePath: instancePath + "/cross_family/reviewer", schemaPath: "#/properties/cross_family/properties/reviewer/enum", keyword: "enum", params: { allowedValues: schema30.properties.cross_family.properties.reviewer.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err7];
             } else {
@@ -12095,7 +12459,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
             errors++;
           }
           if (!(data3 === "prefer_cross" || data3 === "require_cross" || data3 === "any")) {
-            const err9 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema28.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
+            const err9 = { instancePath: instancePath + "/cross_family/oracle", schemaPath: "#/properties/cross_family/properties/oracle/enum", keyword: "enum", params: { allowedValues: schema30.properties.cross_family.properties.oracle.enum }, message: "must be equal to one of the allowed values" };
             if (vErrors === null) {
               vErrors = [err9];
             } else {
@@ -12238,7 +12602,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data9 === "low" || data9 === "medium" || data9 === "high" || data9 === "xhigh")) {
-                    const err22 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema29.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err22 = { instancePath: instancePath + "/roles/oracle/" + i0 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema31.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err22];
                     } else {
@@ -12370,7 +12734,7 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
                     errors++;
                   }
                   if (!(data15 === "low" || data15 === "medium" || data15 === "high" || data15 === "xhigh")) {
-                    const err34 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema29.properties.effort.enum }, message: "must be equal to one of the allowed values" };
+                    const err34 = { instancePath: instancePath + "/roles/reviewer/" + i1 + "/effort", schemaPath: "#/definitions/RoleCandidate/properties/effort/enum", keyword: "enum", params: { allowedValues: schema31.properties.effort.enum }, message: "must be equal to one of the allowed values" };
                     if (vErrors === null) {
                       vErrors = [err34];
                     } else {
@@ -12756,15 +13120,21 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
       }
     }
     if (data.delegation !== void 0) {
-      if (!validate22(data.delegation, { instancePath: instancePath + "/delegation", parentData: data, parentDataProperty: "delegation", rootData })) {
-        vErrors = vErrors === null ? validate22.errors : vErrors.concat(validate22.errors);
+      if (!validate24(data.delegation, { instancePath: instancePath + "/delegation", parentData: data, parentDataProperty: "delegation", rootData })) {
+        vErrors = vErrors === null ? validate24.errors : vErrors.concat(validate24.errors);
+        errors = vErrors.length;
+      }
+    }
+    if (data.rubrics !== void 0) {
+      if (!validate26(data.rubrics, { instancePath: instancePath + "/rubrics", parentData: data, parentDataProperty: "rubrics", rootData })) {
+        vErrors = vErrors === null ? validate26.errors : vErrors.concat(validate26.errors);
         errors = vErrors.length;
       }
     }
     if (data.rules !== void 0) {
-      let data31 = data.rules;
-      if (Array.isArray(data31)) {
-        if (data31.length < 1) {
+      let data32 = data.rules;
+      if (Array.isArray(data32)) {
+        if (data32.length < 1) {
           const err68 = { instancePath: instancePath + "/rules", schemaPath: "#/properties/rules/minItems", keyword: "minItems", params: { limit: 1 }, message: "must NOT have fewer than 1 items" };
           if (vErrors === null) {
             vErrors = [err68];
@@ -12773,10 +13143,10 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
           }
           errors++;
         }
-        const len2 = data31.length;
+        const len2 = data32.length;
         for (let i2 = 0; i2 < len2; i2++) {
-          if (!validate24(data31[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data31, parentDataProperty: i2, rootData })) {
-            vErrors = vErrors === null ? validate24.errors : vErrors.concat(validate24.errors);
+          if (!validate28(data32[i2], { instancePath: instancePath + "/rules/" + i2, parentData: data32, parentDataProperty: i2, rootData })) {
+            vErrors = vErrors === null ? validate28.errors : vErrors.concat(validate28.errors);
             errors = vErrors.length;
           }
         }
@@ -12799,10 +13169,10 @@ function validate21(data, { instancePath = "", parentData, parentDataProperty, r
     }
     errors++;
   }
-  validate21.errors = vErrors;
+  validate23.errors = vErrors;
   return errors === 0;
 }
-var pattern10 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
+var pattern12 = new RegExp("^[0-9a-fA-F]{7,40}$", "u");
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -12924,6 +13294,28 @@ function detectDelegationRelaxation(previous, next, glob) {
   }
   return reasons;
 }
+function detectRubricRelaxation(previous, next, glob) {
+  const reasons = [];
+  const prevItems = previous.rubrics?.items;
+  if (!prevItems) return reasons;
+  const nextItems = next.rubrics?.items ?? {};
+  for (const [id, prevEntry] of Object.entries(prevItems)) {
+    if (!prevEntry || prevEntry.enforcement !== "blocking") continue;
+    const nextEntry = nextItems[id];
+    const nextEnforcement = nextEntry?.enforcement ?? "default";
+    if (nextEnforcement !== "blocking") {
+      reasons.push(`gate-relaxation: blocking rubric weakened (${id}: blocking -> ${nextEnforcement})`);
+      continue;
+    }
+    const prevPaths = prevEntry.paths && prevEntry.paths.length > 0 ? prevEntry.paths : ["**/*"];
+    const nextPaths = nextEntry?.paths && nextEntry.paths.length > 0 ? nextEntry.paths : ["**/*"];
+    const coversAll = prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob)));
+    if (!coversAll) {
+      reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
+    }
+  }
+  return reasons;
+}
 function detectPolicyRelaxation(diff, glob) {
   const reasons = [];
   if (diff.l2RulesRemovedOrWeakened) reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -12936,6 +13328,7 @@ function detectPolicyRelaxation(diff, glob) {
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) reasons.push("gate-relaxation: skip rule added or broadened");
   reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob));
+  reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob));
   return reasons;
 }
 function assessRisk(input, rules, glob) {
@@ -13902,13 +14295,20 @@ import { fileURLToPath } from "node:url";
 var CURRENT_FILE = fileURLToPath(import.meta.url);
 var CURRENT_DIR = dirname2(CURRENT_FILE);
 var PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve2(CURRENT_DIR, "..", "..", "..") : resolve2(CURRENT_DIR, "..");
+var BUILTIN_RUBRIC_ASSET_REL_PATHS = [
+  "policy/rubrics/reviewer-lean-diff.md",
+  "policy/rubrics/reviewer-new-comments.md",
+  "policy/rubrics/oracle-plan-sharpen.md",
+  "policy/rubrics/oracle-decide-premortem.md"
+];
 var PACKAGED_ASSET_REL_PATHS = [
   "policy/default.yaml",
   "policy/l2-rules.yaml",
   "prompts/reviewer.md",
   "prompts/oracle-plan.md",
   "prompts/oracle-decide.md",
-  "prompts/oracle-arbitrate.md"
+  "prompts/oracle-arbitrate.md",
+  ...BUILTIN_RUBRIC_ASSET_REL_PATHS
 ];
 function resolvePackagedAsset(...segments) {
   const candidate = join2(PACKAGE_ROOT, ...segments);
@@ -14096,6 +14496,26 @@ function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
     if (Object.keys(prevDel).length > 0) acc["delegation"] = prevDel;
     else delete acc["delegation"];
   }
+  if (isPlainObj(layer["rubrics"])) {
+    const prevRub = isPlainObj(acc["rubrics"]) ? { ...acc["rubrics"] } : {};
+    if (typeof layer["rubrics"]["max_tokens_per_stage"] === "number") {
+      prevRub["max_tokens_per_stage"] = layer["rubrics"]["max_tokens_per_stage"];
+      fieldSources["rubrics.max_tokens_per_stage"] = source;
+    }
+    if (isPlainObj(layer["rubrics"]["items"])) {
+      const prevItems = isPlainObj(prevRub["items"]) ? { ...prevRub["items"] } : {};
+      for (const [id, rawEntry] of Object.entries(layer["rubrics"]["items"])) {
+        if (!isPlainObj(rawEntry)) continue;
+        const cur = isPlainObj(prevItems[id]) ? { ...prevItems[id] } : {};
+        if (typeof rawEntry["enforcement"] === "string") cur["enforcement"] = rawEntry["enforcement"];
+        if (Array.isArray(rawEntry["paths"])) cur["paths"] = structuredClone(rawEntry["paths"]);
+        prevItems[id] = cur;
+        fieldSources[`rubrics.items.${id}`] = source;
+      }
+      if (Object.keys(prevItems).length > 0) prevRub["items"] = prevItems;
+    }
+    if (Object.keys(prevRub).length > 0) acc["rubrics"] = prevRub;
+  }
   if (Array.isArray(layer["rules"])) {
     acc["rules"] = structuredClone(layer["rules"]);
     fieldSources["rules"] = source;
@@ -14134,6 +14554,7 @@ function loadPolicy(repoRoot, options) {
     ...Object.keys(ora).length > 0 ? { oracle: ora } : {},
     ...base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {},
     ...baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {},
+    ...base.rubrics && (base.rubrics.max_tokens_per_stage !== void 0 || base.rubrics.items && Object.keys(base.rubrics.items).length > 0) ? { rubrics: structuredClone(base.rubrics) } : {},
     rules: structuredClone(base.rules)
   };
   const fieldSources = {
@@ -14145,7 +14566,9 @@ function loadPolicy(repoRoot, options) {
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
     ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
-    ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"]))
+    ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
+    ...base.rubrics?.max_tokens_per_stage !== void 0 ? { "rubrics.max_tokens_per_stage": "default" } : {},
+    ...Object.fromEntries(Object.keys(base.rubrics?.items ?? {}).map((k) => [`rubrics.items.${k}`, "default"]))
   };
   const warnings = [], globalRelaxations = [];
   let layers = {}, globalHash = null, repoHash = null, topSource = "default", topPath = defaultPath, policyBeforeRepo = base;
@@ -14301,33 +14724,365 @@ function loadBundledL2Rules(repoRoot) {
   return mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules));
 }
 
+// src/adapters/fs/rubrics.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var import_yaml3 = __toESM(require_dist(), 1);
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname3, join as join4, posix as posix2, sep, win32 as win322 } from "node:path";
+
+// src/kernel/rubrics.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_MAX_TOKENS_PER_STAGE = 800;
+var RUBRIC_ID_RE = /^(owlgate|user|repo)\/([a-z0-9][a-z0-9-]*)$/;
+var VALID_ROLES = /* @__PURE__ */ new Set(["reviewer", "oracle"]);
+var VALID_STAGES = /* @__PURE__ */ new Set(["review", "plan", "decide", "arbitrate"]);
+var VALID_ENFORCEMENTS = /* @__PURE__ */ new Set(["off", "advisory", "blocking"]);
+var isPlainObj2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+function estimateRubricTokens(text) {
+  const trimmed = text.trim();
+  return trimmed.length === 0 ? 0 : Math.ceil(trimmed.length / 4);
+}
+function isStageCompatibleWithRole(role, stage) {
+  return role === "reviewer" ? stage === "review" : stage === "plan" || stage === "decide" || stage === "arbitrate";
+}
+function validateRubricDocument(frontmatter, body, expectedNamespace, sourcePath) {
+  if (!isPlainObj2(frontmatter)) return { ok: false, error: `${sourcePath}: rubric frontmatter must be a YAML mapping.` };
+  const rawId = typeof frontmatter["id"] === "string" ? frontmatter["id"].trim() : "";
+  const idMatch = RUBRIC_ID_RE.exec(rawId);
+  if (!idMatch) return { ok: false, error: `${sourcePath}: invalid rubric id "${rawId}" (expected "<namespace>/<slug>").` };
+  if (idMatch[1] !== expectedNamespace) {
+    return { ok: false, error: `${sourcePath}: rubric id "${rawId}" must use the "${expectedNamespace}/" namespace.` };
+  }
+  const version = frontmatter["version"];
+  if (version !== 1) return { ok: false, error: `${sourcePath}: rubric "${rawId}" must specify version: 1.` };
+  const description = typeof frontmatter["description"] === "string" ? frontmatter["description"].trim() : "";
+  if (!description) return { ok: false, error: `${sourcePath}: rubric "${rawId}" must provide a non-empty description.` };
+  const rawRoles = frontmatter["roles"];
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0 || !rawRoles.every((r) => typeof r === "string" && VALID_ROLES.has(r))) {
+    return { ok: false, error: `${sourcePath}: rubric "${rawId}" roles must be a non-empty subset of ["reviewer", "oracle"].` };
+  }
+  const roles = [...new Set(rawRoles)];
+  const rawStages = frontmatter["stages"];
+  if (!Array.isArray(rawStages) || rawStages.length === 0 || !rawStages.every((s) => typeof s === "string" && VALID_STAGES.has(s))) {
+    return { ok: false, error: `${sourcePath}: rubric "${rawId}" stages must be a non-empty subset of ["review", "plan", "decide", "arbitrate"].` };
+  }
+  const stages = [...new Set(rawStages)];
+  for (const s of stages) {
+    if (!roles.some((r) => isStageCompatibleWithRole(r, s))) {
+      return { ok: false, error: `${sourcePath}: rubric "${rawId}" stage "${s}" is incompatible with roles [${roles.join(", ")}].` };
+    }
+  }
+  let paths = ["**/*"];
+  if (frontmatter["paths"] !== void 0) {
+    const rawPaths = frontmatter["paths"];
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || !rawPaths.every((p) => typeof p === "string" && p.trim().length > 0)) {
+      return { ok: false, error: `${sourcePath}: rubric "${rawId}" paths must be a non-empty array of glob strings.` };
+    }
+    paths = rawPaths.map((p) => p.trim());
+  }
+  let defaultEnforcement = "advisory";
+  if (frontmatter["default_enforcement"] !== void 0) {
+    const rawEnf = frontmatter["default_enforcement"];
+    if (typeof rawEnf !== "string" || !VALID_ENFORCEMENTS.has(rawEnf)) {
+      return { ok: false, error: `${sourcePath}: rubric "${rawId}" default_enforcement must be "off", "advisory", or "blocking".` };
+    }
+    defaultEnforcement = rawEnf;
+  }
+  let precheck = null;
+  if (frontmatter["precheck"] !== void 0 && frontmatter["precheck"] !== null) {
+    if (expectedNamespace !== "owlgate") {
+      return { ok: false, error: `${sourcePath}: rubric "${rawId}" cannot declare precheck outside built-in owlgate/* rubrics.` };
+    }
+    const rawPre = frontmatter["precheck"];
+    if (!isPlainObj2(rawPre) || rawPre["kind"] !== "diff_new_comments") {
+      return { ok: false, error: `${sourcePath}: rubric "${rawId}" has unsupported precheck (only { kind: "diff_new_comments" } is supported).` };
+    }
+    precheck = { kind: "diff_new_comments" };
+  }
+  const inspiredBy = typeof frontmatter["inspired_by"] === "string" && frontmatter["inspired_by"].trim() ? frontmatter["inspired_by"].trim() : null;
+  const trimmedBody = body.trim();
+  if (!trimmedBody) return { ok: false, error: `${sourcePath}: rubric "${rawId}" body must not be empty.` };
+  return {
+    ok: true,
+    doc: {
+      id: rawId,
+      namespace: expectedNamespace,
+      version: 1,
+      description,
+      roles,
+      stages,
+      paths,
+      defaultEnforcement,
+      precheck,
+      inspiredBy,
+      body: trimmedBody,
+      estimatedTokens: estimateRubricTokens(trimmedBody),
+      sourcePath
+    }
+  };
+}
+function resolveRubricsConfig(policy) {
+  const raw = policy?.rubrics;
+  const maxTokensPerStage = typeof raw?.max_tokens_per_stage === "number" && Number.isInteger(raw.max_tokens_per_stage) && raw.max_tokens_per_stage >= 100 ? raw.max_tokens_per_stage : DEFAULT_MAX_TOKENS_PER_STAGE;
+  const items = {};
+  if (raw?.items) {
+    for (const [id, entry] of Object.entries(raw.items)) {
+      if (!entry) continue;
+      items[id] = {
+        ...entry.enforcement !== void 0 ? { enforcement: entry.enforcement } : {},
+        ...entry.paths !== void 0 ? { paths: [...entry.paths] } : {}
+      };
+    }
+  }
+  return { maxTokensPerStage, items };
+}
+
+// src/adapters/fs/rubrics.ts
+var REPO_RUBRICS_REL_DIR = ".owlgate/rubrics";
+var FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
+var SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+function resolveGlobalRubricsDir(env, platform = process.platform) {
+  const policyPath = resolveGlobalPolicyPath(env, platform);
+  if (!policyPath) return null;
+  const pathMod = platform === "win32" ? win322 : posix2;
+  return pathMod.join(pathMod.dirname(policyPath), "rubrics");
+}
+function parseRubricMarkdown(raw, expectedNamespace, sourcePath) {
+  const match = FRONTMATTER_RE.exec(raw.replace(/^\uFEFF/, ""));
+  if (!match) {
+    return { ok: false, error: `${sourcePath}: missing YAML frontmatter delimited by ---.` };
+  }
+  let frontmatter;
+  try {
+    frontmatter = (0, import_yaml3.parse)(match[1] ?? "");
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `${sourcePath}: invalid YAML frontmatter: ${msg}` };
+  }
+  return validateRubricDocument(frontmatter, match[2] ?? "", expectedNamespace, sourcePath);
+}
+function loadBuiltinRubrics() {
+  const docs = [];
+  const warnings = [];
+  const embedded = getEmbeddedPackagedAssets();
+  for (const rel of BUILTIN_RUBRIC_ASSET_REL_PATHS) {
+    let raw = null;
+    const packaged = resolvePackagedAsset(...rel.split("/"));
+    if (packaged && existsSync4(packaged)) {
+      try {
+        raw = readFileSync5(packaged, "utf8");
+      } catch {
+      }
+    }
+    if (raw === null && typeof embedded[rel] === "string") raw = embedded[rel];
+    if (raw === null) {
+      warnings.push(`Built-in rubric asset missing: ${rel}`);
+      continue;
+    }
+    const parsed = parseRubricMarkdown(raw, "owlgate", rel);
+    if (parsed.ok) docs.push(parsed.doc);
+    else warnings.push(parsed.error);
+  }
+  return { docs, warnings };
+}
+function isRealPathInsideRoot(rootReal, fileReal) {
+  const normRoot = process.platform === "win32" ? rootReal.toLowerCase() : rootReal;
+  const normFile = process.platform === "win32" ? fileReal.toLowerCase() : fileReal;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normFile.startsWith(prefix);
+}
+function loadDirectoryRubrics(dirPath, expectedNamespace) {
+  const docs = [];
+  const warnings = [];
+  if (!existsSync4(dirPath)) return { docs, warnings };
+  let dirReal;
+  try {
+    if (!statSync2(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
+    dirReal = realpathSync2.native(dirPath);
+  } catch (err) {
+    return { docs, warnings: [`Failed to inspect rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+  let entries;
+  try {
+    entries = readdirSync(dirPath).filter((name) => name.toLowerCase().endsWith(".md")).sort();
+  } catch (err) {
+    return { docs, warnings: [`Failed to list rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const name of entries) {
+    const abs = join4(dirPath, name);
+    let fileReal;
+    try {
+      fileReal = realpathSync2.native(abs);
+      if (!isRealPathInsideRoot(dirReal, fileReal)) {
+        warnings.push(`Rejected rubric outside allowed directory (symlink escape): ${abs}`);
+        continue;
+      }
+      if (!statSync2(fileReal).isFile()) continue;
+    } catch (err) {
+      warnings.push(`Failed to resolve rubric ${abs}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    try {
+      const raw = readFileSync5(fileReal, "utf8");
+      const parsed = parseRubricMarkdown(raw, expectedNamespace, abs);
+      if (!parsed.ok) {
+        warnings.push(parsed.error);
+        continue;
+      }
+      if (seenIds.has(parsed.doc.id)) {
+        warnings.push(`Duplicate rubric id "${parsed.doc.id}" in ${abs}; ignored.`);
+        continue;
+      }
+      seenIds.add(parsed.doc.id);
+      docs.push(parsed.doc);
+    } catch (err) {
+      warnings.push(`Failed to read rubric ${abs}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { docs, warnings };
+}
+function loadRepoRubricsAtRef(repoRoot, gitRef) {
+  const docs = [];
+  const warnings = [];
+  let rawTree = "";
+  try {
+    rawTree = runGitRaw(repoRoot, ["ls-tree", "-r", "-z", gitRef, "--", REPO_RUBRICS_REL_DIR]);
+  } catch {
+    return { docs, warnings };
+  }
+  const seenIds = /* @__PURE__ */ new Set();
+  for (const entry of rawTree.split("\0").filter(Boolean)) {
+    const tab = entry.indexOf("	");
+    if (tab < 0) continue;
+    const meta = entry.slice(0, tab).trim().split(/\s+/);
+    const mode = meta[0] ?? "";
+    const relPath = entry.slice(tab + 1).trim();
+    if (!relPath.toLowerCase().endsWith(".md")) continue;
+    if (mode !== "100644" && mode !== "100755") {
+      warnings.push(`Rejected non-regular rubric entry (${mode}) at ${gitRef}:${relPath}`);
+      continue;
+    }
+    if (relPath.includes("..") || !relPath.startsWith(`${REPO_RUBRICS_REL_DIR}/`)) {
+      warnings.push(`Rejected unsafe rubric path at ${gitRef}:${relPath}`);
+      continue;
+    }
+    let raw;
+    try {
+      raw = runGitRaw(repoRoot, ["show", `${gitRef}:${relPath}`]);
+    } catch (err) {
+      warnings.push(`Failed to read ${gitRef}:${relPath}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+    const parsed = parseRubricMarkdown(raw, "repo", `${gitRef}:${relPath}`);
+    if (!parsed.ok) {
+      warnings.push(parsed.error);
+      continue;
+    }
+    if (seenIds.has(parsed.doc.id)) {
+      warnings.push(`Duplicate rubric id "${parsed.doc.id}" at ${gitRef}:${relPath}; ignored.`);
+      continue;
+    }
+    seenIds.add(parsed.doc.id);
+    docs.push(parsed.doc);
+  }
+  return { docs, warnings };
+}
+function loadRubricCatalog(options) {
+  const docs = [];
+  const warnings = [];
+  const seenIds = /* @__PURE__ */ new Set();
+  const append = (res) => {
+    warnings.push(...res.warnings);
+    for (const doc of res.docs) {
+      if (seenIds.has(doc.id)) {
+        warnings.push(`Duplicate rubric id "${doc.id}" from ${doc.sourcePath}; ignored.`);
+        continue;
+      }
+      seenIds.add(doc.id);
+      docs.push(doc);
+    }
+  };
+  append(loadBuiltinRubrics());
+  if (!options.ignoreGlobal) {
+    const globalDir = options.globalRubricsDirOverride !== void 0 ? options.globalRubricsDirOverride : resolveGlobalRubricsDir(options.env, options.platform);
+    if (globalDir) append(loadDirectoryRubrics(globalDir, "user"));
+  }
+  if (options.repoRoot && options.repoMode !== "none") {
+    if (options.repoMode === "git_ref") {
+      if (options.gitRef?.trim()) append(loadRepoRubricsAtRef(options.repoRoot, options.gitRef.trim()));
+    } else {
+      const localDir = join4(options.repoRoot, REPO_RUBRICS_REL_DIR);
+      const effRoot = existsSync4(localDir) ? options.repoRoot : resolvePrimaryRepoRoot(options.repoRoot) ?? options.repoRoot;
+      append(loadDirectoryRubrics(join4(effRoot, REPO_RUBRICS_REL_DIR), "repo"));
+    }
+  }
+  return { docs, warnings };
+}
+function createStarterRubricFile(repoRoot, rawSlug) {
+  const slug = rawSlug.trim().toLowerCase();
+  if (!SLUG_RE.test(slug)) {
+    return { ok: false, error: `Invalid rubric name "${rawSlug}" (expected lowercase letters, digits, and hyphens).` };
+  }
+  const dir = join4(repoRoot, REPO_RUBRICS_REL_DIR);
+  const filePath = join4(dir, `${slug}.md`);
+  if (existsSync4(filePath)) {
+    return { ok: false, error: `Rubric file already exists: ${filePath}` };
+  }
+  const id = `repo/${slug}`;
+  const template = [
+    "---",
+    `id: ${id}`,
+    "version: 1",
+    `description: Custom repository rubric (${slug}).`,
+    "roles: [reviewer]",
+    "stages: [review]",
+    'paths: ["**/*"]',
+    "default_enforcement: advisory",
+    "---",
+    "",
+    `### ${slug} Rubric`,
+    "1. Describe one concrete, verifiable condition to check in changed code.",
+    "2. Require concrete file, line, and trigger evidence for every finding.",
+    `3. Tag findings raised strictly by this rubric with \`rubric_id: "${id}"\`.`,
+    ""
+  ].join("\n");
+  try {
+    mkdirSync2(dirname3(filePath), { recursive: true });
+    writeFileSync2(filePath, template, { encoding: "utf8", flag: "wx" });
+    return { ok: true, id, path: filePath };
+  } catch (err) {
+    return { ok: false, error: `Failed to create rubric template ${filePath}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
 // src/adapters/probe/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile, execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, isAbsolute, join as join4, relative, resolve as resolve3 } from "node:path";
+import { dirname as dirname4, isAbsolute, join as join5, relative, resolve as resolve3 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 2e3;
 var DEFAULT_CACHE_TTL_MS = 6e4;
 var probeCache = /* @__PURE__ */ new Map();
 function resolveTrustedProbeBaseDir(env) {
   const globalPolicyPath = resolveGlobalPolicyPath(env);
-  if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname3(globalPolicyPath);
+  if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname4(globalPolicyPath);
   const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
-  return join4(home, ".config", "owlgate");
+  return join5(home, ".config", "owlgate");
 }
 function resolveProbeScriptPath(rawScript, env) {
   const trimmed = rawScript.trim();
   if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
     const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
-    return join4(home, trimmed.slice(2));
+    return join5(home, trimmed.slice(2));
   }
   if (isAbsolute(trimmed)) return trimmed;
   const baseDir = resolveTrustedProbeBaseDir(env);
   const candidate = resolve3(baseDir, trimmed);
   const rel = relative(baseDir, candidate);
   if (rel.startsWith("..") || isAbsolute(rel)) {
-    return join4(baseDir, ".invalid-probe-traversal");
+    return join5(baseDir, ".invalid-probe-traversal");
   }
   return candidate;
 }
@@ -14357,7 +15112,7 @@ function runDelegationScriptProbeSync(opts) {
     const hit = probeCache.get(cacheKey);
     if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return hit.result;
   }
-  if (!existsSync4(resolved)) {
+  if (!existsSync5(resolved)) {
     const res = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
     if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
     return res;
@@ -14400,7 +15155,7 @@ async function runDelegationScriptProbe(opts) {
     const hit = probeCache.get(cacheKey);
     if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return hit.result;
   }
-  if (!existsSync4(resolved)) {
+  if (!existsSync5(resolved)) {
     const res = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
     if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
     return res;
@@ -14431,14 +15186,14 @@ async function runDelegationScriptProbe(opts) {
 
 // src/adapters/sqlite/store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { mkdirSync as mkdirSync2 } from "node:fs";
+import { mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname4, join as join5 } from "node:path";
+import { dirname as dirname5, join as join6 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // src/adapters/fs/path.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { realpathSync as realpathSync2 } from "node:fs";
+import { realpathSync as realpathSync3 } from "node:fs";
 function normalizePathFormat(input) {
   if (!input) return "";
   let p = input.replace(/\\/g, "/");
@@ -14461,7 +15216,7 @@ function normalizeWorktreePath(input) {
   if (!input) return "";
   let resolved = input;
   try {
-    resolved = realpathSync2.native(input);
+    resolved = realpathSync3.native(input);
   } catch {
     resolved = input;
   }
@@ -14469,8 +15224,8 @@ function normalizeWorktreePath(input) {
 }
 
 // src/adapters/sqlite/store.ts
-var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join5(homedir3(), ".local", "state", "owlgate");
-var defaultV1DbPath = (env = process.env) => env["OWLGATE_V1_DB_PATH"]?.trim() || join5(defaultV1StateDir(env), "owlgate.v1.sqlite");
+var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join6(homedir3(), ".local", "state", "owlgate");
+var defaultV1DbPath = (env = process.env) => env["OWLGATE_V1_DB_PATH"]?.trim() || join6(defaultV1StateDir(env), "owlgate.v1.sqlite");
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
   case_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('reviewer','oracle')), kind TEXT NOT NULL,
@@ -14565,6 +15320,7 @@ var mapFindingRow = (r) => ({
   line: optNum(r, "line"),
   claim: String(r["claim"]),
   acceptanceCriteria: optStr(r, "acceptance_criteria"),
+  rubricId: optStr(r, "rubric_id"),
   status: r["status"],
   dispute: optStr(r, "dispute"),
   rulingReason: optStr(r, "ruling_reason")
@@ -14594,13 +15350,14 @@ var mapDecisionRow = (r) => ({
 var SqliteV1Store = class {
   db;
   constructor(dbPath = defaultV1DbPath()) {
-    if (dbPath !== ":memory:") mkdirSync2(dirname4(dbPath), { recursive: true });
+    if (dbPath !== ":memory:") mkdirSync3(dirname5(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
     this.ensureColumn("rounds", "cli_version", "TEXT");
     this.ensureColumn("rounds", "prompt_hash", "TEXT");
     this.ensureColumn("findings", "acceptance_criteria", "TEXT");
+    this.ensureColumn("findings", "rubric_id", "TEXT");
   }
   ensureColumn(table, column, definition) {
     const cols = this.db.prepare(`PRAGMA table_info(${table})`).all();
@@ -14676,8 +15433,8 @@ var SqliteV1Store = class {
   }
   upsertFinding(r) {
     this.db.prepare(
-      "INSERT INTO findings (case_id, finding_id, first_round, last_round, severity, file, line, claim, acceptance_criteria, status, dispute, ruling_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(case_id, finding_id) DO UPDATE SET last_round=excluded.last_round, severity=excluded.severity, file=excluded.file, line=excluded.line, claim=excluded.claim, acceptance_criteria=COALESCE(excluded.acceptance_criteria, findings.acceptance_criteria), status=excluded.status, dispute=excluded.dispute, ruling_reason=excluded.ruling_reason"
-    ).run(r.caseId, r.findingId, r.firstRound, r.lastRound, r.severity, r.file, r.line, r.claim, r.acceptanceCriteria ?? null, r.status, r.dispute, r.rulingReason);
+      "INSERT INTO findings (case_id, finding_id, first_round, last_round, severity, file, line, claim, acceptance_criteria, rubric_id, status, dispute, ruling_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(case_id, finding_id) DO UPDATE SET last_round=excluded.last_round, severity=excluded.severity, file=excluded.file, line=excluded.line, claim=excluded.claim, acceptance_criteria=COALESCE(excluded.acceptance_criteria, findings.acceptance_criteria), rubric_id=COALESCE(excluded.rubric_id, findings.rubric_id), status=excluded.status, dispute=excluded.dispute, ruling_reason=excluded.ruling_reason"
+    ).run(r.caseId, r.findingId, r.firstRound, r.lastRound, r.severity, r.file, r.line, r.claim, r.acceptanceCriteria ?? null, r.rubricId ?? null, r.status, r.dispute, r.rulingReason);
   }
   getFinding(caseId, findingId) {
     const row = this.getRow("SELECT * FROM findings WHERE case_id = ? AND finding_id = ?", caseId, findingId);
@@ -14686,6 +15443,23 @@ var SqliteV1Store = class {
   listFindings(caseId, status) {
     const rows = status ? this.allRows("SELECT * FROM findings WHERE case_id = ? AND status = ? ORDER BY finding_id ASC", caseId, status) : this.allRows("SELECT * FROM findings WHERE case_id = ? ORDER BY finding_id ASC", caseId);
     return rows.map(mapFindingRow);
+  }
+  listRubricStats(sinceIso) {
+    const sql = sinceIso ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND c.updated_at >= ? GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC" : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
+    const rows = sinceIso ? this.allRows(sql, sinceIso) : this.allRows(sql);
+    return rows.map((r) => {
+      const total = Number(r["total"] ?? 0);
+      const overruled = Number(r["overruled"] ?? 0);
+      return {
+        rubricId: String(r["rubric_id"]),
+        total,
+        overruled,
+        resolved: Number(r["resolved"] ?? 0),
+        open: Number(r["open_cnt"] ?? 0),
+        upheld: Number(r["upheld"] ?? 0),
+        effectiveFalsePositiveRate: total > 0 ? overruled / total : 0
+      };
+    });
   }
   getSetting(key) {
     const row = this.getRow("SELECT value FROM settings WHERE key = ?", key);
@@ -14798,9 +15572,9 @@ var SqliteV1Store = class {
 // src/adapters/orca-cli/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync5 } from "node:fs";
+import { existsSync as existsSync6 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { join as join6 } from "node:path";
+import { join as join7 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -15202,17 +15976,17 @@ var OrcaCliPort = class {
 function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
   const candidates = [];
   const dataDir = process.env["ORCA_USER_DATA_PATH"];
-  if (dataDir) candidates.push(...platform === "win32" ? [join6(dataDir, "cli", "bin", "orca.exe"), join6(dataDir, "cli", "bin", "orca.cmd")] : [join6(dataDir, "cli", "bin", "orca")]);
+  if (dataDir) candidates.push(...platform === "win32" ? [join7(dataDir, "cli", "bin", "orca.exe"), join7(dataDir, "cli", "bin", "orca.cmd")] : [join7(dataDir, "cli", "bin", "orca")]);
   if (platform === "darwin") {
-    candidates.push(join6(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join6(homeDir, ".local", "bin", "orca"));
+    candidates.push(join7(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join7(homeDir, ".local", "bin", "orca"));
   } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join6(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join6(homeDir, "AppData", "Local");
-    candidates.push(join6(appData, "orca", "cli", "bin", "orca.exe"), join6(appData, "orca", "cli", "bin", "orca.cmd"), join6(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
+    const appData = process.env["APPDATA"] ?? join7(homeDir, "AppData", "Roaming");
+    const localAppData = process.env["LOCALAPPDATA"] ?? join7(homeDir, "AppData", "Local");
+    candidates.push(join7(appData, "orca", "cli", "bin", "orca.exe"), join7(appData, "orca", "cli", "bin", "orca.cmd"), join7(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else {
-    candidates.push(join6(process.env["XDG_CONFIG_HOME"] ?? join6(homeDir, ".config"), "orca", "cli", "bin", "orca"), join6(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+    candidates.push(join7(process.env["XDG_CONFIG_HOME"] ?? join7(homeDir, ".config"), "orca", "cli", "bin", "orca"), join7(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
   }
-  return candidates.find((p) => existsSync5(p)) ?? "orca";
+  return candidates.find((p) => existsSync6(p)) ?? "orca";
 }
 function defaultOrcaExec(args) {
   const res = spawnSync2(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4 });
@@ -15937,7 +16711,7 @@ var DEFAULT_WORKTREE_BADGE_CONFIG = {
   style: "emoji"
 };
 var VALID_STYLES = /* @__PURE__ */ new Set(["emoji", "minimal", "text"]);
-var VALID_STAGES = /* @__PURE__ */ new Set(["plan", "review", "decide", "arbitrate", "human"]);
+var VALID_STAGES2 = /* @__PURE__ */ new Set(["plan", "review", "decide", "arbitrate", "human"]);
 var EMOJI_PREFIXES = {
   plan: "\u{1F4A1}",
   review: "\u{1F526}",
@@ -15984,7 +16758,7 @@ function parseWorktreeBadgeLease(raw) {
     const updatedAt = str2("updatedAt");
     const expiresAt = str2("expiresAt");
     const round = typeof o["round"] === "number" && Number.isFinite(o["round"]) ? Math.max(1, Math.floor(o["round"])) : 1;
-    if (!worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES.has(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt) {
+    if (!worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES2.has(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt) {
       return null;
     }
     const appliedPrefix = str2("appliedPrefix");
@@ -16075,6 +16849,9 @@ function computeRestoredWorktreeDisplay(currentDisplayName, lease) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/comment-scan.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/hook-match.ts
@@ -16172,6 +16949,25 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 // src/kernel/review-loop.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
+  const ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return false;
+  const ageMs = nowMs - ts;
+  return ageMs >= -6e4 && ageMs <= maxAgeMs;
+}
+function canInitiateGate(env, opts) {
+  if (env["OWLGATE_ACTIVE"] === "1") {
+    return { allowed: false, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." };
+  }
+  if (opts?.isActiveWorkerTerminal === true) {
+    return {
+      allowed: false,
+      reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
+    };
+  }
+  return { allowed: true };
+}
 
 // src/kernel/roles.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -16433,8 +17229,8 @@ function revokeBoundedDelegationLeases(store, repo, nowMs = Date.now()) {
 // src/apps/cli/commands/review-helpers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync7, rmSync as rmSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync8, rmSync as rmSync2, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join10 } from "node:path";
 
 // src/adapters/forge/status-port.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -16448,11 +17244,11 @@ import { execFileSync as execFileSync3 } from "node:child_process";
 
 // src/adapters/fs/policy-writer.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_yaml3 = __toESM(require_dist(), 1);
+var import_yaml4 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync4 } from "node:child_process";
 import { createHash as createHash3, randomBytes } from "node:crypto";
-import { chmodSync as chmodSync2, closeSync, copyFileSync, existsSync as existsSync6, mkdirSync as mkdirSync3, openSync, readFileSync as readFileSync5, realpathSync as realpathSync3, renameSync, rmSync, statSync as statSync2, writeFileSync as writeFileSync2, writeSync } from "node:fs";
-import { basename as basename2, dirname as dirname5, join as join7, resolve as resolve4 } from "node:path";
+import { chmodSync as chmodSync2, closeSync, copyFileSync, existsSync as existsSync7, mkdirSync as mkdirSync4, openSync, readFileSync as readFileSync6, realpathSync as realpathSync4, renameSync, rmSync, statSync as statSync3, writeFileSync as writeFileSync3, writeSync } from "node:fs";
+import { basename as basename2, dirname as dirname6, join as join8, resolve as resolve4 } from "node:path";
 var isPlainObject3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var errMsg = (err) => err instanceof Error ? err.message : String(err);
 var fail = (code, error) => ({ ok: false, code, error });
@@ -16465,17 +17261,17 @@ var tryChmod = (p, mode) => {
 function canonicalizePolicyFilePath(filePath, platform = process.platform) {
   let cur = resolve4(filePath);
   const tail = [];
-  while (!existsSync6(cur)) {
-    const p = dirname5(cur);
+  while (!existsSync7(cur)) {
+    const p = dirname6(cur);
     if (p === cur) break;
     tail.unshift(basename2(cur));
     cur = p;
   }
   try {
-    if (existsSync6(cur)) cur = realpathSync3.native(cur);
+    if (existsSync7(cur)) cur = realpathSync4.native(cur);
   } catch {
   }
-  const full = tail.length > 0 ? join7(cur, ...tail) : cur;
+  const full = tail.length > 0 ? join8(cur, ...tail) : cur;
   return platform === "win32" || /^[A-Za-z]:[\\/]/.test(full) || full.startsWith("\\\\") ? full.replace(/\//g, "\\").toLowerCase() : full;
 }
 function checkExpectedHashValue(filePath, actual, expectHash) {
@@ -16508,7 +17304,7 @@ var isPidAlive = (pid) => {
 };
 function readLockOwner(lockPath) {
   try {
-    const p = JSON.parse(readFileSync5(lockPath, "utf8"));
+    const p = JSON.parse(readFileSync6(lockPath, "utf8"));
     return { ...typeof p.pid === "number" ? { pid: p.pid } : {}, ...typeof p.token === "string" ? { token: p.token } : {} };
   } catch {
     return null;
@@ -16517,11 +17313,11 @@ function readLockOwner(lockPath) {
 function ensureRepoBackupExcluded(repoRoot) {
   try {
     const excludePath = resolve4(repoRoot, execFileSync4("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
-    mkdirSync3(dirname5(excludePath), { recursive: true });
-    const existing = existsSync6(excludePath) ? readFileSync5(excludePath, "utf8") : "";
+    mkdirSync4(dirname6(excludePath), { recursive: true });
+    const existing = existsSync7(excludePath) ? readFileSync6(excludePath, "utf8") : "";
     const lines = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
     const missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
-    if (missing.length > 0) writeFileSync2(excludePath, `${existing && !existing.endsWith("\n") ? `${existing}
+    if (missing.length > 0) writeFileSync3(excludePath, `${existing && !existing.endsWith("\n") ? `${existing}
 ` : existing}${missing.join("\n")}
 `, "utf8");
   } catch {
@@ -16535,11 +17331,11 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
       const lockPath = `${target}.lock`;
       if (HELD_POLICY_LOCKS.has(lockPath)) return { ok: false, code: "POLICY_CONFLICT", error: `Policy file ${target} is currently locked by another concurrent write.` };
       try {
-        mkdirSync3(dirname5(lockPath), { recursive: true });
+        mkdirSync4(dirname6(lockPath), { recursive: true });
       } catch (err) {
         return { ok: false, code: "IO_ERROR", error: `Failed to create policy directory for ${target}: ${errMsg(err)}` };
       }
-      if (repoRootForExclude && target === resolve4(join7(repoRootForExclude, POLICY_REL_PATH))) ensureRepoBackupExcluded(repoRootForExclude);
+      if (repoRootForExclude && target === resolve4(join8(repoRootForExclude, POLICY_REL_PATH))) ensureRepoBackupExcluded(repoRootForExclude);
       const token = randomBytes(8).toString("hex");
       let fd = null;
       for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
@@ -16557,7 +17353,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
           }
           if (err?.code !== "EEXIST") return { ok: false, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
           try {
-            if (Date.now() - statSync2(lockPath).mtimeMs > LOCK_STALE_MS) {
+            if (Date.now() - statSync3(lockPath).mtimeMs > LOCK_STALE_MS) {
               const owner = readLockOwner(lockPath);
               if (owner?.pid === void 0 || !isPidAlive(owner.pid)) {
                 rmSync(lockPath, { force: true });
@@ -16591,11 +17387,11 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
   }
 }
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
-  mkdirSync3(dirname5(filePath), { recursive: true });
+  mkdirSync4(dirname6(filePath), { recursive: true });
   let mode = null;
-  if (existsSync6(filePath)) {
+  if (existsSync7(filePath)) {
     if (process.platform !== "win32") try {
-      mode = statSync2(filePath).mode & 511;
+      mode = statSync3(filePath).mode & 511;
     } catch {
     }
     copyFileSync(filePath, `${filePath}.bak`);
@@ -16603,7 +17399,7 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
     if (repoRootForExclude) ensureRepoBackupExcluded(repoRootForExclude);
   }
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync2(tmpPath, content, mode !== null ? { encoding: "utf8", mode } : "utf8");
+  writeFileSync3(tmpPath, content, mode !== null ? { encoding: "utf8", mode } : "utf8");
   tryChmod(tmpPath, mode);
   let lastErr;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -16629,6 +17425,15 @@ function normalizeWrittenLayer(obj) {
     for (const k of DELEGATION_KEYS) if (next["delegation"][k] === null || k === "script" && typeof next["delegation"][k] === "string" && !next["delegation"][k].trim()) delete next["delegation"][k];
     if (Object.keys(next["delegation"]).length === 0) delete next["delegation"];
   }
+  if (isPlainObject3(next["rubrics"])) {
+    if (isPlainObject3(next["rubrics"]["items"])) {
+      for (const [id, entry] of Object.entries(next["rubrics"]["items"])) {
+        if (entry === null || isPlainObject3(entry) && Object.keys(entry).length === 0) delete next["rubrics"]["items"][id];
+      }
+      if (Object.keys(next["rubrics"]["items"]).length === 0) delete next["rubrics"]["items"];
+    }
+    if (Object.keys(next["rubrics"]).length === 0) delete next["rubrics"];
+  }
   for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject3(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   if (next["version"] === void 0) next["version"] = 1;
   return next;
@@ -16640,9 +17445,9 @@ function resolveTargetPath(repoRoot, scope, env, platform) {
   }
   if (!repoRoot) return fail("POLICY_CONFIG_ERROR", "repoRoot is required for repo policy scope.");
   const effectiveRepoRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
-  return { ok: true, path: join7(effectiveRepoRoot, POLICY_REL_PATH), effectiveRepoRoot };
+  return { ok: true, path: join8(effectiveRepoRoot, POLICY_REL_PATH), effectiveRepoRoot };
 }
-var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname5(targetPath), {
+var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname6(targetPath), {
   ...input.env ? { env: input.env } : {},
   ...input.platform ? { platform: input.platform } : {},
   ...input.scope === "global" ? { repoPolicyOverride: null } : repoRawOverride !== void 0 ? { repoPolicyOverride: { raw: repoRawOverride, path: targetPath } } : {}
@@ -16651,14 +17456,14 @@ function loadLayerForEdit(input, targetPath) {
   if (input.expectPath?.trim() && canonicalizePolicyFilePath(targetPath, input.platform) !== canonicalizePolicyFilePath(input.expectPath, input.platform)) {
     return fail("POLICY_CONFLICT", `Policy target changed (expected ${input.expectPath}, actual ${targetPath}).`);
   }
-  if (!existsSync6(targetPath)) {
+  if (!existsSync7(targetPath)) {
     const conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
     return conflict2 ? fail("POLICY_CONFLICT", conflict2) : { ok: true, targetPath, hash: null, data: {} };
   }
   const parsed = parsePolicyOverlayFile(targetPath, input.scope);
   if (!parsed.ok) {
     if (input.expectHash !== void 0) {
-      const conflict2 = checkExpectedHashValue(targetPath, createHash3("sha256").update(readFileSync5(targetPath)).digest("hex"), input.expectHash);
+      const conflict2 = checkExpectedHashValue(targetPath, createHash3("sha256").update(readFileSync6(targetPath)).digest("hex"), input.expectHash);
       if (conflict2) return fail("POLICY_CONFLICT", conflict2);
     }
     return fail("POLICY_CONFIG_ERROR", parsed.err.error);
@@ -16678,7 +17483,7 @@ function prepareValidatedLayer(input, targetPath, nextObj) {
   if (input.scope === "global" && checked.value.rules !== void 0 && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules })) {
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
   }
-  const yaml = (0, import_yaml3.stringify)(checked.value);
+  const yaml = (0, import_yaml4.stringify)(checked.value);
   return { ok: true, overlay: checked.value, yaml, hash: createHash3("sha256").update(yaml, "utf8").digest("hex") };
 }
 function commitPreparedLayer(input, targetPath, prepared, effectiveRepoRoot) {
@@ -16785,6 +17590,30 @@ function applyPolicyPatch(input) {
       if (Object.keys(dst).length > 0) next["delegation"] = dst;
       else delete next["delegation"];
     }
+    if (isPlainObject3(patch["rubrics"])) {
+      const dst = isPlainObject3(next["rubrics"]) ? { ...next["rubrics"] } : {};
+      if (patch["rubrics"]["max_tokens_per_stage"] !== void 0) {
+        if (patch["rubrics"]["max_tokens_per_stage"] === null) delete dst["max_tokens_per_stage"];
+        else dst["max_tokens_per_stage"] = patch["rubrics"]["max_tokens_per_stage"];
+      }
+      if (isPlainObject3(patch["rubrics"]["items"])) {
+        const dstItems = isPlainObject3(dst["items"]) ? { ...dst["items"] } : {};
+        for (const [id, entry] of Object.entries(patch["rubrics"]["items"])) {
+          if (entry === void 0) continue;
+          if (entry === null) delete dstItems[id];
+          else if (isPlainObject3(entry)) {
+            const cur = isPlainObject3(dstItems[id]) ? { ...dstItems[id] } : {};
+            if (entry["enforcement"] !== void 0) cur["enforcement"] = entry["enforcement"];
+            if (entry["paths"] !== void 0) cur["paths"] = structuredClone(entry["paths"]);
+            dstItems[id] = cur;
+          }
+        }
+        if (Object.keys(dstItems).length > 0) dst["items"] = dstItems;
+        else delete dst["items"];
+      }
+      if (Object.keys(dst).length > 0) next["rubrics"] = dst;
+      else delete next["rubrics"];
+    }
     return null;
   });
 }
@@ -16886,9 +17715,9 @@ function promotePolicyKeys(input) {
 
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { closeSync as closeSync2, existsSync as existsSync7, openSync as openSync2, readdirSync, readFileSync as readFileSync6, readSync, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join8 } from "node:path";
+import { join as join9 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
 var AGY_META_BYTES = 512;
@@ -16929,14 +17758,14 @@ function collectRoundNeedles(r) {
   return out;
 }
 function scanJsonlDir(dir, parse) {
-  if (!existsSync7(dir)) return [];
+  if (!existsSync8(dir)) return [];
   const out = [];
   try {
-    for (const name of readdirSync(dir)) {
+    for (const name of readdirSync2(dir)) {
       if (!name.endsWith(".jsonl")) continue;
-      const fp = join8(dir, name);
+      const fp = join9(dir, name);
       try {
-        const item = parse(fp, statSync3(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
+        const item = parse(fp, statSync4(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
         if (item) out.push(item);
       } catch {
       }
@@ -16961,7 +17790,7 @@ function parseClaudeUsageTokens(filePath) {
   try {
     const byMsgId = /* @__PURE__ */ new Map();
     let total = 0;
-    for (const line of readFileSync6(filePath, "utf8").split("\n")) {
+    for (const line of readFileSync7(filePath, "utf8").split("\n")) {
       if (!line.includes('"usage"')) continue;
       let parsed;
       try {
@@ -17031,7 +17860,7 @@ var LocalTranscriptTokenResolver = class {
     const encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
     const cached = this.claudeDirCache.get(encoded);
     if (cached) return cached;
-    const out = scanJsonlDir(join8(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
+    const out = scanJsonlDir(join9(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
       const m = /"timestamp"\s*:\s*"([^"]+)"/.exec(head);
       const ts = m ? Date.parse(m[1]) : st.birthtimeMs;
       const sessionId = extractClaudeSessionId(path, head);
@@ -17045,7 +17874,7 @@ var LocalTranscriptTokenResolver = class {
     const key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
     const cached = this.codexDateCache.get(key);
     if (cached) return cached;
-    const out = scanJsonlDir(join8(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
+    const out = scanJsonlDir(join9(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
       const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
       const ts = tsM ? Date.parse(tsM[1]) : Number.NaN;
       const sessionId = extractCodexSessionId(path, head);
@@ -17056,15 +17885,15 @@ var LocalTranscriptTokenResolver = class {
   }
   listAgyBrainDirs() {
     if (this.agyDirsCache !== null) return this.agyDirsCache;
-    const brainRoot = join8(this.homeDir, ".gemini", "antigravity-cli", "brain");
-    if (!existsSync7(brainRoot)) return this.agyDirsCache = [];
+    const brainRoot = join9(this.homeDir, ".gemini", "antigravity-cli", "brain");
+    if (!existsSync8(brainRoot)) return this.agyDirsCache = [];
     const out = [];
     try {
-      for (const convId of readdirSync(brainRoot)) {
+      for (const convId of readdirSync2(brainRoot)) {
         if (!convId || convId.startsWith(".")) continue;
-        const transcriptPath = join8(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+        const transcriptPath = join9(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
         try {
-          const st = statSync3(transcriptPath);
+          const st = statSync4(transcriptPath);
           if (!st.isFile()) continue;
           const metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES);
           const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead);
@@ -17082,8 +17911,8 @@ var LocalTranscriptTokenResolver = class {
   matchAgySessionId(r, startMs, endMs, needles) {
     const stored = r.sessionId?.trim() || "";
     if (stored) {
-      const directPath = join8(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
-      if (existsSync7(directPath)) return stored;
+      const directPath = join9(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
+      if (existsSync8(directPath)) return stored;
     }
     if (needles.length === 0) return null;
     const minMs = startMs - 12e4;
@@ -17287,7 +18116,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   const packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync8(packaged)) return { raw: readFileSync7(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync9(packaged)) return { raw: readFileSync8(packaged, "utf8"), path: packaged };
   const embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
@@ -17332,7 +18161,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync8(packaged) ? readFileSync7(packaged, "utf8") : null;
+  return packaged && existsSync9(packaged) ? readFileSync8(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let out = "";
@@ -17374,8 +18203,8 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return void 0;
   if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: true };
-  const workingL2Path = join9(repoRoot, "policy", "l2-rules.yaml");
-  const nextL2 = existsSync8(workingL2Path) ? readFileSync7(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
+  const workingL2Path = join10(repoRoot, "policy", "l2-rules.yaml");
+  const nextL2 = existsSync9(workingL2Path) ? readFileSync8(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null);
   const norm = (s) => s === null ? null : s.replace(/\r\n/g, "\n");
   return { previous: prevRes.policy, next: workingCopyPolicy, ...norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: true } : {} };
 }
@@ -17404,10 +18233,10 @@ function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
   const want = caseId.trim().toLowerCase();
   const verifiedShas = [];
   for (const rec of records) {
-    const sep = rec.indexOf("\0");
-    if (sep <= 0) continue;
-    const sha = rec.slice(0, sep).trim();
-    const values = rec.slice(sep + 1).split("").map((v) => v.trim().toLowerCase()).filter(Boolean);
+    const sep2 = rec.indexOf("\0");
+    if (sep2 <= 0) continue;
+    const sha = rec.slice(0, sep2).trim();
+    const values = rec.slice(sep2 + 1).split("").map((v) => v.trim().toLowerCase()).filter(Boolean);
     if (/^[0-9a-f]{7,40}$/i.test(sha) && values.includes(want)) {
       verifiedShas.push(sha);
     }
@@ -17599,42 +18428,42 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
 
 // src/apps/cli/commands/guidance-cmd.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync10, mkdirSync as mkdirSync5, readdirSync as readdirSync2, readFileSync as readFileSync9, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync5, unlinkSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname7, join as join11, resolve as resolve5 } from "node:path";
+import { dirname as dirname8, join as join12, resolve as resolve5 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync9, readFileSync as readFileSync8, realpathSync as realpathSync4, statSync as statSync4 } from "node:fs";
-import { basename as basename3, delimiter, dirname as dirname6, isAbsolute as isAbsolute2, join as join10 } from "node:path";
+import { existsSync as existsSync10, readFileSync as readFileSync9, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
+import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join11 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var hashCodexHookIdentity = (identity) => `sha256:${createHash5("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
-    return join10(realpathSync4(dirname6(hooksJsonPath)), basename3(hooksJsonPath));
+    return join11(realpathSync5(dirname7(hooksJsonPath)), basename3(hooksJsonPath));
   } catch {
     return hooksJsonPath;
   }
 }
 function realFile(p) {
   try {
-    const r = realpathSync4(p);
-    return statSync4(r).isFile() ? r : null;
+    const r = realpathSync5(p);
+    return statSync5(r).isFile() ? r : null;
   } catch {
     return null;
   }
 }
 function findGitRoot(start) {
   for (let dir = start; ; ) {
-    if (existsSync9(join10(dir, ".git"))) return dir;
-    const parent = dirname6(dir);
+    if (existsSync10(join11(dir, ".git"))) return dir;
+    const parent = dirname7(dir);
     if (parent === dir) return null;
     dir = parent;
   }
@@ -17644,39 +18473,39 @@ function resolveGuidanceLauncher(input) {
   if (input.platform === "win32") return no("Auto-trust is not supported on Windows yet");
   const interp = realFile(input.execPath);
   if (!interp || !isPosixSafeLauncherPath(interp)) return no("Cannot verify node interpreter path");
-  if (findGitRoot(dirname6(interp))) return no("node interpreter resides inside a git repository");
+  if (findGitRoot(dirname7(interp))) return no("node interpreter resides inside a git repository");
   const moduleFile = realFile(input.moduleFile);
   if (!moduleFile) return no("Cannot resolve current owlgate entrypoint");
-  const modDir = dirname6(moduleFile), modBase = basename3(moduleFile);
-  const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join10(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
+  const modDir = dirname7(moduleFile), modBase = basename3(moduleFile);
+  const entryCandidate = modBase === "owlgate-worker.bundle.mjs" ? join11(modDir, "owlgate.bundle.mjs") : modBase === "owlgate.bundle.mjs" || modBase === "owlgate.mjs" ? moduleFile : null;
   if (!entryCandidate) return no("Cannot resolve current owlgate entrypoint");
   const entry = realFile(entryCandidate);
   if (!entry || !isPosixSafeLauncherPath(entry)) return no("Cannot resolve current owlgate entrypoint");
-  const entryDirName = basename3(dirname6(entry));
+  const entryDirName = basename3(dirname7(entry));
   if (entryDirName !== "bin" && entryDirName !== "dist") return no("Cannot resolve current owlgate entrypoint");
-  const root = dirname6(dirname6(entry));
+  const root = dirname7(dirname7(entry));
   if (findGitRoot(root)) return no("owlgate entrypoint resides inside a git repository (dev build)");
   const sameDir = (a, b) => {
     try {
-      return realpathSync4(a) === realpathSync4(b);
+      return realpathSync5(a) === realpathSync5(b);
     } catch {
       return false;
     }
   };
-  const pluginsDir = join10(input.orcaUserDataDir, "plugins");
-  const isOrcaPlugin = basename3(entry) === "owlgate.bundle.mjs" && (sameDir(dirname6(root), pluginsDir) || sameDir(dirname6(dirname6(root)), pluginsDir));
-  const isManagedInstall = sameDir(root, join10(input.homeDir, ".local", "share", "owlgate"));
+  const pluginsDir = join11(input.orcaUserDataDir, "plugins");
+  const isOrcaPlugin = basename3(entry) === "owlgate.bundle.mjs" && (sameDir(dirname7(root), pluginsDir) || sameDir(dirname7(dirname7(root)), pluginsDir));
+  const isManagedInstall = sameDir(root, join11(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
-  if (basename3(root) === "owlgate" && basename3(dirname6(root)) === "node_modules" && sameDir(dirname6(root), join10(dirname6(dirname6(interp)), "lib", "node_modules"))) {
+  if (basename3(root) === "owlgate" && basename3(dirname7(root)) === "node_modules" && sameDir(dirname7(root), join11(dirname7(dirname7(interp)), "lib", "node_modules"))) {
     try {
-      isGlobalNpm = JSON.parse(readFileSync8(join10(root, "package.json"), "utf8")).name === "owlgate";
+      isGlobalNpm = JSON.parse(readFileSync9(join11(root, "package.json"), "utf8")).name === "owlgate";
     } catch {
     }
   }
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
   const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
   if (!git) return no("No git executable found outside git repositories");
-  const path = [.../* @__PURE__ */ new Set([dirname6(git), "/usr/bin", "/bin"])].join(":");
+  const path = [.../* @__PURE__ */ new Set([dirname7(git), "/usr/bin", "/bin"])].join(":");
   if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git path cannot be safely quoted");
   return { ok: true, launcher: { interp, entry, electron: input.electron, path } };
 }
@@ -17695,7 +18524,7 @@ function filterTrustedPath(pathValue) {
     if (!entry || !isAbsolute2(entry)) continue;
     let real;
     try {
-      real = realpathSync4(entry);
+      real = realpathSync5(entry);
     } catch {
       continue;
     }
@@ -17708,10 +18537,10 @@ function filterTrustedPath(pathValue) {
 var resolveCodexExecutable = (trustedPath) => resolveExecutable(trustedPath, "codex");
 function resolveExecutable(trustedPath, name) {
   for (const dir of trustedPath) {
-    const real = realFile(join10(dir, name));
-    if (!real || findGitRoot(dirname6(real))) continue;
+    const real = realFile(join11(dir, name));
+    if (!real || findGitRoot(dirname7(real))) continue;
     try {
-      if ((statSync4(real).mode & 73) !== 0) return real;
+      if ((statSync5(real).mode & 73) !== 0) return real;
     } catch {
     }
   }
@@ -17821,7 +18650,7 @@ async function grantCodexHookTrust(input) {
     return skipped(`Failed to start codex app-server: ${err instanceof Error ? err.message : String(err)}`);
   }
   let sent = false;
-  const configPath = join10(input.codexHome, "config.toml");
+  const configPath = join11(input.codexHome, "config.toml");
   try {
     const byKey = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h]));
     for (const e of expected) {
@@ -17855,7 +18684,7 @@ async function grantCodexHookTrust(input) {
     if (!sent) return skipped(msg);
     let state = /* @__PURE__ */ new Map();
     try {
-      state = parseCodexHookTrustState(readFileSync8(configPath, "utf8"));
+      state = parseCodexHookTrustState(readFileSync9(configPath, "utf8"));
     } catch {
     }
     const { matched: persistedOnly, disabled, unresolved } = classify(state, (st) => st?.enabled === false, (st, hash) => st?.trustedHash === hash);
@@ -17874,16 +18703,16 @@ function resolveOrcaUserDataDir(opts) {
   const env = resolveEnv(opts), explicit = env["ORCA_USER_DATA"]?.trim() || env["ORCA_USER_DATA_PATH"]?.trim();
   if (explicit) return explicit;
   const home = resolveHome(opts), platform = resolvePlatform(opts);
-  if (platform === "darwin") return join11(home, "Library", "Application Support", "Orca");
-  if (platform === "win32") return join11(env["APPDATA"]?.trim() || join11(home, "AppData", "Roaming"), "Orca");
-  return join11(env["XDG_CONFIG_HOME"]?.trim() || join11(home, ".config"), "orca");
+  if (platform === "darwin") return join12(home, "Library", "Application Support", "Orca");
+  if (platform === "win32") return join12(env["APPDATA"]?.trim() || join12(home, "AppData", "Roaming"), "Orca");
+  return join12(env["XDG_CONFIG_HOME"]?.trim() || join12(home, ".config"), "orca");
 }
 function dedupePaths(paths) {
   const seen = /* @__PURE__ */ new Set(), out = [];
   for (const p of paths) {
     let key = resolve5(p);
     try {
-      if (existsSync10(p)) key = realpathSync5(p);
+      if (existsSync11(p)) key = realpathSync6(p);
     } catch {
     }
     if (!seen.has(key)) {
@@ -17894,21 +18723,21 @@ function dedupePaths(paths) {
   return out;
 }
 function discoverAntigravityHookPaths(opts) {
-  const dir = join11(resolveHome(opts), ".gemini", "config"), filePath = join11(dir, "hooks.json");
-  return existsSync10(filePath) || existsSync10(dir) || opts?.agentInstalled ? [filePath] : [];
+  const dir = join12(resolveHome(opts), ".gemini", "config"), filePath = join12(dir, "hooks.json");
+  return existsSync11(filePath) || existsSync11(dir) || opts?.agentInstalled ? [filePath] : [];
 }
 function discoverClaudeSettingsPaths(opts) {
   const env = resolveEnv(opts), candidates = [], envConfigDir = env["CLAUDE_CONFIG_DIR"]?.trim();
-  if (envConfigDir) candidates.push(join11(envConfigDir, "settings.json"));
-  const defaultDir = join11(resolveHome(opts), ".claude");
-  if (existsSync10(defaultDir) || opts?.agentInstalled) candidates.push(join11(defaultDir, "settings.json"));
-  const profilesRoot = join11(resolveOrcaUserDataDir(opts), "claude-profiles");
-  if (existsSync10(profilesRoot)) {
+  if (envConfigDir) candidates.push(join12(envConfigDir, "settings.json"));
+  const defaultDir = join12(resolveHome(opts), ".claude");
+  if (existsSync11(defaultDir) || opts?.agentInstalled) candidates.push(join12(defaultDir, "settings.json"));
+  const profilesRoot = join12(resolveOrcaUserDataDir(opts), "claude-profiles");
+  if (existsSync11(profilesRoot)) {
     try {
-      for (const e of readdirSync2(profilesRoot, { withFileTypes: true })) {
+      for (const e of readdirSync3(profilesRoot, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
-        const sf = join11(profilesRoot, e.name, "home", "settings.json");
-        if (existsSync10(sf)) candidates.push(sf);
+        const sf = join12(profilesRoot, e.name, "home", "settings.json");
+        if (existsSync11(sf)) candidates.push(sf);
       }
     } catch {
     }
@@ -17916,29 +18745,29 @@ function discoverClaudeSettingsPaths(opts) {
   return dedupePaths(candidates);
 }
 function discoverCodexHookLocations(opts) {
-  const codexHome = resolve5(resolveEnv(opts)["CODEX_HOME"]?.trim() || join11(resolveHome(opts), ".codex"));
-  return { hooksJsonPath: join11(codexHome, "hooks.json"), configTomlPath: join11(codexHome, "config.toml"), present: existsSync10(codexHome) || Boolean(opts?.agentInstalled) };
+  const codexHome = resolve5(resolveEnv(opts)["CODEX_HOME"]?.trim() || join12(resolveHome(opts), ".codex"));
+  return { hooksJsonPath: join12(codexHome, "hooks.json"), configTomlPath: join12(codexHome, "config.toml"), present: existsSync11(codexHome) || Boolean(opts?.agentInstalled) };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
   const xdg = resolveEnv(opts)["XDG_CONFIG_HOME"]?.trim();
-  return xdg ? join11(xdg, "opencode") : join11(resolveHome(opts), ".config", "opencode");
+  return xdg ? join12(xdg, "opencode") : join12(resolveHome(opts), ".config", "opencode");
 };
 function discoverOpenCodePluginPaths(opts) {
-  const globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join11(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
-  if (existsSync10(globalPlugin) || existsSync10(globalDir) || opts?.agentInstalled) candidates.push(globalPlugin);
+  const globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join12(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
+  if (existsSync11(globalPlugin) || existsSync11(globalDir) || opts?.agentInstalled) candidates.push(globalPlugin);
   const extraDir = resolveEnv(opts)["OPENCODE_CONFIG_DIR"]?.trim();
   if (extraDir) {
-    const extraPlugin = join11(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync10(extraPlugin)) try {
-      if (inspectOpenCodePluginSource(readFileSync9(extraPlugin, "utf8")).owned) candidates.push(extraPlugin);
+    const extraPlugin = join12(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync11(extraPlugin)) try {
+      if (inspectOpenCodePluginSource(readFileSync10(extraPlugin, "utf8")).owned) candidates.push(extraPlugin);
     } catch {
     }
   }
   return dedupePaths(candidates);
 }
 function readJsonObjectStrict(filePath) {
-  if (!existsSync10(filePath)) return {};
-  const raw = readFileSync9(filePath, "utf8").trim();
+  if (!existsSync11(filePath)) return {};
+  const raw = readFileSync10(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed;
   try {
@@ -17950,16 +18779,16 @@ function readJsonObjectStrict(filePath) {
   return parsed;
 }
 function writeTextAtomic(filePath, content) {
-  const dir = dirname7(filePath);
-  mkdirSync5(dir, { recursive: true });
+  const dir = dirname8(filePath);
+  mkdirSync6(dir, { recursive: true });
   let prevMode = null;
-  if (existsSync10(filePath)) try {
-    prevMode = statSync5(filePath).mode & 511;
+  if (existsSync11(filePath)) try {
+    prevMode = statSync6(filePath).mode & 511;
   } catch {
   }
-  const tmpPath = join11(dir, `.owlgate-tmp-${process.pid}-${randomBytes2(4).toString("hex")}`);
+  const tmpPath = join12(dir, `.owlgate-tmp-${process.pid}-${randomBytes2(4).toString("hex")}`);
   try {
-    writeFileSync4(tmpPath, content, "utf8");
+    writeFileSync5(tmpPath, content, "utf8");
     if (prevMode !== null) try {
       chmodSync3(tmpPath, prevMode);
     } catch {
@@ -17967,7 +18796,7 @@ function writeTextAtomic(filePath, content) {
     renameSync2(tmpPath, filePath);
   } catch (err) {
     try {
-      if (existsSync10(tmpPath)) unlinkSync(tmpPath);
+      if (existsSync11(tmpPath)) unlinkSync(tmpPath);
     } catch {
     }
     throw err;
@@ -17990,7 +18819,7 @@ function pinnedLauncherPresent(hooksDoc) {
       if (!Array.isArray(hs)) continue;
       for (const h of hs) {
         const cmd = h?.command, m = typeof cmd === "string" ? cmd.match(PINNED_LAUNCHER_RE) : null;
-        if (m && (!existsSync10(m[1]) || !existsSync10(m[2]))) return false;
+        if (m && (!existsSync11(m[1]) || !existsSync11(m[2]))) return false;
       }
     }
   }
@@ -18008,7 +18837,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     const spec = JSON_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync10(filePath)) return { path: filePath, installed: false };
+      if (!existsSync11(filePath)) return { path: filePath, installed: false };
       try {
         return { path: filePath, installed: spec.inspect(readJsonObjectStrict(filePath)).installed };
       } catch {
@@ -18018,9 +18847,9 @@ function inspectClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode") {
     return discoverOpenCodePluginPaths(opts).map((filePath) => {
-      if (!existsSync10(filePath)) return { path: filePath, installed: false };
+      if (!existsSync11(filePath)) return { path: filePath, installed: false };
       try {
-        return { path: filePath, installed: inspectOpenCodePluginSource(readFileSync9(filePath, "utf8")).installed };
+        return { path: filePath, installed: inspectOpenCodePluginSource(readFileSync10(filePath, "utf8")).installed };
       } catch {
         return { path: filePath, installed: false };
       }
@@ -18029,14 +18858,14 @@ function inspectClientGuidanceHooks(agentId, opts) {
   const codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   const notInstalled = [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
-  if (!existsSync10(codex.hooksJsonPath)) return notInstalled;
+  if (!existsSync11(codex.hooksJsonPath)) return notInstalled;
   try {
     const parsed = readJsonObjectStrict(codex.hooksJsonPath), inspected = inspectCodexHooks(parsed);
     if (!inspected.installed || !pinnedLauncherPresent(parsed)) return notInstalled;
     let trust = "untrusted";
-    if (existsSync10(codex.configTomlPath)) {
+    if (existsSync11(codex.configTomlPath)) {
       try {
-        trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync9(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
+        trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync10(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
       } catch {
       }
     }
@@ -18059,10 +18888,10 @@ function installClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
   if (agentId === "opencode") {
-    const targetPath = join11(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync10(targetPath)) {
+    const targetPath = join12(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+    if (existsSync11(targetPath)) {
       try {
-        if (!inspectOpenCodePluginSource(readFileSync9(targetPath, "utf8")).owned) {
+        if (!inspectOpenCodePluginSource(readFileSync10(targetPath, "utf8")).owned) {
           warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped overwrite: ${targetPath}`);
           return { updatedPaths, preservedInertSlots: 0, warnings };
         }
@@ -18081,7 +18910,7 @@ function installClientGuidanceHooks(agentId, opts) {
   const merged = mergeCodexHooksWithSlots(current, platform, resolved.ok ? resolved.launcher : void 0);
   writeJsonAtomic(codex.hooksJsonPath, merged.next);
   updatedPaths.push(codex.hooksJsonPath);
-  const basePending = { hooksJsonPath: codex.hooksJsonPath, codexHome: dirname7(codex.hooksJsonPath), slots: merged.slots };
+  const basePending = { hooksJsonPath: codex.hooksJsonPath, codexHome: dirname8(codex.hooksJsonPath), slots: merged.slots };
   return { updatedPaths, preservedInertSlots: 0, warnings, codexPending: resolved.ok ? { trustable: true, ...basePending } : { trustable: false, ...basePending, skipReason: resolved.reason } };
 }
 async function trustInstalledCodexHooks(pending, opts) {
@@ -18099,7 +18928,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     const spec = JSON_HOOK_AGENTS[agentId];
     for (const filePath of spec.discover(opts)) {
-      if (!existsSync10(filePath)) continue;
+      if (!existsSync11(filePath)) continue;
       const current = tryReadJson(filePath, warnings);
       if (!current) continue;
       const res = spec.remove(current);
@@ -18112,9 +18941,9 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode") {
     for (const filePath of discoverOpenCodePluginPaths(opts)) {
-      if (!existsSync10(filePath)) continue;
+      if (!existsSync11(filePath)) continue;
       try {
-        if (!inspectOpenCodePluginSource(readFileSync9(filePath, "utf8")).owned) {
+        if (!inspectOpenCodePluginSource(readFileSync10(filePath, "utf8")).owned) {
           warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped removal: ${filePath}`);
           continue;
         }
@@ -18127,7 +18956,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots, warnings };
   }
   const codex = discoverCodexHookLocations(opts);
-  if (existsSync10(codex.hooksJsonPath)) {
+  if (existsSync11(codex.hooksJsonPath)) {
     const current = tryReadJson(codex.hooksJsonPath, warnings);
     if (current) {
       const res = removeCodexHooks(current, platform);
@@ -18144,10 +18973,10 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 
 // src/adapters/sqlite/readonly.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync11 } from "node:fs";
+import { existsSync as existsSync12 } from "node:fs";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function readRemindDbState(dbPath, query) {
-  if (!dbPath || dbPath === ":memory:" || !existsSync11(dbPath)) return null;
+  if (!dbPath || dbPath === ":memory:" || !existsSync12(dbPath)) return null;
   let db = null;
   try {
     db = new DatabaseSync2(dbPath, { readOnly: true });
@@ -18205,6 +19034,28 @@ var STATE_LABELS = {
   disabled_by_user: "disabled",
   unsupported: "unsupported"
 };
+function resolveWorkerLivenessMaxAgeMs(dirs, env, explicitTimeoutMinutes) {
+  if (explicitTimeoutMinutes !== void 0) return explicitTimeoutMinutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+  for (const dir of dirs) {
+    if (!dir || !existsSync13(dir)) continue;
+    let policyRoot = dir;
+    try {
+      policyRoot = resolveRepoRoot(dir);
+    } catch {
+    }
+    const loaded = loadPolicy(policyRoot, env ? { env } : void 0);
+    if (loaded.ok) return resolveReviewConfig(loaded.policy).timeout_minutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+  }
+  return DEFAULT_REVIEW_CONFIG.timeout_minutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
+}
+function checkGateInitiationWithDb(ctx, explicitTimeoutMinutes) {
+  const env = ctx.env ?? process.env, handle = env["ORCA_TERMINAL_HANDLE"]?.trim();
+  const active = handle ? readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { terminalHandle: handle })?.activeWorkerRound : void 0;
+  const isActiveWorkerTerminal = Boolean(
+    active && isRunningCaseFresh(active.updatedAt || active.startedAt, Date.now(), resolveWorkerLivenessMaxAgeMs([active.worktreePath, ctx.cwd], env, explicitTimeoutMinutes))
+  );
+  return canInitiateGate(env, { isActiveWorkerTerminal });
+}
 function discoverInstalledAgents(opts) {
   const fromOrca = opts?.installedAgents ?? listInstalledOrcaAgents();
   if (fromOrca.length > 0) {
@@ -18895,6 +19746,39 @@ __export(index_exports, {
   quota_tag_below: () => quota_tag_below3,
   quota_tag_exhausted: () => quota_tag_exhausted3,
   quota_unavailable: () => quota_unavailable3,
+  rubrics_baseline_always: () => rubrics_baseline_always3,
+  rubrics_baseline_title: () => rubrics_baseline_title3,
+  rubrics_created_notice: () => rubrics_created_notice3,
+  rubrics_empty_custom: () => rubrics_empty_custom3,
+  rubrics_enforcement_advisory: () => rubrics_enforcement_advisory3,
+  rubrics_enforcement_blocking: () => rubrics_enforcement_blocking3,
+  rubrics_enforcement_label: () => rubrics_enforcement_label3,
+  rubrics_enforcement_off: () => rubrics_enforcement_off3,
+  rubrics_group_custom: () => rubrics_group_custom3,
+  rubrics_group_oracle: () => rubrics_group_oracle3,
+  rubrics_group_reviewer: () => rubrics_group_reviewer3,
+  rubrics_meta_paths: () => rubrics_meta_paths3,
+  rubrics_meta_paths_nondiff: () => rubrics_meta_paths_nondiff3,
+  rubrics_meta_roles_tokens: () => rubrics_meta_roles_tokens3,
+  rubrics_meta_source: () => rubrics_meta_source3,
+  rubrics_new_create: () => rubrics_new_create3,
+  rubrics_new_placeholder: () => rubrics_new_placeholder3,
+  rubrics_new_template: () => rubrics_new_template3,
+  rubrics_open_file: () => rubrics_open_file3,
+  rubrics_over_budget: () => rubrics_over_budget3,
+  rubrics_precheck_tag: () => rubrics_precheck_tag3,
+  rubrics_remote_create_unsupported: () => rubrics_remote_create_unsupported3,
+  rubrics_remote_local_only: () => rubrics_remote_local_only3,
+  rubrics_source_builtin: () => rubrics_source_builtin3,
+  rubrics_source_global: () => rubrics_source_global3,
+  rubrics_source_repo: () => rubrics_source_repo3,
+  rubrics_stage_arbitrate: () => rubrics_stage_arbitrate3,
+  rubrics_stage_decide: () => rubrics_stage_decide3,
+  rubrics_stage_plan: () => rubrics_stage_plan3,
+  rubrics_stage_review: () => rubrics_stage_review3,
+  rubrics_summary: () => rubrics_summary3,
+  rubrics_summary_empty: () => rubrics_summary_empty3,
+  rubrics_title: () => rubrics_title3,
   scope_host: () => scope_host3,
   scope_project: () => scope_project3,
   scope_worktree: () => scope_worktree3,
@@ -22933,6 +23817,303 @@ var quota_unavailable = (
     return (
       /** @type {LocalizedString} */
       `Quota unavailable`
+    );
+  }
+);
+var rubrics_baseline_always = (
+  /** @type {(inputs: Rubrics_Baseline_AlwaysInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Always on`
+    );
+  }
+);
+var rubrics_baseline_title = (
+  /** @type {(inputs: Rubrics_Baseline_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Core baseline \xB7 Read-only gate & noise filter`
+    );
+  }
+);
+var rubrics_created_notice = (
+  /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Created rubric template ${i?.id}`
+    );
+  }
+);
+var rubrics_empty_custom = (
+  /** @type {(inputs: Rubrics_Empty_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `No custom rubrics found in .owlgate/rubrics/ or ~/.config/owlgate/rubrics/`
+    );
+  }
+);
+var rubrics_enforcement_advisory = (
+  /** @type {(inputs: Rubrics_Enforcement_AdvisoryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Advisory`
+    );
+  }
+);
+var rubrics_enforcement_blocking = (
+  /** @type {(inputs: Rubrics_Enforcement_BlockingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Blocking`
+    );
+  }
+);
+var rubrics_enforcement_label = (
+  /** @type {(inputs: Rubrics_Enforcement_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Enforcement`
+    );
+  }
+);
+var rubrics_enforcement_off = (
+  /** @type {(inputs: Rubrics_Enforcement_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Off`
+    );
+  }
+);
+var rubrics_group_custom = (
+  /** @type {(inputs: Rubrics_Group_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Custom \xB7 repo/* \xB7 user/*`
+    );
+  }
+);
+var rubrics_group_oracle = (
+  /** @type {(inputs: Rubrics_Group_OracleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Oracle \xB7 Plan & Decide`
+    );
+  }
+);
+var rubrics_group_reviewer = (
+  /** @type {(inputs: Rubrics_Group_ReviewerInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reviewer \xB7 Code review`
+    );
+  }
+);
+var rubrics_meta_paths = (
+  /** @type {(inputs: Rubrics_Meta_PathsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Paths: ${i?.paths}`
+    );
+  }
+);
+var rubrics_meta_paths_nondiff = (
+  /** @type {(inputs: Rubrics_Meta_Paths_NondiffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Paths: ignored on Plan/Decide`
+    );
+  }
+);
+var rubrics_meta_roles_tokens = (
+  /** @type {(inputs: Rubrics_Meta_Roles_TokensInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Roles: ${i?.roles} \xB7 ${i?.tokens} tok`
+    );
+  }
+);
+var rubrics_meta_source = (
+  /** @type {(inputs: Rubrics_Meta_SourceInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Source: ${i?.path}`
+    );
+  }
+);
+var rubrics_new_create = (
+  /** @type {(inputs: Rubrics_New_CreateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Create`
+    );
+  }
+);
+var rubrics_new_placeholder = (
+  /** @type {(inputs: Rubrics_New_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rubric slug (e.g. sql-safety)`
+    );
+  }
+);
+var rubrics_new_template = (
+  /** @type {(inputs: Rubrics_New_TemplateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `+ New rubric template`
+    );
+  }
+);
+var rubrics_open_file = (
+  /** @type {(inputs: Rubrics_Open_FileInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Open file`
+    );
+  }
+);
+var rubrics_over_budget = (
+  /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Active rubrics exceed stage token budget (${i?.tokens}/${i?.max} tok)`
+    );
+  }
+);
+var rubrics_precheck_tag = (
+  /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Pre-scan`
+    );
+  }
+);
+var rubrics_remote_create_unsupported = (
+  /** @type {(inputs: Rubrics_Remote_Create_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Creating rubric templates is only supported on the local host`
+    );
+  }
+);
+var rubrics_remote_local_only = (
+  /** @type {(inputs: Rubrics_Remote_Local_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Available on local host only`
+    );
+  }
+);
+var rubrics_source_builtin = (
+  /** @type {(inputs: Rubrics_Source_BuiltinInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Built-in`
+    );
+  }
+);
+var rubrics_source_global = (
+  /** @type {(inputs: Rubrics_Source_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Global`
+    );
+  }
+);
+var rubrics_source_repo = (
+  /** @type {(inputs: Rubrics_Source_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo`
+    );
+  }
+);
+var rubrics_stage_arbitrate = (
+  /** @type {(inputs: Rubrics_Stage_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Arbitrate`
+    );
+  }
+);
+var rubrics_stage_decide = (
+  /** @type {(inputs: Rubrics_Stage_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Decide`
+    );
+  }
+);
+var rubrics_stage_plan = (
+  /** @type {(inputs: Rubrics_Stage_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Plan`
+    );
+  }
+);
+var rubrics_stage_review = (
+  /** @type {(inputs: Rubrics_Stage_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Review`
+    );
+  }
+);
+var rubrics_summary = (
+  /** @type {(inputs: Rubrics_SummaryInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.active} active \xB7 ${i?.tokens}/${i?.max} tok`
+    );
+  }
+);
+var rubrics_summary_empty = (
+  /** @type {(inputs: Rubrics_Summary_EmptyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `None active \xB7 0/${i?.max} tok`
+    );
+  }
+);
+var rubrics_title = (
+  /** @type {(inputs: Rubrics_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Rubrics`
     );
   }
 );
@@ -29059,6 +30240,303 @@ var quota_unavailable2 = (
     );
   }
 );
+var rubrics_baseline_always2 = (
+  /** @type {(inputs: Rubrics_Baseline_AlwaysInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u59CB\u7EC8\u751F\u6548`
+    );
+  }
+);
+var rubrics_baseline_title2 = (
+  /** @type {(inputs: Rubrics_Baseline_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7CFB\u7EDF\u5E95\u5EA7 \xB7 \u6838\u5FC3\u95E8\u7981\u4E0E\u9632\u8BEF\u62A5`
+    );
+  }
+);
+var rubrics_created_notice2 = (
+  /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u521B\u5EFA\u51C6\u5219\u6A21\u677F ${i?.id}`
+    );
+  }
+);
+var rubrics_empty_custom2 = (
+  /** @type {(inputs: Rubrics_Empty_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u5728 .owlgate/rubrics/ \u6216 ~/.config/owlgate/rubrics/ \u53D1\u73B0\u81EA\u5B9A\u4E49\u51C6\u5219`
+    );
+  }
+);
+var rubrics_enforcement_advisory2 = (
+  /** @type {(inputs: Rubrics_Enforcement_AdvisoryInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EC5\u63D0\u9192`
+    );
+  }
+);
+var rubrics_enforcement_blocking2 = (
+  /** @type {(inputs: Rubrics_Enforcement_BlockingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u963B\u65AD`
+    );
+  }
+);
+var rubrics_enforcement_label2 = (
+  /** @type {(inputs: Rubrics_Enforcement_LabelInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6267\u6CD5\u7EA7\u522B`
+    );
+  }
+);
+var rubrics_enforcement_off2 = (
+  /** @type {(inputs: Rubrics_Enforcement_OffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u5173\u95ED`
+    );
+  }
+);
+var rubrics_group_custom2 = (
+  /** @type {(inputs: Rubrics_Group_CustomInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u5B9A\u4E49 \xB7 repo/* \xB7 user/*`
+    );
+  }
+);
+var rubrics_group_oracle2 = (
+  /** @type {(inputs: Rubrics_Group_OracleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Oracle \xB7 \u65B9\u6848\u4E0E\u51B3\u7B56`
+    );
+  }
+);
+var rubrics_group_reviewer2 = (
+  /** @type {(inputs: Rubrics_Group_ReviewerInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Reviewer \xB7 \u5BA1\u67E5\u4EE3\u7801`
+    );
+  }
+);
+var rubrics_meta_paths2 = (
+  /** @type {(inputs: Rubrics_Meta_PathsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DEF\u5F84\uFF1A${i?.paths}`
+    );
+  }
+);
+var rubrics_meta_paths_nondiff2 = (
+  /** @type {(inputs: Rubrics_Meta_Paths_NondiffInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8DEF\u5F84\uFF1A\u65B9\u6848\u4E0E\u51B3\u7B56\u9636\u6BB5\u4E0D\u6309\u8DEF\u5F84\u8FC7\u6EE4`
+    );
+  }
+);
+var rubrics_meta_roles_tokens2 = (
+  /** @type {(inputs: Rubrics_Meta_Roles_TokensInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u89D2\u8272\uFF1A${i?.roles} \xB7 ${i?.tokens} tok`
+    );
+  }
+);
+var rubrics_meta_source2 = (
+  /** @type {(inputs: Rubrics_Meta_SourceInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6765\u6E90\uFF1A${i?.path}`
+    );
+  }
+);
+var rubrics_new_create2 = (
+  /** @type {(inputs: Rubrics_New_CreateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u521B\u5EFA`
+    );
+  }
+);
+var rubrics_new_placeholder2 = (
+  /** @type {(inputs: Rubrics_New_PlaceholderInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51C6\u5219\u540D\u79F0\uFF08\u5982 sql-safety\uFF09`
+    );
+  }
+);
+var rubrics_new_template2 = (
+  /** @type {(inputs: Rubrics_New_TemplateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `+ \u65B0\u5EFA\u51C6\u5219\u6A21\u677F`
+    );
+  }
+);
+var rubrics_open_file2 = (
+  /** @type {(inputs: Rubrics_Open_FileInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6253\u5F00\u6587\u4EF6`
+    );
+  }
+);
+var rubrics_over_budget2 = (
+  /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u542F\u7528\u51C6\u5219\u8D85\u51FA\u5355\u9636\u6BB5\u9884\u7B97\uFF08${i?.tokens}/${i?.max} tok\uFF09`
+    );
+  }
+);
+var rubrics_precheck_tag2 = (
+  /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u524D\u7F6E\u626B\u63CF`
+    );
+  }
+);
+var rubrics_remote_create_unsupported2 = (
+  /** @type {(inputs: Rubrics_Remote_Create_UnsupportedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B0\u5EFA\u51C6\u5219\u6A21\u677F\u4EC5\u652F\u6301\u5728\u672C\u5730\u4E3B\u673A\u4F7F\u7528`
+    );
+  }
+);
+var rubrics_remote_local_only2 = (
+  /** @type {(inputs: Rubrics_Remote_Local_OnlyInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EC5\u672C\u5730\u4E3B\u673A\u53EF\u7528`
+    );
+  }
+);
+var rubrics_source_builtin2 = (
+  /** @type {(inputs: Rubrics_Source_BuiltinInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5185\u7F6E`
+    );
+  }
+);
+var rubrics_source_global2 = (
+  /** @type {(inputs: Rubrics_Source_GlobalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40`
+    );
+  }
+);
+var rubrics_source_repo2 = (
+  /** @type {(inputs: Rubrics_Source_RepoInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672C\u4ED3\u5E93`
+    );
+  }
+);
+var rubrics_stage_arbitrate2 = (
+  /** @type {(inputs: Rubrics_Stage_ArbitrateInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EF2\u88C1`
+    );
+  }
+);
+var rubrics_stage_decide2 = (
+  /** @type {(inputs: Rubrics_Stage_DecideInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56`
+    );
+  }
+);
+var rubrics_stage_plan2 = (
+  /** @type {(inputs: Rubrics_Stage_PlanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65B9\u6848`
+    );
+  }
+);
+var rubrics_stage_review2 = (
+  /** @type {(inputs: Rubrics_Stage_ReviewInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5BA1\u67E5`
+    );
+  }
+);
+var rubrics_summary2 = (
+  /** @type {(inputs: Rubrics_SummaryInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.active} \u542F\u7528 \xB7 ${i?.tokens}/${i?.max} tok`
+    );
+  }
+);
+var rubrics_summary_empty2 = (
+  /** @type {(inputs: Rubrics_Summary_EmptyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u542F\u7528 \xB7 0/${i?.max} tok`
+    );
+  }
+);
+var rubrics_title2 = (
+  /** @type {(inputs: Rubrics_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51C6\u5219`
+    );
+  }
+);
 var scope_host2 = (
   /** @type {(inputs: Scope_HostInputs) => LocalizedString} */
   () => {
@@ -34858,6 +36336,270 @@ var quota_unavailable3 = (
     return quota_unavailable(inputs);
   })
 );
+var rubrics_baseline_always3 = (
+  /** @type {((inputs?: Rubrics_Baseline_AlwaysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Baseline_AlwaysInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_baseline_always2(inputs);
+    return rubrics_baseline_always(inputs);
+  })
+);
+var rubrics_baseline_title3 = (
+  /** @type {((inputs?: Rubrics_Baseline_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Baseline_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_baseline_title2(inputs);
+    return rubrics_baseline_title(inputs);
+  })
+);
+var rubrics_created_notice3 = (
+  /** @type {((inputs: Rubrics_Created_NoticeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Created_NoticeInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_created_notice2(inputs);
+    return rubrics_created_notice(inputs);
+  })
+);
+var rubrics_empty_custom3 = (
+  /** @type {((inputs?: Rubrics_Empty_CustomInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Empty_CustomInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_empty_custom2(inputs);
+    return rubrics_empty_custom(inputs);
+  })
+);
+var rubrics_enforcement_advisory3 = (
+  /** @type {((inputs?: Rubrics_Enforcement_AdvisoryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Enforcement_AdvisoryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_enforcement_advisory2(inputs);
+    return rubrics_enforcement_advisory(inputs);
+  })
+);
+var rubrics_enforcement_blocking3 = (
+  /** @type {((inputs?: Rubrics_Enforcement_BlockingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Enforcement_BlockingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_enforcement_blocking2(inputs);
+    return rubrics_enforcement_blocking(inputs);
+  })
+);
+var rubrics_enforcement_label3 = (
+  /** @type {((inputs?: Rubrics_Enforcement_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Enforcement_LabelInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_enforcement_label2(inputs);
+    return rubrics_enforcement_label(inputs);
+  })
+);
+var rubrics_enforcement_off3 = (
+  /** @type {((inputs?: Rubrics_Enforcement_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Enforcement_OffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_enforcement_off2(inputs);
+    return rubrics_enforcement_off(inputs);
+  })
+);
+var rubrics_group_custom3 = (
+  /** @type {((inputs?: Rubrics_Group_CustomInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Group_CustomInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_group_custom2(inputs);
+    return rubrics_group_custom(inputs);
+  })
+);
+var rubrics_group_oracle3 = (
+  /** @type {((inputs?: Rubrics_Group_OracleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Group_OracleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_group_oracle2(inputs);
+    return rubrics_group_oracle(inputs);
+  })
+);
+var rubrics_group_reviewer3 = (
+  /** @type {((inputs?: Rubrics_Group_ReviewerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Group_ReviewerInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_group_reviewer2(inputs);
+    return rubrics_group_reviewer(inputs);
+  })
+);
+var rubrics_meta_paths3 = (
+  /** @type {((inputs: Rubrics_Meta_PathsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Meta_PathsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_meta_paths2(inputs);
+    return rubrics_meta_paths(inputs);
+  })
+);
+var rubrics_meta_paths_nondiff3 = (
+  /** @type {((inputs?: Rubrics_Meta_Paths_NondiffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Meta_Paths_NondiffInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_meta_paths_nondiff2(inputs);
+    return rubrics_meta_paths_nondiff(inputs);
+  })
+);
+var rubrics_meta_roles_tokens3 = (
+  /** @type {((inputs: Rubrics_Meta_Roles_TokensInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Meta_Roles_TokensInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_meta_roles_tokens2(inputs);
+    return rubrics_meta_roles_tokens(inputs);
+  })
+);
+var rubrics_meta_source3 = (
+  /** @type {((inputs: Rubrics_Meta_SourceInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Meta_SourceInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_meta_source2(inputs);
+    return rubrics_meta_source(inputs);
+  })
+);
+var rubrics_new_create3 = (
+  /** @type {((inputs?: Rubrics_New_CreateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_New_CreateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_new_create2(inputs);
+    return rubrics_new_create(inputs);
+  })
+);
+var rubrics_new_placeholder3 = (
+  /** @type {((inputs?: Rubrics_New_PlaceholderInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_New_PlaceholderInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_new_placeholder2(inputs);
+    return rubrics_new_placeholder(inputs);
+  })
+);
+var rubrics_new_template3 = (
+  /** @type {((inputs?: Rubrics_New_TemplateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_New_TemplateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_new_template2(inputs);
+    return rubrics_new_template(inputs);
+  })
+);
+var rubrics_open_file3 = (
+  /** @type {((inputs?: Rubrics_Open_FileInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Open_FileInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_open_file2(inputs);
+    return rubrics_open_file(inputs);
+  })
+);
+var rubrics_over_budget3 = (
+  /** @type {((inputs: Rubrics_Over_BudgetInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Over_BudgetInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_over_budget2(inputs);
+    return rubrics_over_budget(inputs);
+  })
+);
+var rubrics_precheck_tag3 = (
+  /** @type {((inputs?: Rubrics_Precheck_TagInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Precheck_TagInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_precheck_tag2(inputs);
+    return rubrics_precheck_tag(inputs);
+  })
+);
+var rubrics_remote_create_unsupported3 = (
+  /** @type {((inputs?: Rubrics_Remote_Create_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Remote_Create_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_remote_create_unsupported2(inputs);
+    return rubrics_remote_create_unsupported(inputs);
+  })
+);
+var rubrics_remote_local_only3 = (
+  /** @type {((inputs?: Rubrics_Remote_Local_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Remote_Local_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_remote_local_only2(inputs);
+    return rubrics_remote_local_only(inputs);
+  })
+);
+var rubrics_source_builtin3 = (
+  /** @type {((inputs?: Rubrics_Source_BuiltinInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Source_BuiltinInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_source_builtin2(inputs);
+    return rubrics_source_builtin(inputs);
+  })
+);
+var rubrics_source_global3 = (
+  /** @type {((inputs?: Rubrics_Source_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Source_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_source_global2(inputs);
+    return rubrics_source_global(inputs);
+  })
+);
+var rubrics_source_repo3 = (
+  /** @type {((inputs?: Rubrics_Source_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Source_RepoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_source_repo2(inputs);
+    return rubrics_source_repo(inputs);
+  })
+);
+var rubrics_stage_arbitrate3 = (
+  /** @type {((inputs?: Rubrics_Stage_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Stage_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_stage_arbitrate2(inputs);
+    return rubrics_stage_arbitrate(inputs);
+  })
+);
+var rubrics_stage_decide3 = (
+  /** @type {((inputs?: Rubrics_Stage_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Stage_DecideInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_stage_decide2(inputs);
+    return rubrics_stage_decide(inputs);
+  })
+);
+var rubrics_stage_plan3 = (
+  /** @type {((inputs?: Rubrics_Stage_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Stage_PlanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_stage_plan2(inputs);
+    return rubrics_stage_plan(inputs);
+  })
+);
+var rubrics_stage_review3 = (
+  /** @type {((inputs?: Rubrics_Stage_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Stage_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_stage_review2(inputs);
+    return rubrics_stage_review(inputs);
+  })
+);
+var rubrics_summary3 = (
+  /** @type {((inputs: Rubrics_SummaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_SummaryInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_summary2(inputs);
+    return rubrics_summary(inputs);
+  })
+);
+var rubrics_summary_empty3 = (
+  /** @type {((inputs: Rubrics_Summary_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Summary_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_summary_empty2(inputs);
+    return rubrics_summary_empty(inputs);
+  })
+);
+var rubrics_title3 = (
+  /** @type {((inputs?: Rubrics_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_title2(inputs);
+    return rubrics_title(inputs);
+  })
+);
 var scope_host3 = (
   /** @type {((inputs?: Scope_HostInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Scope_HostInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs = {}, options = {}) => {
@@ -37998,11 +39740,11 @@ function hostKeyLabel(raw, locale = DEFAULT_LOCALE) {
 
 // src/apps/plugin/hook.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync14 } from "node:fs";
+import { existsSync as existsSync15 } from "node:fs";
 
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync13 } from "node:fs";
+import { existsSync as existsSync14 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -38188,7 +39930,7 @@ function evaluateLocalReviewGate(input) {
     const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
-    const openStore = () => store ?? (dbPath !== ":memory:" && !existsSync13(dbPath) ? null : store = new SqliteV1Store(dbPath));
+    const openStore = () => store ?? (dbPath !== ":memory:" && !existsSync14(dbPath) ? null : store = new SqliteV1Store(dbPath));
     const policyOpts = input.env ? { env: input.env } : void 0;
     let hookPol;
     let forcedDelegationConflictRelaxed = false;
@@ -38596,13 +40338,13 @@ function formatGateNotification(gate, locale = DEFAULT_LOCALE) {
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
   const cwd = event.input?.["cwd"];
-  if (typeof cwd === "string" && existsSync14(cwd)) return cwd;
+  if (typeof cwd === "string" && existsSync15(cwd)) return cwd;
   if (event.workspaceId) {
     const resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync14(resolved)) return resolved;
-    const sep = event.workspaceId.indexOf("::");
-    const maybePath = sep !== -1 ? event.workspaceId.slice(sep + 2) : "";
-    if (maybePath && existsSync14(maybePath)) return maybePath;
+    if (resolved && existsSync15(resolved)) return resolved;
+    const sep2 = event.workspaceId.indexOf("::");
+    const maybePath = sep2 !== -1 ? event.workspaceId.slice(sep2 + 2) : "";
+    if (maybePath && existsSync15(maybePath)) return maybePath;
   }
   return null;
 }
@@ -38634,9 +40376,9 @@ function evaluateToolBeforeHook(event, options) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync15, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync10, realpathSync as realpathSync6, statSync as statSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
+import { dirname as dirname9, join as join13, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 var DEFAULT_RELEASE_TAG = "v3.2.2";
@@ -38658,7 +40400,16 @@ var [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARK
 var [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
 var BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"];
-var BUNDLED_CLI_OPTIONAL_FILES = ["prompts/reviewer.md", "prompts/oracle-plan.md", "prompts/oracle-decide.md", "prompts/oracle-arbitrate.md"];
+var BUNDLED_CLI_OPTIONAL_FILES = [
+  "prompts/reviewer.md",
+  "prompts/oracle-plan.md",
+  "prompts/oracle-decide.md",
+  "prompts/oracle-arbitrate.md",
+  "policy/rubrics/reviewer-lean-diff.md",
+  "policy/rubrics/reviewer-new-comments.md",
+  "policy/rubrics/oracle-plan-sharpen.md",
+  "policy/rubrics/oracle-decide-premortem.md"
+];
 var HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i;
 var HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i;
 var cacheEpoch = 0;
@@ -38706,8 +40457,8 @@ var trackCreate = (p) => {
   inFlightCreatePromises.add(s);
   return p.finally(() => inFlightCreatePromises.delete(s));
 };
-var localShimDir = (homeDir, platform) => platform === "win32" ? join12(process.env["LOCALAPPDATA"] ?? join12(homeDir, "AppData", "Local"), "owlgate") : join12(homeDir, ".local", "bin");
-var localShimPath = (homeDir, platform) => join12(localShimDir(homeDir, platform), platform === "win32" ? "owlgate.cmd" : "owlgate");
+var localShimDir = (homeDir, platform) => platform === "win32" ? join13(process.env["LOCALAPPDATA"] ?? join13(homeDir, "AppData", "Local"), "owlgate") : join13(homeDir, ".local", "bin");
+var localShimPath = (homeDir, platform) => join13(localShimDir(homeDir, platform), platform === "win32" ? "owlgate.cmd" : "owlgate");
 function withHappyEyeballsEnv(baseEnv = process.env) {
   const existing = baseEnv["NODE_OPTIONS"]?.trim() ?? "";
   return /(?:^|\s)--network-family-autoselection-attempt-timeout(?:=|\s|$)/.test(existing) ? baseEnv : { ...baseEnv, NODE_OPTIONS: existing ? `${existing} ${HAPPY_EYEBALLS_TIMEOUT_FLAG}` : HAPPY_EYEBALLS_TIMEOUT_FLAG };
@@ -38744,15 +40495,15 @@ function compareSemver(a, b) {
 }
 var resolvePluginRoot = () => {
   const c = fileURLToPath3(import.meta.url);
-  return c.endsWith(".ts") ? resolve6(dirname8(c), "..", "..", "..") : resolve6(dirname8(c), "..");
+  return c.endsWith(".ts") ? resolve6(dirname9(c), "..", "..", "..") : resolve6(dirname9(c), "..");
 };
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
-  const entry = join12(pluginRoot, "bin", "owlgate.mjs");
-  return existsSync15(entry) && (existsSync15(join12(pluginRoot, "dist", "owlgate.mjs")) || existsSync15(join12(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
+  const entry = join13(pluginRoot, "bin", "owlgate.mjs");
+  return existsSync16(entry) && (existsSync16(join13(pluginRoot, "dist", "owlgate.mjs")) || existsSync16(join13(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 };
 var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform) => {
   const shimPath = localShimPath(homeDir, platform);
-  return existsSync15(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
+  return existsSync16(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
 function parseNextLinkHeader(linkHeader) {
   for (const part of (linkHeader ?? "").split(",")) {
@@ -38823,7 +40574,7 @@ function inspectExistingShim(shimPath, isWin) {
   try {
     const st = lstatSync(shimPath);
     if (st.isSymbolicLink() || !st.isFile()) return { exists: true, managed: false };
-    const content = readFileSync10(shimPath, "utf8");
+    const content = readFileSync11(shimPath, "utf8");
     return { exists: true, managed: hasExactShimMarkerLine(content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin), content };
   } catch (err) {
     return err?.code === "ENOENT" ? { exists: false, managed: true } : { exists: true, managed: false };
@@ -38834,7 +40585,7 @@ function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir =
   if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry file not found in plugin." };
   try {
     const isWin = platform === "win32";
-    mkdirSync6(localShimDir(homeDir, platform), { recursive: true });
+    mkdirSync7(localShimDir(homeDir, platform), { recursive: true });
     const shimPath = localShimPath(homeDir, platform);
     const existing = inspectExistingShim(shimPath, isWin);
     if (existing.exists && !existing.managed) return { installedPath: shimPath, created: false, preserved: true };
@@ -38849,9 +40600,9 @@ ${UNIX_SHIM_MARKER}
 ELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"
 `;
     if (existing.exists && existing.content === desired) return { installedPath: shimPath, created: false };
-    if (isWin) writeFileSync5(shimPath, desired, "utf8");
+    if (isWin) writeFileSync6(shimPath, desired, "utf8");
     else {
-      writeFileSync5(shimPath, desired, { encoding: "utf8", mode: 493 });
+      writeFileSync6(shimPath, desired, { encoding: "utf8", mode: 493 });
       chmodSync4(shimPath, 493);
     }
     return { installedPath: shimPath, created: true };
@@ -38884,7 +40635,7 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
   if (!existing.managed || !existing.content) return { repaired: false, installedPath: shimPath, reason: "unmanaged" };
   const targetEntry = extractManagedShimEntry(existing.content, isWin);
   const norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
-  if (targetEntry && existsSync15(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry))) {
+  if (targetEntry && existsSync16(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry))) {
     return { repaired: false, installedPath: shimPath, reason: "up_to_date" };
   }
   const res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
@@ -38900,19 +40651,19 @@ async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJs
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync15(file)) {
+  if (process.platform !== "win32" && existsSync16(file)) {
     let resolvedFile = file;
     try {
-      resolvedFile = realpathSync6(file);
+      resolvedFile = realpathSync7(file);
     } catch {
     }
     try {
       const appMatch = /^(.*\/[^/]+\.app\/Contents)\/Resources\/bin\/[^/]+$/.exec(resolvedFile.replace(/\\/g, "/"));
       if (appMatch?.[1]) {
         const cDir = appMatch[1];
-        const [cliJs, helperNode, appBin] = [join12(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join12(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join12(cDir, "MacOS", "Orca")];
-        const useHelper = existsSync15(helperNode);
-        if (existsSync15(cliJs) && (useHelper || existsSync15(appBin))) {
+        const [cliJs, helperNode, appBin] = [join13(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join13(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join13(cDir, "MacOS", "Orca")];
+        const useHelper = existsSync16(helperNode);
+        if (existsSync16(cliJs) && (useHelper || existsSync16(appBin))) {
           const cleanEnv = { ...baseEnv };
           delete cleanEnv["NODE_OPTIONS"];
           delete cleanEnv["NODE_REPL_EXTERNAL_MODULE"];
@@ -38921,11 +40672,11 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
           return { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
       }
-      const st = statSync6(resolvedFile);
+      const st = statSync7(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
-        const script = readFileSync10(resolvedFile, "utf8");
+        const script = readFileSync11(resolvedFile, "utf8");
         const [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
-        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync15(execMatch[1]) && existsSync15(execMatch[2])) {
+        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync16(execMatch[1]) && existsSync16(execMatch[2])) {
           const cleanEnv = { ...baseEnv };
           for (const token of unsetMatch[1].trim().split(/\s+/)) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) delete cleanEnv[token];
           const userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
@@ -38984,15 +40735,15 @@ function extractExecErrorDetail(err) {
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
 function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir7()) {
   const custom = env["ORCA_USER_DATA_PATH"]?.trim();
-  if (custom) return join12(custom, "orca-environments.json");
-  if (platform === "win32") return join12(env["APPDATA"] ?? join12(home, "AppData", "Roaming"), "orca", "orca-environments.json");
-  if (platform === "darwin") return join12(home, "Library", "Application Support", "orca", "orca-environments.json");
-  return join12(env["XDG_CONFIG_HOME"] ?? join12(home, ".config"), "orca", "orca-environments.json");
+  if (custom) return join13(custom, "orca-environments.json");
+  if (platform === "win32") return join13(env["APPDATA"] ?? join13(home, "AppData", "Roaming"), "orca", "orca-environments.json");
+  if (platform === "darwin") return join13(home, "Library", "Application Support", "orca", "orca-environments.json");
+  return join13(env["XDG_CONFIG_HOME"] ?? join13(home, ".config"), "orca", "orca-environments.json");
 }
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync15(filePath)) return null;
-    const parsed = JSON.parse(readFileSync10(filePath, "utf8"));
+    if (!existsSync16(filePath)) return null;
+    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return null;
     const str2 = (v) => typeof v === "string" ? v.trim() : "";
     const normalized = parsed.environments.filter((row) => Boolean(row && typeof row === "object")).map((row) => ({
@@ -39009,8 +40760,8 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync15(filePath)) return [];
-    const parsed = JSON.parse(readFileSync10(filePath, "utf8"));
+    if (!existsSync16(filePath)) return [];
+    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
     if (!Array.isArray(parsed?.environments)) return [];
     const out = [];
     for (const row of parsed.environments) {
@@ -39250,8 +41001,8 @@ var inferWorktreeProjectName = (w) => (w.project ?? w.repoName ?? "").trim() || 
 var isNestedWorktreePath = (p) => nestedWorktreeParent(p).length > 0;
 var worktreeRankForProject = (w, projectName) => (w.isMainWorktree === true ? -1e3 : 0) + (!isNestedWorktreePath(w.path) ? -200 : 0) + ((pathSegments(w.path).pop() ?? "").toLowerCase() === projectName.toLowerCase() ? -50 : 0) + Math.min(w.path.length, 400) / 1e3;
 var extractRepoIdFromWorkspaceId = (id) => {
-  const sep = id ? id.indexOf("::") : -1;
-  return sep > 0 ? id.slice(0, sep).trim() : "";
+  const sep2 = id ? id.indexOf("::") : -1;
+  return sep2 > 0 ? id.slice(0, sep2).trim() : "";
 };
 var parentDirOfPath = (p) => {
   const t = p.replace(/[\\/]+$/, "");
@@ -40787,7 +42538,7 @@ var REMOTE_BUNDLED_INSTALLER_JS = [
   String.raw`const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),payloadFile=process.argv[2],nodeBin=process.execPath,isWin=process.platform==="win32";`,
   String.raw`const installRoot=isWin?path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),"AppData","Local"),"owlgate"):path.join(os.homedir(),".local","share","owlgate");`,
   String.raw`const suffix=process.pid+"-"+Math.random().toString(36).slice(2,10),staging=path.join(installRoot,".staging-"+suffix),backup=path.join(installRoot,".backup-"+suffix),lockFile=path.join(installRoot,".install.lock");`,
-  String.raw`const allowed=new Set(["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml",` + String.raw`"prompts/reviewer.md","prompts/oracle-plan.md","prompts/oracle-decide.md","prompts/oracle-arbitrate.md"]),` + String.raw`required=["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml"];`,
+  String.raw`const allowed=new Set(["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml",` + String.raw`"prompts/reviewer.md","prompts/oracle-plan.md","prompts/oracle-decide.md","prompts/oracle-arbitrate.md",` + String.raw`"policy/rubrics/reviewer-lean-diff.md","policy/rubrics/reviewer-new-comments.md","policy/rubrics/oracle-plan-sharpen.md","policy/rubrics/oracle-decide-premortem.md"]),` + String.raw`required=["bin/owlgate.mjs","bin/owlgate.bundle.mjs","policy/default.yaml","policy/l2-rules.yaml"];`,
   String.raw`const rm=(p,rec)=>{try{fs.rmSync(p,rec?{recursive:true,force:true}:{force:true})}catch{}},hasMarkerLine=(t,m,ci)=>t.split(/\r?\n/).some(l=>(ci?l.trim().toLowerCase():l.trim())===(ci?m.toLowerCase():m));`,
   String.raw`const assertNotSymlink=(target,kind,msg)=>{try{const st=fs.lstatSync(target);if(st.isSymbolicLink()||(kind==="dir"?!st.isDirectory():!st.isFile()))throw new Error(msg)}catch(e){if(!e||e.code!=="ENOENT")throw e}};`,
   String.raw`const swapped=[];let committed=false,restoreFailed=false,lockAcquired=false,shimTmp=null,shimBakPath=null,shimPreserved=false;`,
@@ -40827,12 +42578,12 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   const [files, fileNames] = [{}, []];
   for (const [list, req] of [[BUNDLED_CLI_REQUIRED_FILES, true], [BUNDLED_CLI_OPTIONAL_FILES, false]]) {
     for (const rel of list) {
-      const abs = join12(pluginRoot, ...rel.split("/"));
-      if (!existsSync15(abs)) {
+      const abs = join13(pluginRoot, ...rel.split("/"));
+      if (!existsSync16(abs)) {
         if (req) return { ok: false, error: `Bundled CLI file not found in plugin: ${rel}` };
         continue;
       }
-      files[rel] = readFileSync10(abs, "utf8");
+      files[rel] = readFileSync11(abs, "utf8");
       fileNames.push(rel);
     }
   }
@@ -41042,14 +42793,14 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 // src/apps/plugin/policy-scope-store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { tmpdir } from "node:os";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync16, realpathSync as realpathSync7 } from "node:fs";
+import { existsSync as existsSync17, realpathSync as realpathSync8 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 
 // src/apps/plugin/policy-format.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -41438,13 +43189,13 @@ var extractList = (raw, key) => Array.isArray(raw) ? raw : raw && typeof raw ===
 var canonicalLocalPathKey = (dirPath) => {
   if (!dirPath.trim()) return "";
   try {
-    return normRepoPathKey(realpathSync7.native(dirPath));
+    return normRepoPathKey(realpathSync8.native(dirPath));
   } catch {
     return normRepoPathKey(dirPath);
   }
 };
 var isNonExactLocalGitRoot = (dirPath) => {
-  if (!dirPath.trim() || !existsSync16(dirPath)) return false;
+  if (!dirPath.trim() || !existsSync17(dirPath)) return false;
   try {
     return canonicalLocalPathKey(resolveRepoRoot(dirPath)) !== canonicalLocalPathKey(dirPath);
   } catch {
@@ -41577,6 +43328,7 @@ function policyObjectToSummaryView(policy, source, path, locale = DEFAULT_LOCALE
   const mapCands = (list, def) => list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...c.enabled !== void 0 ? { enabled: c.enabled } : {} }));
   const resolvedQuota = resolveQuotaConfig(policy);
   const resolvedDelegation = resolveDelegationConfig(policy);
+  const resolvedRubrics = resolveRubricsConfig(policy);
   return {
     source,
     path,
@@ -41590,6 +43342,10 @@ function policyObjectToSummaryView(policy, source, path, locale = DEFAULT_LOCALE
       default_lease_ttl: resolvedDelegation.default_lease_ttl,
       max_decisions_per_lease: resolvedDelegation.max_decisions_per_lease,
       allowed_paths: resolvedDelegation.allowed_paths
+    },
+    rubrics: {
+      max_tokens_per_stage: resolvedRubrics.maxTokensPerStage,
+      items: resolvedRubrics.items
     },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"),
     reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
@@ -41607,6 +43363,7 @@ var emptyPolicySummary = (source, path, error) => ({
   crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
   review: { ...DEFAULT_REVIEW_CONFIG },
   quota: { agents: {} },
+  rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} },
   oracleCandidates: [],
   reviewerCandidates: [],
   rules: []
@@ -41665,14 +43422,14 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     if (activeWorkspace && normPrimary && (effectiveHidden.has(normPrimary) || effectiveHiddenRaw.some((hp) => canonicalLocalPathKey(hp) === normPrimary))) hidePath(activeWorkspace);
     const linkedBase = activeWorkspace && normPrimary ? rawBaseRepos.map((r) => canonicalLocalPathKey(r.path) === normPrimary ? { ...r, aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], activeWorkspace])) } : r) : rawBaseRepos;
     const activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null;
-    const activeHasPolicy = Boolean(activePolicyPath && existsSync16(activePolicyPath));
+    const activeHasPolicy = Boolean(activePolicyPath && existsSync17(activePolicyPath));
     const repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
       activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null,
       activeRepoOverride: activeWorkspace ? activeHasPolicy : void 0,
       coveredPaths: wsScan.coveredPaths,
       hiddenPaths: effectiveHidden,
       ambiguousNames: wsScan.ambiguousNames
-    }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync16(resolveEffectiveRepoPolicyPath(r.path)) }));
+    }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path)) }));
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: index_exports.common_local({}, { locale }), kind: "local", reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
@@ -41685,6 +43442,21 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     });
     const presence = delegation.presence;
     const worktreeDiff = activeWorkspace ?? repoRoot ? await collectWorktreeDiffSummaryAsync(activeWorkspace ?? repoRoot) : null;
+    const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
+    const rubricsCatalog = rubricCat.docs.map((d) => ({
+      id: d.id,
+      namespace: d.namespace,
+      version: d.version,
+      description: d.description,
+      roles: d.roles,
+      stages: d.stages,
+      paths: d.paths,
+      defaultEnforcement: d.defaultEnforcement,
+      estimatedTokens: d.estimatedTokens,
+      sourcePath: d.sourcePath,
+      hasPrecheck: Boolean(d.precheck),
+      preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n")
+    }));
     return {
       hostId: "local",
       hosts,
@@ -41704,6 +43476,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...worktreeDiff ? { worktreeDiff } : {},
       policy: buildPolicySummary(repoRoot, locale),
+      rubricsCatalog,
+      ...rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {},
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString()
     };
   } finally {
@@ -41713,8 +43487,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
 function workspaceIdMatchesPath(workspaceId, normalizedTarget, workspacePathsById) {
   const mapped = workspacePathsById?.get(workspaceId);
   if (mapped) return mapped === normalizedTarget;
-  const sep = workspaceId.indexOf("::");
-  return normalizeWorktreePath(sep !== -1 ? workspaceId.slice(sep + 2) : workspaceId) === normalizedTarget || normalizeWorktreePath(workspaceId).endsWith(normalizedTarget);
+  const sep2 = workspaceId.indexOf("::");
+  return normalizeWorktreePath(sep2 !== -1 ? workspaceId.slice(sep2 + 2) : workspaceId) === normalizedTarget || normalizeWorktreePath(workspaceId).endsWith(normalizedTarget);
 }
 function findWorkspaceIdInMap(workspacePathsById, worktreePath) {
   const target = normalizeWorktreePath(worktreePath);
@@ -41888,7 +43662,7 @@ async function collectChangedFileStatsAsync(repoRoot) {
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
     for (const rel of (await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean)) {
-      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join13(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
+      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join14(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
     }
     return { changedFiles: Array.from(byPath.entries(), ([path, s]) => ({ path, added: s.added, deleted: s.deleted })), baseRef: hasHead ? "HEAD" : null, targetRef: "WORKING" };
   }
@@ -41922,7 +43696,7 @@ async function collectChangedFileStatsAsync(repoRoot) {
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
-  if (!worktreePath || !existsSync16(join13(worktreePath, ".git"))) return null;
+  if (!worktreePath || !existsSync17(join14(worktreePath, ".git"))) return null;
   try {
     const stats = await collectChangedFileStatsAsync(worktreePath);
     if (stats.changedFiles.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
@@ -42007,7 +43781,7 @@ function parsePolicyObject(raw, source, path, meta = {}) {
   };
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
-  const def = loadPolicy(join14(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
+  const def = loadPolicy(join15(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged = def.ok ? structuredClone(def.policy) : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources = {
     "cross_family.reviewer": "default",
@@ -42025,7 +43799,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...meta.locale ? { locale: meta.locale } : {} }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
-  let resolvedRepo = join14(tmpdir(), "owlgate-global-only-nonexistent");
+  let resolvedRepo = join15(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) {
     try {
       resolvedRepo = resolveRepoRoot(repoPath);
@@ -42107,8 +43881,8 @@ function defaultRunRemote(ops) {
 var asStr = (v) => typeof v === "string" && v.trim().length > 0 ? v : null;
 var asNumOrNull = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
 var asCount = (v) => typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
-var isPlainObj2 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-var mapObjList = (raw, fn) => (Array.isArray(raw) ? raw : []).filter(isPlainObj2).map(fn).filter((x) => x !== null);
+var isPlainObj3 = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var mapObjList = (raw, fn) => (Array.isArray(raw) ? raw : []).filter(isPlainObj3).map(fn).filter((x) => x !== null);
 var strArr = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string" && x.length > 0) : [];
 var isPolicyConflict = (res) => res.output?.error?.code === "POLICY_CONFLICT" || Boolean(res.error?.includes("POLICY_CONFLICT"));
 var isStrictSubdirOf = (child, parent) => {
@@ -42144,7 +43918,7 @@ function mapRemotePipelineStep(raw) {
   if (!key || !caseId) return null;
   const role = raw["role"] === "oracle" ? "oracle" : "reviewer";
   const vRaw = asStr(raw["verdict"]);
-  const trig = isPlainObj2(raw["trigger"]) ? raw["trigger"] : {};
+  const trig = isPlainObj3(raw["trigger"]) ? raw["trigger"] : {};
   const rulings = mapObjList(raw["rulings"], (r) => {
     const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
     return findingId ? { findingId, ruling: asStr(r["ruling"]) ?? "", reason: asStr(r["reason"]) ?? "" } : null;
@@ -42183,7 +43957,7 @@ function mapRemotePipeline(raw) {
   const worktreePath = asStr(raw["worktreePath"]);
   if (!worktreePath) return null;
   const sRaw = asStr(raw["state"]);
-  const tot = isPlainObj2(raw["totals"]) ? raw["totals"] : {};
+  const tot = isPlainObj3(raw["totals"]) ? raw["totals"] : {};
   const steps = mapObjList(raw["steps"], mapRemotePipelineStep);
   const findings = mapObjList(raw["findings"], mapRemoteFinding);
   const baseTotals = {
@@ -42212,19 +43986,19 @@ function mapRemotePipeline(raw) {
   };
 }
 var parsePolicyLayers = (raw) => {
-  if (!isPlainObj2(raw)) return void 0;
+  if (!isPlainObj3(raw)) return void 0;
   const global = typeof raw["global"] === "string" || raw["global"] === null ? raw["global"] : void 0;
   const repo = typeof raw["repo"] === "string" || raw["repo"] === null ? raw["repo"] : void 0;
   return global === void 0 && repo === void 0 ? void 0 : { ...global !== void 0 ? { global } : {}, ...repo !== void 0 ? { repo } : {} };
 };
 var parseFieldSources = (raw) => {
-  if (!isPlainObj2(raw)) return void 0;
+  if (!isPlainObj3(raw)) return void 0;
   const entries = Object.entries(raw).filter(([k, v]) => k !== "enforce" && (v === "default" || v === "global" || v === "repo"));
   return entries.length > 0 ? Object.fromEntries(entries) : void 0;
 };
-var parseLayerHashes = (raw) => isPlainObj2(raw) ? { global: typeof raw["global"] === "string" ? raw["global"] : null, repo: typeof raw["repo"] === "string" ? raw["repo"] : null } : void 0;
+var parseLayerHashes = (raw) => isPlainObj3(raw) ? { global: typeof raw["global"] === "string" ? raw["global"] : null, repo: typeof raw["repo"] === "string" ? raw["repo"] : null } : void 0;
 function parsePolicyPayload(raw) {
-  if (!isPlainObj2(raw)) return null;
+  if (!isPlainObj3(raw)) return null;
   const [path, layers, fieldSources, hashes] = [asStr(raw["path"]) ?? ".owlgate/policy.yaml", parsePolicyLayers(raw["layers"]), parseFieldSources(raw["fieldSources"]), parseLayerHashes(raw["hashes"])];
   if (raw["ok"] === false) {
     const errRepoLayer = layers?.repo ?? (raw["source"] === "repo" ? asStr(raw["path"]) ?? void 0 : void 0);
@@ -42235,11 +44009,11 @@ function parsePolicyPayload(raw) {
   return parsePolicyObject(raw["policy"], source, path, { ...layers ? { layers } : {}, ...fieldSources ? { fieldSources } : {}, ...hashes ? { hashes } : {} });
 }
 function parseGlobalPolicyPayload(raw) {
-  if (!isPlainObj2(raw) || raw["scope"] !== "global") return null;
+  if (!isPlainObj3(raw) || raw["scope"] !== "global") return null;
   const globalPath = asStr(raw["path"]) ?? "~/.config/owlgate/policy.yaml";
   const hashes = parseLayerHashes(raw["hashes"]) ?? { global: asStr(raw["hash"]), repo: null };
   if (raw["ok"] === false) return { ...emptyPolicySummary("error", globalPath, asStr(raw["error"]) ?? "Global policy config error"), hashes };
-  return mergeScopedPolicyOverlays(isPlainObj2(raw["layer"]) ? raw["layer"] : {}, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
+  return mergeScopedPolicyOverlays(isPlainObj3(raw["layer"]) ? raw["layer"] : {}, {}, { globalPath, repoPath: null, globalExists: raw["exists"] === true, repoExists: false, hashes });
 }
 async function probeRemoteVersion(runRemote, envName, hostId, ops) {
   const verRes = await runRemote(envName, ["version"]).catch((err) => {
@@ -42249,11 +44023,11 @@ async function probeRemoteVersion(runRemote, envName, hostId, ops) {
   return verRes?.ok && verRes.output?.data ? normalizeVersion(asStr(verRes.output.data["version"])) : null;
 }
 function mapRemoteDelegation(raw, fallbackPresence) {
-  if (!isPlainObj2(raw) || raw["supported"] !== true) {
+  if (!isPlainObj3(raw) || raw["supported"] !== true) {
     return { supported: false, presence: fallbackPresence, route: "legacy" };
   }
   const presence = raw["presence"] === "resting" ? "resting" : "online";
-  const rawLease = isPlainObj2(raw["activeLease"]) ? raw["activeLease"] : null;
+  const rawLease = isPlainObj3(raw["activeLease"]) ? raw["activeLease"] : null;
   const activeLease = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string" ? {
     leaseId: rawLease["leaseId"],
     scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
@@ -42263,7 +44037,7 @@ function mapRemoteDelegation(raw, fallbackPresence) {
     grantedAt: asStr(rawLease["grantedAt"]) ?? "",
     expiresAt: rawLease["expiresAt"]
   } : null;
-  const rawProbe = isPlainObj2(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
+  const rawProbe = isPlainObj3(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
   const scriptProbe = rawProbe ? {
     ok: rawProbe["ok"] === true,
     ...rawProbe["state"] === "online" || rawProbe["state"] === "resting" || rawProbe["state"] === "default" ? { state: rawProbe["state"] } : {},
@@ -42271,7 +44045,7 @@ function mapRemoteDelegation(raw, fallbackPresence) {
     ...typeof rawProbe["error"] === "string" ? { error: rawProbe["error"] } : {},
     ...typeof rawProbe["durationMs"] === "number" ? { durationMs: rawProbe["durationMs"] } : {}
   } : null;
-  const pendingDecisions = Array.isArray(raw["pendingDecisions"]) ? raw["pendingDecisions"].filter(isPlainObj2).map((d) => ({
+  const pendingDecisions = Array.isArray(raw["pendingDecisions"]) ? raw["pendingDecisions"].filter(isPlainObj3).map((d) => ({
     caseId: asStr(d["caseId"]) ?? "",
     leaseId: asStr(d["leaseId"]),
     route: asStr(d["route"]) ?? "lease",
@@ -42283,7 +44057,7 @@ function mapRemoteDelegation(raw, fallbackPresence) {
     reviewedAt: asStr(d["reviewedAt"]),
     createdAt: asStr(d["createdAt"]) ?? ""
   })).filter((d) => Boolean(d.caseId)) : [];
-  const rawReasonParams = isPlainObj2(raw["reasonParams"]) ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) : null;
+  const rawReasonParams = isPlainObj3(raw["reasonParams"]) ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) : null;
   return {
     supported: true,
     presence,
@@ -42300,9 +44074,38 @@ function mapRemoteDelegation(raw, fallbackPresence) {
   };
 }
 function mapRemoteWorktreeDiff(raw) {
-  if (!isPlainObj2(raw)) return null;
+  if (!isPlainObj3(raw)) return null;
   const [worktreePath, scope] = [asStr(raw["worktreePath"]), asStr(raw["scope"])];
   return worktreePath && (scope === "working" || scope === "branch" || scope === "clean") ? { worktreePath, scope, files: asCount(raw["files"]), added: asCount(raw["added"]), deleted: asCount(raw["deleted"]) } : null;
+}
+function parseRemoteRubricsCatalog(raw) {
+  if (!Array.isArray(raw)) return void 0;
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item;
+    const id = asStr(o["id"]), ns = asStr(o["namespace"]), desc = asStr(o["description"]), sourcePath = asStr(o["sourcePath"]);
+    if (!id || ns !== "owlgate" && ns !== "user" && ns !== "repo") continue;
+    const roles = Array.isArray(o["roles"]) ? o["roles"].filter((r) => r === "reviewer" || r === "oracle") : [];
+    const stages = Array.isArray(o["stages"]) ? o["stages"].filter((s) => s === "review" || s === "plan" || s === "decide" || s === "arbitrate") : [];
+    const paths = Array.isArray(o["paths"]) ? o["paths"].filter((p) => typeof p === "string") : ["**/*"];
+    const defEnf = o["defaultEnforcement"] === "off" || o["defaultEnforcement"] === "advisory" || o["defaultEnforcement"] === "blocking" ? o["defaultEnforcement"] : "advisory";
+    out.push({
+      id,
+      namespace: ns,
+      version: typeof o["version"] === "number" ? o["version"] : 1,
+      description: desc ?? "",
+      roles,
+      stages,
+      paths,
+      defaultEnforcement: defEnf,
+      estimatedTokens: typeof o["estimatedTokens"] === "number" ? o["estimatedTokens"] : 0,
+      sourcePath: sourcePath ?? "",
+      hasPrecheck: o["hasPrecheck"] === true,
+      preview: asStr(o["preview"]) ?? ""
+    });
+  }
+  return out;
 }
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
@@ -42442,6 +44245,8 @@ async function buildPairedEnvSnapshot(envName, options) {
     enabled: typeof rawBadge["enabled"] === "boolean" ? rawBadge["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled,
     style: isWorktreeBadgeStyle(rawBadge["style"]) ? rawBadge["style"] : DEFAULT_WORKTREE_BADGE_CONFIG.style
   } : DEFAULT_WORKTREE_BADGE_CONFIG;
+  const rubricsCatalog = parseRemoteRubricsCatalog(data["rubricsCatalog"]);
+  const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w) => typeof w === "string") : void 0;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos,
@@ -42459,6 +44264,8 @@ async function buildPairedEnvSnapshot(envName, options) {
     ...worktreeDiff ? { worktreeDiff } : {},
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...globalPolicy ? { globalPolicy } : {},
+    ...rubricsCatalog ? { rubricsCatalog } : {},
+    ...rubricsWarnings && rubricsWarnings.length > 0 ? { rubricsWarnings } : {},
     dataStale: false,
     lastSuccessAt: nowIso
   };
@@ -42570,7 +44377,7 @@ async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   ];
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${envName}` };
-  const rawLease = isPlainObj2(res.output?.data?.["lease"]) ? res.output.data["lease"] : null;
+  const rawLease = isPlainObj3(res.output?.data?.["lease"]) ? res.output.data["lease"] : null;
   const lease = rawLease && typeof rawLease["leaseId"] === "string" && typeof rawLease["expiresAt"] === "string" ? {
     leaseId: rawLease["leaseId"],
     scopeType: rawLease["scopeType"] === "repo" ? "repo" : "global",
@@ -42601,7 +44408,7 @@ function localizeDecisionManualReason(data, locale) {
   const o = { locale };
   const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
   const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
-  const params = isPlainObj2(data["reasonParams"]) ? data["reasonParams"] : null;
+  const params = isPlainObj3(data["reasonParams"]) ? data["reasonParams"] : null;
   const pStr = (k) => {
     const v = params?.[k];
     return typeof v === "string" || typeof v === "number" ? String(v) : "";
@@ -42669,7 +44476,7 @@ function formatDecisionReviewOutcome(caseId, action, data, locale = DEFAULT_LOCA
     return { ok: true, alreadyRolledBack: true, message: index_exports.worker_decision_already_rolled_back({ caseId }, o) };
   }
   if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false) {
-    const comp = isPlainObj2(data["compensation"]) ? data["compensation"] : null;
+    const comp = isPlainObj3(data["compensation"]) ? data["compensation"] : null;
     const summaryText = typeof comp?.["summary"] === "string" ? comp["summary"].trim() : "";
     const commandText = typeof comp?.["command"] === "string" ? comp["command"].trim() : "";
     const summary = summaryText && commandText && summaryText !== commandText ? index_exports.worker_decision_manual_summary_cmd({ summary: summaryText, command: commandText }, o) : summaryText || commandText || index_exports.worker_decision_manual_fallback({}, o);
@@ -42679,7 +44486,7 @@ function formatDecisionReviewOutcome(caseId, action, data, locale = DEFAULT_LOCA
     return { ok: false, manualRequired: true, error: index_exports.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
   }
   if (action === "accept") {
-    const decObj = isPlainObj2(data?.["decision"]) ? data["decision"] : null;
+    const decObj = isPlainObj3(data?.["decision"]) ? data["decision"] : null;
     const optionId = asStr(decObj?.["optionId"]) ?? asStr(data?.["optionId"]);
     return {
       ok: true,
@@ -42699,7 +44506,7 @@ async function reviewRemoteDelegationDecision(envName, caseId, action, ops = {})
   const locale = ops.locale ?? DEFAULT_LOCALE;
   const args = ["decide-review", caseId, action === "accept" ? "--accept" : "--rollback"];
   const res = await defaultRunRemote(ops)(envName, args);
-  const data = isPlainObj2(res.output?.data) ? res.output.data : null;
+  const data = isPlainObj3(res.output?.data) ? res.output.data : null;
   if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false || res.ok && (action === "accept" || data?.["executed"] === true)) {
     const formatted = formatDecisionReviewOutcome(caseId, action, data, locale);
     if (formatted) return formatted;
@@ -42731,7 +44538,7 @@ var VALID_GUIDANCE_HINT_CODES = /* @__PURE__ */ new Set(["install", "partial", "
 function parseGuidanceStatusData(data) {
   if (typeof data["enabled"] !== "boolean" || !Array.isArray(data["agents"])) return null;
   const pickParams = (raw) => {
-    if (!isPlainObj2(raw)) return null;
+    if (!isPlainObj3(raw)) return null;
     const entries = Object.entries(raw).filter(([, v]) => typeof v === "string" || typeof v === "number");
     return entries.length > 0 ? Object.fromEntries(entries) : null;
   };
@@ -42825,7 +44632,7 @@ var errText = (err, fallback) => err instanceof Error ? err.message : fallback ?
 var nonEmptyStr2 = (v) => typeof v === "string" && v.trim() ? v : null;
 var canonicalLocalPath = (p) => {
   try {
-    return p ? realpathSync8.native(p) : null;
+    return p ? realpathSync9.native(p) : null;
   } catch {
     return p ?? null;
   }
@@ -42872,8 +44679,8 @@ function formatLocalizedCodexTrustReceipt(r, locale) {
   return lines;
 }
 function formatLocalizedGuidanceActionMessage(label, receipt, warnings, locale) {
-  const sep = locale === "zh-CN" ? "\uFF1B" : "; ";
-  const detail = receipt ? formatLocalizedCodexTrustReceipt(receipt, locale).join(sep) : warnings[0] ?? "";
+  const sep2 = locale === "zh-CN" ? "\uFF1B" : "; ";
+  const detail = receipt ? formatLocalizedCodexTrustReceipt(receipt, locale).join(sep2) : warnings[0] ?? "";
   if (!detail) return label;
   return locale === "zh-CN" ? `${label}\uFF08${detail}\uFF09` : `${label} (${detail})`;
 }
@@ -43091,7 +44898,7 @@ function createPluginWorker(deps = {}) {
     let cacheHydratePromise = null, latestRemoteVersion = null, activeHostId = "local";
     let lastStatusBarKey = "", lastFocusedWorkspaceId = null;
     let cachedHostEntries = [];
-    const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync17;
+    const nowFn = deps.now ?? Date.now, existsSyncFn = deps.existsSync ?? existsSync18;
     const discoverHostsFn = deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts));
     const listModelsFn = deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
       hostApi: orca.host,
@@ -43169,9 +44976,9 @@ function createPluginWorker(deps = {}) {
     const persistScopedPolicyCache = () => enqueuePersist(STORAGE.scopedPolicy, () => {
       const byHost = /* @__PURE__ */ new Map();
       for (const [k, entry] of lastScopedPolicyByHostRepo) {
-        const sep = k.indexOf("\0");
-        if (sep <= 0) continue;
-        const hostId = k.slice(0, sep), scopePart = k.slice(sep + 1);
+        const sep2 = k.indexOf("\0");
+        if (sep2 <= 0) continue;
+        const hostId = k.slice(0, sep2), scopePart = k.slice(sep2 + 1);
         let bucket = byHost.get(hostId);
         if (!bucket) {
           if (byHost.size >= MAX_PERSISTED_HOSTS) continue;
@@ -44621,11 +46428,11 @@ function createPluginWorker(deps = {}) {
           }
         }
       }
-      const sep = locale === "zh-CN" ? "\u3001" : ", ";
+      const sep2 = locale === "zh-CN" ? "\u3001" : ", ";
       return {
         ok: true,
         lease: primary.lease,
-        message: skippedHosts.length > 0 ? index_exports.delegation_granted_with_skips({ count: skippedHosts.length, hosts: skippedHosts.map((s) => s.label).join(sep) }, lo(locale)) : index_exports.delegation_granted({}, lo(locale)),
+        message: skippedHosts.length > 0 ? index_exports.delegation_granted_with_skips({ count: skippedHosts.length, hosts: skippedHosts.map((s) => s.label).join(sep2) }, lo(locale)) : index_exports.delegation_granted({}, lo(locale)),
         ...primary.snapshot ? { snapshot: primary.snapshot } : {},
         ...skippedHosts.length > 0 ? { skippedHosts } : {}
       };
@@ -44955,10 +46762,10 @@ function createPluginWorker(deps = {}) {
       try {
         const targetHost = resolveTargetHost(req?.hostId);
         const content = typeof req?.text === "string" && req.text.trim() ? redactSecrets(req.text) : buildHostDiagReport(targetHost).reportText;
-        const logsDir = deps.exportLogsDir ?? join15(homedir8(), ".local", "state", "owlgate", "logs");
-        mkdirSync7(logsDir, { recursive: true });
-        const filePath = join15(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
-        writeFileSync6(filePath, content, "utf8");
+        const logsDir = deps.exportLogsDir ?? join16(homedir8(), ".local", "state", "owlgate", "logs");
+        mkdirSync8(logsDir, { recursive: true });
+        const filePath = join16(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+        writeFileSync7(filePath, content, "utf8");
         logDiag({ level: "info", event: "diagnostics.export", hostId: targetHost, detail: `exported to ${filePath}` });
         return { ok: true, path: filePath };
       } catch (err) {
@@ -45061,6 +46868,28 @@ function createPluginWorker(deps = {}) {
         logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
         return { ok: false, message: index_exports.worker_open_file_failed({ detail }, lo()) };
       }
+    });
+    on("v1.rubrics.createTemplate", async (req) => {
+      const locale = reqLocale(req);
+      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      if (parsed.kind !== "local") {
+        return { ok: false, error: index_exports.rubrics_remote_create_unsupported({}, lo(locale)) };
+      }
+      const gate = checkGateInitiationWithDb({ cwd: req?.repoRoot ?? process.cwd(), v1DbPath: defaultV1DbPath() });
+      if (!gate.allowed) return { ok: false, error: gate.reason };
+      const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? await resolveCurrentRepoRoot();
+      if (!repoRoot) return { ok: false, error: index_exports.worker_config_missing_repo({}, lo(locale)) };
+      const created = createStarterRubricFile(repoRoot, typeof req?.slug === "string" ? req.slug : "");
+      if (!created.ok) return { ok: false, error: created.error };
+      if (!orca.host.has || orca.host.has("editor.open")) {
+        const wsId = await resolveWorkspaceIdForHost(targetHost, repoRoot);
+        const relPath = normalizeFindingPathForEditor(repoRoot, created.path);
+        if (wsId && relPath) await orca.host.call("editor.open", { workspaceId: wsId, path: relPath }).catch(() => {
+        });
+      }
+      const snapshot = await buildSnapshotForHost({ hostId: targetHost, repoRoot, force: true }).catch(() => void 0);
+      if (snapshot) orca.panels.post("v1.snapshot.updated", snapshot);
+      return { ok: true, id: created.id, path: created.path, ...snapshot ? { snapshot } : {} };
     });
     on("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);

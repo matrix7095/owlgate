@@ -1,12 +1,14 @@
 import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { getMergeBase, resolveDefaultBranch, resolveDefaultTargetRef, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
 import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { assessRisk } from "../../../kernel/risk.js";
+import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import {
@@ -14,6 +16,7 @@ import {
 } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
+const VALID_RUBRIC_STAGES = new Set<RubricStage>(["review", "plan", "decide"]);
 
 export function collectChangedFileStats(repoRoot: string): readonly ChangedFileStat[] {
   if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return collectDirtyFileStats(repoRoot);
@@ -50,11 +53,17 @@ function buildHumanSummary(data: Record<string, unknown>): string {
   return parts.join(" | ");
 }
 
-async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext, cmd: string, repoRootOverride?: string) {
+async function evaluatePolicyForRepo(
+  event: PolicyEvent, ctx: CliRuntimeContext, cmd: string, repoRootOverride?: string,
+  opts?: { readonly stage?: RubricStage; readonly explicitPaths?: readonly string[] },
+) {
   const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd), envOpt = ctx.env ? { env: ctx.env } : undefined;
   const loaded = loadPolicy(repoRoot, envOpt);
   if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, { path: loaded.path, source: loaded.source, issues: loaded.issues });
-  const changedFiles = collectChangedFileStats(repoRoot), glob = new PicomatchGlobMatcher();
+  const changedFiles = opts?.explicitPaths
+    ? opts.explicitPaths.map((p) => ({ path: p, added: 1, deleted: 0 }))
+    : collectChangedFileStats(repoRoot);
+  const glob = new PicomatchGlobMatcher();
   const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy, envOpt);
   let l2Rules: ReturnType<typeof loadBundledL2Rules>;
   try {
@@ -62,7 +71,8 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
   } catch (err) {
     return errorOutput(cmd, "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
   }
-  const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path), ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
+  const changedPaths = changedFiles.map((f) => f.path);
+  const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
   const available = await resolveAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
   const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, reviewState: null }, glob);
   const oPick = pickOracleModel(loaded.policy, available, { authorFamily });
@@ -77,12 +87,47 @@ async function evaluatePolicyForRepo(event: PolicyEvent, ctx: CliRuntimeContext,
         reason: resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily
           ? `cross_family.oracle=require_cross; no available cross-family Oracle model (author family: ${authorFamily})` : "No available Oracle model in candidate list",
       };
+  const stage: RubricStage = opts?.stage ?? "review";
+  const role: RubricRole = stage === "review" ? "reviewer" : "oracle";
+  const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "worktree", ...(ctx.env ? { env: ctx.env } : {}) });
+  const resolvedRubrics = resolveEffectiveRubrics({
+    policy: loaded.policy,
+    catalog: rubricCatalog.docs,
+    role,
+    stage,
+    ...(stage === "review" ? { changedPaths } : {}),
+    round: 1,
+  }, glob);
+  const warnings = [
+    ...loaded.warnings,
+    ...rubricCatalog.warnings,
+    ...(resolvedRubrics.overBudget
+      ? [`Active rubrics for stage "${stage}" exceed token budget (${resolvedRubrics.totalTokens} / ${resolvedRubrics.maxTokensPerStage} tokens).`]
+      : []),
+  ];
+  const rubrics = {
+    stage,
+    role,
+    pathFilterApplied: stage === "review",
+    pathFilterNote: stage === "review" ? "Matched against changed file paths" : "Ignored on non-diff stage (all enabled rubrics for role/stage apply)",
+    totalTokens: resolvedRubrics.totalTokens,
+    maxTokensPerStage: resolvedRubrics.maxTokensPerStage,
+    overBudget: resolvedRubrics.overBudget,
+    active: resolvedRubrics.active.map((r) => ({
+      id: r.doc.id, namespace: r.doc.namespace, enforcement: r.enforcement, estimatedTokens: r.doc.estimatedTokens,
+      source: loaded.fieldSources[`rubrics.items.${r.doc.id}`] ?? "default",
+      paths: r.paths, matchedPaths: r.matchedPaths, hasPrecheck: Boolean(r.doc.precheck),
+    })),
+    skipped: resolvedRubrics.skipped.filter((r) => r.skipReason !== "role_stage_mismatch").map((r) => ({
+      id: r.doc.id, namespace: r.doc.namespace, enforcement: r.enforcement, skipReason: r.skipReason,
+    })),
+  };
   return okOutput(cmd, {
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
     event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
-    changedFiles: changedFiles.map((f) => f.path), authorAgent, authorFamily, ...decisionFields(decision), oracle,
-  }, loaded.warnings);
+    changedFiles: changedPaths, authorAgent, authorFamily, ...decisionFields(decision), oracle, rubrics,
+  }, warnings);
 }
 
 const requireEvent = (args: ParsedArgs, cmd: string) => {
@@ -94,9 +139,19 @@ const requireEvent = (args: ParsedArgs, cmd: string) => {
 
 export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
   const sub = args.positionals[1];
-  if (sub !== "test") return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--json]`, 2, "owlgate policy test --json");
+  if (sub !== "test") return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--json]`, 2, "owlgate policy test --json");
   const ev = requireEvent(args, "policy test");
-  return ev.ok ? evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root")) : ev.res;
+  if (!ev.ok) return ev.res;
+  const rawStage = stringFlag(args.flags, "stage") ?? "review";
+  if (!VALID_RUBRIC_STAGES.has(rawStage as RubricStage)) {
+    return errorOutput("policy test", "INVALID_STAGE", `Invalid --stage "${rawStage}". Expected one of: review, plan, decide.`, 2);
+  }
+  const rawPaths = stringFlag(args.flags, "paths");
+  const explicitPaths = rawPaths !== undefined ? rawPaths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
+  return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
+    stage: rawStage as RubricStage,
+    ...(explicitPaths ? { explicitPaths } : {}),
+  });
 }
 
 export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {

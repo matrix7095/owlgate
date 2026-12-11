@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
+import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
@@ -130,12 +131,22 @@ export function handleV1Status(
     const presence = delegation.presence, paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;
+    let rubricsCatalogPayload: readonly Record<string, unknown>[] | undefined;
+    let rubricsWarningsPayload: readonly string[] | undefined;
     if (includePolicy) {
       policyPayload = loadedForDelegation.ok
         ? { ok: true, source: loadedForDelegation.source, path: loadedForDelegation.path, layers: loadedForDelegation.layers, fieldSources: loadedForDelegation.fieldSources, hashes: loadedForDelegation.hashes, ...(loadedForDelegation.warnings.length ? { warnings: loadedForDelegation.warnings } : {}), policy: loadedForDelegation.policy }
         : { ok: false, source: loadedForDelegation.source, path: loadedForDelegation.path, error: loadedForDelegation.error };
       const gp = resolveGlobalPolicyPath(ctx.env);
       if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRootForPolicy);
+      const cat = loadRubricCatalog({ repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) });
+      rubricsCatalogPayload = cat.docs.map((d) => ({
+        id: d.id, namespace: d.namespace, version: d.version, description: d.description,
+        roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
+        estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
+        preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
+      }));
+      if (cat.warnings.length > 0) rubricsWarningsPayload = cat.warnings;
     }
 
     const lines = [
@@ -153,6 +164,8 @@ export function handleV1Status(
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
+        ...(rubricsCatalogPayload ? { rubricsCatalog: rubricsCatalogPayload } : {}),
+        ...(rubricsWarningsPayload ? { rubricsWarnings: rubricsWarningsPayload } : {}),
       }),
       plainText: `${lines.join("\n")}\n`,
     };
@@ -226,12 +239,15 @@ export function handleV1Report(
       };
     });
 
+    const rubricStats = store.listRubricStats(sinceIso);
+
     const summary = {
       since: sinceIso, totalCases: cases.length,
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount },
       planCoverage: reviewPlanCoverage,
       oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
       delegationDecisions,
+      rubricStats,
       humanNeeded: humanNeeded.map((c) => ({ caseId: c.caseId, role: c.role, kind: c.kind, branch: c.branch, updatedAt: c.updatedAt })),
       skips: skipDetails, oracleItems: oracleSummary,
     };
@@ -241,6 +257,10 @@ export function handleV1Report(
       `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
       `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount}`,
       `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
+      ...(rubricStats.length > 0 ? [
+        `- Rubric effectiveness: ${rubricStats.length} active rubric(s)`,
+        ...rubricStats.map((rs) => `  · ${rs.rubricId}: ${rs.total} finding(s), ${rs.overruled} overruled (${Math.round(rs.effectiveFalsePositiveRate * 100)}% effective FP)`),
+      ] : []),
       ...(delegationDecisions.length > 0 ? [
         `- Delegated decisions handoff: ${delegationDecisions.length} total (${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} pending review)`,
         ...delegationDecisions.map((d) => {

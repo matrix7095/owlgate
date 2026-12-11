@@ -323,6 +323,39 @@
 /** @typedef {{}} Quota_Tag_BelowInputs */
 /** @typedef {{}} Quota_Tag_ExhaustedInputs */
 /** @typedef {{}} Quota_UnavailableInputs */
+/** @typedef {{}} Rubrics_Baseline_AlwaysInputs */
+/** @typedef {{}} Rubrics_Baseline_TitleInputs */
+/** @typedef {{ id: NonNullable<unknown> }} Rubrics_Created_NoticeInputs */
+/** @typedef {{}} Rubrics_Empty_CustomInputs */
+/** @typedef {{}} Rubrics_Enforcement_AdvisoryInputs */
+/** @typedef {{}} Rubrics_Enforcement_BlockingInputs */
+/** @typedef {{}} Rubrics_Enforcement_LabelInputs */
+/** @typedef {{}} Rubrics_Enforcement_OffInputs */
+/** @typedef {{}} Rubrics_Group_CustomInputs */
+/** @typedef {{}} Rubrics_Group_OracleInputs */
+/** @typedef {{}} Rubrics_Group_ReviewerInputs */
+/** @typedef {{ paths: NonNullable<unknown> }} Rubrics_Meta_PathsInputs */
+/** @typedef {{}} Rubrics_Meta_Paths_NondiffInputs */
+/** @typedef {{ roles: NonNullable<unknown>, tokens: NonNullable<unknown> }} Rubrics_Meta_Roles_TokensInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Rubrics_Meta_SourceInputs */
+/** @typedef {{}} Rubrics_New_CreateInputs */
+/** @typedef {{}} Rubrics_New_PlaceholderInputs */
+/** @typedef {{}} Rubrics_New_TemplateInputs */
+/** @typedef {{}} Rubrics_Open_FileInputs */
+/** @typedef {{ tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_Over_BudgetInputs */
+/** @typedef {{}} Rubrics_Precheck_TagInputs */
+/** @typedef {{}} Rubrics_Remote_Create_UnsupportedInputs */
+/** @typedef {{}} Rubrics_Remote_Local_OnlyInputs */
+/** @typedef {{}} Rubrics_Source_BuiltinInputs */
+/** @typedef {{}} Rubrics_Source_GlobalInputs */
+/** @typedef {{}} Rubrics_Source_RepoInputs */
+/** @typedef {{}} Rubrics_Stage_ArbitrateInputs */
+/** @typedef {{}} Rubrics_Stage_DecideInputs */
+/** @typedef {{}} Rubrics_Stage_PlanInputs */
+/** @typedef {{}} Rubrics_Stage_ReviewInputs */
+/** @typedef {{ active: NonNullable<unknown>, tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_SummaryInputs */
+/** @typedef {{ max: NonNullable<unknown> }} Rubrics_Summary_EmptyInputs */
+/** @typedef {{}} Rubrics_TitleInputs */
 /** @typedef {{}} Scope_HostInputs */
 /** @typedef {{}} Scope_ProjectInputs */
 /** @typedef {{}} Scope_WorktreeInputs */
@@ -1972,6 +2005,138 @@ export const quota_tag_exhausted = /** @type {(inputs: Quota_Tag_ExhaustedInputs
 
 export const quota_unavailable = /** @type {(inputs: Quota_UnavailableInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`额度暂不可用`)
+};
+
+export const rubrics_baseline_always = /** @type {(inputs: Rubrics_Baseline_AlwaysInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`始终生效`)
+};
+
+export const rubrics_baseline_title = /** @type {(inputs: Rubrics_Baseline_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`系统底座 · 核心门禁与防误报`)
+};
+
+export const rubrics_created_notice = /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`已创建准则模板 ${i?.id}`)
+};
+
+export const rubrics_empty_custom = /** @type {(inputs: Rubrics_Empty_CustomInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`未在 .owlgate/rubrics/ 或 ~/.config/owlgate/rubrics/ 发现自定义准则`)
+};
+
+export const rubrics_enforcement_advisory = /** @type {(inputs: Rubrics_Enforcement_AdvisoryInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`仅提醒`)
+};
+
+export const rubrics_enforcement_blocking = /** @type {(inputs: Rubrics_Enforcement_BlockingInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`阻断`)
+};
+
+export const rubrics_enforcement_label = /** @type {(inputs: Rubrics_Enforcement_LabelInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`执法级别`)
+};
+
+export const rubrics_enforcement_off = /** @type {(inputs: Rubrics_Enforcement_OffInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`已关闭`)
+};
+
+export const rubrics_group_custom = /** @type {(inputs: Rubrics_Group_CustomInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`自定义 · repo/* · user/*`)
+};
+
+export const rubrics_group_oracle = /** @type {(inputs: Rubrics_Group_OracleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Oracle · 方案与决策`)
+};
+
+export const rubrics_group_reviewer = /** @type {(inputs: Rubrics_Group_ReviewerInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Reviewer · 审查代码`)
+};
+
+export const rubrics_meta_paths = /** @type {(inputs: Rubrics_Meta_PathsInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`路径：${i?.paths}`)
+};
+
+export const rubrics_meta_paths_nondiff = /** @type {(inputs: Rubrics_Meta_Paths_NondiffInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`路径：方案与决策阶段不按路径过滤`)
+};
+
+export const rubrics_meta_roles_tokens = /** @type {(inputs: Rubrics_Meta_Roles_TokensInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`角色：${i?.roles} · ${i?.tokens} tok`)
+};
+
+export const rubrics_meta_source = /** @type {(inputs: Rubrics_Meta_SourceInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`来源：${i?.path}`)
+};
+
+export const rubrics_new_create = /** @type {(inputs: Rubrics_New_CreateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`创建`)
+};
+
+export const rubrics_new_placeholder = /** @type {(inputs: Rubrics_New_PlaceholderInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`准则名称（如 sql-safety）`)
+};
+
+export const rubrics_new_template = /** @type {(inputs: Rubrics_New_TemplateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`+ 新建准则模板`)
+};
+
+export const rubrics_open_file = /** @type {(inputs: Rubrics_Open_FileInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`打开文件`)
+};
+
+export const rubrics_over_budget = /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`启用准则超出单阶段预算（${i?.tokens}/${i?.max} tok）`)
+};
+
+export const rubrics_precheck_tag = /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`前置扫描`)
+};
+
+export const rubrics_remote_create_unsupported = /** @type {(inputs: Rubrics_Remote_Create_UnsupportedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`新建准则模板仅支持在本地主机使用`)
+};
+
+export const rubrics_remote_local_only = /** @type {(inputs: Rubrics_Remote_Local_OnlyInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`仅本地主机可用`)
+};
+
+export const rubrics_source_builtin = /** @type {(inputs: Rubrics_Source_BuiltinInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`内置`)
+};
+
+export const rubrics_source_global = /** @type {(inputs: Rubrics_Source_GlobalInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`全局`)
+};
+
+export const rubrics_source_repo = /** @type {(inputs: Rubrics_Source_RepoInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`本仓库`)
+};
+
+export const rubrics_stage_arbitrate = /** @type {(inputs: Rubrics_Stage_ArbitrateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`仲裁`)
+};
+
+export const rubrics_stage_decide = /** @type {(inputs: Rubrics_Stage_DecideInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`决策`)
+};
+
+export const rubrics_stage_plan = /** @type {(inputs: Rubrics_Stage_PlanInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`方案`)
+};
+
+export const rubrics_stage_review = /** @type {(inputs: Rubrics_Stage_ReviewInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`审查`)
+};
+
+export const rubrics_summary = /** @type {(inputs: Rubrics_SummaryInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.active} 启用 · ${i?.tokens}/${i?.max} tok`)
+};
+
+export const rubrics_summary_empty = /** @type {(inputs: Rubrics_Summary_EmptyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`未启用 · 0/${i?.max} tok`)
+};
+
+export const rubrics_title = /** @type {(inputs: Rubrics_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`准则`)
 };
 
 export const scope_host = /** @type {(inputs: Scope_HostInputs) => LocalizedString} */ () => {

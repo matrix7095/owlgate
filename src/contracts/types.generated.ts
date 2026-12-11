@@ -49,6 +49,7 @@ export interface OraclePlanFinding {
   claim: string;
   acceptance_criteria: string | null;
   prior_id: string | null;
+  rubric_id?: string | null;
 }
 export interface OracleRuling {
   finding_id: string;
@@ -85,6 +86,7 @@ export interface OwlGatePolicyOverlay {
     };
   };
   delegation?: OverlayDelegationPolicy;
+  rubrics?: OverlayRubricsPolicy;
   /**
    * @minItems 1
    */
@@ -112,6 +114,19 @@ export interface OverlayDelegationQuietWindow {
   start: string;
   end: string;
   timezone: string;
+}
+export interface OverlayRubricsPolicy {
+  max_tokens_per_stage?: number;
+  items?: {
+    [k: string]: OverlayRubricPolicyEntry | undefined;
+  };
+}
+export interface OverlayRubricPolicyEntry {
+  enforcement?: "off" | "advisory" | "blocking";
+  /**
+   * @minItems 1
+   */
+  paths?: [string, ...string[]];
 }
 export interface OverlayConditionalPolicyRule {
   when: OverlayRuleCondition;
@@ -166,6 +181,7 @@ export interface OwlGatePolicy {
     };
   };
   delegation?: DelegationPolicy;
+  rubrics?: RubricsPolicy;
   /**
    * @minItems 1
    */
@@ -193,6 +209,19 @@ export interface DelegationQuietWindow {
   start: string;
   end: string;
   timezone: string;
+}
+export interface RubricsPolicy {
+  max_tokens_per_stage?: number;
+  items?: {
+    [k: string]: RubricPolicyEntry | undefined;
+  };
+}
+export interface RubricPolicyEntry {
+  enforcement?: "off" | "advisory" | "blocking";
+  /**
+   * @minItems 1
+   */
+  paths?: [string, ...string[]];
 }
 export interface ConditionalPolicyRule {
   when: RuleCondition;
@@ -236,4 +265,5 @@ export interface ReviewerFinding {
   repro: string | null;
   acceptance_criteria?: string | null;
   prior_id: string | null;
+  rubric_id?: string | null;
 }

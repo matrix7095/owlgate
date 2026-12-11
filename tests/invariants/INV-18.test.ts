@@ -199,4 +199,71 @@ describe("INV-18: gate-relaxation configuration changes are never auto-decided",
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("classifies .owlgate/rubrics/** edits and weakening of any effective blocking rubric as deterministic L2", () => {
+    const rubricFileEdit = assessRisk(
+      { changedPaths: [".owlgate/rubrics/evil.md"], modelProposedTier: "L0" },
+      rules,
+      glob,
+    );
+    expect(rubricFileEdit.tier).toBe("L2");
+    expect(rubricFileEdit.matchedRuleIds).toContain("L2-PATH-RUBRICS");
+    expect(rubricFileEdit.autoDecisionAllowed).toBe(false);
+
+    const disableBlocking = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "blocking" } } } },
+          next: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "off" } } } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(disableBlocking.tier).toBe("L2");
+
+    const downgradeBlocking = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "blocking" } } } },
+          next: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "advisory" } } } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(downgradeBlocking.tier).toBe("L2");
+
+    const narrowBlockingPaths = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rubrics: { items: { "repo/sql-safety": { enforcement: "blocking", paths: ["src/**"] } } } },
+          next: { ...loaded.policy, rubrics: { items: { "repo/sql-safety": { enforcement: "blocking", paths: ["src/only-one/**"] } } } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(narrowBlockingPaths.tier).toBe("L2");
+
+    const tightenAdvisory = assessRisk(
+      {
+        changedPaths: [".owlgate/policy.yaml"],
+        policyDiff: {
+          previous: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "advisory" } } } },
+          next: { ...loaded.policy, rubrics: { items: { "owlgate/reviewer-new-comments": { enforcement: "blocking" } } } },
+        },
+        modelProposedTier: "L0",
+      },
+      rules,
+      glob,
+    );
+    expect(tightenAdvisory.tier).toBe("L0");
+  });
 });

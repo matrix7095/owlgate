@@ -4,11 +4,14 @@ import type { CliOutput, ReviewerConclusion } from "../../../contracts/index.js"
 import { formatReviewStatusDescription } from "../../../adapters/forge/status-port.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
+import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, runGit, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { formatNewCommentPrecheckSection, scanUnifiedDiffNewComments } from "../../../kernel/comment-scan.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
+import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
@@ -78,6 +81,7 @@ function persistFindings(store: SqliteV1Store, caseId: string, round: number, c:
       caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round,
       severity: prev?.status === "upheld" && prev.severity === "blocker" ? "blocker" : f.severity,
       file: f.file, line: f.line, claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null,
+      rubricId: f.rubric_id ?? prev?.rubricId ?? null,
       status: prev?.status === "upheld" ? "upheld" : "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
     });
   }
@@ -274,6 +278,32 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
     if (!reusableCase && !incrementalScope) { try { initialDiff = runPinnedDiff(repoRoot, baseSha, headSha); } catch {} }
 
+    const basePolicyForRubrics = loadPolicyForRef(repoRoot, baseSha, envOpt);
+    const trustedRubricPolicy = basePolicyForRubrics.ok ? basePolicyForRubrics.policy : policy;
+    const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
+    const precheckSkippedIds = new Set<string>();
+    const precheckSections = new Map<string, string>();
+    const diffForPrecheck = incrementalDiff ?? initialDiff ?? "";
+    for (const doc of rubricCatalog.docs) {
+      if (doc.precheck?.kind === "diff_new_comments") {
+        const scanned = scanUnifiedDiffNewComments(diffForPrecheck);
+        const formatted = formatNewCommentPrecheckSection(scanned);
+        if (!formatted) precheckSkippedIds.add(doc.id);
+        else precheckSections.set(doc.id, formatted);
+      }
+    }
+    const resolvedRubrics = resolveEffectiveRubrics({
+      policy: trustedRubricPolicy,
+      catalog: rubricCatalog.docs,
+      role: "reviewer",
+      stage: "review",
+      changedPaths: incrementalScope || reusableCase ? (incrementalChangedFiles.length > 0 ? incrementalChangedFiles : changedPaths) : changedPaths,
+      round,
+      precheckSkippedIds,
+      precheckSections,
+    }, glob);
+    const effectivePromptHash = hashPromptTemplate(resolvedRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${resolvedRubrics.fingerprintSource}` : template);
+
     const priorOpenBlockers = activePrior.filter((f) => f.severity === "blocker").map((f) => ({
       id: f.findingId, severity: f.severity, file: f.file, line: f.line, claim: f.claim,
       acceptanceCriteria: f.acceptanceCriteria ?? null, status: (f.status === "upheld" ? "upheld" : "open") as "open" | "upheld", rulingReason: f.rulingReason,
@@ -306,7 +336,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         orca, startWorker: async (req) => await orca.workerStart(req), store, repoRoot,
         roundDir: join(stateDir, "cases", caseId, `round-${round}`), caseId, round, headSha,
         trigger: "manual", ruleIndex: decision.ruleIndex, reason: decision.reason, pick: decision.pick,
-        cliVersion, promptHash: hashPromptTemplate(template), startedAt: now, fromTerminal, checkTamper: true,
+        cliVersion, promptHash: effectivePromptHash, startedAt: now, fromTerminal, checkTamper: true,
         timeoutMinutes, pollIntervalMs, retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
         workerTitle,
         initialTerminal: isReuse ? startStep.action.terminalHandle : null,
@@ -320,6 +350,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: caseBaseRecord.planPath,
           ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
           ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
+          ...(resolvedRubrics.renderedSection ? { rubricsSection: resolvedRubrics.renderedSection } : {}),
           ...(retryErrors ? { retryErrors } : {}),
         }),
         validateConclusion: (parsed) => validateReviewerConclusionSemantics(hydratePriorBlockerAcceptanceCriteria(parsed, priorOpenBlockers), headSha),
@@ -370,14 +401,20 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         sameReviewedSha, incrementalDiff, incrementalChangedFiles, repoRoot, priorFindings: priorOpenBlockers,
         priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds), overruledIds: caseOverruledIds,
       });
-      const conclusion = frozen.conclusion, endIso = new Date().toISOString();
+      const capped = enforceReviewerRubricSeverityCap(frozen.conclusion, resolvedRubrics.active);
+      const conclusion = capped.conclusion, endIso = new Date().toISOString();
       const verdictStep = stepReviewLoop(loopState, {
         type: "conclusion_valid", conclusion,
         reviewer: { agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, terminalHandle: activeTerminal, sessionId: session.sessionId, dispatchId: session.dispatchId },
       }, loopCfg);
       persistFindings(store, caseId, round, conclusion);
-      const persisted = frozen.downgraded.length || frozen.rekeyedIds.length
-        ? { ...conclusion, ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}), ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}) }
+      const persisted = frozen.downgraded.length || frozen.rekeyedIds.length || capped.downgraded.length
+        ? {
+            ...conclusion,
+            ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
+            ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
+            ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
+          }
         : conclusion;
       store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
 

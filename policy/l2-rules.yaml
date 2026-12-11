@@ -15,6 +15,9 @@ path_globs:
   - id: L2-PATH-POLICY-L2
     pattern: "policy/l2-rules.yaml"
     reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).
+  - id: L2-PATH-RUBRICS
+    pattern: ".owlgate/rubrics/**"
+    reason: Modifying repository rubric files can weaken review criteria and requires human approval.
   - id: L2-PATH-SECRETS
     pattern: "**/{.env,.env.*,*.pem,*.key}"
     reason: Secret and key files require explicit human handling.

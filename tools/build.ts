@@ -27,6 +27,10 @@ async function main(): Promise<void> {
     "prompts/oracle-plan.md": readFileSync(join(ROOT, "prompts", "oracle-plan.md"), "utf8"),
     "prompts/oracle-decide.md": readFileSync(join(ROOT, "prompts", "oracle-decide.md"), "utf8"),
     "prompts/oracle-arbitrate.md": readFileSync(join(ROOT, "prompts", "oracle-arbitrate.md"), "utf8"),
+    "policy/rubrics/reviewer-lean-diff.md": readFileSync(join(ROOT, "policy", "rubrics", "reviewer-lean-diff.md"), "utf8"),
+    "policy/rubrics/reviewer-new-comments.md": readFileSync(join(ROOT, "policy", "rubrics", "reviewer-new-comments.md"), "utf8"),
+    "policy/rubrics/oracle-plan-sharpen.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-plan-sharpen.md"), "utf8"),
+    "policy/rubrics/oracle-decide-premortem.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-decide-premortem.md"), "utf8"),
   };
   const define = {
     __OWLGATE_EMBEDDED_DEFAULT_POLICY__: JSON.stringify(embeddedDefaultPolicy),

@@ -13,6 +13,7 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
     "L2-PATH-BILLING": { positive: "billing/stripe.ts", negative: "docs/billing-faq.md" },
     "L2-PATH-SQL": { positive: "queries/cleanup.sql", negative: "src/sql-helper.ts" },
     "L2-PATH-POLICY-L2": { positive: "policy/l2-rules.yaml", negative: "policy/README.md" },
+    "L2-PATH-RUBRICS": { positive: ".owlgate/rubrics/custom.md", negative: "docs/rubrics-guide.md" },
     "L2-PATH-SECRETS": { positive: "config/.env.production", negative: "src/env-parser.ts" },
   };
 

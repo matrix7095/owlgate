@@ -13,10 +13,10 @@ export interface OraclePlanSpecInput {
   readonly template: string; readonly caseId: string; readonly round?: number; readonly planMaxRounds?: number;
   readonly planPath: string; readonly planHash: string; readonly repo: string; readonly branch: string; readonly conclusionPath: string;
   readonly priorFindings?: readonly PriorPlanFindingContext[]; readonly reservedFindingIds?: readonly string[];
-  readonly planDiff?: PlanSectionDiff | null; readonly authorNote?: string | null; readonly retryErrors?: readonly string[];
+  readonly planDiff?: PlanSectionDiff | null; readonly authorNote?: string | null; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[];
 }
 export interface DecisionOptionInput { readonly id: string; readonly label?: string; readonly description?: string; }
-export interface OracleDecideSpecInput { readonly template: string; readonly caseId: string; readonly question: string; readonly context?: string; readonly baseSha?: string | null; readonly options: readonly DecisionOptionInput[]; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
+export interface OracleDecideSpecInput { readonly template: string; readonly caseId: string; readonly question: string; readonly context?: string; readonly baseSha?: string | null; readonly options: readonly DecisionOptionInput[]; readonly conclusionPath: string; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[]; }
 export interface ArbitrationFindingContext { readonly id: string; readonly severity: string; readonly file: string | null; readonly line: number | null; readonly claim: string; readonly dispute: string | null; }
 export interface OracleArbitrateSpecInput { readonly template: string; readonly oracleCaseId: string; readonly reviewCaseId: string; readonly baseSha: string | null; readonly headSha: string | null; readonly findings: readonly ArbitrationFindingContext[]; readonly diffExcerpt: string | null; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
 
@@ -300,12 +300,13 @@ export function buildOraclePlanSpec(input: OraclePlanSpecInput): string {
     }
   } else lines.push("", `Read the full plan document at \`${input.planPath}\` and inspect only directly relevant repository files (read-only).`);
   if (input.authorNote?.trim()) appendUntrustedBlock(lines, "## Author Response / Trade-off Note", "AUTHOR_NOTE", input.authorNote.trim());
+  if (input.rubricsSection?.trim()) lines.push("", input.rubricsSection.trim());
   appendRetryErrorsSection(lines, input.retryErrors);
   appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, {
     kind: "plan", result: "APPROVE | REVISE",
-    findings: [{ id: "P1", severity: "blocker | major | minor", section: "Exact Markdown heading text (or null if plan-wide)", claim: "Concise architectural issue or advisory note", acceptance_criteria: "Exact verifiable revision condition and all affected components (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null }],
+    findings: [{ id: "P1", severity: "blocker | major | minor", section: "Exact Markdown heading text (or null if plan-wide)", claim: "Concise architectural issue or advisory note", acceptance_criteria: "Exact verifiable revision condition and all affected components (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null, rubric_id: null }],
     resolved_prior_ids: [], points: ["Optional one-line summary notes"],
-  }, 'Rules: `result` MUST be `"REVISE"` iff at least one finding has `severity: "blocker"`; if only `major`/`minor` or `findings` is empty, `result` MUST be `"APPROVE"`. Every `blocker` MUST provide non-empty `acceptance_criteria`. Copy the exact Markdown heading text into `section` (or `null` if plan-wide).');
+  }, 'Rules: `result` MUST be `"REVISE"` iff at least one finding has `severity: "blocker"`; if only `major`/`minor` or `findings` is empty, `result` MUST be `"APPROVE"`. Every `blocker` MUST provide non-empty `acceptance_criteria`. Copy the exact Markdown heading text into `section` (or `null` if plan-wide). Set `rubric_id` ONLY when a finding comes specifically from an active rubric (leave `null` for core defects).');
   return `${lines.filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n")}\n`;
 }
 
@@ -326,6 +327,7 @@ export function buildOracleDecideSpec(input: OracleDecideSpecInput): string {
     ...(input.context ? ["", "### Context", input.context] : []), "", "### Options",
     ...input.options.map((opt) => { const d = [opt.label, opt.description].filter(Boolean).join(" — "); return `- \`${opt.id}\`${d ? `: ${d}` : ""}`; }),
   ]);
+  if (input.rubricsSection?.trim()) lines.push("", input.rubricsSection.trim());
   appendRetryErrorsSection(lines, input.retryErrors);
   appendJsonFormatSection(lines, `Write valid JSON to \`${input.conclusionPath}\`:`, {
     kind: "decide", result: "DECIDE | ESCALATE_HUMAN", option_id: input.options[0]?.id ?? "opt_a",

@@ -6,6 +6,7 @@ import type {
   OrcaWorkspaceContext, OrcaWorkspaceCreatedEvent, OrcaWorkspaceRemovedEvent,
 } from "orca/worker";
 import { loadPolicy } from "../../adapters/fs/policy.js";
+import { createStarterRubricFile } from "../../adapters/fs/rubrics.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../adapters/git/index.js";
 import { runDelegationScriptProbe } from "../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
@@ -16,7 +17,7 @@ import { parseCodexTrustReceipt, type CodexTrustReceipt } from "../../kernel/gui
 import { isWorktreeBadgeStyle, stripManagedWorktreeBadgePrefix, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { parseCliArgs } from "../cli/args.js";
 import { handleDecideReview } from "../cli/commands/delegation-cmd.js";
-import { buildGuidanceStatus, handleGuidance } from "../cli/commands/guidance-cmd.js";
+import { buildGuidanceStatus, checkGateInitiationWithDb, handleGuidance } from "../cli/commands/guidance-cmd.js";
 import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../shared/delegation-state.js";
 import { loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
@@ -2352,6 +2353,28 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
         return { ok: false, message: m.worker_open_file_failed({ detail }, lo()) };
       }
+    });
+
+    on<{ readonly hostId?: string; readonly repoRoot?: string; readonly slug: string; readonly locale?: SupportedLocale }, { readonly ok: boolean; readonly id?: string; readonly path?: string; readonly error?: string; readonly snapshot?: V1PanelSnapshot }>("v1.rubrics.createTemplate", async (req) => {
+      const locale = reqLocale(req);
+      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      if (parsed.kind !== "local") {
+        return { ok: false, error: m.rubrics_remote_create_unsupported({}, lo(locale)) };
+      }
+      const gate = checkGateInitiationWithDb({ cwd: req?.repoRoot ?? process.cwd(), v1DbPath: defaultV1DbPath() });
+      if (!gate.allowed) return { ok: false, error: gate.reason };
+      const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (await resolveCurrentRepoRoot());
+      if (!repoRoot) return { ok: false, error: m.worker_config_missing_repo({}, lo(locale)) };
+      const created = createStarterRubricFile(repoRoot, typeof req?.slug === "string" ? req.slug : "");
+      if (!created.ok) return { ok: false, error: created.error };
+      if (!orca.host.has || orca.host.has("editor.open")) {
+        const wsId = await resolveWorkspaceIdForHost(targetHost, repoRoot);
+        const relPath = normalizeFindingPathForEditor(repoRoot, created.path);
+        if (wsId && relPath) await orca.host.call("editor.open", { workspaceId: wsId, path: relPath }).catch(() => {});
+      }
+      const snapshot = await buildSnapshotForHost({ hostId: targetHost, repoRoot, force: true }).catch(() => undefined);
+      if (snapshot) orca.panels.post("v1.snapshot.updated", snapshot);
+      return { ok: true, id: created.id, path: created.path, ...(snapshot ? { snapshot } : {}) };
     });
 
     on<{ readonly hostId?: string; readonly repoRoot?: string; readonly force?: boolean }, PolicyTestView>("v1.policyTest", async (req) => {

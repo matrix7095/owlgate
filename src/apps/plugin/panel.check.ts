@@ -119,7 +119,15 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   worktreeBadge: { enabled: true, style: "emoji" },
   pipelines: SAMPLE_PIPELINES,
   worktreeDiff: { worktreePath: "/repo/ratfish", scope: "working", files: 12, added: 4889, deleted: 1659 },
-  policy: SAMPLE_POLICY, refreshedAt: "2026-12-08T02:30:00.000Z",
+  policy: SAMPLE_POLICY,
+  rubricsCatalog: [
+    { id: "owlgate/reviewer-lean-diff", namespace: "owlgate", version: 1, description: "Keep diffs lean and flag over-engineering", roles: ["reviewer"], stages: ["review"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 150, sourcePath: "policy/rubrics/reviewer-lean-diff.md", hasPrecheck: false, preview: "### Lean Diff" },
+    { id: "owlgate/reviewer-new-comments", namespace: "owlgate", version: 1, description: "Audit newly added comments in the diff", roles: ["reviewer"], stages: ["review"], paths: ["**/*.ts"], defaultEnforcement: "advisory", estimatedTokens: 140, sourcePath: "policy/rubrics/reviewer-new-comments.md", hasPrecheck: true, preview: "### New Comments" },
+    { id: "owlgate/oracle-plan-sharpen", namespace: "owlgate", version: 1, description: "Pressure-test plans against first principles", roles: ["oracle"], stages: ["plan"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 130, sourcePath: "policy/rubrics/oracle-plan-sharpen.md", hasPrecheck: false, preview: "### Plan Sharpen" },
+    { id: "owlgate/oracle-decide-premortem", namespace: "owlgate", version: 1, description: "Run a quick pre-mortem before committing to a decision", roles: ["oracle"], stages: ["decide"], paths: ["**/*"], defaultEnforcement: "advisory", estimatedTokens: 125, sourcePath: "policy/rubrics/oracle-decide-premortem.md", hasPrecheck: false, preview: "### Pre-mortem" },
+    { id: "repo/adr-discipline", namespace: "repo", version: 1, description: "Require ADRs for port or contract changes", roles: ["oracle", "reviewer"], stages: ["plan", "review"], paths: ["src/ports/**", "contracts/schemas/**"], defaultEnforcement: "advisory", estimatedTokens: 110, sourcePath: ".owlgate/rubrics/adr-discipline.md", hasPrecheck: false, preview: "### ADR Discipline" },
+  ],
+  refreshedAt: "2026-12-08T02:30:00.000Z",
 };
 const CLI_MISSING_SNAPSHOT: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,

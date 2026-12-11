@@ -2263,6 +2263,237 @@ export const quota_unavailable: ((inputs?: Quota_UnavailableInputs, options?: { 
 /**
 * | output |
 * | --- |
+* | "Always on" |
+*
+*/
+export const rubrics_baseline_always: ((inputs?: Rubrics_Baseline_AlwaysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Baseline_AlwaysInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Core baseline · Read-only gate & noise filter" |
+*
+*/
+export const rubrics_baseline_title: ((inputs?: Rubrics_Baseline_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Baseline_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Created rubric template {id}" |
+*
+*/
+export const rubrics_created_notice: ((inputs: Rubrics_Created_NoticeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Created_NoticeInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "No custom rubrics found in .owlgate/rubrics/ or ~/.config/owlgate/rubrics/" |
+*
+*/
+export const rubrics_empty_custom: ((inputs?: Rubrics_Empty_CustomInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Empty_CustomInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Advisory" |
+*
+*/
+export const rubrics_enforcement_advisory: ((inputs?: Rubrics_Enforcement_AdvisoryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Enforcement_AdvisoryInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Blocking" |
+*
+*/
+export const rubrics_enforcement_blocking: ((inputs?: Rubrics_Enforcement_BlockingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Enforcement_BlockingInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Enforcement" |
+*
+*/
+export const rubrics_enforcement_label: ((inputs?: Rubrics_Enforcement_LabelInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Enforcement_LabelInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Off" |
+*
+*/
+export const rubrics_enforcement_off: ((inputs?: Rubrics_Enforcement_OffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Enforcement_OffInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Custom · repo/* · user/*" |
+*
+*/
+export const rubrics_group_custom: ((inputs?: Rubrics_Group_CustomInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Group_CustomInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Oracle · Plan & Decide" |
+*
+*/
+export const rubrics_group_oracle: ((inputs?: Rubrics_Group_OracleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Group_OracleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Reviewer · Code review" |
+*
+*/
+export const rubrics_group_reviewer: ((inputs?: Rubrics_Group_ReviewerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Group_ReviewerInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Paths: {paths}" |
+*
+*/
+export const rubrics_meta_paths: ((inputs: Rubrics_Meta_PathsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Meta_PathsInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Paths: ignored on Plan/Decide" |
+*
+*/
+export const rubrics_meta_paths_nondiff: ((inputs?: Rubrics_Meta_Paths_NondiffInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Meta_Paths_NondiffInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Roles: {roles} · {tokens} tok" |
+*
+*/
+export const rubrics_meta_roles_tokens: ((inputs: Rubrics_Meta_Roles_TokensInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Meta_Roles_TokensInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Source: {path}" |
+*
+*/
+export const rubrics_meta_source: ((inputs: Rubrics_Meta_SourceInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Meta_SourceInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Create" |
+*
+*/
+export const rubrics_new_create: ((inputs?: Rubrics_New_CreateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_New_CreateInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Rubric slug (e.g. sql-safety)" |
+*
+*/
+export const rubrics_new_placeholder: ((inputs?: Rubrics_New_PlaceholderInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_New_PlaceholderInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "+ New rubric template" |
+*
+*/
+export const rubrics_new_template: ((inputs?: Rubrics_New_TemplateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_New_TemplateInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Open file" |
+*
+*/
+export const rubrics_open_file: ((inputs?: Rubrics_Open_FileInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Open_FileInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Active rubrics exceed stage token budget ({tokens}/{max} tok)" |
+*
+*/
+export const rubrics_over_budget: ((inputs: Rubrics_Over_BudgetInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Over_BudgetInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Pre-scan" |
+*
+*/
+export const rubrics_precheck_tag: ((inputs?: Rubrics_Precheck_TagInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Precheck_TagInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Creating rubric templates is only supported on the local host" |
+*
+*/
+export const rubrics_remote_create_unsupported: ((inputs?: Rubrics_Remote_Create_UnsupportedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Remote_Create_UnsupportedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Available on local host only" |
+*
+*/
+export const rubrics_remote_local_only: ((inputs?: Rubrics_Remote_Local_OnlyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Remote_Local_OnlyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Built-in" |
+*
+*/
+export const rubrics_source_builtin: ((inputs?: Rubrics_Source_BuiltinInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Source_BuiltinInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Global" |
+*
+*/
+export const rubrics_source_global: ((inputs?: Rubrics_Source_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Source_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Repo" |
+*
+*/
+export const rubrics_source_repo: ((inputs?: Rubrics_Source_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Source_RepoInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Arbitrate" |
+*
+*/
+export const rubrics_stage_arbitrate: ((inputs?: Rubrics_Stage_ArbitrateInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Stage_ArbitrateInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Decide" |
+*
+*/
+export const rubrics_stage_decide: ((inputs?: Rubrics_Stage_DecideInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Stage_DecideInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Plan" |
+*
+*/
+export const rubrics_stage_plan: ((inputs?: Rubrics_Stage_PlanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Stage_PlanInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Review" |
+*
+*/
+export const rubrics_stage_review: ((inputs?: Rubrics_Stage_ReviewInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Stage_ReviewInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{active} active · {tokens}/{max} tok" |
+*
+*/
+export const rubrics_summary: ((inputs: Rubrics_SummaryInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_SummaryInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "None active · 0/{max} tok" |
+*
+*/
+export const rubrics_summary_empty: ((inputs: Rubrics_Summary_EmptyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Summary_EmptyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Rubrics" |
+*
+*/
+export const rubrics_title: ((inputs?: Rubrics_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Host" |
 *
 */
@@ -5083,6 +5314,39 @@ export type Quota_Summary_Weekly_ShortInputs = { pct: NonNullable<unknown> };
 export type Quota_Tag_BelowInputs = {};
 export type Quota_Tag_ExhaustedInputs = {};
 export type Quota_UnavailableInputs = {};
+export type Rubrics_Baseline_AlwaysInputs = {};
+export type Rubrics_Baseline_TitleInputs = {};
+export type Rubrics_Created_NoticeInputs = { id: NonNullable<unknown> };
+export type Rubrics_Empty_CustomInputs = {};
+export type Rubrics_Enforcement_AdvisoryInputs = {};
+export type Rubrics_Enforcement_BlockingInputs = {};
+export type Rubrics_Enforcement_LabelInputs = {};
+export type Rubrics_Enforcement_OffInputs = {};
+export type Rubrics_Group_CustomInputs = {};
+export type Rubrics_Group_OracleInputs = {};
+export type Rubrics_Group_ReviewerInputs = {};
+export type Rubrics_Meta_PathsInputs = { paths: NonNullable<unknown> };
+export type Rubrics_Meta_Paths_NondiffInputs = {};
+export type Rubrics_Meta_Roles_TokensInputs = { roles: NonNullable<unknown>, tokens: NonNullable<unknown> };
+export type Rubrics_Meta_SourceInputs = { path: NonNullable<unknown> };
+export type Rubrics_New_CreateInputs = {};
+export type Rubrics_New_PlaceholderInputs = {};
+export type Rubrics_New_TemplateInputs = {};
+export type Rubrics_Open_FileInputs = {};
+export type Rubrics_Over_BudgetInputs = { tokens: NonNullable<unknown>, max: NonNullable<unknown> };
+export type Rubrics_Precheck_TagInputs = {};
+export type Rubrics_Remote_Create_UnsupportedInputs = {};
+export type Rubrics_Remote_Local_OnlyInputs = {};
+export type Rubrics_Source_BuiltinInputs = {};
+export type Rubrics_Source_GlobalInputs = {};
+export type Rubrics_Source_RepoInputs = {};
+export type Rubrics_Stage_ArbitrateInputs = {};
+export type Rubrics_Stage_DecideInputs = {};
+export type Rubrics_Stage_PlanInputs = {};
+export type Rubrics_Stage_ReviewInputs = {};
+export type Rubrics_SummaryInputs = { active: NonNullable<unknown>, tokens: NonNullable<unknown>, max: NonNullable<unknown> };
+export type Rubrics_Summary_EmptyInputs = { max: NonNullable<unknown> };
+export type Rubrics_TitleInputs = {};
 export type Scope_HostInputs = {};
 export type Scope_ProjectInputs = {};
 export type Scope_WorktreeInputs = {};
