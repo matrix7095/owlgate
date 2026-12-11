@@ -10314,7 +10314,7 @@ import { basename, dirname, join, resolve } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
 var HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-var EXTERNAL_ORIGIN_RISK_RE = /(?:\[(?:include|includeIf|remote\s+"origin")\b|\b(?:insteadOf|pushInsteadOf)\b)/im;
+var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
 var runGit = (cwd, args, input) => runGitRaw(cwd, args, input).trim();
 var runGitRaw = (cwd, args, input) => execFileSync("git", [...args], { cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"] });
 var tryRunGit = (cwd, args) => {
@@ -10621,22 +10621,52 @@ function resolvePrimaryRepoName(repoRoot) {
   }
   return fallback;
 }
-function hasExternalOriginOrUrlRewriteConfig() {
+function collectExternalGitConfigCandidates(platform = process.platform, env = process.env) {
   const candidates = /* @__PURE__ */ new Set();
-  const homes = [process.env["HOME"], process.env["USERPROFILE"], (() => {
+  const homes = [env["HOME"], env["USERPROFILE"]].filter((h) => Boolean(h));
+  if (homes.length === 0) {
     try {
-      return homedir();
+      const hd = homedir();
+      if (hd) homes.push(hd);
     } catch {
-      return "";
     }
-  })()].filter((h) => Boolean(h));
+  }
   for (const h of homes) {
     candidates.add(join(h, ".gitconfig"));
     candidates.add(join(h, ".config", "git", "config"));
   }
-  if (process.env["XDG_CONFIG_HOME"]) candidates.add(join(process.env["XDG_CONFIG_HOME"], "git", "config"));
-  if (process.platform !== "win32") candidates.add("/etc/gitconfig");
-  for (const p of candidates) {
+  if (env["XDG_CONFIG_HOME"]) candidates.add(join(env["XDG_CONFIG_HOME"], "git", "config"));
+  if (platform !== "win32") {
+    candidates.add("/etc/gitconfig");
+    candidates.add("/usr/local/etc/gitconfig");
+    candidates.add("/opt/homebrew/etc/gitconfig");
+    return { paths: [...candidates], indeterminate: false };
+  }
+  const programData = env["PROGRAMDATA"] || env["ProgramData"] || "C:\\ProgramData";
+  candidates.add(join(programData, "Git", "config"));
+  const pathVal = env["PATH"] ?? env["Path"] ?? "";
+  let foundGit = false;
+  for (const rawDir of pathVal.split(";")) {
+    const dir = rawDir.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    const gitExe = join(dir, "git.exe");
+    if (!existsSync(gitExe)) continue;
+    foundGit = true;
+    const baseLower = basename(dir).toLowerCase();
+    const parent = dirname(dir);
+    const parentLower = basename(parent).toLowerCase();
+    const prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
+    candidates.add(join(prefix, "etc", "gitconfig"));
+    candidates.add(join(prefix, "mingw64", "etc", "gitconfig"));
+    candidates.add(join(prefix, "mingw32", "etc", "gitconfig"));
+    break;
+  }
+  return { paths: [...candidates], indeterminate: !foundGit };
+}
+function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = process.env) {
+  const { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
+  if (indeterminate) return true;
+  for (const p of paths) {
     if (!existsSync(p)) continue;
     try {
       if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync(p, "utf8"))) return true;

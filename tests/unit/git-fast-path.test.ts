@@ -5,6 +5,7 @@ import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { describe, expect, it } from "vitest";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../src/adapters/forge/status-port.js";
 import {
+  hasExternalOriginOrUrlRewriteConfig,
   localBranchExists,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
@@ -380,6 +381,89 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         "utf8",
       );
       await assertOriginMatchesGitEverywhere(rewriteNested, "https://github.com/rewrite-org/rewrite-repo.git", "rewrite-org/rewrite-repo");
+
+      // 5. Plain [remote "origin"] in global ~/.gitconfig alongside a different local URL (both repo root and nested dir)
+      const globalOriginRepo = join(base, "global-origin-repo");
+      const globalOriginNested = join(globalOriginRepo, "src", "nested");
+      mkdirSync(globalOriginNested, { recursive: true });
+      runGit(globalOriginRepo, ["init", "-b", "main"]);
+      runGit(globalOriginRepo, ["config", "user.email", "test@example.com"]);
+      runGit(globalOriginRepo, ["config", "user.name", "Tester"]);
+      runGit(globalOriginRepo, ["remote", "add", "origin", "https://github.com/local-org/local-repo.git"]);
+      writeFileSync(join(globalOriginRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(globalOriginRepo, ["add", "."]);
+      runGit(globalOriginRepo, ["commit", "-m", "init"]);
+      const globalUrl = "https://github.com/global-org/global-repo.git";
+      writeFileSync(
+        join(fakeHome, ".gitconfig"),
+        `[remote "origin"]\n\turl = ${globalUrl}\n`,
+        "utf8",
+      );
+      expect(hasExternalOriginOrUrlRewriteConfig(process.platform, process.env)).toBe(true);
+      const gitRootUrl = runGit(globalOriginRepo, ["remote", "get-url", "origin"]);
+      const gitNestedUrl = runGit(globalOriginNested, ["remote", "get-url", "origin"]);
+      await assertOriginMatchesGitEverywhere(
+        globalOriginRepo,
+        gitRootUrl,
+        parseRepoSlugFromUrl(gitRootUrl, resolvePrimaryRepoName(globalOriginRepo)),
+      );
+      await assertOriginMatchesGitEverywhere(
+        globalOriginNested,
+        gitNestedUrl,
+        parseRepoSlugFromUrl(gitNestedUrl, resolvePrimaryRepoName(globalOriginRepo)),
+      );
+
+      // 6. Git for Windows system-level insteadOf rewrite detection (install etc/gitconfig + ProgramData/Git/config + missing git.exe fail-closed)
+      const winFake = join(base, "win-git-install");
+      const winCmdDir = join(winFake, "cmd");
+      const winEtcDir = join(winFake, "etc");
+      const winProgData = join(base, "win-programdata");
+      const winEmptyHome = join(base, "win-empty-home");
+      mkdirSync(winCmdDir, { recursive: true });
+      mkdirSync(winEtcDir, { recursive: true });
+      mkdirSync(join(winProgData, "Git"), { recursive: true });
+      mkdirSync(winEmptyHome, { recursive: true });
+      writeFileSync(join(winCmdDir, "git.exe"), "", "utf8");
+      const winBaseEnv: NodeJS.ProcessEnv = {
+        HOME: winEmptyHome,
+        USERPROFILE: winEmptyHome,
+        PROGRAMDATA: winProgData,
+        PATH: winCmdDir,
+      };
+      // Clean Git for Windows install -> fast path allowed
+      writeFileSync(join(winEtcDir, "gitconfig"), "[core]\n\tautocrlf = true\n", "utf8");
+      expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(false);
+      // System-level insteadOf rule in <git-prefix>/etc/gitconfig -> falls back to git
+      writeFileSync(join(winEtcDir, "gitconfig"), '[url "https://github.com/"]\n\tinsteadOf = corp:\n', "utf8");
+      expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(true);
+      // System-level insteadOf rule in ProgramData/Git/config -> falls back to git
+      writeFileSync(join(winEtcDir, "gitconfig"), "[core]\n\tautocrlf = true\n", "utf8");
+      writeFileSync(join(winProgData, "Git", "config"), '[url "https://github.com/"]\n\tinsteadOf = pd:\n', "utf8");
+      expect(hasExternalOriginOrUrlRewriteConfig("win32", winBaseEnv)).toBe(true);
+      // Missing git.exe on PATH -> fail closed to git
+      expect(hasExternalOriginOrUrlRewriteConfig("win32", { ...winBaseEnv, PATH: winEmptyHome })).toBe(true);
+      // Actual Git system config via GIT_CONFIG_SYSTEM also matches git remote get-url origin
+      rmSync(join(fakeHome, ".gitconfig"), { force: true });
+      const sysCfgPath = join(base, "system.gitconfig");
+      writeFileSync(sysCfgPath, '[url "https://github.com/"]\n\tinsteadOf = sysgh:\n', "utf8");
+      const sysRepo = join(base, "sys-rewrite-repo");
+      const sysNested = join(sysRepo, "deep", "dir");
+      mkdirSync(sysNested, { recursive: true });
+      runGit(sysRepo, ["init", "-b", "main"]);
+      runGit(sysRepo, ["config", "user.email", "test@example.com"]);
+      runGit(sysRepo, ["config", "user.name", "Tester"]);
+      runGit(sysRepo, ["remote", "add", "origin", "sysgh:sys-org/sys-repo.git"]);
+      writeFileSync(join(sysRepo, "a.ts"), "export const a = 1;\n", "utf8");
+      runGit(sysRepo, ["add", "."]);
+      runGit(sysRepo, ["commit", "-m", "init"]);
+      const prevSysCfg = process.env["GIT_CONFIG_SYSTEM"];
+      process.env["GIT_CONFIG_SYSTEM"] = sysCfgPath;
+      try {
+        await assertOriginMatchesGitEverywhere(sysNested, "https://github.com/sys-org/sys-repo.git", "sys-org/sys-repo");
+      } finally {
+        if (prevSysCfg === undefined) delete process.env["GIT_CONFIG_SYSTEM"];
+        else process.env["GIT_CONFIG_SYSTEM"] = prevSysCfg;
+      }
     } finally {
       if (prevHome === undefined) delete process.env["HOME"];
       else process.env["HOME"] = prevHome;
