@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.5.0
+
+### Minor Changes
+
+- 7542b1e: Add full Pi coding agent (`pi`) support across OwlGate model discovery, auto-guidance (`owlgate guidance` / `owlgate remind`), local session transcript token and session ID resolution, and Orca plugin UI/resume flows.
+
+### Patch Changes
+
+- 17c7466: Preserve previously cached per-agent models across transient partial catalog failures (while still dropping uninstalled or CLI-missing agents), pass through Orca's `usageMetadata.failureKind` on quota snapshots, and surface actionable login-renewal / signed-out / cached-catalog hints in the OwlGate panel candidate list, inline model picker, and quota section.
+- 281dc15: Add safe declarative rubric prechecks (`missing_companion_path` and `min_added_lines`, ignoring generated artifacts), enforce deterministic `advisory` budget truncation when stage rubrics exceed `max_tokens_per_stage`, and tighten built-in rubric boundaries (`reviewer-lean-diff`, `oracle-plan-sharpen`, `oracle-decide-premortem`).
+
 ## 3.4.2
 
 ### Patch Changes
