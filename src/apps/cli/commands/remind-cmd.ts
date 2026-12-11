@@ -94,7 +94,7 @@ export function handleRemind(
   args: ParsedArgs, ctx: CliRuntimeContext, nowMs = Date.now(),
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText: string } {
   const cRaw = stringFlag(args.flags, "client")?.trim().toLowerCase();
-  const client: GuidanceClient = cRaw === "claude" || cRaw === "codex" || cRaw === "agy" || cRaw === "opencode" ? cRaw : cRaw === "antigravity" ? "agy" : "claude";
+  const client: GuidanceClient = cRaw === "claude" || cRaw === "codex" || cRaw === "agy" || cRaw === "opencode" || cRaw === "pi" ? cRaw : cRaw === "antigravity" ? "agy" : "claude";
   const event: GuidanceEvent = stringFlag(args.flags, "event")?.trim().toLowerCase() === "turn_start" ? "turn_start" : "session_start";
   const empty = (reason: string, plainText = "{}\n") => ({ ...okOutput("remind", { client, event, emitted: false, reason }), plainText });
   const emit = (text: string, extra: Record<string, unknown>) => ({ ...okOutput("remind", { client, event, emitted: true, ...extra }), plainText: formatHookRemindOutput(client, event, text) });
@@ -111,7 +111,7 @@ export function handleRemind(
     const { repoRoot, worktreePath, repo, branch } = repoCtx;
     const terminalHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || null;
     const dbState = readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { repo, branch, worktreePath, terminalHandle });
-    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
+    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
     if (dbState?.activeWorkerRound && isRunningCaseFresh(
       dbState.activeWorkerRound.updatedAt || dbState.activeWorkerRound.startedAt, nowMs,
       resolveWorkerLivenessMaxAgeMs([dbState.activeWorkerRound.worktreePath, repoRoot], env),

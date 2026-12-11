@@ -466,4 +466,86 @@ describe("provider session ID resolution for resume", () => {
     const pipelines = statusRes.output.data?.["pipelines"] as WorktreePipelineView[];
     expect(pipelines[0]?.steps[0]?.sessionId).toBe(targetConvId);
   });
+
+  it("resolves Pi session IDs by needle, sums assistant/usage/compaction tokens without tokensBefore, and respects PI_CODING_AGENT_SESSION_DIR cwd filtering", () => {
+    const home = mkdtempSync(join(tmpdir(), "owlgate-pi-session-"));
+    tempDirs.push(home);
+    const wt = "/home/dev/wt/pi-worktree";
+    const encoded = `--${wt.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+    const piDir = join(home, ".pi", "agent", "sessions", encoded);
+    mkdirSync(piDir, { recursive: true });
+
+    const startMs = Date.parse("2026-12-10T10:00:00.000Z");
+    const endMs = Date.parse("2026-12-10T10:02:00.000Z");
+    const authorSid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const workerSid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    const authorPath = join(piDir, `2026-12-10T09-59-58-000Z_${authorSid}.jsonl`);
+    writeFileSync(
+      authorPath,
+      [
+        JSON.stringify({ type: "session", version: 3, id: authorSid, timestamp: "2026-12-10T09:59:58.000Z", cwd: wt }),
+        JSON.stringify({ type: "message", id: "a1", parentId: null, timestamp: "2026-12-10T09:59:59.000Z", message: { role: "assistant", usage: { totalTokens: 99_999 } } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    utimesSync(authorPath, new Date(endMs), new Date(endMs));
+
+    const workerPath = join(piDir, `2026-12-10T10-00-02-000Z_${workerSid}.jsonl`);
+    writeFileSync(
+      workerPath,
+      [
+        JSON.stringify({ type: "session", version: 3, id: workerSid, timestamp: "2026-12-10T10:00:02.000Z", cwd: wt }),
+        JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: "2026-12-10T10:00:03.000Z", message: { role: "user", content: "Review task_pi_1 on term_pi_1" } }),
+        // Assistant message with totalTokens
+        JSON.stringify({ type: "message", id: "m1", parentId: "u1", timestamp: "2026-12-10T10:00:20.000Z", message: { role: "assistant", usage: { input: 1_000, output: 200, cacheRead: 300, cacheWrite: 0, totalTokens: 1_500 } } }),
+        // Assistant message without totalTokens (sums components) + duplicate id should take max, not double-count
+        JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-10T10:00:30.000Z", message: { role: "assistant", usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 50 } } }),
+        JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-10T10:00:31.000Z", message: { role: "assistant", usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 50 } } }),
+        // Non-assistant message usage must be ignored
+        JSON.stringify({ type: "message", id: "t1", parentId: "m2", timestamp: "2026-12-10T10:00:35.000Z", message: { role: "toolResult", usage: { totalTokens: 77_777 } } }),
+        // Top-level usage entry
+        JSON.stringify({ type: "usage", id: "w1", parentId: "t1", timestamp: "2026-12-10T10:00:40.000Z", kind: "cache_warm", usage: { totalTokens: 400 } }),
+        // Compaction entry: sum usage (250), NEVER tokensBefore (50_000)
+        JSON.stringify({ type: "compaction", id: "c1", parentId: "w1", timestamp: "2026-12-10T10:01:00.000Z", tokensBefore: 50_000, usage: { totalTokens: 250 } }),
+        // Branch summary entry
+        JSON.stringify({ type: "branch_summary", id: "b1", parentId: "c1", timestamp: "2026-12-10T10:01:30.000Z", usage: { input: 100, output: 50 } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    utimesSync(workerPath, new Date(endMs), new Date(endMs));
+
+    const resolver = new LocalTranscriptTokenResolver(home, {});
+    const res = resolver.resolveCaseRoundTranscripts(wt, [
+      { agent: "pi", startedAt: new Date(startMs).toISOString(), endedAt: new Date(endMs).toISOString(), sessionId: null, terminalHandle: "term_pi_1", orcaTaskId: "task_pi_1" },
+      // Reused terminal inherits sessionId and does not double-count tokens
+      { agent: "pi", startedAt: new Date(endMs + 10_000).toISOString(), endedAt: new Date(endMs + 20_000).toISOString(), sessionId: null, terminalHandle: "term_pi_1", orcaTaskId: "task_pi_2" },
+    ]);
+    expect(res.roundSessionIds).toEqual([workerSid, workerSid]);
+    // 1500 + 600 + 400 + 250 + 150 = 2900
+    expect(res.roundTokens).toEqual([2_900, null]);
+    expect(res.caseTokens).toBe(2_900);
+
+    // Override session dir filters by header cwd and falls back to default dir when override lacks matching cwd
+    const sharedOverrideDir = join(home, "shared-pi-sessions");
+    mkdirSync(sharedOverrideDir, { recursive: true });
+    const otherRepoFile = join(sharedOverrideDir, "2026-12-10T10-00-01-000Z_other.jsonl");
+    writeFileSync(
+      otherRepoFile,
+      [
+        JSON.stringify({ type: "session", version: 3, id: "other-sid", timestamp: "2026-12-10T10:00:01.000Z", cwd: "/other/repo" }),
+        JSON.stringify({ type: "message", id: "o1", parentId: null, timestamp: "2026-12-10T10:00:02.000Z", message: { role: "user", content: "task_pi_1" } }),
+        JSON.stringify({ type: "message", id: "o2", parentId: "o1", timestamp: "2026-12-10T10:00:05.000Z", message: { role: "assistant", usage: { totalTokens: 88_888 } } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    utimesSync(otherRepoFile, new Date(endMs), new Date(endMs));
+
+    const overrideResolver = new LocalTranscriptTokenResolver(home, { PI_CODING_AGENT_SESSION_DIR: sharedOverrideDir });
+    const fallbackRes = overrideResolver.resolveCaseRoundTranscripts(wt, [
+      { agent: "pi", startedAt: new Date(startMs).toISOString(), endedAt: new Date(endMs).toISOString(), sessionId: null, terminalHandle: "term_pi_1", orcaTaskId: "task_pi_1" },
+    ]);
+    expect(fallbackRes.roundSessionIds).toEqual([workerSid]);
+    expect(fallbackRes.caseTokens).toBe(2_900);
+  });
 });

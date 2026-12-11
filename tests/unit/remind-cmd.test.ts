@@ -482,4 +482,63 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("supports --client pi output, spec-prompt suppression on session_start, and disabled signal", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-pi-"));
+    try {
+      const repoDir = initGitRepo(tmp, "feat/pi");
+      const dbPath = join(tmp, "owlgate.v1.sqlite");
+      const stateDir = join(tmp, "state");
+
+      const rStart = await runCli(["remind", "--client", "pi", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", source: "startup", prompt: "实现 pi 支持" }),
+        env: {},
+      });
+      expect(rStart.exitCode).toBe(0);
+      expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain("[OwlGate Workflow Reminder]");
+
+      const rSpecStart = await runCli(["remind", "--client", "pi", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({
+          cwd: repoDir,
+          session_id: "pi-spec",
+          source: "startup",
+          prompt: "# OwlGate Oracle\nReview the plan.",
+        }),
+        env: {},
+      });
+      expect(parsePlain(rSpecStart.plainText)).toEqual({});
+
+      const rTurn = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", prompt: "实现 pi 支持" }),
+        env: {},
+      });
+      expect((parsePlain(rTurn.plainText) as { text?: string }).text).toContain("owlgate oracle plan");
+
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.setSetting("guidance", "0");
+      } finally {
+        store.close();
+      }
+      const rDisabled = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "pi-1", prompt: "实现 pi 支持" }),
+        env: {},
+      });
+      expect(parsePlain(rDisabled.plainText)).toEqual({ disabled: true });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

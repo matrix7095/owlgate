@@ -13599,7 +13599,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/model-family.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode"];
+var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"];
 var SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS);
 var isSupportedGateAgent = (agent) => SUPPORTED_GATE_AGENT_SET.has(agent);
 var FAMILY_PREFIXES = [
@@ -15744,7 +15744,7 @@ var OrcaCliPort = class {
     }
   }
   runWithStdin(args, stdinBody, timeoutMs = 15e3) {
-    return new Promise((resolve8) => {
+    return new Promise((resolve9) => {
       const child = spawn(this.cliBin, [...args], { shell: false, windowsHide: true, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "", timedOut = false;
       const timer = setTimeout(() => {
@@ -15761,11 +15761,11 @@ var OrcaCliPort = class {
       });
       child.on("close", (code, signal) => {
         clearTimeout(timer);
-        resolve8({ stdout, stderr, exitCode: code, signal, timedOut });
+        resolve9({ stdout, stderr, exitCode: code, signal, timedOut });
       });
       child.on("error", (err) => {
         clearTimeout(timer);
-        resolve8({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut });
+        resolve9({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut });
       });
       child.stdin.end(stdinBody, "utf8");
     });
@@ -16375,8 +16375,204 @@ function inspectOpenCodePluginSource(raw) {
   return { owned, installed: owned && normalized === BUILT_PLUGIN_SOURCE };
 }
 
+// src/kernel/pi-guidance-extension.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var OWLGATE_PI_EXTENSION_FILENAME = "owlgate-guidance.js";
+var OWLGATE_PI_EXTENSION_MARKER = "// owlgate-guidance-pi-extension";
+var BUILT_EXTENSION_SOURCE = `// owlgate-guidance-pi-extension:v1
+// Managed by OwlGate (\`owlgate guidance\`). Do not edit by hand.
+import { execFile } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+
+const PRIMER_SECTION_KEY = "owlgate_guidance_primer", TURN_SECTION_KEY = "owlgate_guidance_turn";
+const REMIND_TIMEOUT_MS = 5000, MAX_SESSIONS = 256, WIN32_UNSAFE_CMD_CHARS_RE = /["&|<>^%!\\r\\n]/;
+const boundedAdd = (s, v) => { s.delete(v); s.add(v); if (s.size > MAX_SESSIONS) s.delete(s.values().next().value); };
+const boundedSet = (m, k, v) => { m.delete(k); m.set(k, v); if (m.size > MAX_SESSIONS) m.delete(m.keys().next().value); };
+const normCmp = (p) => resolvePath(p).replace(/[\\\\/]+$/, "").toLowerCase();
+const isSameOrInside = (c, b) => { if (!b) return false; const cn = normCmp(c), bn = normCmp(b); return cn === bn || cn.startsWith(bn + "\\\\") || cn.startsWith(bn + "/"); };
+
+function findGitRoot(startDir) {
+  if (!startDir) return null;
+  const roots = [resolvePath(startDir)];
+  try { const real = realpathSync(startDir); if (real !== roots[0]) roots.push(real); } catch {}
+  for (const r of roots) {
+    for (let dir = r; ; ) {
+      try { if (existsSync(join(dir, ".git"))) return dir; } catch {}
+      const parent = dirname(dir); if (parent === dir) break; dir = parent;
+    }
+  }
+  return null;
+}
+
+const isUntrustedWinDir = (d, sCwd, wCwd) => Boolean(findGitRoot(d)) || (Boolean(sCwd) && isSameOrInside(d, sCwd)) || (Boolean(wCwd) && normCmp(d) === normCmp(wCwd));
+
+function buildRemindInvocations(eventName, sessionCwd) {
+  const baseArgs = ["remind", "--client", "pi", "--event", eventName];
+  const home = process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir();
+  if (process.platform === "win32") {
+    const comspec = process.env.ComSpec?.trim() || "cmd.exe", seen = new Set(), cands = [];
+    let workCwd = ""; try { workCwd = process.cwd(); } catch {}
+    const add = (p) => {
+      if (!p || !isAbsolute(p)) return;
+      const k = p.toLowerCase(); if (seen.has(k)) return;
+      try { if (!existsSync(p)) return; } catch { return; }
+      seen.add(k); cands.push(p);
+    };
+    const lad = process.env.LOCALAPPDATA?.trim(); if (lad) add(join(lad, "owlgate", "owlgate.cmd"));
+    add(join(home, ".local", "bin", "owlgate.cmd"));
+    for (const raw of (process.env.PATH || process.env.Path || "").split(delimiter)) {
+      const dir = raw.trim().replace(/^"+|"+$/g, "");
+      if (!dir || !isAbsolute(dir) || isUntrustedWinDir(dir, sessionCwd, workCwd)) continue;
+      for (const name of ["owlgate.exe", "owlgate.cmd", "owlgate.bat"]) add(join(dir, name));
+    }
+    const out = [];
+    for (const c of cands) {
+      const safeCwd = dirname(c);
+      if (c.toLowerCase().endsWith(".exe")) { out.push({ file: c, args: baseArgs, cwd: safeCwd, verbatim: false }); continue; }
+      if (!WIN32_UNSAFE_CMD_CHARS_RE.test(c)) out.push({ file: comspec, args: ["/d", "/s", "/c", '""' + c + '" ' + baseArgs.join(" ") + '"'], cwd: safeCwd, verbatim: true });
+    }
+    return out;
+  }
+  const out = [{ file: "owlgate", args: baseArgs, cwd: undefined, verbatim: false }];
+  const localShim = join(home, ".local", "bin", "owlgate");
+  try { if (existsSync(localShim)) out.push({ file: localShim, args: baseArgs, cwd: undefined, verbatim: false }); } catch {}
+  return out;
+}
+
+function parseRemindStdout(stdout) {
+  const t = typeof stdout === "string" ? stdout.trim() : "";
+  if (!t) return { ok: true, text: null, disabled: false };
+  try {
+    const p = JSON.parse(t);
+    if (!p || typeof p !== "object" || Array.isArray(p)) return { ok: true, text: null, disabled: false };
+    return { ok: true, text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true };
+  } catch { return { ok: false, text: null, disabled: false }; }
+}
+
+function execRemindOnce(inv, stdinJson, env) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
+    try {
+      const child = execFile(inv.file, inv.args, {
+        timeout: REMIND_TIMEOUT_MS, maxBuffer: 256 * 1024, windowsHide: true, env,
+        ...(inv.cwd ? { cwd: inv.cwd } : {}), ...(inv.verbatim ? { windowsVerbatimArguments: true } : {}),
+      }, (err, stdout) => {
+        if (err) {
+          const code = err && typeof err.code === "string" ? err.code : "";
+          done({ ok: false, retryable: code === "ENOENT" || code === "EINVAL" || code === "EACCES" || process.platform === "win32", stdout: "" });
+        } else done({ ok: true, retryable: false, stdout: typeof stdout === "string" ? stdout : "" });
+      });
+      if (child.stdin) { child.stdin.on("error", () => {}); child.stdin.end(stdinJson); }
+    } catch (err) {
+      const code = err && typeof err.code === "string" ? err.code : "";
+      done({ ok: false, retryable: code === "ENOENT" || code === "EINVAL" || code === "EACCES", stdout: "" });
+    }
+  });
+}
+
+async function runRemind(eventName, payload) {
+  if (process.env.OWLGATE_ACTIVE === "1") return { ok: true, text: null, disabled: false };
+  const stdinJson = JSON.stringify(payload) + "\\n";
+  for (const inv of buildRemindInvocations(eventName, typeof payload?.cwd === "string" ? payload.cwd : "")) {
+    const res = await execRemindOnce(inv, stdinJson, process.env);
+    if (res.ok) return parseRemindStdout(res.stdout);
+    if (!res.retryable) break;
+  }
+  return { ok: false, text: null, disabled: false };
+}
+
+function resolveSessionCwd(ctx) {
+  const fromCtx = typeof ctx?.cwd === "string" && ctx.cwd.trim() ? ctx.cwd.trim() : "";
+  if (fromCtx) return fromCtx;
+  try {
+    const fromSm = typeof ctx?.sessionManager?.getCwd === "function" ? ctx.sessionManager.getCwd() : "";
+    if (typeof fromSm === "string" && fromSm.trim()) return fromSm.trim();
+  } catch {}
+  return "";
+}
+
+function resolveSessionId(ctx, cwd) {
+  try {
+    const sid = typeof ctx?.sessionManager?.getSessionId === "function" ? ctx.sessionManager.getSessionId() : "";
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return cwd || "default";
+}
+
+function clearSections(event) {
+  const sections = event?.systemPromptOptions?.sections;
+  if (sections && typeof sections === "object" && !Array.isArray(sections)) {
+    delete sections[PRIMER_SECTION_KEY];
+    delete sections[TURN_SECTION_KEY];
+  }
+}
+
+export default function owlgateGuidanceExtension(pi) {
+  if (!pi || typeof pi.on !== "function") return;
+  const primed = new Set(), compacted = new Set(), activePrimer = new Map();
+  const forget = (sid) => { primed.delete(sid); compacted.delete(sid); activePrimer.delete(sid); };
+
+  pi.on("session_compact", (_event, ctx) => {
+    const sid = resolveSessionId(ctx, resolveSessionCwd(ctx));
+    boundedAdd(compacted, sid);
+  });
+
+  pi.on("session_shutdown", (_event, ctx) => {
+    forget(resolveSessionId(ctx, resolveSessionCwd(ctx)));
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (process.env.OWLGATE_ACTIVE === "1") { clearSections(event); return; }
+    if (typeof event?.messageType === "string" && event.messageType !== "user") return;
+    const cwd = resolveSessionCwd(ctx);
+    if (!cwd) return;
+    const sessionId = resolveSessionId(ctx, cwd);
+    const promptText = typeof event?.prompt === "string" ? event.prompt : "";
+    const wasCompacted = compacted.has(sessionId);
+
+    let primerRes = { ok: true, text: null, disabled: false };
+    if (!primed.has(sessionId) || wasCompacted) {
+      primerRes = await runRemind("session_start", { cwd, session_id: sessionId, source: wasCompacted ? "compact" : "startup", prompt: promptText });
+      if (primerRes.disabled) { forget(sessionId); clearSections(event); return; }
+      if (primerRes.ok) {
+        boundedAdd(primed, sessionId);
+        compacted.delete(sessionId);
+        if (primerRes.text) boundedSet(activePrimer, sessionId, primerRes.text);
+        else activePrimer.delete(sessionId);
+      }
+    }
+
+    const turnRes = await runRemind("turn_start", { cwd, session_id: sessionId, prompt: promptText });
+    if (turnRes.disabled) { forget(sessionId); clearSections(event); return; }
+
+    const sections = event?.systemPromptOptions?.sections;
+    if (sections && typeof sections === "object" && !Array.isArray(sections)) {
+      const primerText = activePrimer.get(sessionId);
+      if (primerText) sections[PRIMER_SECTION_KEY] = primerText;
+      else delete sections[PRIMER_SECTION_KEY];
+      if (turnRes.text) sections[TURN_SECTION_KEY] = turnRes.text;
+      else delete sections[TURN_SECTION_KEY];
+      return;
+    }
+
+    const combined = [primerRes.text, turnRes.text].filter(Boolean).join("\\n\\n");
+    if (!combined) return;
+    const basePrompt = typeof event?.systemPrompt === "string" ? event.systemPrompt : "";
+    return { systemPrompt: basePrompt ? basePrompt + "\\n\\n" + combined : combined };
+  });
+}
+`;
+var buildPiGuidanceExtensionSource = () => BUILT_EXTENSION_SOURCE;
+function inspectPiExtensionSource(raw) {
+  const normalized = raw.replace(/\r\n/g, "\n"), owned = normalized.includes(OWLGATE_PI_EXTENSION_MARKER);
+  return { owned, installed: owned && normalized === BUILT_EXTENSION_SOURCE };
+}
+
 // src/kernel/guidance.ts
-var SUPPORTED_GUIDANCE_AGENTS = ["claude", "antigravity", "codex", "opencode"];
+var SUPPORTED_GUIDANCE_AGENTS = ["claude", "antigravity", "codex", "opencode", "pi"];
 var OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance";
 var OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
 var CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
@@ -16388,7 +16584,7 @@ var HOOK_EVENT_SPECS = [
   { eventKey: "SessionStart", trustEvent: "session_start", event: "session_start" },
   { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", event: "turn_start" }
 ];
-var isSupportedGuidanceAgent = (id) => id === "claude" || id === "antigravity" || id === "codex" || id === "opencode";
+var isSupportedGuidanceAgent = (id) => id === "claude" || id === "antigravity" || id === "codex" || id === "opencode" || id === "pi";
 var normalizeGuidanceAgentId = (raw) => {
   const l = raw.trim().toLowerCase();
   return l === "agy" || l === "antigravity" ? "antigravity" : l;
@@ -17717,12 +17913,13 @@ function promotePolicyKeys(input) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join9 } from "node:path";
+import { join as join9, resolve as resolve5 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
 var AGY_META_BYTES = 512;
 var AGY_NEEDLE_BYTES = 32768;
 var CLAUDE_NEEDLE_BYTES = 65536;
+var PI_NEEDLE_BYTES = 65536;
 var CODEX_NEEDLE_BYTES = 262144;
 var CODEX_TAIL_BYTES = 131072;
 var MAX_NEEDLE_CANDIDATES = 6;
@@ -17748,6 +17945,62 @@ function extractCodexSessionId(fp, head) {
   const m = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
   if (m?.[1]?.trim()) return m[1].trim();
   return UUID_TAIL_RE.exec(fp)?.[1];
+}
+function parsePiHeader(fp, head) {
+  const firstLine = head.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine) {
+    try {
+      const parsed = JSON.parse(firstLine);
+      if (parsed && typeof parsed === "object" && parsed.type === "session") {
+        const sessionId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : void 0;
+        const timestampMs = typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : Number.NaN;
+        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? normalizeWorktreePath(parsed.cwd) : void 0;
+        return { ...sessionId ? { sessionId } : {}, timestampMs, ...cwdNorm ? { cwdNorm } : {} };
+      }
+    } catch {
+    }
+  }
+  const base = fp.split(/[\\/]/).pop() ?? "";
+  const m = /_([^_]+)\.jsonl$/.exec(base);
+  const fallbackId = m?.[1]?.trim() || (base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : void 0);
+  return { ...fallbackId ? { sessionId: fallbackId } : {}, timestampMs: Number.NaN };
+}
+function sumPiUsageObj(u) {
+  if (!u || typeof u !== "object" || Array.isArray(u)) return 0;
+  const rec = u;
+  const tot = rec["totalTokens"];
+  if (typeof tot === "number" && Number.isFinite(tot) && tot > 0) return Math.round(tot);
+  const parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] === "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
+  return parts > 0 ? Math.round(parts) : 0;
+}
+function parsePiUsageTokens(filePath) {
+  try {
+    const byEntryId = /* @__PURE__ */ new Map();
+    let total = 0;
+    for (const line of readFileSync7(filePath, "utf8").split("\n")) {
+      if (!line.includes('"usage"')) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      let tokens = 0;
+      if (parsed.type === "message") {
+        if (parsed.message?.role === "assistant") tokens = sumPiUsageObj(parsed.message.usage);
+      } else if (parsed.type === "usage" || parsed.type === "compaction" || parsed.type === "branch_summary") {
+        tokens = sumPiUsageObj(parsed.usage);
+      }
+      if (tokens <= 0) continue;
+      const entryId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
+      if (entryId) byEntryId.set(entryId, Math.max(byEntryId.get(entryId) ?? 0, tokens));
+      else total += tokens;
+    }
+    for (const v of byEntryId.values()) total += v;
+    return total > 0 ? total : null;
+  } catch {
+    return null;
+  }
 }
 function collectRoundNeedles(r) {
   const out = [];
@@ -17831,13 +18084,16 @@ function parseCodexUsageTokens(filePath, size) {
 }
 var LocalTranscriptTokenResolver = class {
   homeDir;
+  env;
   claudeDirCache = /* @__PURE__ */ new Map();
   codexDateCache = /* @__PURE__ */ new Map();
+  piDirCache = /* @__PURE__ */ new Map();
   tokenCache = /* @__PURE__ */ new Map();
   prefixCache = /* @__PURE__ */ new Map();
   agyDirsCache = null;
-  constructor(homeDir = homedir5()) {
+  constructor(homeDir = homedir5(), env = process.env) {
     this.homeDir = homeDir;
+    this.env = env;
   }
   readPrefixCached(filePath, maxBytes) {
     const key = `${filePath}\0${maxBytes}`;
@@ -17883,6 +18139,43 @@ var LocalTranscriptTokenResolver = class {
     this.codexDateCache.set(key, out);
     return out;
   }
+  listPiFiles(worktreePath) {
+    const resolvedWt = /^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/") ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve5(worktreePath);
+    const encoded = `--${resolvedWt.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+    const cached = this.piDirCache.get(encoded);
+    if (cached) return cached;
+    const dirs = [];
+    const seenDirs = /* @__PURE__ */ new Set();
+    const addDir = (d, requireCwdMatch) => {
+      const t = d?.trim();
+      if (!t || seenDirs.has(t)) return;
+      seenDirs.add(t);
+      dirs.push({ dir: t, requireCwdMatch });
+    };
+    const envSessionDir = this.env["PI_CODING_AGENT_SESSION_DIR"]?.trim();
+    const envAgentDir = this.env["PI_CODING_AGENT_DIR"]?.trim();
+    const defaultDirs = /* @__PURE__ */ new Set([
+      ...envAgentDir ? [join9(envAgentDir, "sessions", encoded)] : [],
+      join9(this.homeDir, ".pi", "agent", "sessions", encoded)
+    ]);
+    if (envSessionDir) addDir(envSessionDir, !defaultDirs.has(envSessionDir));
+    if (envAgentDir) addDir(join9(envAgentDir, "sessions", encoded), false);
+    addDir(join9(this.homeDir, ".pi", "agent", "sessions", encoded), false);
+    const seenFiles = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const { dir, requireCwdMatch } of dirs) {
+      const items = scanJsonlDir(dir, (path, st, head) => {
+        if (seenFiles.has(path)) return null;
+        seenFiles.add(path);
+        const hdr = parsePiHeader(path, head);
+        const ts = Number.isFinite(hdr.timestampMs) ? hdr.timestampMs : st.birthtimeMs;
+        return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...hdr.cwdNorm ? { cwdNorm: hdr.cwdNorm } : {}, ...requireCwdMatch ? { requireCwdMatch: true } : {}, ...hdr.sessionId ? { sessionId: hdr.sessionId } : {} } : null;
+      });
+      out.push(...items);
+    }
+    this.piDirCache.set(encoded, out);
+    return out;
+  }
   listAgyBrainDirs() {
     if (this.agyDirsCache !== null) return this.agyDirsCache;
     const brainRoot = join9(this.homeDir, ".gemini", "antigravity-cli", "brain");
@@ -17926,7 +18219,7 @@ var LocalTranscriptTokenResolver = class {
   }
   getFileTokens(agent, filePath, size = 0) {
     if (this.tokenCache.has(filePath)) return this.tokenCache.get(filePath) ?? null;
-    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : parseCodexUsageTokens(filePath, size);
+    const val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, size) : parsePiUsageTokens(filePath);
     this.tokenCache.set(filePath, val);
     return val;
   }
@@ -17937,7 +18230,7 @@ var LocalTranscriptTokenResolver = class {
       if (exact) return { file: exact, verifiedSessionId: stored };
     }
     const needles = collectRoundNeedles(r);
-    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
+    const maxBytes = agent === "claude" ? CLAUDE_NEEDLE_BYTES : agent === "pi" ? PI_NEEDLE_BYTES : CODEX_NEEDLE_BYTES;
     const inWindow = files.filter((f) => accept(f) && Math.abs(f.startMs - startMs) < MATCH_WINDOW_MS).sort((a, b) => {
       const aAfter = a.startMs >= startMs - 15e3 ? 0 : 1;
       const bAfter = b.startMs >= startMs - 15e3 ? 0 : 1;
@@ -17981,7 +18274,7 @@ var LocalTranscriptTokenResolver = class {
         roundSessionIds.push(agyId);
         continue;
       }
-      if (ag !== "claude" && ag !== "codex") {
+      if (ag !== "claude" && ag !== "codex" && ag !== "pi") {
         roundTokens.push(null);
         roundSessionIds.push(handle ? sessionByTerminal.get(handle) ?? null : null);
         continue;
@@ -17992,8 +18285,8 @@ var LocalTranscriptTokenResolver = class {
         roundTokens.push(null);
         continue;
       }
-      const files = ag === "claude" ? this.listClaudeFiles(worktreePath) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
-      const accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm;
+      const files = ag === "claude" ? this.listClaudeFiles(worktreePath) : ag === "pi" ? this.listPiFiles(worktreePath) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt)));
+      const accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : ag === "pi" ? (f) => (f.requireCwdMatch ? f.cwdNorm === targetNorm : f.cwdNorm ? f.cwdNorm === targetNorm : true) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm;
       const { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept);
       const resolvedSid = verifiedSessionId;
       if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);
@@ -18435,14 +18728,14 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
+import { dirname as dirname8, join as join12, resolve as resolve7 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
-import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join11, resolve as resolve5 } from "node:path";
+import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join11, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"];
 var hashCodexHookIdentity = (identity) => `sha256:${createHash5("sha256").update(identity).digest("hex")}`;
@@ -18465,7 +18758,7 @@ function expandCanonicalRoots(roots) {
   const out = /* @__PURE__ */ new Set();
   for (const r of roots) {
     if (!r || !isAbsolute2(r)) continue;
-    const norm = resolve5(r);
+    const norm = resolve6(r);
     out.add(norm);
     try {
       out.add(realpathSync5(norm));
@@ -18484,7 +18777,7 @@ function defaultTrustedGitRoots(homeDir, extraRoots = []) {
   ]);
 }
 function findUntrustedGitRoot(start, trustedRoots) {
-  for (let dir = resolve5(start); ; ) {
+  for (let dir = resolve6(start); ; ) {
     if (existsSync10(join11(dir, ".git"))) {
       let realDir = dir;
       try {
@@ -18747,8 +19040,8 @@ async function openCodexAppServerSession(opts) {
     request(method, params) {
       if (dead) return Promise.reject(dead);
       const id = ++nextId;
-      return new Promise((resolve8, reject) => {
-        pending.set(id, { resolve: resolve8, reject });
+      return new Promise((resolve9, reject) => {
+        pending.set(id, { resolve: resolve9, reject });
         send({ id, method, params });
       });
     },
@@ -18859,7 +19152,7 @@ function resolveOrcaUserDataDir(opts) {
 function dedupePaths(paths) {
   const seen = /* @__PURE__ */ new Set(), out = [];
   for (const p of paths) {
-    let key = resolve6(p);
+    let key = resolve7(p);
     try {
       if (existsSync11(p)) key = realpathSync6(p);
     } catch {
@@ -18894,7 +19187,7 @@ function discoverClaudeSettingsPaths(opts) {
   return dedupePaths(candidates);
 }
 function discoverCodexHookLocations(opts) {
-  const codexHome = resolve6(resolveEnv(opts)["CODEX_HOME"]?.trim() || join12(resolveHome(opts), ".codex"));
+  const codexHome = resolve7(resolveEnv(opts)["CODEX_HOME"]?.trim() || join12(resolveHome(opts), ".codex"));
   return { hooksJsonPath: join12(codexHome, "hooks.json"), configTomlPath: join12(codexHome, "config.toml"), present: existsSync11(codexHome) || Boolean(opts?.agentInstalled) };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
@@ -18913,6 +19206,14 @@ function discoverOpenCodePluginPaths(opts) {
     }
   }
   return dedupePaths(candidates);
+}
+var resolvePiAgentDir = (opts) => {
+  const envDir = resolveEnv(opts)["PI_CODING_AGENT_DIR"]?.trim();
+  return envDir || join12(resolveHome(opts), ".pi", "agent");
+};
+function discoverPiExtensionPaths(opts) {
+  const agentDir = resolvePiAgentDir(opts), extPath = join12(agentDir, "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+  return existsSync11(extPath) || existsSync11(agentDir) || opts?.agentInstalled ? [extPath] : [];
 }
 function readJsonObjectStrict(filePath) {
   if (!existsSync11(filePath)) return {};
@@ -19004,6 +19305,16 @@ function inspectClientGuidanceHooks(agentId, opts) {
       }
     });
   }
+  if (agentId === "pi") {
+    return discoverPiExtensionPaths(opts).map((filePath) => {
+      if (!existsSync11(filePath)) return { path: filePath, installed: false };
+      try {
+        return { path: filePath, installed: inspectPiExtensionSource(readFileSync10(filePath, "utf8")).installed };
+      } catch {
+        return { path: filePath, installed: false };
+      }
+    });
+  }
   const codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   const notInstalled = [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
@@ -19050,6 +19361,23 @@ function installClientGuidanceHooks(agentId, opts) {
       }
     }
     writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource());
+    updatedPaths.push(targetPath);
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
+  if (agentId === "pi") {
+    const targetPath = join12(resolvePiAgentDir(opts), "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+    if (existsSync11(targetPath)) {
+      try {
+        if (!inspectPiExtensionSource(readFileSync10(targetPath, "utf8")).owned) {
+          warnings.push(`File is not an OwlGate-managed Pi extension; skipped overwrite: ${targetPath}`);
+          return { updatedPaths, preservedInertSlots: 0, warnings };
+        }
+      } catch (err) {
+        warnings.push(`Failed to read existing Pi extension file; skipped overwrite: ${targetPath} (${errMsg2(err)})`);
+        return { updatedPaths, preservedInertSlots: 0, warnings };
+      }
+    }
+    writeTextAtomic(targetPath, buildPiGuidanceExtensionSource());
     updatedPaths.push(targetPath);
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
@@ -19106,6 +19434,22 @@ function uninstallClientGuidanceHooks(agentId, opts) {
         updatedPaths.push(filePath);
       } catch (err) {
         warnings.push(`Failed to remove OpenCode plugin: ${filePath} (${errMsg2(err)})`);
+      }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+  if (agentId === "pi") {
+    for (const filePath of discoverPiExtensionPaths(opts)) {
+      if (!existsSync11(filePath)) continue;
+      try {
+        if (!inspectPiExtensionSource(readFileSync10(filePath, "utf8")).owned) {
+          warnings.push(`File is not an OwlGate-managed Pi extension; skipped removal: ${filePath}`);
+          continue;
+        }
+        unlinkSync(filePath);
+        updatedPaths.push(filePath);
+      } catch (err) {
+        warnings.push(`Failed to remove Pi extension: ${filePath} (${errMsg2(err)})`);
       }
     }
     return { updatedPaths, preservedInertSlots, warnings };
@@ -19179,7 +19523,7 @@ function readRemindDbState(dbPath, query) {
 }
 
 // src/apps/cli/commands/guidance-cmd.ts
-var DISPLAY_NAMES = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode" };
+var DISPLAY_NAMES = { claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode", pi: "Pi" };
 var STATE_LABELS = {
   active: "active",
   paused_by_switch: "paused",
@@ -19228,7 +19572,8 @@ function discoverInstalledAgents(opts) {
     ...discoverClaudeSettingsPaths(opts).length ? [{ id: "claude", name: DISPLAY_NAMES.claude }] : [],
     ...discoverAntigravityHookPaths(opts).length ? [{ id: "antigravity", name: DISPLAY_NAMES.antigravity }] : [],
     ...discoverCodexHookLocations(opts).present ? [{ id: "codex", name: DISPLAY_NAMES.codex }] : [],
-    ...discoverOpenCodePluginPaths(opts).length ? [{ id: "opencode", name: DISPLAY_NAMES.opencode }] : []
+    ...discoverOpenCodePluginPaths(opts).length ? [{ id: "opencode", name: DISPLAY_NAMES.opencode }] : [],
+    ...discoverPiExtensionPaths(opts).length ? [{ id: "pi", name: DISPLAY_NAMES.pi }] : []
   ];
 }
 function buildGuidanceStatus(opts) {
@@ -19285,7 +19630,7 @@ async function handleGuidance(args, ctx, extraOpts) {
       [...updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `Note: ${w}`)]
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
 }
 
 // src/apps/cli/worktree-badge-service.ts
@@ -40776,7 +41121,7 @@ import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname9, join as join13, resolve as resolve7 } from "node:path";
+import { dirname as dirname9, join as join13, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 var DEFAULT_RELEASE_TAG = "v3.4.1";
@@ -40893,7 +41238,7 @@ function compareSemver(a, b) {
 }
 var resolvePluginRoot = () => {
   const c = fileURLToPath3(import.meta.url);
-  return c.endsWith(".ts") ? resolve7(dirname9(c), "..", "..", "..") : resolve7(dirname9(c), "..");
+  return c.endsWith(".ts") ? resolve8(dirname9(c), "..", "..", "..") : resolve8(dirname9(c), "..");
 };
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   const entry = join13(pluginRoot, "bin", "owlgate.mjs");
@@ -41308,9 +41653,9 @@ function enqueueEnvCommand(envName, fn, priority = "high") {
     q.running = true;
     nextJob();
   };
-  return new Promise((resolve8, reject) => {
+  return new Promise((resolve9, reject) => {
     const runJob = () => {
-      Promise.resolve().then(fn).then(resolve8, reject).finally(() => {
+      Promise.resolve().then(fn).then(resolve9, reject).finally(() => {
         q.running = false;
         pump();
       });
@@ -41860,7 +42205,7 @@ function buildRemoteModelsProbeCommand(isWindows, nonce) {
       `if(!(gcm orca)){Write-Output("@@OG"+"${errTag} 127");exit 0};`,
       `$r=(& orca agent installed --json|Out-String);$rc=$LASTEXITCODE;$ag=@();$ie=$null;`,
       `try{$j=$r|ConvertFrom-Json;if($rc -eq 0 -and $j.ok -and $null -ne $j.result.agents){`,
-      `$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode')}|select -u)`,
+      `$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode','pi')}|select -u)`,
       `}else{$ie=if($j.error.message){"$($j.error.message)"}elseif($j.error){"$($j.error)"}else{'agent_installed_failed'};`,
       `$ag=@('claude','codex')}}catch{$ie='agent_installed_failed';$ag=@('claude','codex')};`,
       `$m=@{};foreach($a in $ag){try{$m[$a]=(& orca agent models --agent $a --json|Out-String|ConvertFrom-Json)}`,
@@ -41873,7 +42218,7 @@ function buildRemoteModelsProbeCommand(isWindows, nonce) {
     ].join("");
   }
   const qJs = [
-    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
+    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode","pi"]),',
     'run=(a,t)=>new Promise(r=>execFile("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024},',
     "(e,o)=>{if(e)return r({ok:false,error:String(e.message||e)});",
     "try{r(JSON.parse(o))}catch(p){r({ok:false,error:String(p.message||p)})}}));",
@@ -43103,6 +43448,7 @@ var buildRemoteAgentResumeCommand = (agent, sessionId) => {
   if (a === "codex") return `codex resume ${cleanId}`;
   if (a === "antigravity" || a === "agy") return `agy --resume ${cleanId}`;
   if (a === "opencode") return `opencode --session ${cleanId}`;
+  if (a === "pi") return `pi --session ${cleanId}`;
   return null;
 };
 function normJumpPath(p) {
@@ -45016,7 +45362,7 @@ var MAX_LIVE_TERMINAL_ENTRIES = 200;
 var FAIL_COOLDOWN_MS = 1e4;
 var MAX_FAIL_BACKOFF_MS = 3e5;
 var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
-var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
+var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi" };
 var activeWorkerCleanups = /* @__PURE__ */ new Set();
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isValidPolicySummary = (v) => isObj(v) && typeof v["source"] === "string" && isObj(v["crossFamily"]) && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string" && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
@@ -46467,20 +46813,20 @@ function createPluginWorker(deps = {}) {
       if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
       else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (lane.inFlight) {
-        return new Promise((resolve8) => {
+        return new Promise((resolve9) => {
           const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
           if (tail && tail.reqScope === req.scope && tail.expectHash === req.expectHash && sameExpectPath(tail.expectPath, reqExpectPath)) {
             tail.patch = mergePolicySavePatch(tail.patch, req.patch);
-            tail.resolveList.push(resolve8);
+            tail.resolveList.push(resolve9);
           } else {
-            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, locale, resolveList: [resolve8] });
+            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, locale, resolveList: [resolve9] });
           }
         });
       }
       lane.inFlight = true;
       lane.inFlightBaseHash = req.expectHash;
-      lane.idlePromise = new Promise((resolve8) => {
-        lane.resolveIdle = resolve8;
+      lane.idlePromise = new Promise((resolve9) => {
+        lane.resolveIdle = resolve9;
       });
       let firstResult;
       try {
@@ -46619,12 +46965,12 @@ function createPluginWorker(deps = {}) {
       }
       const lane = lanes.get(targetHost) ?? (lanes.set(targetHost, { inFlight: false }), lanes.get(targetHost));
       if (lane.inFlight) {
-        return new Promise((resolve8) => {
+        return new Promise((resolve9) => {
           if (lane.pending) {
             lane.pending.value = value;
             if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
-            lane.pending.resolves.push(resolve8);
-          } else lane.pending = { value, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve8] };
+            lane.pending.resolves.push(resolve9);
+          } else lane.pending = { value, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve9] };
         });
       }
       const executeRemote = async (targetValue) => {
@@ -46952,12 +47298,12 @@ function createPluginWorker(deps = {}) {
       }
       const lane = badgeWriteLanes.get(targetHost) ?? badgeWriteLanes.set(targetHost, { inFlight: false }).get(targetHost);
       if (lane.inFlight) {
-        return new Promise((resolve8) => {
+        return new Promise((resolve9) => {
           if (lane.pending) {
             lane.pending.value = nextCfg;
             if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
-            lane.pending.resolves.push(resolve8);
-          } else lane.pending = { value: nextCfg, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve8] };
+            lane.pending.resolves.push(resolve9);
+          } else lane.pending = { value: nextCfg, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve9] };
         });
       }
       const executeRemote = async (cfg) => {

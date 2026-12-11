@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
-import { buildOpenCodeGuidancePluginSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
+import { buildOpenCodeGuidancePluginSource, buildPiGuidanceExtensionSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, inspectPiExtensionSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_PI_EXTENSION_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
 
 export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly codexFallbackDirs?: readonly string[]; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
 export interface ClientHooksMutationResult { readonly updatedPaths: readonly string[]; readonly preservedInertSlots: number; readonly warnings: readonly string[]; readonly codexPending?: CodexTrustPending; }
@@ -79,6 +79,16 @@ export function discoverOpenCodePluginPaths(opts?: ClientHooksOptions): string[]
   return dedupePaths(candidates);
 }
 
+export const resolvePiAgentDir = (opts?: ClientHooksOptions): string => {
+  const envDir = resolveEnv(opts)["PI_CODING_AGENT_DIR"]?.trim();
+  return envDir || join(resolveHome(opts), ".pi", "agent");
+};
+
+export function discoverPiExtensionPaths(opts?: ClientHooksOptions): string[] {
+  const agentDir = resolvePiAgentDir(opts), extPath = join(agentDir, "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+  return existsSync(extPath) || existsSync(agentDir) || opts?.agentInstalled ? [extPath] : [];
+}
+
 function readJsonObjectStrict(filePath: string): Record<string, unknown> {
   if (!existsSync(filePath)) return {};
   const raw = readFileSync(filePath, "utf8").trim();
@@ -143,6 +153,12 @@ export function inspectClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
       try { return { path: filePath, installed: inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).installed }; } catch { return { path: filePath, installed: false }; }
     });
   }
+  if (agentId === "pi") {
+    return discoverPiExtensionPaths(opts).map((filePath) => {
+      if (!existsSync(filePath)) return { path: filePath, installed: false };
+      try { return { path: filePath, installed: inspectPiExtensionSource(readFileSync(filePath, "utf8")).installed }; } catch { return { path: filePath, installed: false }; }
+    });
+  }
   const codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   const notInstalled: GuidanceConfigPathStatus[] = [{ path: codex.hooksJsonPath, installed: false, trusted: false }];
@@ -176,6 +192,16 @@ export function installClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
       } catch (err) { warnings.push(`Failed to read existing OpenCode plugin file; skipped overwrite: ${targetPath} (${errMsg(err)})`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
     }
     writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource()); updatedPaths.push(targetPath);
+    return { updatedPaths, preservedInertSlots: 0, warnings };
+  }
+  if (agentId === "pi") {
+    const targetPath = join(resolvePiAgentDir(opts), "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+    if (existsSync(targetPath)) {
+      try {
+        if (!inspectPiExtensionSource(readFileSync(targetPath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed Pi extension; skipped overwrite: ${targetPath}`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
+      } catch (err) { warnings.push(`Failed to read existing Pi extension file; skipped overwrite: ${targetPath} (${errMsg(err)})`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
+    }
+    writeTextAtomic(targetPath, buildPiGuidanceExtensionSource()); updatedPaths.push(targetPath);
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
   const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true }), current = tryReadJson(codex.hooksJsonPath, warnings);
@@ -224,6 +250,16 @@ export function uninstallClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Cl
         if (!inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped removal: ${filePath}`); continue; }
         unlinkSync(filePath); updatedPaths.push(filePath);
       } catch (err) { warnings.push(`Failed to remove OpenCode plugin: ${filePath} (${errMsg(err)})`); }
+    }
+    return { updatedPaths, preservedInertSlots, warnings };
+  }
+  if (agentId === "pi") {
+    for (const filePath of discoverPiExtensionPaths(opts)) {
+      if (!existsSync(filePath)) continue;
+      try {
+        if (!inspectPiExtensionSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed Pi extension; skipped removal: ${filePath}`); continue; }
+        unlinkSync(filePath); updatedPaths.push(filePath);
+      } catch (err) { warnings.push(`Failed to remove Pi extension: ${filePath} (${errMsg(err)})`); }
     }
     return { updatedPaths, preservedInertSlots, warnings };
   }
