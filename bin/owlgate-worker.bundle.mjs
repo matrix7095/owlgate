@@ -40921,16 +40921,16 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
         assertActive();
         const [remainingMs, timeoutErr] = [deadline - Date.now(), index_exports.worker_remote_cli_transfer_timeout({ envName, chunk: String(chunkIdx), total: String(totalChunks) }, o)];
-        if (remainingMs <= 0) throw new Error(timeoutErr);
+        if (remainingMs <= 0) return { ok: false, message: timeoutErr };
         let sent;
         try {
           sent = await runOrcaJsonAsync(orcaBin, subTermArgs("send", envName, handle, "--text", framedPayload.slice(i, i + chunkSize)), Math.min(25e3, remainingMs));
         } catch (err) {
-          if (isExecTimeoutError(err) || Date.now() >= deadline) throw new Error(timeoutErr);
-          throw new Error(index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(err) }, o));
+          if (isExecTimeoutError(err) || Date.now() >= deadline) return { ok: false, message: timeoutErr };
+          return { ok: false, message: index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(err) }, o) };
         }
-        if (sent?.["ok"] === false) throw new Error(index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(sent["error"] ?? "terminal send failed") }, o));
-        if (Date.now() >= deadline) throw new Error(index_exports.worker_remote_cli_install_timeout({ envName }, o));
+        if (sent?.["ok"] === false) return { ok: false, message: index_exports.worker_remote_cli_transfer_failed({ envName, chunk: String(chunkIdx), total: String(totalChunks), detail: extractExecErrorDetail(sent["error"] ?? "terminal send failed") }, o) };
+        if (Date.now() >= deadline) return { ok: false, message: index_exports.worker_remote_cli_install_timeout({ envName }, o) };
       }
       await pollFor((t) => INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t), deadline);
       const okLine = accumulated.map((l) => cleanTerminalLine(l).trim()).find((l) => INSTALL_OK_RE.test(l));
