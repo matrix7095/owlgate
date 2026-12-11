@@ -188,6 +188,7 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "diagnostics.clear": { ok: true },
     "v1.jump": { ok: true, mode: "focused" },
     "v1.openFile": { ok: true },
+    "v1.setLocale": { ok: true },
     "v1.guidance.status": { ok: true, hostId: snap.hostId, status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
     "v1.guidance.action": { ok: true, hostId: snap.hostId, message: "已更新 Agent 自动提醒配置", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
     "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: "src/** 有改动", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
@@ -198,19 +199,62 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
 const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) =>
   ({ storage, requests: baseRequests(snap, extra) });
 
+const SAMPLE_PIPELINES_EN: readonly WorktreePipelineView[] = [
+  mkPipe("/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
+    { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
+    [
+      mkStep("rev-001#3", "Review R3", 3, "running", "RUNNING", "Checking 2 remaining items", "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
+        mkTrig("src/** changed", "9f3e2a1000000"), { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true }),
+      mkStep("rev-001#2", "Review R2", 2, "block", "BLOCK", "1 fixed, 2 left", "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
+        mkTrig("src/** changed", "7a1b2c3000000"), { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
+      mkStep("rev-001#1", "Review R1", 1, "block", "BLOCK", "3 issues found", "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
+        mkTrig("src/** changed", "614a79b000000"), { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
+      mkStep("plan-001#1", "Plan", 1, "approve", "APPROVE", "1 advisory watchpoint", "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
+        mkTrig("plan-panel-cache.md", null, null, "manual"), { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" }),
+    ],
+    [
+      mkFinding("F1", "blocker", "Cache key missing hostId", "panel.tsx", 3790, "resolved", "Scope cache key by hostId"),
+      mkFinding("F2", "blocker", "Selector reads stale path", "panel.tsx", 3821, "open", "Read active workspace path"),
+      mkFinding("F3", "blocker", "Offline host not covered", "v1-panel-service.ts", 412, "open", "Add offline fallback test"),
+    ]),
+  mkPipe("/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
+    { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
+    [mkStep("rev-002#3", "Review R3", 3, "pass", "PASS", "All issues verified fixed", "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
+      mkTrig("Default review", "abc1234000000"), { resolved: ["G1", "G2"], sessionId: "sess-amp-3" })]),
+  mkPipe("/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
+    { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
+    [mkStep("rev-003#3", "Review R3", 3, "human", "ESCALATE_HUMAN", "No agreement after 3 rounds", "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
+      mkTrig("High-risk L2 change", "deadbee000000", 0), { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" })]),
+];
+
+const POPULATED_SNAPSHOT_EN: V1PanelSnapshot = {
+  ...POPULATED_SNAPSHOT,
+  connection: "Local CLI",
+  delegation: {
+    ...POPULATED_SNAPSHOT.delegation!,
+    reason: "Within online working hours",
+  },
+  pipelines: SAMPLE_PIPELINES_EN,
+};
+
 export default defineCheck({
-  timeline_worktree: mkScenario({ panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_worktree_empty: mkScenario({ panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT, {
+  timeline_worktree: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT),
+  timeline_worktree_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
+  timeline_worktree_empty: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT, {
     "v1.workspaceHost": { hostId: "local", workspaceId: "repo-1::/repo/rorqual", repoRoot: "/repo", worktreePath: "/repo/rorqual", displayName: "rorqual", branch: "matrix7095/rorqual" },
   }),
-  timeline_project: mkScenario({ panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT),
-  timeline_host: mkScenario({ panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT),
-  settings_policy: mkScenario({ panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
-  settings_system: mkScenario({ panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT),
-  cli_missing: mkScenario({ panelTab: "timeline", activeHost: "env:WinNas" }, CLI_MISSING_SNAPSHOT),
-  offline: mkScenario({ panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, OFFLINE_SNAPSHOT),
+  timeline_project: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT),
+  timeline_project_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "project", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
+  timeline_host: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT),
+  timeline_host_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "host", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
+  settings_policy: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...POPULATED_SNAPSHOT, policy: REPO_OVERRIDE_POLICY }),
+  settings_policy_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...POPULATED_SNAPSHOT_EN, policy: REPO_OVERRIDE_POLICY }),
+  settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT),
+  settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
+  cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, CLI_MISSING_SNAPSHOT),
+  offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, OFFLINE_SNAPSHOT),
   delegation_active: mkScenario(
-    { panelTab: "timeline", listScope: "host", activeHost: "local" },
+    { "panel.locale": "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
     {
       ...POPULATED_SNAPSHOT,
       presence: "resting",
@@ -240,6 +284,46 @@ export default defineCheck({
             optionId: "opt-a",
             confidence: "high",
             rationale: "沿用现有缓存键结构，改动最小且完全可逆",
+            compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
+            reviewStatus: "pending",
+            reviewedAt: null,
+            createdAt: "2026-12-08T02:10:00.000Z",
+          },
+        ],
+      },
+    },
+  ),
+  delegation_active_en: mkScenario(
+    { "panel.locale": "en", panelTab: "timeline", listScope: "host", activeHost: "local" },
+    {
+      ...POPULATED_SNAPSHOT_EN,
+      presence: "resting",
+      delegation: {
+        supported: true,
+        presence: "resting",
+        route: "auto_decide",
+        reason: "Active delegation lease",
+        enabled: true,
+        activeLease: {
+          leaseId: "lease-demo-1",
+          scopeType: "repo",
+          repo: "matrix7095/owlgate",
+          maxDecisions: 5,
+          usedDecisions: 1,
+          grantedAt: "2026-12-08T01:00:00.000Z",
+          expiresAt: "2026-12-08T05:00:00.000Z",
+        },
+        remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
+        remainingBudget: 4,
+        scriptProbe: { ok: true, state: "resting", reason: "night window" },
+        pendingDecisions: [
+          {
+            caseId: "dec-001",
+            leaseId: "lease-demo-1",
+            route: "auto_decide",
+            optionId: "opt-a",
+            confidence: "high",
+            rationale: "Reuse existing cache key structure; minimal and reversible",
             compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
             reviewStatus: "pending",
             reviewedAt: null,

@@ -1,4 +1,5 @@
 import type { OrcaApiVersion, OrcaStatusBarUpdateParams } from "orca/worker";
+import { DEFAULT_LOCALE, formatLocalHostLabel, m, type SupportedLocale } from "./i18n/index.js";
 import type { PipelineStepView, V1PanelSnapshot, WorktreePipelineView } from "./v1-panel-service.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
@@ -24,14 +25,15 @@ export function supportsHostApiMinor(
   return api.major > 1 || (api.major === 1 && api.minor >= minMinor);
 }
 
-function formatRunningStageLabel(step: PipelineStepView | undefined): string {
-  if (!step) return "进行中";
+function formatRunningStageLabel(step: PipelineStepView | undefined, locale: SupportedLocale): { readonly label: string; readonly concrete: boolean } {
+  const o = { locale };
+  if (!step) return { label: m.statusbar_stage_running({}, o), concrete: false };
   const round = Math.max(1, Math.floor(step.round || 1));
-  if (step.kind === "plan") return round > 1 ? `方案中 R${round}` : "方案中";
-  if (step.role === "reviewer" || step.kind === "review") return `审核中 R${round}`;
-  if (step.kind === "decide") return "决策中";
-  if (step.kind === "arbitrate") return "仲裁中";
-  return "进行中";
+  if (step.kind === "plan") return { label: round > 1 ? m.statusbar_stage_plan_round({ round }, o) : m.statusbar_stage_plan({}, o), concrete: true };
+  if (step.role === "reviewer" || step.kind === "review") return { label: m.statusbar_stage_review({ round }, o), concrete: true };
+  if (step.kind === "decide") return { label: m.statusbar_stage_decide({}, o), concrete: true };
+  if (step.kind === "arbitrate") return { label: m.statusbar_stage_arbitrate({}, o), concrete: true };
+  return { label: m.statusbar_stage_running({}, o), concrete: false };
 }
 
 function formatCompactElapsed(ms: number | null): string {
@@ -54,27 +56,29 @@ function worktreeShortName(worktreePath: string): string {
 export function deriveStatusBarUpdate(
   snap: V1PanelSnapshot | null,
   activeWorktreePath?: string | null,
+  locale: SupportedLocale = DEFAULT_LOCALE,
 ): OrcaStatusBarUpdateParams {
+  const o = { locale };
   const base = { id: "owlgate", icon: "gauge" } as const;
   if (!snap) {
     return {
       ...base,
       text: "OwlGate",
       tone: "neutral",
-      tooltip: "OwlGate：点击切换侧边栏",
+      tooltip: m.statusbar_tip_default({}, o),
     };
   }
 
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
-  const hostLabel = currentHost?.label ?? (snap.hostId === "local" ? "本地" : snap.hostId.replace(/^env:/, ""));
-  const restingSuffix = snap.presence === "resting" ? " · 休息托管中" : "";
+  const hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
+  const restingSuffix = snap.presence === "resting" ? m.statusbar_resting_suffix({}, o) : "";
 
   if (snap.cliMissing) {
     return {
       ...base,
-      text: "OwlGate · 未连接",
+      text: m.statusbar_disconnected({}, o),
       tone: "danger",
-      tooltip: `OwlGate（${hostLabel}）：CLI 未安装 — 点击切换侧边栏`,
+      tooltip: m.statusbar_tip_cli_missing({ host: hostLabel }, o),
     };
   }
 
@@ -82,9 +86,9 @@ export function deriveStatusBarUpdate(
   if (isOffline) {
     return {
       ...base,
-      text: "OwlGate · 已离线",
+      text: m.statusbar_offline({}, o),
       tone: "warning",
-      tooltip: `OwlGate（${hostLabel}）：主机已离线 — 点击切换侧边栏`,
+      tooltip: m.statusbar_tip_offline({ host: hostLabel }, o),
     };
   }
 
@@ -98,9 +102,9 @@ export function deriveStatusBarUpdate(
   if (humanCount > 0) {
     return {
       ...base,
-      text: humanCount > 1 ? `OwlGate · ${humanCount} 需人工` : "OwlGate · 需人工",
+      text: humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
       tone: "danger",
-      tooltip: `OwlGate（${hostLabel}${restingSuffix}）：${humanCount} 个工作区需人工处理 — 点击切换侧边栏`,
+      tooltip: m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
     };
   }
 
@@ -115,27 +119,27 @@ export function deriveStatusBarUpdate(
       : runningPipelines;
     const primary = ordered[0]!;
     const primaryStep = primary.steps?.find((s) => s.verdict === "running");
-    const stageLabel = formatRunningStageLabel(primaryStep);
-    const hasConcreteStage = stageLabel !== "进行中";
-    const restingPill = snap.presence === "resting" ? " · 托管" : "";
+    const primaryStage = formatRunningStageLabel(primaryStep, locale);
+    const hasConcreteStage = primaryStage.concrete;
+    const restingPill = snap.presence === "resting" ? m.statusbar_resting_pill({}, o) : "";
 
     const text = runningCount === 1
-      ? `OwlGate · ${stageLabel}${restingPill}`
+      ? m.statusbar_running_one({ stage: primaryStage.label, resting: restingPill }, o)
       : matchedActive && hasConcreteStage
-        ? `OwlGate · ${stageLabel} (+${runningCount - 1})${restingPill}`
-        : `OwlGate · ${runningCount} ${hasConcreteStage ? "运行中" : "进行中"}${restingPill}`;
+        ? m.statusbar_running_primary_plus({ stage: primaryStage.label, extra: runningCount - 1, resting: restingPill }, o)
+        : m.statusbar_running_many({ count: runningCount, resting: restingPill }, o);
 
     const details = ordered.slice(0, 4).map((p) => {
       const st = p.steps?.find((s) => s.verdict === "running");
-      const label = formatRunningStageLabel(st);
+      const stage = formatRunningStageLabel(st, locale);
       const elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
       const name = worktreeShortName(p.worktreePath || p.branch || p.repo);
-      return `· ${name} · ${label}${elapsed ? ` · ${elapsed}` : ""}`;
+      return `· ${name} · ${stage.label}${elapsed ? ` · ${elapsed}` : ""}`;
     });
-    const more = ordered.length > 4 ? [`· 另有 ${ordered.length - 4} 个运行中`] : [];
+    const more = ordered.length > 4 ? [m.statusbar_running_more({ count: ordered.length - 4 }, o)] : [];
     const tooltip = hasConcreteStage
-      ? [`OwlGate（${hostLabel}${restingSuffix}）：${runningCount} 个门禁正在运行`, ...details, ...more, "点击切换侧边栏"].join("\n")
-      : `OwlGate（${hostLabel}${restingSuffix}）：${runningCount} 个门禁正在运行 — 点击切换侧边栏`;
+      ? [m.statusbar_tip_running_head({ host: hostLabel, resting: restingSuffix, count: runningCount }, o), ...details, ...more, m.statusbar_tip_running_footer({}, o)].join("\n")
+      : m.statusbar_tip_running_inline({ host: hostLabel, resting: restingSuffix, count: runningCount }, o);
 
     return {
       ...base,
@@ -148,23 +152,24 @@ export function deriveStatusBarUpdate(
   if (snap.paused) {
     return {
       ...base,
-      text: "OwlGate · 已暂停",
+      text: m.statusbar_paused({}, o),
       tone: "warning",
-      tooltip: `OwlGate（${hostLabel}）：已暂停新的派发 — 点击切换侧边栏`,
+      tooltip: m.statusbar_tip_paused({ host: hostLabel }, o),
     };
   }
 
   const isResting = snap.delegation?.supported ? snap.delegation.presence === "resting" : snap.presence === "resting";
   if (isResting) {
     const remMs = snap.delegation?.remainingLeaseMs ?? null;
-    const remText = remMs && remMs > 0
-      ? `（剩 ${remMs >= 3_600_000 ? `${Math.floor(remMs / 3_600_000)}h${Math.floor((remMs % 3_600_000) / 60_000)}m` : `${Math.max(1, Math.ceil(remMs / 60_000))}m`}）`
+    const remStr = remMs && remMs > 0
+      ? (remMs >= 3_600_000 ? `${Math.floor(remMs / 3_600_000)}h${Math.floor((remMs % 3_600_000) / 60_000)}m` : `${Math.max(1, Math.ceil(remMs / 60_000))}m`)
       : "";
+    const remText = remStr ? m.statusbar_tip_delegated_rem({ rem: remStr }, o) : "";
     return {
       ...base,
-      text: "OwlGate · 托管中",
+      text: m.statusbar_delegated({}, o),
       tone: "neutral",
-      tooltip: `OwlGate（${hostLabel}）：休息托管中${remText} — 点击切换侧边栏`,
+      tooltip: m.statusbar_tip_delegated({ host: hostLabel, rem: remText }, o),
     };
   }
 
@@ -172,7 +177,7 @@ export function deriveStatusBarUpdate(
     ...base,
     text: "OwlGate",
     tone: "neutral",
-    tooltip: `OwlGate（${hostLabel}）：运行中 — 点击切换侧边栏`,
+    tooltip: m.statusbar_tip_active({ host: hostLabel }, o),
   };
 }
 

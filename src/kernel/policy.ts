@@ -104,14 +104,14 @@ function matchesCondition(cond: RuleCondition, input: PolicyInput, totalLines: n
 }
 
 function describeRule(rule: PolicyRule, ruleIndex: number): string {
-  if ("default" in rule) return `命中默认规则 #${ruleIndex}`;
+  if ("default" in rule) return `Matched default rule #${ruleIndex}`;
   const parts = [
     rule.when.risk ? `risk=${rule.when.risk}` : "",
     rule.when.event ? `event=${rule.when.event}` : "",
     rule.when.paths ? `paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}` : "",
     rule.when.lines_changed ? `lines_changed ${rule.when.lines_changed}` : "",
   ].filter(Boolean);
-  return `命中规则 #${ruleIndex}（${parts.join(", ")}）`;
+  return `Matched rule #${ruleIndex} (${parts.join(", ")})`;
 }
 
 const normalizeFamily = (v: string | null | undefined): string | null => {
@@ -151,11 +151,11 @@ function scanCandidatesWithQuota(
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
     const cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
     if (cls.state === "exhausted") {
-      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "额度已耗尽" });
+      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "quota exhausted" });
       continue;
     }
     if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
-      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "额度低于阈值" });
+      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
       continue;
     }
     const isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
@@ -164,7 +164,7 @@ function scanCandidatesWithQuota(
         agent: c.agent, model: c.model, effort: overrideEffort ?? c.effort ?? defaultEffort, family,
         crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0]!, family),
         ...(isDegradedFallback ? { quotaFallback: true } : {}),
-        ...(isDegradedFallback && cls.detail ? { quotaNote: `全部候选低于配额阈值，降级兜底使用 ${c.agent}/${c.model}（${cls.detail}）` } : {}),
+        ...(isDegradedFallback && cls.detail ? { quotaNote: `All candidates below quota threshold; falling back to ${c.agent}/${c.model} (${cls.detail})` } : {}),
       },
       skipped,
     };
@@ -182,12 +182,12 @@ function formatSkippedQuotaNote(skipped: readonly SkippedQuotaCandidate[]): stri
     seen.add(key);
     deduped.push(s);
   }
-  return `已因配额跳过 ${deduped.map((s) => `${s.agent}/${s.model}（${s.detail}）`).join("、")}`;
+  return `Skipped due to quota: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
 }
 
 function attachQuotaNote(pick: ModelPick, skipped: readonly SkippedQuotaCandidate[]): ModelPick {
   const skippedNote = formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model)));
-  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("；");
+  const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("; ");
   return combined ? { ...pick, quotaNote: combined } : pick;
 }
 
@@ -259,7 +259,7 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
       && (r.when.event === undefined || r.when.event === input.event) && r.then.action === "human");
     return {
       action: "human", ruleIndex: l2Idx,
-      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx]!, l2Idx) : "确定性风险为 L2，内核强制转人工处理（不受规则顺序影响）",
+      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx]!, l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order",
     };
   }
   const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles);
@@ -273,16 +273,16 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
     if (srcMatch === null || srcMatch.rule.then.action === "review") eff = srcMatch;
   }
   const matchedRule = eff?.rule ?? null, ruleIndex = eff?.index ?? -1, thenAction = matchedRule?.then ?? { action: "review" as const };
-  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "未命中显式规则，默认执行审查";
+  const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "No explicit rule matched; defaulting to review";
   switch (thenAction.action) {
     case "skip": return { action: "skip", reason: baseReason, ruleIndex };
     case "human": return { action: "human", reason: baseReason, ruleIndex };
     case "review": {
       const reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy);
       const cands = thenAction.model !== undefined ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
-      const noModel = (detail: string): PolicyDecision => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}；${detail}` });
+      const noModel = (detail: string): PolicyDecision => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
       if (thenAction.model !== undefined && cands.length > 0 && cands.every((c) => c.enabled === false)) {
-        return noModel(`规则指定模型 ${thenAction.model} 已禁用（enabled: false）`);
+        return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
       }
       const authorFamily = normalizeFamily(input.authorFamily);
 
@@ -297,41 +297,41 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
         };
         const skippedExhaustedSuffix = () => {
           const note = formatSkippedQuotaNote(skippedAll);
-          return note ? `（${note}）` : "";
+          return note ? ` (${note})` : "";
         };
         const wrapOk = (p: ModelPick, crossFamily: boolean | null, detail: string) => {
           const annotated = attachQuotaNote(p, skippedAll);
-          const fullDetail = annotated.quotaNote ? `${detail}；${annotated.quotaNote}` : detail;
+          const fullDetail = annotated.quotaNote ? `${detail}; ${annotated.quotaNote}` : detail;
           return { ok: true as const, pick: annotated, crossFamily, detail: fullDetail };
         };
 
         if (authorFamily === null) {
           const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
-          return p ? wrapOk(p, null, `作者家族未知，按候选顺序选用 ${p.agent}/${p.model}`)
-            : { ok: false, detail: `作者家族未知，且候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`)
+            : { ok: false, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
         }
         if (reviewerMode === "any") {
           const p = tryScan(null, false) ?? (treatDegradedAsHealthy ? null : tryScan(null, true));
-          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any，选用 ${p.agent}/${p.model}`)
-            : { ok: false, detail: `候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`)
+            : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
         }
         if (reviewerMode === "require_cross") {
           const p = tryScan(authorFamily, false) ?? (treatDegradedAsHealthy ? null : tryScan(authorFamily, true));
-          return p ? wrapOk(p, true, `跨家族选用 ${p.agent}/${p.model}`)
-            : { ok: false, detail: `cross_family.reviewer=require_cross，无可用跨家族模型（作者家族：${authorFamily}）${skippedExhaustedSuffix()}` };
+          return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`)
+            : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
         }
         // prefer_cross: quota headroom takes precedence over cross-family
         const hCross = tryScan(authorFamily, false);
-        if (hCross) return wrapOk(hCross, true, `优先跨家族选用 ${hCross.agent}/${hCross.model}`);
+        if (hCross) return wrapOk(hCross, true, `Picked cross-family ${hCross.agent}/${hCross.model}`);
         const hSame = tryScan(null, false);
-        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `无可用跨家族模型，已用同家族 ${hSame.model}`);
+        if (hSame) return wrapOk(hSame, isProvenCrossFamily(authorFamily, hSame.family), `No cross-family model available; fell back to same-family ${hSame.model}`);
         if (!treatDegradedAsHealthy) {
           const dCross = tryScan(authorFamily, true);
-          if (dCross) return wrapOk(dCross, true, `优先跨家族选用 ${dCross.agent}/${dCross.model}`);
+          if (dCross) return wrapOk(dCross, true, `Picked cross-family ${dCross.agent}/${dCross.model}`);
           const dSame = tryScan(null, true);
-          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `无可用跨家族模型，已用同家族 ${dSame.model}`);
+          if (dSame) return wrapOk(dSame, isProvenCrossFamily(authorFamily, dSame.family), `No cross-family model available; fell back to same-family ${dSame.model}`);
         }
-        return { ok: false, detail: `候选表中无可用 Reviewer 模型${skippedExhaustedSuffix()}` };
+        return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
       };
 
       const buildReviewDecision = (
@@ -341,7 +341,7 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
       ): PolicyDecision => ({
         action: "review", role: "reviewer", pick: { ...selected.pick, crossFamily: selected.crossFamily },
         reuseSession, ruleIndex,
-        reason: `${baseReason}；${selected.detail}${extraNote ? `；${extraNote}` : ""}${thenAction.effort !== undefined ? `（规则 #${ruleIndex} 覆盖档位为 ${selected.pick.effort}）` : `（沿用候选模型档位 ${selected.pick.effort}）`}`,
+        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== undefined ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`,
       });
 
       const fresh = selectReviewer(false);
@@ -356,7 +356,7 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
           && nonDegraded.pick.model === prevModel
           && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)
         ) {
-          return buildReviewDecision(nonDegraded, true, "沿用存活会话（当前低余量未耗尽）");
+          return buildReviewDecision(nonDegraded, true, "Reusing live session (low quota, not exhausted)");
         }
       }
 

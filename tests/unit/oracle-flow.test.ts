@@ -330,7 +330,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       expect(revAutoPass.exitCode).toBe(0);
       expect(revAutoPass.output.data?.["overruledByOracle"]).toBe(true);
       expect(reviewSpecSeen).toContain(planFile);
-      expect(statuses.some((s) => s.state === "success" && s.description.includes("经 Oracle 仲裁通过"))).toBe(true);
+      expect(statuses.some((s) => s.state === "success" && s.description.includes("Passed via Oracle arbitration"))).toBe(true);
 
       writeFileSync(join(repo, "app.ts"), "export const v = 3;\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: repo });
@@ -339,7 +339,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       const revUpheld1 = await runCli(["review"], ctx);
       expect(revUpheld1.exitCode).toBe(1);
       expect(formatCliStdout(revUpheld1).trim().split("\n").at(-1)).toBe(
-        'owlgate review --skip --reason "<原因>"',
+        'owlgate review --skip --reason "<reason>"',
       );
       const revCaseId = String(revUpheld1.output.data?.["caseId"]);
 
@@ -1334,7 +1334,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(plain).toContain("1/1");
       expect(plain).toContain("[P1]");
       expect(plain).toContain("Preserve crash recovery watchpoint");
-      expect(plain).not.toContain(`软着陆方案 ${f1CaseId}`);
+      expect(plain).not.toContain(`Soft-landed plan ${f1CaseId}`);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

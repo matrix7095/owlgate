@@ -34,12 +34,12 @@ export interface ReviewGateResult {
 }
 
 const denyMsg = (headSha: string) =>
-  `owlgate: HEAD ${headSha.slice(0, 7)} 还没有通过 Reviewer。运行 \`owlgate review\` 审查；如需跳过，运行 \`owlgate review --skip --reason "<原因>"\`。`;
+  `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`;
 const retiredKeyDenyMsg = (policyPath: string | undefined, key: RetiredPolicyKey) => {
   const p = policyPath ?? ".owlgate/policy.yaml";
   return key === "enforce"
-    ? `owlgate: 策略文件 ${p} 使用了已移除的配置键 \`enforce\`，已拦截。请手动删除该行后重新审查（单次跳过请运行 \`owlgate review --skip --reason "<原因>"\`）。`
-    : `owlgate: 策略文件 ${p} 使用了已移除的配置键 \`review.reviewer_family\`，已拦截。请迁移为 \`cross_family.reviewer\` 后重新审查。`;
+    ? `owlgate: Policy file ${p} uses retired key \`enforce\` (blocked). Remove that line and re-run review (or skip once with \`owlgate review --skip --reason "<reason>"\`).`
+    : `owlgate: Policy file ${p} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`;
 };
 
 function buildGlobalNotice(
@@ -50,13 +50,13 @@ function buildGlobalNotice(
   if (p.globalWarning) push(p.globalWarning.notifyTitle, p.globalWarning.notifyBody);
   if (p.inheritedRepoWarning) push(p.inheritedRepoWarning.notifyTitle, p.inheritedRepoWarning.notifyBody);
   if (p.globalRelaxations.length > 0) {
-    const gp = p.layers.global ?? "全局 policy.yaml";
-    push("owlgate: 全局策略已放宽默认门禁", `全局策略 ${gp} 包含放宽项：${p.globalRelaxations.join("；")}`);
+    const gp = p.layers.global ?? "global policy.yaml";
+    push("owlgate: Global policy relaxed default gates", `Global policy ${gp} includes relaxations: ${p.globalRelaxations.join("; ")}`);
   }
   if (p.inheritedRepoRelaxations?.length) {
-    push("owlgate: 主仓策略已放宽默认门禁", `继承的主仓策略 ${p.layers.repo ?? "主仓 .owlgate/policy.yaml"} 包含放宽项：${p.inheritedRepoRelaxations.join("；")}`);
+    push("owlgate: Primary repo policy relaxed default gates", `Inherited primary repo policy ${p.layers.repo ?? "primary .owlgate/policy.yaml"} includes relaxations: ${p.inheritedRepoRelaxations.join("; ")}`);
   }
-  return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0]! : "owlgate: 策略告警（多层生效）", notifyBody: bodies.join("\n") };
+  return bodies.length === 0 ? null : { notifyTitle: titles.length === 1 ? titles[0]! : "owlgate: Policy warnings (multi-layer)", notifyBody: bodies.join("\n") };
 }
 
 function mergeL2Monotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {
@@ -116,18 +116,18 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         const retiredKey = findRetiredPolicyKeyIssue(refPol.issues ?? []);
         if (retiredKey) {
           const msg = retiredKeyDenyMsg(refPol.path, retiredKey);
-          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: Policy contains retired key (blocked)", notifyBody: msg, elapsedMs: elapsed() };
         }
         if (isDelegationRelaxationOnlyError(refPol.issues ?? [])) {
           const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
           if (fallback.passThrough) {
-            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已继续拦截审查）", notifyBody: refPol.error, elapsedMs: elapsed() };
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)", notifyBody: refPol.error, elapsedMs: elapsed() };
           }
           hookPol = fallback;
           forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = { notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已按全局严格边界继续拦截）", notifyBody: refPol.error };
+          delegationConflictNotice = { notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)", notifyBody: refPol.error };
         } else {
-          return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: 策略配置无效（放行）", notifyBody: refPol.error, elapsedMs: elapsed() };
+          return { decision: "allow", reason: "policy_config_error", notifyTitle: "owlgate: Invalid policy config (allowed through)", notifyBody: refPol.error, elapsedMs: elapsed() };
         }
       } else {
         hookPol = refPol.hook;
@@ -141,16 +141,16 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         const retiredKey = findRetiredPolicyKeyIssue(res.issues);
         if (retiredKey) {
           const msg = retiredKeyDenyMsg(res.path, retiredKey);
-          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: 策略含已移除配置键（已拦截）", notifyBody: msg, elapsedMs: elapsed() };
+          return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: msg, notifyTitle: "owlgate: Policy contains retired key (blocked)", notifyBody: msg, elapsedMs: elapsed() };
         }
         if (isDelegationRelaxationOnlyError(res.issues)) {
           const fallback = resolvePolicyForHook(repoRoot, { ...policyOpts, repoPolicyOverride: null });
           if (fallback.passThrough) {
-            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已继续拦截审查）", notifyBody: res.notifyBody, elapsedMs: elapsed() };
+            return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), notifyTitle: "owlgate: Repo delegation override conflicts with global policy (still blocking)", notifyBody: res.notifyBody, elapsedMs: elapsed() };
           }
           hookPol = fallback;
           forcedDelegationConflictRelaxed = true;
-          delegationConflictNotice = { notifyTitle: "owlgate: 仓库托管覆盖与全局策略冲突（已按全局严格边界继续拦截）", notifyBody: res.notifyBody };
+          delegationConflictNotice = { notifyTitle: "owlgate: Repo delegation override conflicts with global policy (enforcing global bounds)", notifyBody: res.notifyBody };
         } else {
           return { decision: "allow", reason: "policy_config_error", notifyTitle: res.notifyTitle, notifyBody: res.notifyBody, elapsedMs: elapsed() };
         }
@@ -165,7 +165,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const baseGlobalNotice = buildGlobalNotice(hookPol);
     const globalNotice = delegationConflictNotice
       ? baseGlobalNotice
-        ? { notifyTitle: "owlgate: 策略告警（多层生效）", notifyBody: `${delegationConflictNotice.notifyBody}\n${baseGlobalNotice.notifyBody}` }
+        ? { notifyTitle: "owlgate: Policy warnings (multi-layer)", notifyBody: `${delegationConflictNotice.notifyBody}\n${baseGlobalNotice.notifyBody}` }
         : delegationConflictNotice
       : baseGlobalNotice;
     const allow = (reason: ReviewGateResult["reason"], extra: Partial<ReviewGateResult> = {}): ReviewGateResult =>
@@ -247,10 +247,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
           });
           if (carry?.passedCase.lastReviewedSha) {
             const sha7 = carry.passedCase.lastReviewedSha.slice(0, 7);
-            const body = `owlgate: 当前分支源码补丁与已通过审查 ${carry.passedCase.caseId} (${sha7}) 一致，已放行；如远端开启必需检查，推送后运行 \`owlgate review\` 即可秒级同步 owlgate/review 状态。`;
+            const body = `owlgate: Branch source patch matches passed review ${carry.passedCase.caseId} (${sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`;
             return allow("clean_sync_carry_forward", {
               carriedForwardFrom: carry.passedCase.caseId, carriedForwardFromSha: carry.passedCase.lastReviewedSha,
-              notifyTitle: `owlgate: 沿用 ${sha7} 的审查通过记录`, notifyBody: globalNotice ? `${body}\n${globalNotice.notifyBody}` : body,
+              notifyTitle: `owlgate: Carried forward review pass from ${sha7}`, notifyBody: globalNotice ? `${body}\n${globalNotice.notifyBody}` : body,
             });
           }
         }

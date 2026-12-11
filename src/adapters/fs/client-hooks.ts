@@ -84,8 +84,8 @@ function readJsonObjectStrict(filePath: string): Record<string, unknown> {
   const raw = readFileSync(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch (err) { throw new Error(`配置文件不是合法 JSON，已放弃修改以避免损坏：${filePath}（${errMsg(err)}）`); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`配置文件顶层不是 JSON 对象，已放弃修改：${filePath}`);
+  try { parsed = JSON.parse(raw); } catch (err) { throw new Error(`Config file is not valid JSON; aborted write to avoid corruption: ${filePath} (${errMsg(err)})`); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`Config file root is not a JSON object; aborted write: ${filePath}`);
   return parsed as Record<string, unknown>;
 }
 
@@ -172,8 +172,8 @@ export function installClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
     const targetPath = join(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
     if (existsSync(targetPath)) {
       try {
-        if (!inspectOpenCodePluginSource(readFileSync(targetPath, "utf8")).owned) { warnings.push(`文件不是 OwlGate 托管的 OpenCode 插件，已跳过覆写：${targetPath}`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
-      } catch (err) { warnings.push(`无法读取已有 OpenCode 插件文件，已跳过覆写：${targetPath}（${errMsg(err)}）`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
+        if (!inspectOpenCodePluginSource(readFileSync(targetPath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped overwrite: ${targetPath}`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
+      } catch (err) { warnings.push(`Failed to read existing OpenCode plugin file; skipped overwrite: ${targetPath} (${errMsg(err)})`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
     }
     writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource()); updatedPaths.push(targetPath);
     return { updatedPaths, preservedInertSlots: 0, warnings };
@@ -191,7 +191,7 @@ export async function trustInstalledCodexHooks(pending: CodexTrustPending, opts?
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome: string) => {
     const env = resolveEnv(opts), trustedPath = filterTrustedPath(env["PATH"]), codexPath = resolveCodexExecutable(trustedPath);
-    if (!codexPath) throw new Error("未找到 codex 可执行文件");
+    if (!codexPath) throw new Error("codex executable not found");
     return openCodexAppServerSession({ codexPath, codexHome, env: { ...env, PATH: trustedPath.join(":") }, timeoutMs: 20_000 });
   });
   return grantCodexHookTrust({ hooksJsonPath: pending.hooksJsonPath, codexHome: pending.codexHome, slots: pending.slots, openSession: () => openSession(pending.codexHome) });
@@ -215,9 +215,9 @@ export function uninstallClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Cl
     for (const filePath of discoverOpenCodePluginPaths(opts)) {
       if (!existsSync(filePath)) continue;
       try {
-        if (!inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`文件不是 OwlGate 托管的 OpenCode 插件，已跳过移除：${filePath}`); continue; }
+        if (!inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped removal: ${filePath}`); continue; }
         unlinkSync(filePath); updatedPaths.push(filePath);
-      } catch (err) { warnings.push(`移除 OpenCode 插件失败：${filePath}（${errMsg(err)}）`); }
+      } catch (err) { warnings.push(`Failed to remove OpenCode plugin: ${filePath} (${errMsg(err)})`); }
     }
     return { updatedPaths, preservedInertSlots, warnings };
   }
@@ -228,7 +228,7 @@ export function uninstallClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Cl
       const res = removeCodexHooks(current, platform);
       if (res.changed) { writeJsonAtomic(codex.hooksJsonPath, res.next); updatedPaths.push(codex.hooksJsonPath); }
       preservedInertSlots += res.preservedInertSlots;
-      if (res.preservedInertSlots > 0) warnings.push(`Codex hooks.json 中存在位于 OwlGate 之后的其他钩子，已保留 ${res.preservedInertSlots} 个无操作占位槽以避免后续钩子失去信任。`);
+      if (res.preservedInertSlots > 0) warnings.push(`Codex hooks.json has other hooks after OwlGate; preserved ${res.preservedInertSlots} inert placeholder slot(s) to avoid invalidating their trust.`);
     }
   }
   return { updatedPaths, preservedInertSlots, warnings };

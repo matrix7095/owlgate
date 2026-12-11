@@ -23,6 +23,7 @@ import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redact
 import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
 import { evaluateToolBeforeHook } from "./hook.js";
+import { detectRuntimeLocale, isLocalePreference, m, resolveLocale, type LocalePreference, type SupportedLocale } from "./i18n/index.js";
 import {
   activateSyncTerminals, clearSyncTerminals, compareSemver, copyToSystemClipboard, discoverOrcaCliHostsAsync,
   ensureLocalCliAutoInstalled, fetchLatestReleaseTag, invalidateHostApiWorkspaceCache, invalidatePairedEnvRepos, jumpPairedEnvViaCli,
@@ -47,7 +48,7 @@ import {
 import { extractPathFromWorktreeId, extractRepoIdFromWorktreeId, normalizeWorktreePath } from "./worktree-path.js";
 
 const STORAGE = {
-  activeHost: "activeHost", diagLogs: "diagnosticLogs", snapshot: "snapshotCache:v1",
+  activeHost: "activeHost", locale: "locale:v1", diagLogs: "diagnosticLogs", snapshot: "snapshotCache:v1",
   model: "modelCache:v1", scopedPolicy: "scopedPolicyCache:v1", guidance: "guidanceCache:v1", wtIndex: "worktreeHostIndex:v1",
 } as const;
 const GLOBAL_SCOPE_KEY = "__global__";
@@ -114,14 +115,15 @@ const withLocalStore = <T>(v1DbPath: string | undefined, fn: (store: SqliteV1Sto
   try { return fn(store); } finally { store.close(); }
 };
 
-function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean): GuidanceStatusPayload {
+function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean, locale: SupportedLocale = "en"): GuidanceStatusPayload {
+  const o = { locale };
   return {
     enabled,
     agents: prev.agents.map((a) =>
       a.state === "active" && !enabled
-        ? { ...a, state: "paused_by_switch", reason: "钩子已安装，但全局提醒开关已关闭", actionHint: "打开「启用自动提醒」开关或运行 owlgate guidance on" }
+        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, o), actionHint: m.guidance_action_hint_paused({}, o) }
         : a.state === "paused_by_switch" && enabled
-          ? { ...a, state: "active", reason: "已生效（会话启动、压缩后与每轮开始按需提醒）", actionHint: null }
+          ? { ...a, state: "active", reason: m.guidance_reason_active({}, o), actionHint: null }
           : a,
     ),
   };
@@ -151,15 +153,15 @@ function patchedPolicyKeys(patch: PolicySavePatch): string[] {
   return keys;
 }
 
-function buildHostOptions(entries: readonly OrcaCliHostEntry[], activeHostId: string): HostOptionView[] {
+function buildHostOptions(entries: readonly OrcaCliHostEntry[], activeHostId: string, locale: SupportedLocale = "en"): HostOptionView[] {
   const out: HostOptionView[] = [], seen = new Set<string>();
   const add = (hostId: string, label: string, kind: "local" | "environment", platform?: string) => {
     if (!seen.has(hostId)) { seen.add(hostId); out.push({ hostId, label, kind, reachable: true, stale: false, ...(platform ? { platform } : {}) }); }
   };
   const local = entries.find((e) => e.hostId === "local");
-  add("local", local?.label ?? "本地", "local", local?.platform ?? process.platform);
+  add("local", local?.label ?? m.common_local({}, { locale }), "local", local?.platform ?? process.platform);
   for (const e of entries) if (e.hostId !== "local") add(e.hostId, e.label, "environment", e.platform);
-  if (activeHostId !== "local") add(activeHostId, hostKeyLabel(activeHostId), "environment");
+  if (activeHostId !== "local") add(activeHostId, hostKeyLabel(activeHostId, locale), "environment");
   return out;
 }
 
@@ -350,10 +352,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const freshMeta = (nowIso: string) => ({ refreshedAt: nowIso, lastSuccessAt: nowIso, dataStale: false, hostError: null as null });
     const latestCliVer = () => (latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION);
 
+    let currentLocale: SupportedLocale = detectRuntimeLocale();
+    let localeExplicitlySet = false;
+    const lo = () => ({ locale: currentLocale });
+
     const syncStatusBar = (snap: V1PanelSnapshot | null): void => {
       if (!orca.host.has?.("statusBar.update")) return;
       const activeWtPath = snap ? (activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot) : null;
-      const payload = deriveStatusBarUpdate(snap, activeWtPath);
+      const payload = deriveStatusBarUpdate(snap, activeWtPath, currentLocale);
       const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
       if (key === lastStatusBarKey) return;
       lastStatusBarKey = key;
@@ -553,7 +559,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       await flushDiagToStorage();
     });
 
-    const describeHostConnection = (hostId: string): string => { const p = parseHostKey(hostId); return p.kind === "paired" ? `配对环境 ${p.envName}` : "本机 CLI"; };
+    const describeHostConnection = (hostId: string): string => { const p = parseHostKey(hostId); return p.kind === "paired" ? m.common_paired_env({ envName: p.envName }, lo()) : m.common_local_cli({}, lo()); };
 
     const buildHostDiagReport = (targetHost: string) => {
       const snap = lastSnapshotByHost.get(targetHost) ?? null;
@@ -693,6 +699,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const effectiveRemoteOps: RemoteHostOps = {
       ...deps.remoteOps,
+      get locale(): SupportedLocale { return currentLocale; },
       hostApi: deps.remoteOps?.hostApi ?? orca.host,
       resolveEnvId: deps.remoteOps?.resolveEnvId ?? ((e) => envIdByName.get(e.toLowerCase()) ?? null),
       resolveRuntimeId: deps.remoteOps?.resolveRuntimeId ?? ((e) => runtimeIdByName.get(e.toLowerCase()) ?? null),
@@ -731,7 +738,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     };
     const loadHostsWithEntries = async (force = false) => {
       const entries = await discoverHostEntries(force, true);
-      return { hosts: buildHostOptions(entries, activeHostId), entries };
+      return { hosts: buildHostOptions(entries, activeHostId, currentLocale), entries };
     };
     const ensurePairedHostIdentity = async (parsed: ReturnType<typeof parseHostKey>): Promise<void> => {
       if (parsed.kind !== "paired") return;
@@ -872,7 +879,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     };
 
     const loadScopedPolicyForHost = async (parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) => {
-      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot) };
+      if (parsed.kind === "local") return { ok: true, policy: loadLocalScopedPolicy(scope, repoRoot, { locale: currentLocale }) };
       await ensurePairedHostIdentity(parsed);
       return loadRemoteScopedPolicy(parsed.envName, scope, repoRoot, effectiveRemoteOps);
     };
@@ -913,11 +920,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? selectedRepoByHost.get(targetHost) ?? null;
 
       if (parsed.kind === "local") {
-        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), ...localDbOpts });
+        const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), locale: currentLocale, ...localDbOpts });
         const snap = decorateSnapshot({
           ...rawLocal,
-          policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot),
-          globalPolicy: loadLocalScopedPolicy("global", null),
+          policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot, { locale: currentLocale }),
+          globalPolicy: loadLocalScopedPolicy("global", null, { locale: currentLocale }),
         }, isLatest());
         logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
         return snap;
@@ -947,7 +954,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const failed = Boolean(rawSnap.dataStale || (hostEntry?.stale && rawSnap.hostError));
       let snap: V1PanelSnapshot;
       if (failed) {
-        const msg = rawSnap.hostError ?? `无法连接主机 ${parsed.envName}`;
+        const msg = rawSnap.hostError ?? m.worker_host_unreachable({ envName: parsed.envName }, lo());
         if (latestNow) {
           const fails = (hostBackoff.get(targetHost)?.consecutiveFailures ?? 0) + 1;
           hostBackoff.set(targetHost, { consecutiveFailures: fails, nextRetryAtMs: nowFn() + Math.min(MAX_FAIL_BACKOFF_MS, FAIL_COOLDOWN_MS * 2 ** (fails - 1)), lastError: msg, reachableOutdatedCli: Boolean(rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale) });
@@ -1105,8 +1112,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const activeHostReady = orca.storage.get(STORAGE.activeHost).then((saved) => {
       if (!activeHostExplicitlySet && typeof saved === "string" && saved.trim()) activeHostId = toHostKey(saved);
     }).catch(() => {});
+    const localeReady = orca.storage.get(STORAGE.locale).then((saved) => {
+      if (localeExplicitlySet) return;
+      if (isObj(saved)) {
+        const pref = isLocalePreference(saved["preference"]) ? saved["preference"] : "auto";
+        const savedResolved = typeof saved["locale"] === "string" ? saved["locale"] : undefined;
+        currentLocale = resolveLocale(pref, savedResolved ?? detectRuntimeLocale());
+      } else if (typeof saved === "string" && saved.trim()) {
+        currentLocale = resolveLocale(saved, detectRuntimeLocale());
+      }
+    }).catch(() => {});
     if (orca.host.has?.("statusBar.update")) {
-      void Promise.all([activeHostReady, ensureCacheHydrated()]).then(async () => {
+      void Promise.all([activeHostReady, localeReady, ensureCacheHydrated()]).then(async () => {
         syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
         if (activeHostId === "local") await buildSnapshotForHost({}).catch(() => {});
       });
@@ -1127,6 +1144,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     on<Record<string, never>, V1WorkspaceHostResponse>("v1.workspaceHost", () => resolveActiveWorkspaceHost());
     on<{ readonly hostId?: string; readonly repoRoot?: string | null }, { readonly ok: boolean; readonly hostId: string }>(
       "v1.activeHost.set", async (req) => ({ ok: true, hostId: setActiveHost(req?.hostId, req?.repoRoot) }),
+    );
+    on<{ readonly preference?: LocalePreference; readonly locale?: string | null }, { readonly ok: boolean; readonly locale: SupportedLocale }>(
+      "v1.setLocale",
+      async (req) => {
+        const pref: LocalePreference = isLocalePreference(req?.preference) ? req.preference : "auto";
+        const nextLocale = resolveLocale(pref, req?.locale ?? detectRuntimeLocale());
+        localeExplicitlySet = true;
+        currentLocale = nextLocale;
+        void orca.storage.set(STORAGE.locale, { preference: pref, locale: nextLocale }).catch(() => {});
+        syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
+        return { ok: true, locale: nextLocale };
+      },
     );
     on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly cachedOnly?: boolean; readonly maxAgeMs?: number }, V1PanelSnapshot | null>(
       "v1.snapshot",
@@ -1347,7 +1376,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const conflictResult = (res: RemoteConfigMutationResult, snapshot: V1PanelSnapshot, policy?: PolicySummaryView): V1ActionResult => ({
       ok: false, conflict: true, ...(res.conflictKind ? { conflictKind: res.conflictKind } : {}),
-      error: res.error ?? "文件已被其他地方修改，已重新读取", ...(policy ? { policy } : {}), snapshot,
+      error: res.error ?? m.notice_conflict_reloaded({}, lo()), ...(policy ? { policy } : {}), snapshot,
     });
 
     const finishConfigMutation = async (
@@ -1438,11 +1467,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const startedAt = nowFn();
       const expectOpts = { ...(expectHash !== undefined ? { expectHash } : {}), ...(ctx.scope === "repo" && expectPath !== undefined ? { expectPath } : {}) };
       const saved: RemoteConfigMutationResult = ctx.parsed.kind === "local"
-        ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, ...expectOpts })
+        ? saveLocalScopedPolicyPatch({ scope: ctx.scope, repoRoot: ctx.repoRoot, patch, locale: currentLocale, ...expectOpts })
         : await saveRemotePolicyPatch(ctx.parsed.envName, ctx.repoRoot, patch, effectiveRemoteOps, { ...(reqScope ? { scope: ctx.scope } : {}), ...expectOpts });
       logDiag({ level: saved.ok ? "info" : "error", event: "v1.config.save", hostId: ctx.targetHost, durationMs: nowFn() - startedAt, detail: saved.ok ? `saved ${ctx.scope} policy` : (saved.error ?? "failed") });
-      const okMsg = ctx.scope === "global" ? "全局默认策略已保存" : ctx.parsed.kind === "local" ? "策略配置已保存到 .owlgate/policy.yaml" : `${ctx.parsed.envName} 策略配置已保存`;
-      const result = await finishConfigMutation(ctx, saved, okMsg, "保存策略失败", { kind: "save", patch });
+      const okMsg = ctx.scope === "global"
+        ? m.worker_config_saved_global({}, lo())
+        : ctx.parsed.kind === "local"
+          ? m.worker_config_saved_local({}, lo())
+          : m.worker_config_saved_remote({ envName: ctx.parsed.envName }, lo());
+      const result = await finishConfigMutation(ctx, saved, okMsg, m.worker_config_save_failed({}, lo()), { kind: "save", patch });
       const writtenPath = saved.ok && ctx.scope === "repo" ? (saved.repoPath ?? saved.path ?? undefined) : undefined;
       return { result, writtenHash: saved.ok ? nonEmptyStr(saved.hash) : null, ...(writtenPath !== undefined ? { writtenPath } : {}), ...(saved.conflict ? { conflict: true } : {}) };
     };
@@ -1478,8 +1511,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     on<ConfigCtxReq & { readonly expectHash?: string; readonly expectPath?: string; readonly patch: PolicySavePatch }, V1ActionResult>("v1.config.save", async (req) => {
       const ctx = await resolveConfigContext(req);
-      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区再保存配置。" };
-      if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: "配置更新内容为空。" };
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: m.worker_config_missing_repo_save({}, lo()) };
+      if (!req?.patch || typeof req.patch !== "object") return { ok: false, error: m.worker_config_empty({}, lo()) };
       const lane = getConfigWriteLane(configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot));
       const reqExpectPath = ctx.scope === "repo" && typeof req.expectPath === "string" && req.expectPath.trim() ? req.expectPath.trim() : undefined;
       const sameExpectPath = (a: string | undefined, b: string | undefined) =>
@@ -1554,7 +1587,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       kind: "unset" | "promote", exec: (ctx: ResolvedConfigCtx, keys: readonly string[]) => Promise<RemoteConfigMutationResult>,
     ): Promise<V1ActionResult> => {
       const ctx = await resolveConfigContext(req);
-      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: "请先选择一个仓库工作区。" };
+      if (ctx.scope === "repo" && !ctx.repoRoot) return { ok: false, error: m.worker_config_missing_repo({}, lo()) };
       if (!Array.isArray(req?.keys) || req.keys.length === 0) return { ok: false, error: emptyKeysErr };
       const laneKey = configLaneKey(ctx.targetHost, ctx.scope, ctx.repoRoot), globalLaneKey = configLaneKey(ctx.targetHost, "global", null);
       if (kind === "promote") { invalidateHostRepoPolicyCaches(ctx.targetHost, ctx.repoRoot); await Promise.all([waitConfigLaneIdle(laneKey), waitConfigLaneIdle(globalLaneKey)]); }
@@ -1578,18 +1611,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     on<ConfigCtxReq & { readonly keys: readonly string[]; readonly expectHash?: string; readonly expectPath?: string }, V1ActionResult>(
       "v1.config.unset",
-      (req) => runLayeredKeyMutation(req, "未指定要恢复继承的字段。", "已恢复继承全局设置", "恢复继承失败", "unset", async (ctx, keys) =>
+      (req) => runLayeredKeyMutation(req, m.worker_config_unset_empty({}, lo()), m.settings_unset_ok({}, lo()), m.worker_config_unset_failed({}, lo()), "unset", async (ctx, keys) =>
         ctx.parsed.kind === "local"
-          ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}), ...(ctx.scope === "repo" && req.expectPath !== undefined ? { expectPath: req.expectPath } : {}) })
+          ? unsetLocalPolicyKeys({ scope: ctx.scope, repoRoot: ctx.repoRoot, keys, locale: currentLocale, ...(req.expectHash !== undefined ? { expectHash: req.expectHash } : {}), ...(ctx.scope === "repo" && req.expectPath !== undefined ? { expectPath: req.expectPath } : {}) })
           : unsetRemotePolicyKeys(ctx.parsed.envName, ctx.scope, ctx.repoRoot, keys, req.expectHash, effectiveRemoteOps, ctx.scope === "repo" ? req.expectPath : undefined),
       ),
     );
 
     on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string; readonly expectRepoPath?: string }, V1ActionResult>(
       "v1.config.promote",
-      (req) => runLayeredKeyMutation({ ...req, scope: "repo" }, "未指定要设为全局默认的字段。", "已设为全局默认并清理仓库覆盖", "设为全局默认失败", "promote", async (ctx, keys) =>
+      (req) => runLayeredKeyMutation({ ...req, scope: "repo" }, m.worker_config_promote_empty({}, lo()), m.settings_promoted_ok({}, lo()), m.worker_config_promote_failed({}, lo()), "promote", async (ctx, keys) =>
         ctx.parsed.kind === "local"
-          ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot!, keys, ...(req.expectRepoHash !== undefined ? { expectRepoHash: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { expectGlobalHash: req.expectGlobalHash } : {}), ...(req.expectRepoPath !== undefined ? { expectRepoPath: req.expectRepoPath } : {}) })
+          ? promoteLocalPolicyKeys({ repoRoot: ctx.repoRoot!, keys, locale: currentLocale, ...(req.expectRepoHash !== undefined ? { expectRepoHash: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { expectGlobalHash: req.expectGlobalHash } : {}), ...(req.expectRepoPath !== undefined ? { expectRepoPath: req.expectRepoPath } : {}) })
           : promoteRemotePolicyKeys(ctx.parsed.envName, ctx.repoRoot!, keys, { ...(req.expectRepoHash !== undefined ? { repo: req.expectRepoHash } : {}), ...(req.expectGlobalHash !== undefined ? { global: req.expectGlobalHash } : {}), ...(req.expectRepoPath !== undefined ? { repoPath: req.expectRepoPath } : {}) }, effectiveRemoteOps),
       ),
     );
@@ -1730,7 +1763,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         await ensurePairedHostIdentity(p);
         const cap = await ensureRemoteDelegationCapable(hk, p.envName);
         if (!cap.supported) {
-          const reason = `远端主机 ${cap.label} CLI 版本${cap.cliVersion ? `（v${cap.cliVersion}）` : ""}不支持带过期时间的托管租约，已跳过；请先升级该主机 CLI。`;
+          const reason = m.worker_lease_remote_unsupported({ label: cap.label, version: cap.cliVersion ? ` (v${cap.cliVersion})` : "" }, lo());
           skippedHosts.push({ hostId: hk, label: cap.label, reason });
           return { ok: false as const, unsupported: true as const, error: reason };
         }
@@ -1741,7 +1774,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           untilClock: req?.untilClock ?? null,
           maxDecisions: req?.maxDecisions ?? null,
         }, effectiveRemoteOps);
-        if (!remoteRes.ok) return { ok: false as const, error: remoteRes.error ?? "签发远端托管租约失败" };
+        if (!remoteRes.ok) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo()) };
         const snapshot = await buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true }).catch(() => undefined);
         if (snapshot) {
           syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
@@ -1800,7 +1833,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           let remoteRepoRoot: string | null = null;
           if (scopeType === "repo") {
             if (!primaryRepoSlug) {
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: "源仓库缺少可验证的 owner/repo 身份，已跳过远端同步（仅当前仓库租约不会按目录名猜测或放大为全局）" });
+              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, lo()) });
               continue;
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
@@ -1819,8 +1852,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             }
             if (matches.length !== 1) {
               const detail = matches.length === 0
-                ? `远端主机 ${lbl} 未验证到匹配仓库 ${primaryRepoSlug}，已跳过（仅当前仓库租约不会按目录名猜测或放大为全局）`
-                : `远端主机 ${lbl} 存在多个匹配仓库 ${primaryRepoSlug}，无法唯一识别，已跳过`;
+                ? m.worker_lease_remote_missing_repo({ label: lbl, slug: primaryRepoSlug }, lo())
+                : m.worker_lease_remote_ambiguous({ label: lbl, slug: primaryRepoSlug }, lo());
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
               continue;
             }
@@ -1833,11 +1866,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         }
       }
 
-      const skipNote = skippedHosts.length > 0 ? `（${skippedHosts.length} 台远端主机已跳过：${skippedHosts.map((s) => s.label).join("、")}）` : "";
+      const sep = currentLocale === "zh-CN" ? "、" : ", ";
       return {
         ok: true,
         lease: primary.lease,
-        message: `已签发托管租约${skipNote}`,
+        message: skippedHosts.length > 0
+          ? m.delegation_granted_with_skips({ count: skippedHosts.length, hosts: skippedHosts.map((s) => s.label).join(sep) }, lo())
+          : m.delegation_granted({}, lo()),
         ...(primary.snapshot ? { snapshot: primary.snapshot } : {}),
         ...(skippedHosts.length > 0 ? { skippedHosts } : {}),
       };
@@ -1851,18 +1886,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
         syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot);
-        return { ok: true, message: "已撤销托管租约，切回在线模式", snapshot };
+        return { ok: true, message: m.delegation_revoked({}, lo()), snapshot };
       }
       if (!cacheHydrated) await ensureCacheHydrated();
       await ensurePairedHostIdentity(parsed);
       const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? (req?.repoRoot ?? null) : null, effectiveRemoteOps);
-      if (!res.ok) return { ok: false, error: res.error ?? "撤销托管租约失败" };
+      if (!res.ok) return { ok: false, error: res.error ?? m.delegation_revoke_failed({}, lo()) };
       const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true }).catch(() => undefined);
       if (snapshot) {
         syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
         orca.panels.post("v1.snapshot.updated", snapshot);
       }
-      return { ok: true, message: "已撤销托管租约，切回在线模式", ...(snapshot ? { snapshot } : {}) };
+      return { ok: true, message: m.delegation_revoked({}, lo()), ...(snapshot ? { snapshot } : {}) };
     };
 
     on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global"; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null; readonly syncRemoteHosts?: boolean }, V1DelegationLeaseActionResult>(
@@ -1881,7 +1916,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const loaded = loadPolicy(process.cwd(), { repoPolicyOverride: null });
           const cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null;
           const scriptPath = req?.script?.trim() || cfg?.script;
-          if (!scriptPath) return { ok: false, error: "未配置自定义脚本路径。" };
+          if (!scriptPath) return { ok: false, error: m.worker_script_missing({}, lo()) };
           const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || "Asia/Shanghai", bypassCache: true });
           return { script: scriptPath, ...res };
         }
@@ -1894,7 +1929,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       "v1.delegation.reviewDecision",
       async (req) => {
         const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-        if (!req?.caseId?.trim()) return { ok: false, error: "缺少决策 caseId。" };
+        if (!req?.caseId?.trim()) return { ok: false, error: m.worker_decision_missing_id({}, lo()) };
         const action = req.action === "rollback" ? "rollback" : "accept";
         if (parsed.kind === "local") {
           const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}) });
@@ -1902,17 +1937,17 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           orca.panels.post("v1.snapshot.updated", snapshot);
           const data = cliRes.output.data;
           if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false && data?.["alreadyRolledBack"] !== true)) {
-            return { ok: false, error: cliRes.plainText?.trim() || "该补偿动作需人工执行", snapshot };
+            return { ok: false, error: cliRes.plainText?.trim() || m.delegation_comp_command_fallback({}, lo()), snapshot };
           }
-          if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || "已更新决策审阅状态", snapshot };
-          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? "提交决策反馈失败", snapshot };
+          if (cliRes.exitCode === 0) return { ok: true, message: cliRes.plainText?.trim() || m.worker_decision_updated({}, lo()), snapshot };
+          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? m.delegation_review_failed({}, lo()), snapshot };
         }
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
         const res = await reviewRemoteDelegationDecision(parsed.envName, req.caseId, action, effectiveRemoteOps);
         const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true }).catch(() => undefined);
         if (snapshot) orca.panels.post("v1.snapshot.updated", snapshot);
-        return res.ok ? { ok: true, ...(res.message ? { message: res.message } : {}), ...(snapshot ? { snapshot } : {}) } : { ok: false, error: res.error ?? "提交决策反馈失败", ...(snapshot ? { snapshot } : {}) };
+        return res.ok ? { ok: true, ...(res.message ? { message: res.message } : {}), ...(snapshot ? { snapshot } : {}) } : { ok: false, error: res.error ?? m.delegation_review_failed({}, lo()), ...(snapshot ? { snapshot } : {}) };
       },
     );
 
@@ -1923,7 +1958,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         : handleRevokeDelegationLease({ ...(req?.hostId ? { hostId: req.hostId } : {}), repoRoot: req?.repoRoot ?? null }),
     );
     on<{ readonly hostId?: string; readonly paused: boolean; readonly repoRoot?: string | null }, V1ActionResult>("v1.pause.set", (req) =>
-      handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => (p ? "1" : "0"), (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), "切换暂停状态失败", (p) => (p ? "已暂停新的审查与 Oracle 派发" : "已恢复审查与 Oracle 派发")),
+      handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => (p ? "1" : "0"), (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, effectiveRemoteOps), m.notice_pause_failed({}, lo()), (p) => (p ? m.worker_pause_on({}, lo()) : m.worker_pause_off({}, lo()))),
     );
     on<{ readonly hostId?: string; readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle; readonly repoRoot?: string | null }, V1ActionResult>("v1.worktreeBadge.set", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId);
@@ -1933,7 +1968,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         enabled: typeof req?.enabled === "boolean" ? req.enabled : curCfg.enabled,
         style: isWorktreeBadgeStyle(req?.style) ? req.style : curCfg.style,
       };
-      const okMsg = (cfg: WorktreeBadgeConfig) => (req?.style !== undefined && req?.enabled === undefined ? "已更新工作区状态图标样式" : cfg.enabled ? "已开启工作区状态图标" : "已关闭工作区状态图标");
+      const okMsg = (cfg: WorktreeBadgeConfig) => (req?.style !== undefined && req?.enabled === undefined ? m.notice_badge_style_updated({}, lo()) : cfg.enabled ? m.notice_badge_enabled({}, lo()) : m.notice_badge_disabled({}, lo()));
       if (parsed.kind === "local") {
         const store = new SqliteV1Store(deps.v1DbPath ?? defaultV1DbPath());
         let saved: WorktreeBadgeConfig;
@@ -1965,7 +2000,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
         const res = await setRemoteWorktreeBadge(parsed.envName, cfg, effectiveRemoteOps);
-        if (!res.ok) return { ok: false, error: res.error ?? "更新工作区状态图标失败" };
+        if (!res.ok) return { ok: false, error: res.error ?? m.notice_badge_failed({}, lo()) };
         const baseSnap = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap;
         let updatedSnap: V1PanelSnapshot | null = null;
         if (baseSnap && !baseSnap.cliMissing) {
@@ -2029,7 +2064,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             quotaCacheByHost.set(targetHost, { atMs: nowFn(), agents, installedAgents, fetchedAt });
             return { ok: true, hostId: targetHost, agents, installedAgents, fetchedAt };
           } catch (err) {
-            return { ok: false, hostId: targetHost, agents: [], error: errText(err, "读取本机配额失败") };
+            return { ok: false, hostId: targetHost, agents: [], error: errText(err, m.worker_quotas_read_failed({}, lo())) };
           }
         }
         await ensurePairedHostIdentity(parsed);
@@ -2067,7 +2102,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             const status = buildGuidanceStatus({ ...localDbOpts, installedAgents: await resolveLocalInstalledAgentsAsync(force) });
             setGuidanceCache(targetHost, status);
             return { ok: true, hostId: targetHost, status };
-          } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, "读取本机自动提醒状态失败") }; }
+          } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, m.worker_guidance_read_failed({}, lo())) }; }
         }
         await ensurePairedHostIdentity(parsed);
         const r = await loadRemoteGuidanceStatus(parsed.envName, effectiveRemoteOps);
@@ -2079,8 +2114,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     on<{ readonly hostId?: string; readonly action: "install" | "uninstall" | "on" | "off"; readonly agent?: string }, V1GuidanceActionResponse>("v1.guidance.action", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), action = req?.action;
       const agent = typeof req?.agent === "string" && req.agent.trim() ? req.agent.trim() : undefined;
-      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") return { ok: false, hostId: targetHost, error: "无效的自动提醒操作" };
-      const okLabel = { install: agent ? `已为 ${agent} 安装自动提醒钩子` : "已安装自动提醒钩子", uninstall: agent ? `已移除 ${agent} 自动提醒钩子` : "已移除自动提醒钩子", on: "已开启自动提醒", off: "已关闭自动提醒" }[action];
+      if (action !== "install" && action !== "uninstall" && action !== "on" && action !== "off") return { ok: false, hostId: targetHost, error: m.worker_guidance_invalid_action({}, lo()) };
+      const okLabel = {
+        install: agent ? m.worker_guidance_install_agent({ agent }, lo()) : m.worker_guidance_install_all({}, lo()),
+        uninstall: agent ? m.worker_guidance_uninstall_agent({ agent }, lo()) : m.worker_guidance_uninstall_all({}, lo()),
+        on: m.guidance_on_ok({}, lo()),
+        off: m.guidance_off_ok({}, lo()),
+      }[action];
       const parsed = parseHostKey(targetHost);
       if (parsed.kind === "local") {
         try {
@@ -2088,24 +2128,24 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           if (action === "on" || action === "off") {
             withLocalStore(deps.v1DbPath, (store) => store.setSetting("guidance", action === "on" ? "1" : "0"));
             const existing = guidanceCacheByHost.get(targetHost);
-            const status = existing ? flipGuidanceStatusEnabled(existing.status, action === "on") : buildGuidanceStatus({ ...localDbOpts, installedAgents: await resolveLocalInstalledAgentsAsync(false) });
+            const status = existing ? flipGuidanceStatusEnabled(existing.status, action === "on", currentLocale) : buildGuidanceStatus({ ...localDbOpts, installedAgents: await resolveLocalInstalledAgentsAsync(false) });
             setGuidanceCache(targetHost, status);
             return { ok: true, hostId: targetHost, status, message: okLabel };
           }
           const installedAgents = await resolveLocalInstalledAgentsAsync(false);
           const res = await handleGuidance(parseCliArgs(["guidance", action, ...(agent ? ["--agent", agent] : [])]), { cwd: process.cwd(), ...localDbOpts }, { installedAgents });
-          if (res.exitCode !== 0 || !res.output.ok) return { ok: false, hostId: targetHost, error: res.output.error?.message ?? "更新自动提醒配置失败" };
+          if (res.exitCode !== 0 || !res.output.ok) return { ok: false, hostId: targetHost, error: res.output.error?.message ?? m.guidance_update_failed({}, lo()) };
           const warnings = res.output.warnings ?? [], data = res.output.data as Record<string, unknown> | undefined;
           const status: GuidanceStatusPayload = data && typeof data["enabled"] === "boolean" && Array.isArray(data["agents"])
             ? { enabled: data["enabled"], agents: data["agents"] as GuidanceStatusPayload["agents"] }
             : buildGuidanceStatus({ ...localDbOpts, installedAgents });
           setGuidanceCache(targetHost, status);
           return { ok: true, hostId: targetHost, status, message: guidanceActionMessage(okLabel, parseCodexTrustReceipt(data?.["codexTrust"]), warnings), ...(warnings.length ? { warnings } : {}) };
-        } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, "更新自动提醒配置失败") }; }
+        } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, m.guidance_update_failed({}, lo())) }; }
       }
       await ensurePairedHostIdentity(parsed);
       const r = await runRemoteGuidanceAction(parsed.envName, action, agent, effectiveRemoteOps);
-      if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? "远端更新自动提醒失败" };
+      if (!r.ok) return { ok: false, hostId: targetHost, error: r.error ?? m.worker_guidance_remote_failed({}, lo()) };
       setGuidanceCache(targetHost, r.status ?? null);
       const warnings = r.warnings ?? [];
       return { ok: true, hostId: targetHost, ...(r.status ? { status: r.status } : {}), message: guidanceActionMessage(okLabel, r.codexTrust ?? null, warnings), ...(warnings.length ? { warnings } : {}) };
@@ -2116,9 +2156,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (parsed.kind === "local") {
         const inst = installLocalCliFn();
         logDiag({ level: inst.installedPath ? "info" : "error", event: "v1.installCli", hostId: "local", durationMs: Date.now() - startedAt, detail: inst.installedPath ? `local cli ready at ${inst.installedPath}` : (inst.error ?? "install failed") });
-        if (!inst.installedPath) return { ok: false, error: inst.error ?? "本机 CLI 安装失败" };
+        if (!inst.installedPath) return { ok: false, error: inst.error ?? m.worker_cli_install_failed({}, lo()) };
         const snapshot = await buildSnapshotForHost({ hostId: "local", ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
-        return { ok: true, message: inst.preserved ? `已保留现有的非插件管理 CLI（${inst.installedPath}），未覆盖` : `本机 CLI 已就绪（${inst.installedPath}）`, snapshot };
+        return { ok: true, message: inst.preserved ? m.worker_cli_preserved({ path: inst.installedPath }, lo()) : m.worker_cli_ready({ path: inst.installedPath }, lo()), snapshot };
       }
       const res = await installRemoteCli(parsed.envName, effectiveRemoteOps);
       logDiag({ level: res.ok ? "info" : "error", event: "v1.installCli", hostId: targetHost, durationMs: Date.now() - startedAt, detail: `v${PLUGIN_VERSION}: ${res.message}` });
@@ -2134,11 +2174,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
       const latestVersion = latestCliVer(), currentVersion = snapshot.cliVersion;
       const updateAvailable = Boolean(currentVersion && compareSemver(latestVersion, currentVersion) > 0);
-      const message = !latestRes.ok ? `检查更新失败：${latestRes.error ?? "网络异常"}`
-        : snapshot.cliMissing ? `插件内置 CLI v${PLUGIN_VERSION}，当前主机尚未安装 CLI`
-          : compareSemver(latestVersion, PLUGIN_VERSION) > 0 ? `发现新版本 v${latestVersion}（当前插件 v${PLUGIN_VERSION}），请在 Orca 插件管理中更新插件后同步 CLI`
-            : updateAvailable ? `发现可同步的内置 CLI v${PLUGIN_VERSION}（当前 v${currentVersion}）`
-              : `当前已是最新版本（v${currentVersion ?? PLUGIN_VERSION}）`;
+      const message = !latestRes.ok ? m.worker_cli_check_failed({ error: latestRes.error ?? "network error" }, lo())
+        : snapshot.cliMissing ? m.worker_cli_check_missing({ plugin: PLUGIN_VERSION }, lo())
+          : compareSemver(latestVersion, PLUGIN_VERSION) > 0 ? m.worker_cli_check_newer({ latest: latestVersion, plugin: PLUGIN_VERSION }, lo())
+            : updateAvailable ? m.worker_cli_check_sync({ plugin: PLUGIN_VERSION, current: currentVersion ?? "" }, lo())
+              : m.worker_cli_check_up_to_date({ version: currentVersion ?? PLUGIN_VERSION }, lo());
       logDiag({ level: latestRes.ok ? "info" : "warn", event: "v1.checkUpdate", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `latest=${latestVersion} current=${currentVersion ?? "missing"} updateAvailable=${String(updateAvailable)}${latestRes.error ? ` err=${latestRes.error}` : ""}` });
       return { ok: latestRes.ok, latestVersion, currentVersion, updateAvailable, message, snapshot };
     });
@@ -2223,7 +2263,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const via = parsed.kind === "paired" && !workspaceIdHint ? "cli_fallback" : "host_api";
       const res = via === "cli_fallback" && parsed.kind === "paired"
         ? await (deps.jumpPairedEnv ?? ((e, r) => jumpPairedEnvViaCli(e, r)))(parsed.envName, effectiveReq)
-        : await jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint });
+        : await jumpToV1Session(orca, effectiveReq, { hostId: targetHost, workspaceIdHint, locale: currentLocale });
       logDiag({
         level: res.ok ? "info" : "warn", event: "v1.jump", hostId: targetHost, durationMs: Math.max(0, Math.round(nowFn() - startedAt)),
         detail: `via=${via} mode=${res.mode} resolveWsMs=${resolveWsMs} running=${Boolean(effectiveReq?.running)} allowResume=${effectiveReq?.allowResume !== false}${res.message ? ` msg=${res.message}` : ""}`,
@@ -2233,15 +2273,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     on<V1OpenFileRequest, V1OpenFileResponse>("v1.openFile", async (req) => {
       if (orca.host.has && !orca.host.has("editor.open")) {
-        return { ok: false, message: "当前 Orca 环境不支持在编辑器中打开文件" };
+        return { ok: false, message: m.worker_open_file_unsupported({}, lo()) };
       }
       const targetHost = resolveTargetHost(req?.hostId);
       const worktreePath = typeof req?.worktreePath === "string" ? req.worktreePath : "";
       const rawFile = typeof req?.file === "string" ? req.file : "";
       const relPath = normalizeFindingPathForEditor(worktreePath, rawFile);
-      if (!relPath) return { ok: false, message: "文件路径无效或超出工作区范围" };
+      if (!relPath) return { ok: false, message: m.worker_open_file_invalid_path({}, lo()) };
       const workspaceId = await resolveWorkspaceIdForHost(targetHost, worktreePath);
-      if (!workspaceId) return { ok: false, message: "未找到对应的 Orca 工作区，请先在左侧打开该工作区" };
+      if (!workspaceId) return { ok: false, message: m.worker_open_file_no_ws({}, lo()) };
       try {
         await orca.host.call("editor.open", { workspaceId, path: relPath });
         if (lastFocusedWorkspaceId !== workspaceId && (!orca.host.has || orca.host.has("workspace.open"))) {
@@ -2251,14 +2291,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       } catch (err) {
         const detail = errText(err);
         logDiag({ level: "warn", event: "v1.openFile", hostId: targetHost, detail: `${relPath}: ${detail}` });
-        return { ok: false, message: `无法打开文件：${detail}` };
+        return { ok: false, message: m.worker_open_file_failed({ detail }, lo()) };
       }
     });
 
     on<{ readonly hostId?: string; readonly repoRoot?: string; readonly force?: boolean }, PolicyTestView>("v1.policyTest", async (req) => {
       const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
       const repoRoot = req?.repoRoot ?? selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? await resolveCurrentRepoRoot() : null);
-      if (!repoRoot) return { ok: false, error: "当前没有打开的仓库工作区。" };
+      if (!repoRoot) return { ok: false, error: m.worker_config_missing_repo({}, lo()) };
       const force = Boolean(req?.force);
       const cacheKey = policyTestCacheKey(targetHost, repoRoot);
       if (!force) {

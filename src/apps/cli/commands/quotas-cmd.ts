@@ -10,18 +10,18 @@ function formatQuotaLine(q: OrcaAgentQuotaSnapshot): string {
     const parts = q.pools.map((p) => {
       const ws = [
         p.session ? `5h ${p.session.remainingPct}%` : "",
-        p.weekly ? `周 ${p.weekly.remainingPct}%` : "",
+        p.weekly ? `wk ${p.weekly.remainingPct}%` : "",
       ].filter(Boolean).join(" / ");
-      return `${p.label ?? p.poolId}(${ws || "无"})`;
+      return `${p.label ?? p.poolId}(${ws || "none"})`;
     });
     return `  - ${q.agent}: ${parts.join(", ")}`;
   }
   const parts = [
-    q.session ? `5h 剩 ${q.session.remainingPct}%` : "",
-    q.weekly ? `周剩 ${q.weekly.remainingPct}%` : "",
-    q.monthly ? `月剩 ${q.monthly.remainingPct}%` : "",
+    q.session ? `5h left ${q.session.remainingPct}%` : "",
+    q.weekly ? `wk left ${q.weekly.remainingPct}%` : "",
+    q.monthly ? `mo left ${q.monthly.remainingPct}%` : "",
   ].filter(Boolean);
-  return `  - ${q.agent}: ${parts.length ? parts.join(" · ") : "ok (无窗口数据)"}`;
+  return `  - ${q.agent}: ${parts.length ? parts.join(" · ") : "ok (no window data)"}`;
 }
 
 export async function handleQuotas(ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {

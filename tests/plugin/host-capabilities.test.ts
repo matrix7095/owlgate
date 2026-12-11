@@ -174,7 +174,7 @@ describe("host-capabilities pure helpers", () => {
       icon: "gauge",
       text: "OwlGate",
       tone: "neutral",
-      tooltip: "OwlGate：点击切换侧边栏",
+      tooltip: "OwlGate: click to toggle sidebar",
     });
 
     // cliMissing beats offline, human, running, paused, resting
@@ -188,7 +188,7 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "human"), makePipe("/repo/b", "running")],
         }),
       ),
-    ).toMatchObject({ id: "owlgate", icon: "gauge", text: "OwlGate · 未连接", tone: "danger" });
+    ).toMatchObject({ id: "owlgate", icon: "gauge", text: "OwlGate · Disconnected", tone: "danger" });
 
     // dataStale offline beats human/running
     expect(
@@ -198,7 +198,7 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "human")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 已离线", tone: "warning" });
+    ).toMatchObject({ text: "OwlGate · Offline", tone: "warning" });
 
     // [P1] currentHost.stale offline even when snap.dataStale is false
     expect(
@@ -213,7 +213,7 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 已离线", tone: "warning" });
+    ).toMatchObject({ text: "OwlGate · Offline", tone: "warning" });
 
     // human beats running/paused/resting (single and plural)
     expect(
@@ -224,14 +224,14 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "human"), makePipe("/repo/b", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 需人工", tone: "danger" });
+    ).toMatchObject({ text: "OwlGate · Human", tone: "danger" });
     expect(
       deriveStatusBarUpdate(
         makeSnap({
           pipelines: [makePipe("/repo/a", "human"), makePipe("/repo/b", "human")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 2 需人工", tone: "danger" });
+    ).toMatchObject({ text: "OwlGate · 2 Human", tone: "danger" });
 
     // running uses neutral tone (never accent), co-displays resting mode, single and plural
     expect(
@@ -242,14 +242,14 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 进行中 · 托管", tone: "neutral" });
+    ).toMatchObject({ text: "OwlGate · Running · Delegated", tone: "neutral" });
     expect(
       deriveStatusBarUpdate(
         makeSnap({
           pipelines: [makePipe("/repo/a", "running"), makePipe("/repo/b", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 2 进行中", tone: "neutral" });
+    ).toMatchObject({ text: "OwlGate · 2 running", tone: "neutral" });
 
     // Concrete running stages: plan, review R2, active worktree priority (+N), resting co-display, and progressive tooltip
     const mkStep = (kind: string, role: "oracle" | "reviewer", round: number, durationMs: number | null) => ({
@@ -268,9 +268,9 @@ describe("host-capabilities pure helpers", () => {
         }),
       ),
     ).toMatchObject({
-      text: "OwlGate · 方案中",
+      text: "OwlGate · Planning",
       tone: "neutral",
-      tooltip: expect.stringContaining("handfish · 方案中 · 18s"),
+      tooltip: expect.stringContaining("handfish · Planning · 18s"),
     });
     expect(
       deriveStatusBarUpdate(
@@ -284,6 +284,25 @@ describe("host-capabilities pure helpers", () => {
         "/repo/handfish",
       ),
     ).toMatchObject({
+      text: "OwlGate · Reviewing R2 (+1) · Delegated",
+      tone: "neutral",
+      tooltip: expect.stringContaining("Delegated"),
+    });
+
+    // zh-CN locale returns localized status bar text and tooltip
+    expect(
+      deriveStatusBarUpdate(
+        makeSnap({
+          presence: "resting",
+          pipelines: [
+            { ...makePipe("/repo/api-auth", "running"), steps: [mkStep("plan", "oracle", 1, 24_000)] },
+            { ...makePipe("/repo/handfish", "running"), steps: [mkStep("review", "reviewer", 2, 72_000)] },
+          ],
+        }),
+        "/repo/handfish",
+        "zh-CN",
+      ),
+    ).toMatchObject({
       text: "OwlGate · 审核中 R2 (+1) · 托管",
       tone: "neutral",
       tooltip: expect.stringContaining("休息托管中"),
@@ -292,12 +311,12 @@ describe("host-capabilities pure helpers", () => {
     // paused beats resting
     expect(
       deriveStatusBarUpdate(makeSnap({ paused: true, presence: "resting" })),
-    ).toMatchObject({ text: "OwlGate · 已暂停", tone: "warning" });
+    ).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
     // resting uses neutral tone (panel-design-system §3.3)
     expect(
       deriveStatusBarUpdate(makeSnap({ presence: "resting" })),
-    ).toMatchObject({ text: "OwlGate · 托管中", tone: "neutral" });
+    ).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
 
     // idle / healthy
     expect(deriveStatusBarUpdate(makeSnap())).toMatchObject({
@@ -361,14 +380,14 @@ describe("worker Host API 1.10 integrations", () => {
 
       // Pause updates to warning; presence resting updates to neutral after unpause
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
-      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · 已暂停", tone: "warning" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });
       // paused takes precedence over resting
-      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · 已暂停", tone: "warning" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: false });
-      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · 托管中", tone: "neutral" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
 
       // Switching activeHost without cached snapshot resets to neutral default
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
@@ -629,7 +648,7 @@ describe("worker Host API 1.10 integrations", () => {
         file: "src/a.ts",
       })) as V1OpenFileResponse;
       expect(missingWs.ok).toBe(false);
-      expect(missingWs.message).toContain("工作区");
+      expect(missingWs.message).toContain("workspace");
 
       // 5. editor.open error does NOT call workspace.open and logs a warning diagnostic
       callOrder.length = 0;
@@ -880,7 +899,7 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
       const lastSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
-      expect(lastSb).toMatchObject({ text: "OwlGate · 审核中 R2 · 托管", tone: "neutral" });
+      expect(lastSb).toMatchObject({ text: "OwlGate · Reviewing R2 · Delegated", tone: "neutral" });
 
       // Rapid second event within 5s cooldown does NOT fire another remote RPC
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
@@ -974,7 +993,7 @@ describe("worker Host API 1.10 integrations", () => {
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
-      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · 审核中 R2" });
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · Reviewing R2" });
 
       remoteStage = "idle";
       await vi.advanceTimersByTimeAsync(2_000);
@@ -1006,7 +1025,7 @@ describe("worker Host API 1.10 integrations", () => {
       releaseBlockedFetch!();
       await vi.advanceTimersByTimeAsync(5_500);
       expect(runRemote).toHaveBeenCalledTimes(4);
-      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · 需人工" });
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · Human" });
 
       // (c) Pending trailing refresh is cancelled if activeHostId switches away from env:Gcp
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s2", terminalId: "t2" });

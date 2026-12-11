@@ -176,7 +176,7 @@ export async function fetchLatestReleaseTag(fetcher: typeof fetch = fetch): Prom
       if (res.status === 404 && !fellBack) { fellBack = true; nextUrl = "https://api.github.com/repos/matrix7095/owlgate/tags?per_page=100"; continue; }
       if (!res.ok) return { ok: false, error: `GitHub HTTP ${res.status}` };
       const rows = (await res.json()) as unknown;
-      if (!Array.isArray(rows)) return { ok: false, error: "GitHub 返回格式无效" };
+      if (!Array.isArray(rows)) return { ok: false, error: "Invalid GitHub response format." };
       for (const row of rows) {
         if (!row || typeof row !== "object") continue;
         const { name, ref } = row as { name?: unknown; ref?: unknown };
@@ -186,8 +186,8 @@ export async function fetchLatestReleaseTag(fetcher: typeof fetch = fetch): Prom
       nextUrl = parseNextLinkHeader(res.headers?.get?.("link") ?? null);
       if (Date.now() >= deadline) break;
     }
-    if (nextUrl) return { ok: false, error: "版本标签分页未读完，请稍后重试" };
-    if (validTags.length === 0) return { ok: false, error: "未找到可用版本标签" };
+    if (nextUrl) return { ok: false, error: "Version tag pagination did not complete; retry later." };
+    if (validTags.length === 0) return { ok: false, error: "No usable version tags found." };
     validTags.sort((x, y) => compareSemver(y, x));
     return { ok: true, tag: validTags[0]! };
   } catch (err) {
@@ -232,7 +232,7 @@ export function ensureLocalCliAutoInstalled(
   pluginRoot = resolvePluginRoot(), homeDir = homedir(), platform: NodeJS.Platform = process.platform, nodeExec = process.execPath,
 ): { readonly installedPath: string | null; readonly created: boolean; readonly preserved?: boolean; readonly error?: string } {
   const entry = resolveBundledCliEntry(pluginRoot);
-  if (!entry) return { installedPath: null, created: false, error: "未找到插件内置的 CLI 入口文件。" };
+  if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry file not found in plugin." };
   try {
     const isWin = platform === "win32";
     mkdirSync(localShimDir(homeDir, platform), { recursive: true });
@@ -376,7 +376,7 @@ function extractExecErrorDetail(err: unknown): string {
   }
   const first = s(e.stderr).split(/\r?\n/).find((l) => l.trim().length > 0);
   if (first) return sanitizeExecMessage(first);
-  if (isExecTimeoutError(e)) return `命令执行超时 (${e.signal ?? (typeof e.code === "string" ? e.code : "timeout")})`;
+  if (isExecTimeoutError(e)) return `Command timed out (${e.signal ?? (typeof e.code === "string" ? e.code : "timeout")})`;
   return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 
@@ -426,7 +426,7 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
   const parsed = JSON.parse(rawJson) as { readonly result?: { readonly hosts?: ReadonlyArray<{ readonly kind?: string; readonly name?: string; readonly id?: string; readonly runtimeId?: string; readonly machineName?: string; readonly platform?: string }> } };
   const out: OrcaCliHostEntry[] = [];
   for (const row of parsed?.result?.hosts ?? []) {
-    if (row.kind === "local") out.push({ hostId: "local", label: row.machineName ? `本地 (${row.machineName})` : "本地", kind: "local", ...(row.platform ? { platform: row.platform } : {}) });
+    if (row.kind === "local") out.push({ hostId: "local", label: row.machineName ? `Local (${row.machineName})` : "Local", kind: "local", ...(row.platform ? { platform: row.platform } : {}) });
     else if (row.kind === "environment" && row.name) {
       out.push({
         hostId: `${PAIRED_ENV_PREFIX}${row.name}`,
@@ -1214,7 +1214,7 @@ export async function listModelsViaOrca(
         startEpoch,
         isReadOnly: true,
         enqueue: true,
-        abortMsg: "插件已卸载，取消探测模型。",
+        abortMsg: "Plugin unloaded; model discovery cancelled.",
       });
       if (probed) {
         if (!probed.hostRun.ok && !probed.hostRun.fallback && isSyncAborted(startEpoch)) return { models: [] };
@@ -1495,13 +1495,13 @@ export function extractChunkedManifest(rawLines: readonly string[], opts: { read
 export function extractChunkSlice(rawLines: readonly string[], opts: { readonly nonce?: string } = {}): { readonly ok: true; readonly data: string } | { readonly ok: false; readonly error: string } {
   const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
   const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "远端分页临时文件已丢失，无法读取分片。" };
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "Remote paginated temp file was lost; cannot read chunk." };
   let endIdx = -1;
   for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i]!.trim())) { endIdx = i; break; }
-  if (endIdx < 0) return { ok: false, error: "未收到远端分片结束标记。" };
+  if (endIdx < 0) return { ok: false, error: "Remote chunk end marker not received." };
   let startIdx = -1;
   for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i]!.trim() === sliceMarker) { startIdx = i; break; }
-  if (startIdx < 0) return { ok: false, error: "未收到远端分片起始标记。" };
+  if (startIdx < 0) return { ok: false, error: "Remote chunk start marker not received." };
   return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
 }
 
@@ -1519,8 +1519,8 @@ export function decodeEncodedCliJson(
   return {
     ok: false, ...(truncated ? { truncated: true } : {}),
     error: truncated
-      ? `远端输出超过 2000 行上限被截断，无法完整解析 JSON（exit=${exitCode}）。`
-      : encoding === "gzb64" ? `远端 CLI 压缩输出解压或解析失败（exit=${exitCode}）。` : `远端 CLI Base64 输出未包含有效 JSON（exit=${exitCode}）。`,
+      ? `Remote output exceeded the 2000-line cap and was truncated; unable to parse full JSON (exit=${exitCode}).`
+      : encoding === "gzb64" ? `Failed to decompress or parse remote CLI compressed output (exit=${exitCode}).` : `Remote CLI Base64 output did not contain valid JSON (exit=${exitCode}).`,
   };
 }
 
@@ -1536,13 +1536,13 @@ export function extractMarkedCliJson(
     new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-REINIT${esc}\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
     `@@OG-BEGIN-GZB64${suffix}`, `@@OG-BEGIN-B64${suffix}`, `@@OG-BEGIN${suffix}`,
   ];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "远端主机尚未安装 owlgate CLI。" };
-  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "远端同步脚本已失效，需重建终端。" };
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "owlgate CLI is not installed on the remote host." };
+  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "Remote sync script expired; terminal must be recreated." };
   let [endIdx, exitCode] = [-1, 0];
   for (let i = lines.length - 1; i >= 0; i -= 1) { const m = endRe.exec(lines[i]!.trim()); if (m) { endIdx = i; exitCode = Number.parseInt(m[1]!, 10); break; } }
   if (endIdx < 0) {
     const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
-    return { ok: false, ...(notFound ? { cliMissing: true } : {}), error: notFound ? "远端主机尚未安装 owlgate CLI。" : "未收到远端 CLI 结束标记。" };
+    return { ok: false, ...(notFound ? { cliMissing: true } : {}), error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
   }
   let beginIdx = -1;
   let mode: "gzb64" | "b64" | "plain" = "plain";
@@ -1555,12 +1555,12 @@ export function extractMarkedCliJson(
     }
   }
   if (beginIdx < 0) {
-    return { ok: false, ...(opts.truncated ? { truncated: true } : {}), error: opts.truncated ? "远端输出超过 2000 行上限被截断，起始标记丢失，无法解析 JSON。" : "未收到远端 CLI 起始标记（输出可能已被截断）。" };
+    return { ok: false, ...(opts.truncated ? { truncated: true } : {}), error: opts.truncated ? "Remote output exceeded the 2000-line cap and lost the start marker; unable to parse JSON." : "Remote CLI start marker not received (output may have been truncated)." };
   }
   const bodyLines = lines.slice(beginIdx + 1, endIdx);
   if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
   for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) { const jsonText = tryExtractJsonObject(cand); if (jsonText) return { ok: true, jsonText, exitCode }; }
-  return { ok: false, error: `远端 CLI 未返回有效 JSON（exit=${exitCode}）。` };
+  return { ok: false, error: `Remote CLI did not return valid JSON (exit=${exitCode}).` };
 }
 
 const parseTerminalCursor = (v: unknown): number | null => {
@@ -1669,7 +1669,7 @@ async function pollSubprocessTerminal(opts: {
     if (hasCursors) opts.state.cursor = nextCur;
     if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
     if (term?.status === "exited" && !term?.limited && (latestCur === null || opts.state.cursor === latestCur)) {
-      throw new Error("远端同步终端已退出");
+      throw new Error("Remote sync terminal exited");
     }
     if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
@@ -1752,8 +1752,8 @@ function runPairedTerminalOnce(
   return runOnPairedTerminal(startEpoch, (ctx) => {
     const closeHandle = (h: string) => { inFlightSyncTerminals.delete(h); ctx.addSpawn(); trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6_000)); };
     return {
-      abortBeforeCreateMsg: `插件已卸载，取消在 ${envName} 打开终端。`,
-      abortAfterCreateMsg: `插件已卸载，已关闭 ${envName} 终端。`,
+      abortBeforeCreateMsg: `Plugin unloaded; cancelled opening terminal on ${envName}.`,
+      abortAfterCreateMsg: `Plugin unloaded; closed terminal on ${envName}.`,
       getCached: () => { const c = opts.reuse ? envSyncTerminals.get(envName) : undefined; return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null; },
       evictCached: (h) => { envSyncTerminals.delete(envName); closeHandle(h); },
       sendCached: async (h) => {
@@ -1783,7 +1783,7 @@ function runPairedTerminalOnce(
           return { status: "ok" };
         } catch (err) {
           envSyncTerminals.delete(envName);
-          if (sendAttempted && !isConfirmedHandleGoneError(err)) { closeHandle(h); return { status: "fail", fallback: false, error: `向 ${envName} 复用终端发送命令失败: ${extractExecErrorDetail(err)}` }; }
+          if (sendAttempted && !isConfirmedHandleGoneError(err)) { closeHandle(h); return { status: "fail", fallback: false, error: `Failed to send command to reused terminal on ${envName}: ${extractExecErrorDetail(err)}` }; }
           pollState.cursor = 0;
           return { status: "retry" };
         }
@@ -1792,11 +1792,11 @@ function runPairedTerminalOnce(
         const tCreate = Date.now(); ctx.addSpawn();
         try {
           const handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title, command, timeoutMs: 12_000, runJson });
-          if (!handle) { envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName); return { ok: false, fallback: false, error: `主机 ${envName} 未返回终端句柄。` }; }
+          if (!handle) { envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName); return { ok: false, fallback: false, error: `Host ${envName} did not return a terminal handle.` }; }
           return { ok: true, id: handle, reusable: Boolean(opts.reuse) };
         } catch (err) {
           envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName);
-          return { ok: false, fallback: false, error: `无法在 ${envName} 打开终端: ${extractExecErrorDetail(err)}` };
+          return { ok: false, fallback: false, error: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` };
         } finally { ctx.setStageMs(Date.now() - tCreate); }
       },
       poll: async (handle) => {
@@ -1806,7 +1806,7 @@ function runPairedTerminalOnce(
             orcaBin, envName, handle, runJson, accumulated, state: pollState, rewindInitialCursor: 0, isDone: opts.isDone,
             deadline: Date.now() + opts.timeoutMs, pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs),
-            checkAborted: () => { if (ctx.isAborted()) throw new Error("插件已卸载，已中止远端读取。"); },
+            checkAborted: () => { if (ctx.isAborted()) throw new Error("Plugin unloaded; remote read aborted."); },
             onRead: (ms) => { ctx.addSpawn(); ctx.addRead(ms); },
           });
           return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
@@ -1850,14 +1850,14 @@ function runPairedTerminalViaHostApi(
         if (sent && typeof sent === "object" && sent.accepted === true) return { status: "ok" };
         invalidateHostApiWorkspaceCache(); if (isCachedReuse) hostApiSyncTerminals.delete(envName); closeTerm(tid);
         if ((sent && typeof sent === "object" && sent.accepted === false) || opts.isReadOnly) return { status: "retry" };
-        return { status: "fail", fallback: false, error: "Host API terminal.sendText 返回异常状态，为避免写操作重复执行已中止。" };
+        return { status: "fail", fallback: false, error: "Host API terminal.sendText returned an unexpected state; aborted to avoid duplicating write operations." };
       } catch (err) {
         ctx.addStageMs(Date.now() - tSend); invalidateHostApiWorkspaceCache(); if (isCachedReuse) hostApiSyncTerminals.delete(envName);
         if (isConfirmedHostApiHandleGoneError(err)) { if (!isCachedReuse) closeTerm(tid); return { status: "retry" }; }
         closeTerm(tid);
         if (isPermanentHostApiMethodUnsupportedError(err)) { hostApiSendTextUnsupported.add(hostApi); return { status: "retry" }; }
         if (isCachedReuse && opts.isReadOnly) return { status: "retry" };
-        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText 失败: ${extractExecErrorDetail(err)}` };
+        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText failed: ${extractExecErrorDetail(err)}` };
       }
     };
     const createHostTerminal = async (params: Record<string, unknown>): Promise<{ readonly ok: true; readonly terminalId: string } | { readonly ok: false; readonly fallback: boolean; readonly error: string }> => {
@@ -1871,15 +1871,15 @@ function runPairedTerminalViaHostApi(
           return id;
         })());
         ctx.addStageMs(Date.now() - tCreate);
-        if (!tid) { invalidateHostApiWorkspaceCache(); return { ok: false, fallback: opts.isReadOnly, error: "Host API terminal.create 未返回 terminalId" }; }
+        if (!tid) { invalidateHostApiWorkspaceCache(); return { ok: false, fallback: opts.isReadOnly, error: "Host API terminal.create did not return terminalId." }; }
         return { ok: true, terminalId: tid };
       } catch (err) {
         ctx.addStageMs(Date.now() - tCreate); createTimedOut = err instanceof Error && err.message.includes("timed out"); invalidateHostApiWorkspaceCache();
-        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), error: `Host API terminal.create 失败: ${extractExecErrorDetail(err)}` };
+        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), error: `Host API terminal.create failed: ${extractExecErrorDetail(err)}` };
       }
     };
     return {
-      abortBeforeCreateMsg: "插件已卸载，取消打开远端终端。", abortAfterCreateMsg: "插件已卸载，已关闭远端终端。",
+      abortBeforeCreateMsg: "Plugin unloaded; cancelled opening remote terminal.", abortAfterCreateMsg: "Plugin unloaded; closed remote terminal.",
       checkAvailable: () => (!hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null),
       getCached: () => { const c = opts.reuse ? hostApiSyncTerminals.get(envName) : undefined; return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null; },
       evictCached: (tid) => { hostApiSyncTerminals.delete(envName); closeTerm(tid); },
@@ -1889,7 +1889,7 @@ function runPairedTerminalViaHostApi(
         if (!needOneShot) {
           const created = await createHostTerminal({ workspaceId: wt.workspaceId, title });
           if (!created.ok) return created;
-          if (ctx.isAborted()) { if (inFlightHostApiTerminals.has(created.terminalId)) closeTerm(created.terminalId); return { ok: false, fallback: false, error: "插件已卸载，已关闭远端终端。" }; }
+          if (ctx.isAborted()) { if (inFlightHostApiTerminals.has(created.terminalId)) closeTerm(created.terminalId); return { ok: false, fallback: false, error: "Plugin unloaded; closed remote terminal." }; }
           const sent = await attemptSendText(created.terminalId, false);
           if (sent.status === "ok") return { ok: true, id: created.terminalId, reusable: true };
           if (sent.status === "fail") return { ok: false, fallback: sent.fallback, error: sent.error };
@@ -1902,7 +1902,7 @@ function runPairedTerminalViaHostApi(
         const deadline = Date.now() + opts.timeoutMs; let pollAttempt = 0; let consecutiveReadTimeouts = 0;
         let lastLines: readonly string[] = [], lastTruncated = false;
         while (true) {
-          if (ctx.isAborted()) return { ok: false, fallback: false, error: "插件已卸载，已中止远端读取。" };
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const tRead = Date.now(); let res: { readonly lines?: readonly string[]; readonly truncated?: boolean } | null;
@@ -1919,7 +1919,7 @@ function runPairedTerminalViaHostApi(
               pollAttempt += 1;
               continue;
             }
-            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read 失败: ${extractExecErrorDetail(err)}` };
+            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read failed: ${extractExecErrorDetail(err)}` };
           }
           consecutiveReadTimeouts = 0;
           ctx.addRead(Date.now() - tRead);
@@ -1927,7 +1927,7 @@ function runPairedTerminalViaHostApi(
           lastTruncated = Boolean(res?.truncated);
           const done = opts.isDone(lastLines);
           if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
-          if (ctx.isAborted()) return { ok: false, fallback: false, error: "插件已卸载，已中止远端读取。" };
+          if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           if (opts.pollIntervalMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           await sleep(Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs));
           pollAttempt += 1;
@@ -1948,7 +1948,7 @@ async function fetchChunkedRemotePayload(
   if (totalSlices > CHUNK_MAX_SLICES) {
     const cleanNonce = randomBytes(4).toString("hex");
     await runStep(buildChunkCleanupCommand(manifest.token, isWindows, { nonce: cleanNonce }), cleanNonce).catch(() => {});
-    return { ok: false, error: `远端输出过大（${manifest.totalChars} 字符，超出 ${CHUNK_MAX_SLICES} 分片上限）。` };
+    return { ok: false, error: `Remote output too large (${manifest.totalChars} chars, exceeds ${CHUNK_MAX_SLICES} chunk limit).` };
   }
   const parts: string[] = [];
   let cleaned = false;
@@ -1971,7 +1971,7 @@ async function fetchChunkedRemotePayload(
   }
   const combined = parts.join("");
   if (combined.length !== manifest.totalChars) {
-    return { ok: false, error: `远端分页输出长度不一致（预期 ${manifest.totalChars}，实际 ${combined.length}）。` };
+    return { ok: false, error: `Remote paginated output length mismatch (expected ${manifest.totalChars}, got ${combined.length}).` };
   }
   return decodeEncodedCliJson(combined, manifest.encoding, manifest.exitCode, false);
 }
@@ -1986,7 +1986,7 @@ async function runMarkedHostApiCommand(opts: {
     if (!hostCmd) return null;
     const run = (): Promise<UnifiedTermResult> =>
       opts.enqueue && isSyncAborted(opts.startEpoch)
-        ? Promise.resolve({ ok: false, fallback: false, error: opts.abortMsg ?? "插件已卸载，取消远端命令。", metrics: { mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 } })
+        ? Promise.resolve({ ok: false, fallback: false, error: opts.abortMsg ?? "Plugin unloaded; remote command cancelled.", metrics: { mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: 0, spawns: 0 } })
         : runPairedTerminalViaHostApi(opts.hostApi, opts.envName, opts.wt, "[owlgate · sync]", hostCmd, {
             timeoutMs: opts.timeoutMs, ...(opts.createTimeoutMs !== undefined ? { createTimeoutMs: opts.createTimeoutMs } : {}),
             pollIntervalMs: opts.pollIntervalMs, startEpoch: opts.startEpoch, isReadOnly: opts.isReadOnly, reuse: true, isDone: (lines) => isMarkedCommandDone(lines, nonce),
@@ -2002,7 +2002,7 @@ async function runMarkedHostApiCommand(opts: {
     if (manifest) {
       const extracted = await fetchChunkedRemotePayload(manifest, opts.wt.isWindows, async (sliceRawCmd, sliceNonce) => {
         const sRun = await runSingleHostStep(sliceRawCmd, sliceNonce);
-        if (!sRun) return { ok: false as const, error: "远端分片读取命令超出长度上限。" };
+        if (!sRun) return { ok: false as const, error: "Remote chunk read command exceeded length limit." };
         return sRun.ok ? { ok: true as const, lines: sRun.lines } : { ok: false as const, error: sRun.error };
       });
       return { hostRun, extracted };
@@ -2021,8 +2021,8 @@ async function runMarkedHostApiCommand(opts: {
 function finalizeRemoteCliOutput(extracted: ReturnType<typeof extractMarkedCliJson>, report: (ok: boolean, error?: string) => void): RemoteCliResult {
   if (!extracted.ok) { report(false, extracted.error); return { ok: false, output: null, ...(extracted.cliMissing ? { cliMissing: true } : {}), error: extracted.error }; }
   const checked = validateCliOutput(JSON.parse(extracted.jsonText) as unknown);
-  if (!checked.ok) { report(false, "远端 JSON 未通过 schema 校验。"); return { ok: false, output: null, error: "远端 JSON 未通过 schema 校验。" }; }
-  const errMsg = checked.value.ok ? undefined : (checked.value.error?.message ?? "远端命令执行失败");
+  if (!checked.ok) { report(false, "Remote JSON failed schema validation."); return { ok: false, output: null, error: "Remote JSON failed schema validation." }; }
+  const errMsg = checked.value.ok ? undefined : (checked.value.error?.message ?? "Remote command failed.");
   report(checked.value.ok, errMsg);
   return { ok: checked.value.ok, output: checked.value, ...(errMsg ? { error: errMsg } : {}) };
 }
@@ -2038,10 +2038,10 @@ export async function runCliOnPairedEnv(
   } = {},
 ): Promise<RemoteCliResult> {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
-  if (syncTransportDeactivated) return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
+  if (syncTransportDeactivated) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
   const priority = opts.priority ?? classifyRemoteCommandPriority(args);
   return enqueueEnvCommand(envName, async () => {
-    if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `插件已卸载，取消在 ${envName} 执行远端命令。` };
+    if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
     if (opts.hostApi) {
       const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 10_000, { runtimeId: opts.runtimeId ?? null });
@@ -2075,7 +2075,7 @@ export async function runCliOnPairedEnv(
     const wtSpawns = cachedWt?.selector && (curStamp === null || cachedWt.stamp === curStamp) ? 0 : 1;
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     if (!wt) {
-      const error = `主机 ${envName} 上未找到可用工作区或未连通。`;
+      const error = `No usable workspace found or host unreachable on ${envName}.`;
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
@@ -2122,7 +2122,7 @@ export async function runCliOnPairedEnv(
         envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics,
         totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...(error ? { error } : {}),
       });
-    if (!run.ok || !extracted) { report(false, !run.ok ? run.error : "远端命令执行失败"); return { ok: false, output: null, error: !run.ok ? run.error : "远端命令执行失败" }; }
+    if (!run.ok || !extracted) { report(false, !run.ok ? run.error : "Remote command failed."); return { ok: false, output: null, error: !run.ok ? run.error : "Remote command failed." }; }
     return finalizeRemoteCliOutput(extracted, report);
   }, priority);
 }
@@ -2191,7 +2191,7 @@ export function packBundledCliPayload(pluginRoot = resolvePluginRoot()): { reado
   for (const [list, req] of [[BUNDLED_CLI_REQUIRED_FILES, true], [BUNDLED_CLI_OPTIONAL_FILES, false]] as const) {
     for (const rel of list) {
       const abs = join(pluginRoot, ...rel.split("/"));
-      if (!existsSync(abs)) { if (req) return { ok: false, error: `未找到插件内置的 CLI 文件：${rel}` }; continue; }
+      if (!existsSync(abs)) { if (req) return { ok: false, error: `Bundled CLI file not found in plugin: ${rel}` }; continue; }
       files[rel] = readFileSync(abs, "utf8"); fileNames.push(rel);
     }
   }
@@ -2230,7 +2230,7 @@ export async function installCliOnPairedEnv(
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
   const packed = packBundledCliPayload(opts.pluginRoot);
   if (!packed.ok) return { ok: false, message: packed.error };
-  const [{ payload }, deadline, startEpoch, abortMsg] = [packed, Date.now() + (opts.timeoutMs ?? 90_000), syncTerminalEpoch, `插件已卸载，取消在 ${envName} 安装 CLI。`];
+  const [{ payload }, deadline, startEpoch, abortMsg] = [packed, Date.now() + (opts.timeoutMs ?? 90_000), syncTerminalEpoch, `Plugin unloaded; cancelled CLI installation on ${envName}.`];
   if (syncTransportDeactivated) return { ok: false, message: abortMsg };
   return enqueueEnvCommand(envName, async () => {
     const assertActive = () => { if (isSyncAborted(startEpoch)) throw new Error(abortMsg); };
@@ -2238,15 +2238,15 @@ export async function installCliOnPairedEnv(
     const [orcaBin, wt] = [opts.orcaBin ?? resolveOrcaCliBin(), await resolvePairedEnvWorktreeAsync(opts.orcaBin ?? resolveOrcaCliBin(), envName)];
     const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     if (isSyncAborted(startEpoch)) return { ok: false, message: abortMsg };
-    if (!wt) return { ok: false, message: `主机 ${envName} 上未找到可用工作区。` };
+    if (!wt) return { ok: false, message: `No usable workspace found on ${envName}.` };
 
     let handle = "";
     try {
       const createBudget = deadline - Date.now();
-      if (createBudget <= 0) return { ok: false, message: `${envName} 安装超时，请检查配对主机连通性。` };
+      if (createBudget <= 0) return { ok: false, message: `Install timed out on ${envName}; check paired host connectivity.` };
       handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: "[owlgate · install]", command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12_000, createBudget), runJson: runOrcaJsonAsync });
-    } catch (err) { envWorktreeCache.delete(envName); return { ok: false, message: `无法在 ${envName} 打开终端: ${extractExecErrorDetail(err)}` }; }
-    if (!handle) { envWorktreeCache.delete(envName); return { ok: false, message: `主机 ${envName} 未返回终端句柄。` }; }
+    } catch (err) { envWorktreeCache.delete(envName); return { ok: false, message: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` }; }
+    if (!handle) { envWorktreeCache.delete(envName); return { ok: false, message: `Host ${envName} did not return a terminal handle.` }; }
 
     const accumulated: string[] = [];
     const pollState: { cursor: number | null; rewound: boolean } = { cursor: null, rewound: false };
@@ -2270,33 +2270,33 @@ export async function installCliOnPairedEnv(
       assertActive();
       const { done: ready } = await pollFor((t) => t === INSTALL_READY_MARKER || INSTALL_ERR_RE.test(t), Math.min(deadline, Date.now() + 20_000));
       const earlyErr = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      if (earlyErr) return { ok: false, message: `${envName} 安装失败：${earlyErr.trim()}` };
-      if (!ready) return { ok: false, message: `${envName} 安装器启动超时，请检查配对主机 Node >= 24。` };
+      if (earlyErr) return { ok: false, message: `Install failed on ${envName}: ${earlyErr.trim()}` };
+      if (!ready) return { ok: false, message: `Installer startup timed out on ${envName}; verify Node >= 24 on paired host.` };
 
       const framedPayload = `${PAYLOAD_BEGIN_MARKER}${payload.base64}${PAYLOAD_END_MARKER}`;
       const totalChunks = Math.ceil(framedPayload.length / chunkSize);
       for (let i = 0, chunkIdx = 1; i < framedPayload.length; i += chunkSize, chunkIdx += 1) {
         assertActive();
-        const [remainingMs, timeoutErr] = [deadline - Date.now(), `${envName} 安装包传输超时（第 ${chunkIdx}/${totalChunks} 段），请检查配对主机连通性。`];
+        const [remainingMs, timeoutErr] = [deadline - Date.now(), `Package transfer timed out on ${envName} (chunk ${chunkIdx}/${totalChunks}); check paired host connectivity.`];
         if (remainingMs <= 0) throw new Error(timeoutErr);
         let sent: Record<string, unknown>;
         try { sent = await runOrcaJsonAsync(orcaBin, subTermArgs("send", envName, handle, "--text", framedPayload.slice(i, i + chunkSize)), Math.min(25_000, remainingMs)); }
         catch (err) {
           if (isExecTimeoutError(err) || Date.now() >= deadline) throw new Error(timeoutErr);
-          throw new Error(`向 ${envName} 传输安装包失败（第 ${chunkIdx}/${totalChunks} 段）：${extractExecErrorDetail(err)}`);
+          throw new Error(`Failed to transfer install package to ${envName} (chunk ${chunkIdx}/${totalChunks}): ${extractExecErrorDetail(err)}`);
         }
-        if (sent?.["ok"] === false) throw new Error(`向 ${envName} 传输安装包失败（第 ${chunkIdx}/${totalChunks} 段）：${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`);
-        if (Date.now() >= deadline) throw new Error(`${envName} 安装超时，请检查配对主机连通性。`);
+        if (sent?.["ok"] === false) throw new Error(`Failed to transfer install package to ${envName} (chunk ${chunkIdx}/${totalChunks}): ${extractExecErrorDetail(sent["error"] ?? "terminal send failed")}`);
+        if (Date.now() >= deadline) throw new Error(`Install timed out on ${envName}; check paired host connectivity.`);
       }
 
       await pollFor((t) => INSTALL_OK_RE.test(t) || INSTALL_ERR_RE.test(t), deadline);
       const okLine = accumulated.map((l) => cleanTerminalLine(l).trim()).find((l) => INSTALL_OK_RE.test(l));
       if (okLine) {
         closeSyncTerminalForEnv(envName);
-        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? `${envName} CLI 已同步为插件内置版本 v${payload.version}（已保留现有的非插件管理 shim）` : `${envName} CLI 已同步为插件内置版本 v${payload.version}` };
+        return { ok: true, message: okLine.includes("SHIM-PRESERVED") ? `${envName} CLI synced to bundled v${payload.version} (existing non-plugin shim preserved).` : `${envName} CLI synced to bundled v${payload.version}.` };
       }
       const errLine = accumulated.map(cleanTerminalLine).find((l) => INSTALL_ERR_RE.test(l.trim()));
-      return { ok: false, message: errLine ? `${envName} 安装失败：${errLine.trim()}` : `${envName} 安装超时，请检查配对主机连通性与 Node >= 24。` };
+      return { ok: false, message: errLine ? `Install failed on ${envName}: ${errLine.trim()}` : `Install timed out on ${envName}; check paired host connectivity and Node >= 24.` };
     } catch (err) { return { ok: false, message: extractExecErrorDetail(err) }; }
     finally { if (inFlightSyncTerminals.delete(handle)) await trackClose(runOrcaJsonAsync(orcaBin, subTermArgs("close", envName, handle), 6_000)); }
   });
@@ -2378,12 +2378,12 @@ export async function jumpPairedEnvViaCli(
       const act = await runJson(orcaBin, ["worktree", "activate", "--environment", envName, "--worktree", `path:${wtPath}`], 8_000);
       const hw = (act?.["result"] as { readonly hostWindow?: string } | undefined)?.hostWindow;
       if (act?.["ok"] === true && hw && hw !== "none") {
-        return { ok: true, mode: "workspace_focused", message: isOpenOnly ? `会话运行中，已切换到 ${envName} 对应工作区` : resumeError ? `已切换到 ${envName} 对应工作区（未能直接恢复会话：${resumeError}）` : `已切换到 ${envName} 对应工作区` };
+        return { ok: true, mode: "workspace_focused", message: isOpenOnly ? `Session running; switched to matching workspace on ${envName}.` : resumeError ? `Switched to matching workspace on ${envName} (could not resume session directly: ${resumeError}).` : `Switched to matching workspace on ${envName}.` };
       }
     } catch {}
   }
   return {
     ok: false, mode: "workspace_fallback",
-    message: resumeError ? `远端主机 ${envName} 无法自动聚焦会话（${resumeError}），请在 Orca 左侧打开对应远端项目` : `远端主机 ${envName} 未找到对应活跃终端，请在 Orca 左侧点击打开对应远端项目`,
+    message: resumeError ? `Unable to focus session on remote host ${envName} (${resumeError}); open the remote project from the Orca sidebar.` : `No active terminal found on remote host ${envName}; click to open the remote project from the Orca sidebar.`,
   };
 }

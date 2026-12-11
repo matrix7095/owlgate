@@ -250,7 +250,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
       return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
     }
     const rel = detectPolicyRelaxation({ previous: base, next: afterGlobal.value }, new PicomatchGlobMatcher());
-    if (rel.length > 0) { globalRelaxations.push(...rel); warnings.push(`全局策略 ${globalPath} 放宽了默认门禁：${rel.join("；")}`); }
+    if (rel.length > 0) { globalRelaxations.push(...rel); warnings.push(`Global policy ${globalPath} relaxed default gates: ${rel.join("; ")}`); }
     policyBeforeRepo = structuredClone(afterGlobal.value); layers = { ...layers, global: globalPath }; topSource = "global"; topPath = globalPath;
   }
   let inheritedFromPrimary = false, repoParsed: OverlayParseResult | null = null, repoPath = "";
@@ -264,7 +264,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     if (!repoParsed.ok) return { ...repoParsed.err, ...(inheritedFromPrimary ? { inheritedFromPrimary: true } : {}) };
     repoHash = repoParsed.sha256; applyPolicyOverlayLayer(acc, fieldSources, repoParsed.overlay as Record<string, unknown>, "repo");
     layers = { ...layers, repo: repoPath }; topSource = "repo"; topPath = repoPath;
-    if (inheritedFromPrimary) warnings.push(`当前工作树继承了主仓策略文件：${repoPath}`);
+    if (inheritedFromPrimary) warnings.push(`Current worktree inherited primary repo policy: ${repoPath}`);
   }
   const finalChecked = validateOwlGatePolicy(acc);
   if (!finalChecked.ok) {
@@ -286,7 +286,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   let inheritedRepoRelaxations: readonly string[] = [];
   if (inheritedFromPrimary && repoParsed) {
     const rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
-    if (rel.length > 0) { inheritedRepoRelaxations = rel; warnings.push(`主仓策略 ${topPath} 放宽了默认门禁：${rel.join("；")}`); }
+    if (rel.length > 0) { inheritedRepoRelaxations = rel; warnings.push(`Primary repo policy ${topPath} relaxed default gates: ${rel.join("; ")}`); }
   }
   return {
     ok: true, source: topSource, path: topPath, policy: finalChecked.value, layers, hashes: { global: globalHash, repo: repoHash },
@@ -295,7 +295,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
 }
 
 export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptions): HookPolicyResolution {
-  const mkWarn = (err: LoadErr, label: string): PolicyGlobalWarning => ({ path: err.path, notifyTitle: `owlgate: ${label}策略有误（已忽略${label}层并继续拦截）`, notifyBody: `${err.error}。请修复 ${err.path} 后运行 \`owlgate config show\` 验证。`, issues: err.issues });
+  const mkWarn = (err: LoadErr, label: string): PolicyGlobalWarning => ({ path: err.path, notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`, notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`, issues: err.issues });
   const toOk = (r: Extract<PolicyLoadResult, { ok: true }>, gw?: PolicyGlobalWarning, irw?: PolicyGlobalWarning): Extract<HookPolicyResolution, { passThrough: false }> => ({
     passThrough: false, source: r.source, path: r.path, policy: r.policy, layers: r.layers, fieldSources: r.fieldSources, globalRelaxations: r.globalRelaxations,
     ...(r.inheritedRepoRelaxations ? { inheritedRepoRelaxations: r.inheritedRepoRelaxations } : {}), ...(gw ? { globalWarning: gw } : {}), ...(irw ? { inheritedRepoWarning: irw } : {}),
@@ -304,12 +304,12 @@ export function resolvePolicyForHook(repoRoot: string, options?: LoadPolicyOptio
   if (cur.ok) return toOk(cur);
   let gw: PolicyGlobalWarning | undefined, irw: PolicyGlobalWarning | undefined, opts: LoadPolicyOptions = { ...options };
   for (let i = 0; i < 2 && !cur.ok; i += 1) {
-    if (cur.source === "global" && !gw) { gw = mkWarn(cur, "全局"); opts = { ...opts, ignoreGlobal: true }; }
-    else if (cur.inheritedFromPrimary && !irw) { irw = mkWarn(cur, "主仓"); opts = { ...opts, repoPolicyOverride: null }; }
+    if (cur.source === "global" && !gw) { gw = mkWarn(cur, "global"); opts = { ...opts, ignoreGlobal: true }; }
+    else if (cur.inheritedFromPrimary && !irw) { irw = mkWarn(cur, "primary repo"); opts = { ...opts, repoPolicyOverride: null }; }
     else break;
     cur = loadPolicy(repoRoot, opts);
   }
-  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: 策略配置有误（本次放行）", notifyBody: `${cur.error}。请修复后运行 \`owlgate policy test\` 验证。`, issues: cur.issues };
+  return cur.ok ? toOk(cur, gw, irw) : { passThrough: true, path: cur.path, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
 }
 
 function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet): L2RuleSet {

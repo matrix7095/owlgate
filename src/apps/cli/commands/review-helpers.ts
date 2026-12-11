@@ -25,7 +25,7 @@ import type { OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorker
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import type { CliRuntimeContext } from "../context.js";
 
-export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<原因>"';
+export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<reason>"';
 export const withSkipFooter = (lines: readonly string[]): string => `${[...lines, SKIP_ESCAPE_COMMAND].join("\n")}\n`;
 export { parseNumstatZ };
 

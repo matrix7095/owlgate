@@ -10,9 +10,9 @@ import {
 import { resolveOrcaPort } from "./review-helpers.js";
 
 const STYLE_LABELS: Readonly<Record<WorktreeBadgeStyle, string>> = {
-  emoji: "图标（💡 / 🔦 / 🧭 / ❗）",
-  minimal: "极简符号（◇ / ◎ / ◈ / ❗）",
-  text: "短文字（[方案] / [审R2]）",
+  emoji: "Emoji (💡 / 🔦 / 🧭 / ❗)",
+  minimal: "Minimal (◇ / ◎ / ◈ / ❗)",
+  text: "Short text ([Plan] / [Rev R2])",
 };
 
 function parseBoolArg(raw: string | undefined): boolean | null {
@@ -36,7 +36,7 @@ export async function handleBadge(
       const activeLeases = listWorktreeBadgeLeases(store).length;
       const lines = [
         ...(message ? [message] : []),
-        `工作区状态图标：${cfg.enabled ? "已开启" : "已关闭"} | 样式：${STYLE_LABELS[cfg.style]} | 活跃租约：${activeLeases}`,
+        `Worktree status badge: ${cfg.enabled ? "enabled" : "disabled"} | Style: ${STYLE_LABELS[cfg.style]} | Active leases: ${activeLeases}`,
       ];
       return {
         ...okOutput("badge", { ...cfg, activeLeases, ...(extra ?? {}) }),
@@ -51,23 +51,23 @@ export async function handleBadge(
 
     if (sub === "on" || sub === "enable") {
       saveWorktreeBadgeConfig(store, { enabled: true });
-      return render(undefined, "已开启工作区状态图标。");
+      return render(undefined, "Enabled worktree status badge.");
     }
 
     if (sub === "off" || sub === "disable") {
       saveWorktreeBadgeConfig(store, { enabled: false });
       const cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true }).catch(() => 0);
-      return render({ cleared }, cleared > 0 ? `已关闭工作区状态图标，并还原 ${cleared} 个工作区标题。` : "已关闭工作区状态图标。");
+      return render({ cleared }, cleared > 0 ? `Disabled worktree status badge and restored ${cleared} worktree title(s).` : "Disabled worktree status badge.");
     }
 
     if (sub === "style") {
       const rawStyle = (args.positionals[2] ?? "").trim().toLowerCase();
       if (!isWorktreeBadgeStyle(rawStyle)) {
-        return errorOutput("badge", "INVALID_BADGE_STYLE", `无效样式 "${rawStyle}"。可选：emoji | minimal | text`, 2);
+        return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${rawStyle}". Expected: emoji | minimal | text`, 2);
       }
       const next = saveWorktreeBadgeConfig(store, { style: rawStyle });
       const refreshed = next.enabled ? await refreshActiveWorktreeBadgesForStyle(store, orca, rawStyle).catch(() => 0) : 0;
-      return render({ refreshed }, `已切换工作区状态图标样式为：${STYLE_LABELS[rawStyle]}。`);
+      return render({ refreshed }, `Switched worktree status badge style to: ${STYLE_LABELS[rawStyle]}.`);
     }
 
     if (sub === "set") {
@@ -75,13 +75,13 @@ export async function handleBadge(
       const styleFlag = stringFlag(args.flags, "style")?.trim().toLowerCase();
       const parsedEnabled = enabledFlag !== undefined ? parseBoolArg(enabledFlag) : undefined;
       if (enabledFlag !== undefined && parsedEnabled === null) {
-        return errorOutput("badge", "INVALID_BADGE_ENABLED", `无效开关值 "${enabledFlag}"。可选：on | off | true | false`, 2);
+        return errorOutput("badge", "INVALID_BADGE_ENABLED", `Invalid toggle value "${enabledFlag}". Expected: on | off | true | false`, 2);
       }
       if (styleFlag !== undefined && !isWorktreeBadgeStyle(styleFlag)) {
-        return errorOutput("badge", "INVALID_BADGE_STYLE", `无效样式 "${styleFlag}"。可选：emoji | minimal | text`, 2);
+        return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${styleFlag}". Expected: emoji | minimal | text`, 2);
       }
       if (parsedEnabled === undefined && styleFlag === undefined) {
-        return errorOutput("badge", "MISSING_BADGE_ARGS", "用法：owlgate badge set [--enabled on|off] [--style emoji|minimal|text]", 2);
+        return errorOutput("badge", "MISSING_BADGE_ARGS", "Usage: owlgate badge set [--enabled on|off] [--style emoji|minimal|text]", 2);
       }
       const prev = loadWorktreeBadgeConfig(store);
       const enabledBool = typeof parsedEnabled === "boolean" ? parsedEnabled : undefined;
@@ -96,10 +96,10 @@ export async function handleBadge(
       } else if (styleFlag !== undefined && styleFlag !== prev.style) {
         refreshed = await refreshActiveWorktreeBadgesForStyle(store, orca, styleFlag).catch(() => 0);
       }
-      return render({ cleared, refreshed }, "已更新工作区状态图标配置。");
+      return render({ cleared, refreshed }, "Updated worktree status badge configuration.");
     }
 
-    return errorOutput("badge", "INVALID_SUBCOMMAND", `未知子命令 "${sub}"。用法：owlgate badge <status|on|off|style <emoji|minimal|text>|set>`, 2);
+    return errorOutput("badge", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate badge <status|on|off|style <emoji|minimal|text>|set>`, 2);
   } finally {
     store.close();
   }

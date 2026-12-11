@@ -1,6 +1,7 @@
 param(
   [string]$Plugin = 'local.owlgate',
   [ValidateSet('live', 'scenario')][string]$Mode = 'live',
+  [ValidateSet('zh-CN', 'en')][string]$Locale = 'zh-CN',
   [string]$Out = "$env:TEMP\og-shots\$(Get-Date -Format yyyyMMdd-HHmmss)",
   [string]$Views = 'timeline_worktree,timeline_worktree_empty,timeline_project,timeline_host,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
@@ -34,13 +35,24 @@ public static class W {
 '@
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI;
 # PowerShell 7+ passes quotes natively, so only escape quotes on PS < 7 while keeping \uXXXX ASCII-safe.
-$rawActs = @{
-  'timeline_worktree' = $null
-  'timeline_worktree_empty' = $null
-  'timeline_project' = '[{"press":{"type":"Button","text":"\u9879\u76ee"}}]'
-  'timeline_host' = '[{"press":{"type":"Button","text":"\u673a\u5668"}}]'
-  'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
-  'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"press":{"type":"Button","text":"\u4e3b\u673a\u4e0e\u7cfb\u7edf"}}]'
+$rawActs = if ($Locale -eq 'en') {
+  @{
+    'timeline_worktree' = $null
+    'timeline_worktree_empty' = $null
+    'timeline_project' = '[{"press":{"type":"Button","text":"Project"}}]'
+    'timeline_host' = '[{"press":{"type":"Button","text":"Host"}}]'
+    'settings_policy' = '[{"press":{"type":"IconButton","label":"Settings"}}]'
+    'settings_system' = '[{"press":{"type":"IconButton","label":"Settings"}},{"press":{"type":"Button","text":"Host & System"}}]'
+  }
+} else {
+  @{
+    'timeline_worktree' = $null
+    'timeline_worktree_empty' = $null
+    'timeline_project' = '[{"press":{"type":"Button","text":"\u9879\u76ee"}}]'
+    'timeline_host' = '[{"press":{"type":"Button","text":"\u673a\u5668"}}]'
+    'settings_policy' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}}]'
+    'settings_system' = '[{"press":{"type":"IconButton","label":"\u8bbe\u7f6e"}},{"press":{"type":"Button","text":"\u4e3b\u673a\u4e0e\u7cfb\u7edf"}}]'
+  }
 }
 $acts = @{}
 foreach ($k in $rawActs.Keys) {
@@ -65,6 +77,12 @@ try {
   if ($Mode -eq 'live') {
     foreach ($i in 1..5) { $j = (& orca plugin shot $Plugin --panel owlgate --out "$Out\warmup.png" --json | Out-String); if ($j -match '"ok": true') { break }; Start-Sleep 2 }
     Remove-Item "$Out\warmup.png" -EA SilentlyContinue
+  } else {
+    $firstView = $Views.Split(',')[0]
+    if ($firstView) {
+      [void](& orca plugin shot '.' --panel owlgate --scenario $firstView --theme dark --width 360 --out "$Out\warmup.png" --json | Out-String)
+      Remove-Item "$Out\warmup.png" -EA SilentlyContinue
+    }
   }
   foreach ($v in $Views.Split(',')) { foreach ($t in $Themes.Split(',')) { foreach ($w in $Widths.Split(',')) {
     $f = "$Out\$v-$t-$w.png"
@@ -76,6 +94,7 @@ try {
     }
     $j = (& orca @a | Out-String) -replace '\s+', ' '
     "$v $t $w -> $(if (Test-Path $f) {'ok'} else {'missing'}) $($j.Substring(0, [Math]::Min(320, $j.Length)))" | Out-File $log -Append
+    if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 600 }
   } } }
 } finally {
   foreach ($h in $wins) { $p = $saved[$h]; [void][W]::SetWindowPlacement($h, [ref]$p) }

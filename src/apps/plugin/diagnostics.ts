@@ -120,7 +120,7 @@ export class HostTimingTracker {
       if (e.samples.length > this.maxPerHost) e.samples.splice(0, e.samples.length - this.maxPerHost);
       e.lastRoundTripMs = dur; e.lastOkAt = sample.atMs; e.lastError = null;
       if (sample.spawns !== null) e.spawnsPerCall = sample.spawns;
-    } else e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "连接失败";
+    } else e.lastError = sample.error ? sanitizeLogDetail(sample.error) : "Connection failed";
   }
   snapshot(hostId: string, meta: { readonly platform?: string | null; readonly transport?: RemoteTransportKind } = {}): HostTimingSnapshot {
     const e = this.byHost.get(hostId);

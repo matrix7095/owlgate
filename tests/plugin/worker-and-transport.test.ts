@@ -143,7 +143,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
       input: { command: "git push --force origin main" },
     })?.deny;
     expect(forceDeny).toContain("L2");
-    expect(forceDeny).toContain("终端");
+    expect(forceDeny).toContain("terminal");
 
     expect(
       evaluateToolBeforeHook({
@@ -453,7 +453,8 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
   it("parses host keys, Orca host list, model catalog, marked remote CLI output, and v1 install commands", () => {
     expect(toHostKey("")).toBe("local");
     expect(parseHostKey("env:WinNas")).toEqual({ kind: "paired", raw: "env:WinNas", envName: "WinNas" });
-    expect(hostKeyLabel("local")).toBe("本地");
+    expect(hostKeyLabel("local")).toBe("Local");
+    expect(hostKeyLabel("local", "zh-CN")).toBe("本地");
     expect(hostKeyLabel("env:Gcp")).toBe("Gcp");
 
     const hosts = parseOrcaHostListJson(
@@ -931,7 +932,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           });
           const errState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
           expect(errRes.ok).toBe(false);
-          expect(errRes.message).toContain("第 2/");
+          expect(errRes.message).toContain("chunk 2/");
           expect(errRes.message).toContain("remote peer offline (relay_disconnected)");
           expect(errRes.message).not.toContain("Command failed:");
           expect(errRes.message).not.toContain(errState.sent[1]!.slice(0, 40));
@@ -950,8 +951,8 @@ if (args[0] === "worktree" && args[1] === "list") {
           });
           const hangState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
           expect(timeoutRes.ok).toBe(false);
-          expect(timeoutRes.message).toContain("安装包传输超时");
-          expect(timeoutRes.message).toContain("第 2/");
+          expect(timeoutRes.message).toContain("Package transfer timed out");
+          expect(timeoutRes.message).toContain("chunk 2/");
           expect(timeoutRes.message).not.toContain("Command failed:");
           expect(timeoutRes.message).not.toContain(hangState.sent[1]!.slice(0, 40));
         } finally {
@@ -5782,7 +5783,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         true,
         "target_path",
       ]);
-      expect(lpRes3?.error).toContain("策略目标文件已变更");
+      expect(lpRes3?.error).toContain("Policy target file changed");
       const localRepoAfterPath = loadLocalScopedPolicy("repo", localRepoDir);
       expect(localRepoAfterPath.crossFamily.reviewer).toBe("any");
       expect(localRepoAfterPath.review.arbitrate_after).toBe(2);
@@ -8898,7 +8899,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       failRemainingReads = 5;
       const exhausted = await runCliOnPairedEnv("GcpRetry", ["status"], { runJson: runTransient, pollIntervalMs: 5, timeoutMs: 20_000, sweepOrphans: false });
       expect(exhausted.ok).toBe(false);
-      expect(exhausted.error).toContain("命令执行超时");
+      expect(exhausted.error).toContain("Command timed out");
       expect(exhausted.error).not.toContain("Command failed: /Applications/Orca.app/");
       expect(closes).toBe(1);
 
@@ -8917,7 +8918,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const exitedRes = await runCliOnPairedEnv("GcpExited", ["status"], { runJson: runExited, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
       const elapsedMs = Date.now() - t0;
       expect(exitedRes.ok).toBe(false);
-      expect(exitedRes.error).toContain("远端同步终端已退出");
+      expect(exitedRes.error).toContain("Remote sync terminal exited");
       expect(exitedReads).toBe(1);
       expect(elapsedMs).toBeLessThan(2_000);
 
@@ -8934,7 +8935,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       const exitedDiagCursorRes = await runCliOnPairedEnv("GcpExitedDiagCursor", ["status"], { runJson: runExitedDiagCursor, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
       expect(exitedDiagCursorRes.ok).toBe(false);
-      expect(exitedDiagCursorRes.error).toContain("远端同步终端已退出");
+      expect(exitedDiagCursorRes.error).toContain("Remote sync terminal exited");
       expect(exitedDiagCursorReads).toBe(1);
 
       // Exited terminal with nonempty diagnostic tail (without cursors) fast-fails on first read
@@ -8950,7 +8951,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       };
       const exitedDiagNoCursorRes = await runCliOnPairedEnv("GcpExitedDiagNoCursor", ["status"], { runJson: runExitedDiagNoCursor, pollIntervalMs: 50, timeoutMs: 10_000, sweepOrphans: false });
       expect(exitedDiagNoCursorRes.ok).toBe(false);
-      expect(exitedDiagNoCursorRes.error).toContain("远端同步终端已退出");
+      expect(exitedDiagNoCursorRes.error).toContain("Remote sync terminal exited");
       expect(exitedDiagNoCursorReads).toBe(1);
 
       // Exited terminal with completion marker on final page succeeds

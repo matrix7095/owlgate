@@ -5,6 +5,7 @@ import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../adap
 import { isSameFsPath, resolveRepoRoot } from "../../adapters/git/index.js";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
 import { DEFAULT_REVIEW_CONFIG, resolveCrossFamilyConfig } from "../../kernel/policy.js";
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { emptyPolicySummary, policyObjectToSummaryView, type PolicyConflictKind, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView } from "./v1-panel-service.js";
 
 export type PolicyScope = "global" | "repo";
@@ -45,14 +46,14 @@ export function parsePolicyObject(
   raw: unknown,
   source: "repo" | "global" | "default",
   path: string,
-  meta: { readonly layers?: { readonly global?: string | null; readonly repo?: string | null }; readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>; readonly hashes?: { readonly global: string | null; readonly repo: string | null } } = {},
+  meta: { readonly layers?: { readonly global?: string | null; readonly repo?: string | null }; readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>; readonly hashes?: { readonly global: string | null; readonly repo: string | null }; readonly locale?: SupportedLocale } = {},
 ): PolicySummaryView | null {
   const checked = validateOwlGatePolicy(stripLegacyRemoteEnforce(raw));
   if (!checked.ok) return null;
   const pol = checked.value as OwlGatePolicy;
   const cleanFieldSources = sanitizePolicyFieldSources(meta.fieldSources);
   return {
-    ...policyObjectToSummaryView(pol, source, path), crossFamily: resolveCrossFamilyConfig(pol),
+    ...policyObjectToSummaryView(pol, source, path, meta.locale), crossFamily: resolveCrossFamilyConfig(pol),
     ...(meta.layers ? { layers: meta.layers } : {}), ...(cleanFieldSources ? { fieldSources: cleanFieldSources } : {}), ...(meta.hashes ? { hashes: meta.hashes } : {}),
   };
 }
@@ -60,7 +61,7 @@ export function parsePolicyObject(
 export function mergeScopedPolicyOverlays(
   globalOverlay: Record<string, unknown>,
   repoOverlay: Record<string, unknown>,
-  meta: { readonly globalPath: string; readonly repoPath: string | null; readonly globalExists: boolean; readonly repoExists: boolean; readonly hashes: { readonly global: string | null; readonly repo: string | null } },
+  meta: { readonly globalPath: string; readonly repoPath: string | null; readonly globalExists: boolean; readonly repoExists: boolean; readonly hashes: { readonly global: string | null; readonly repo: string | null }; readonly locale?: SupportedLocale },
 ): PolicySummaryView {
   const def = loadPolicy(join(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged: Record<string, unknown> = def.ok
@@ -75,16 +76,16 @@ export function mergeScopedPolicyOverlays(
   const source: "repo" | "global" | "default" = meta.repoExists ? "repo" : meta.globalExists ? "global" : "default";
   const path = meta.repoExists && meta.repoPath ? meta.repoPath : meta.globalExists ? meta.globalPath : def.ok ? def.path : "policy/default.yaml";
   const layers = { global: meta.globalExists ? meta.globalPath : null, repo: meta.repoExists && meta.repoPath ? meta.repoPath : null };
-  return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes }) ?? emptyPolicySummary("error", path, "合并策略配置失败");
+  return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...(meta.locale ? { locale: meta.locale } : {}) }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 
-export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | null, opts: { readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform } = {}): PolicySummaryView {
+export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | null, opts: { readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly locale?: SupportedLocale } = {}): PolicySummaryView {
   let resolvedRepo = join(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) { try { resolvedRepo = resolveRepoRoot(repoPath); } catch { resolvedRepo = repoPath; } }
   const loaded = loadPolicy(resolvedRepo, { ...(scope === "global" ? { repoPolicyOverride: null } : {}), ...(opts.env ? { env: opts.env } : {}), ...(opts.platform ? { platform: opts.platform } : {}) });
   if (!loaded.ok) return emptyPolicySummary("error", loaded.path, loaded.error);
   return {
-    ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path),
+    ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, opts.locale),
     layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null }, fieldSources: loaded.fieldSources, hashes: loaded.hashes,
   };
 }
@@ -94,24 +95,24 @@ type LocalMutationResult =
   | { readonly ok: false; readonly conflict?: boolean; readonly conflictKind?: PolicyConflictKind; readonly error: string };
 interface ScopedLocalOpts {
   readonly scope: PolicyScope; readonly repoRoot: string | null; readonly expectHash?: string;
-  readonly expectPath?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform;
+  readonly expectPath?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly locale?: SupportedLocale;
 }
 
-function mapWriteError(res: { readonly code: string; readonly error: string }) {
+function mapWriteError(res: { readonly code: string; readonly error: string }, locale: SupportedLocale = DEFAULT_LOCALE) {
   if (res.code !== "POLICY_CONFLICT") return { ok: false as const, error: res.error };
   const target = res.error.startsWith("Policy target changed");
   return {
     ok: false as const, conflict: true, conflictKind: (target ? "target_path" : "content_hash") as PolicyConflictKind,
-    error: target ? "策略目标文件已变更，已重新读取当前有效策略" : "文件已被其他地方修改，已重新读取",
+    error: target ? m.worker_target_conflict({}, { locale }) : m.notice_conflict_reloaded({}, { locale }),
   };
 }
 
 function resolveExactGitRepoRoot(dirPath: string): { readonly ok: true; readonly root: string } | { readonly ok: false; readonly error: string } {
   try {
     const root = resolveRepoRoot(dirPath);
-    return isSameFsPath(dirPath, root) ? { ok: true, root } : { ok: false, error: `所选目录 ${dirPath} 位于 Git 仓库 ${root} 内部，不是独立的仓库根目录。` };
+    return isSameFsPath(dirPath, root) ? { ok: true, root } : { ok: false, error: `Selected directory ${dirPath} is inside Git repo ${root}, not a standalone repository root.` };
   } catch {
-    return { ok: false, error: `所选目录 ${dirPath} 不是 Git 仓库根目录，无法写入仓库级策略。` };
+    return { ok: false, error: `Selected directory ${dirPath} is not a Git repository root; cannot write repo policy.` };
   }
 }
 
@@ -128,7 +129,7 @@ function runScopedLocalWrite(opts: ScopedLocalOpts, write: (base: ScopedLocalOpt
     ...(opts.scope === "repo" && opts.expectPath !== undefined ? { expectPath: opts.expectPath } : {}),
     ...(opts.env ? { env: opts.env } : {}), ...(opts.platform ? { platform: opts.platform } : {}),
   });
-  return res.ok ? { ok: true, path: res.path, hash: res.hash } : mapWriteError(res);
+  return res.ok ? { ok: true, path: res.path, hash: res.hash } : mapWriteError(res, opts.locale);
 }
 
 export const saveLocalScopedPolicyPatch = (opts: ScopedLocalOpts & { readonly patch: PolicySavePatch }): LocalMutationResult =>
@@ -138,10 +139,10 @@ export const unsetLocalPolicyKeys = (opts: ScopedLocalOpts & { readonly keys: re
 
 export function promoteLocalPolicyKeys(opts: {
   readonly repoRoot: string; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string;
-  readonly expectRepoPath?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform;
+  readonly expectRepoPath?: string; readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly locale?: SupportedLocale;
 }): { readonly ok: true; readonly globalPath: string; readonly repoPath: string } | { readonly ok: false; readonly conflict?: boolean; readonly error: string } {
   const rr = resolveExactGitRepoRoot(opts.repoRoot);
   if (!rr.ok) return rr;
   const res = promotePolicyKeys({ ...opts, repoRoot: rr.root });
-  return res.ok ? { ok: true, globalPath: res.globalPath, repoPath: res.repoPath } : mapWriteError(res);
+  return res.ok ? { ok: true, globalPath: res.globalPath, repoPath: res.repoPath } : mapWriteError(res, opts.locale);
 }

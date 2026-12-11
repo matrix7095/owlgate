@@ -11,6 +11,7 @@ import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
+import { validateMessageCatalogPair } from "../../tools/compile-i18n.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
@@ -304,5 +305,17 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("validateMessageCatalogPair fails on missing keys, extra keys, empty strings, and placeholder mismatches", () => {
+    const res = validateMessageCatalogPair(
+      { ok_key: "Hello {name}", missing_in_zh: "Bye", empty_en: "   ", param_mismatch: "Count {count}" },
+      { ok_key: "你好 {name}", extra_in_zh: "多余", empty_en: "非空", param_mismatch: "数量 {num}" },
+    );
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.includes('Missing key "missing_in_zh"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Extra key "extra_in_zh"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Key "empty_en"'))).toBe(true);
+    expect(res.errors.some((e) => e.includes('Placeholder mismatch for "param_mismatch"'))).toBe(true);
   });
 });

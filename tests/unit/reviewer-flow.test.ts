@@ -1675,7 +1675,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r1 = await runCli(["review"], ctx);
       expect(r1.exitCode).toBe(1);
       const r1Lines = formatCliStdout(r1).trim().split("\n");
-      expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
+      expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
       expect(closedTerminals).toEqual([]);
       expect(startCalls[0]?.terminal).toBeUndefined();
 
@@ -1708,13 +1708,13 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const rTamper = await runCli(["review", "--force"], ctx);
       expect(rTamper.exitCode).toBe(5);
       const tamperLines = formatCliStdout(rTamper).trim().split("\n");
-      expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<原因>"');
+      expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
       rmSync(join(dir, "tamper.txt"), { force: true });
 
       const badSkip = await runCli(["review", "--skip"], ctx);
       expect(badSkip.exitCode).toBe(2);
       expect(formatCliStdout(badSkip).trim().split("\n").at(-1)).toBe(
-        'owlgate review --skip --reason "<原因>"',
+        'owlgate review --skip --reason "<reason>"',
       );
 
       const okSkip = await runCli(["review", "--skip", "--reason", "test"], ctx);

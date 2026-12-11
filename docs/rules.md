@@ -21,3 +21,4 @@ Every project rule carries its fix layer (1 = Architecture, 2 = Types, 3 = Lint/
 | `R-16` | 5 | Architectural trade-offs, port boundary changes, and threat-model judgments are documented in ADRs | `无` |
 | `R-17` | 3 | GitHub workflows pin 40-hex action SHAs, reference existing npm/tool scripts, and avoid `run:` event interpolation | `tools/check-workflows.ts, npm:check:workflows` |
 | `R-18` | 3 | Orca plugin entrypoints (`orca-plugin.json` `main` and panels) have zero third-party `node_modules` imports and load cleanly in an isolated no-`node_modules` directory | `tools/check-plugin-deps.ts, npm:check:plugin-deps, tests/plugin/no-node-modules.test.ts` |
+| `R-19` | 3 | Plugin i18n catalogs (`messages/*.json`) have exact key/placeholder parity and match committed zero-import generated modules in `src/apps/plugin/i18n/generated/` | `tools/compile-i18n.ts, npm:i18n:check` |

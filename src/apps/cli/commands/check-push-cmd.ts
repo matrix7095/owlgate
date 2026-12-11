@@ -64,7 +64,7 @@ export function handleCheckPush(
             ? (msg.includes("`enforce`")
               ? "Manually delete the `enforce` line from .owlgate/policy.yaml"
               : "Migrate `review.reviewer_family` to `cross_family.reviewer` in .owlgate/policy.yaml")
-            : 'owlgate review --skip --reason "<原因>"',
+            : 'owlgate review --skip --reason "<reason>"',
           { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
         ),
         plainText: `${lines.join("\n")}\n`,
@@ -91,7 +91,7 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   if (!existsSync(ownPath)) {
     if (primaryPath && existsSync(primaryPath)) {
       policyPath = primaryPath;
-      warnings.push(`已在主仓检测到策略文件 ${primaryPath}，当前工作树自动继承；如需本分支独立覆盖，请手动创建 ${ownPath}。`);
+      warnings.push(`Detected primary repo policy ${primaryPath}; current worktree inherits it automatically. To override on this branch, create ${ownPath}.`);
     } else {
       mkdirSync(join(repoRoot, ".owlgate"), { recursive: true });
       writeFileSync(ownPath, "# OwlGate repository policy overlay.\n# Unset fields inherit from global (~/.config/owlgate/policy.yaml) and built-in defaults.\n# Run `owlgate config show` to inspect merged values and field sources.\nversion: 1\n", "utf8");
@@ -153,7 +153,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
 
   const forgeRes = await resolveForge(repoRoot, ctx);
   checks["forge"] = { kind: forgeRes.forge.kind, hasToken: forgeRes.hasToken, softOnly: forgeRes.forge.kind === "generic-git" };
-  if (forgeRes.forge.kind === "generic-git") warnings.push("纯 git 远端（generic-git）不支持平台必需状态检查，只能软拦截（依赖本地 pre-push）。");
+  if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support required platform status checks; local pre-push soft gating only.");
   else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
 
   const hookPath = join(resolveGitDir(repoRoot), "hooks", "pre-push");

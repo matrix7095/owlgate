@@ -264,19 +264,19 @@ export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, 
 
 export function formatCodexTrustReceipt(r: CodexTrustReceipt): string[] {
   const lines: string[] = [], allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
-  if (r.state === "granted") lines.push(`Codex 钩子已自动信任${r.configPath ? `：${r.configPath}` : ""}`);
-  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex 钩子已处于信任状态");
-  else if (r.state === "skipped") lines.push(`Codex 自动信任未执行（${r.reason ?? "未知原因"}），请在 Codex 中运行 /hooks 确认信任`);
+  if (r.state === "granted") lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`);
+  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex hooks already trusted");
+  else if (r.state === "skipped") lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`);
   else if (r.state === "unconfirmed") {
-    lines.push(`Codex 自动信任未能确认（${r.reason ?? "复查未通过"}），请在 Codex 中运行 /hooks 检查`, ...r.persistedOnly.map((k) => `  已写入但未确认：${k}`), ...r.unresolved.map((k) => `  未确认：${k}`));
+    lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`));
   }
-  for (const k of r.disabled) lines.push(`Codex 钩子被显式禁用，未自动启用：${k}`);
+  for (const k of r.disabled) lines.push(`Codex hook explicitly disabled (not auto-enabled): ${k}`);
   return lines;
 }
 
 export const guidanceActionMessage = (label: string, receipt: CodexTrustReceipt | null, warnings: readonly string[]): string => {
-  const detail = receipt ? formatCodexTrustReceipt(receipt).join("；") : (warnings[0] ?? "");
-  return detail ? `${label}（${detail}）` : label;
+  const detail = receipt ? formatCodexTrustReceipt(receipt).join("; ") : (warnings[0] ?? "");
+  return detail ? `${label} (${detail})` : label;
 };
 
 export function parseCodexTrustReceipt(raw: unknown): CodexTrustReceipt | null {
@@ -304,30 +304,30 @@ export function summarizeAgentGuidanceStatus(input: { readonly id: string; reado
   const id = normalizeGuidanceAgentId(input.id), paths = input.configPaths;
   const mk = (state: GuidanceAgentState, reason: string, actionHint: string | null, supported = true): GuidanceAgentStatus =>
     ({ id, name: input.name, supported, state, reason, actionHint, configPaths: supported ? paths : [] });
-  if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "该 Agent 暂不支持自动提醒（可配合全局 owlgate Skill 与推送防线使用）", null, false);
+  if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "Auto-guidance is not supported for this agent yet (use the global owlgate skill and push guard)", null, false);
   const installed = paths.filter((p) => p.installed).length;
-  if (paths.length === 0 || installed === 0) return mk("not_installed", "尚未挂载 OwlGate 自动提醒钩子", `运行 owlgate guidance install --agent ${id}`);
-  if (installed < paths.length) return mk("partial", `已有 ${installed}/${paths.length} 个配置文件挂载钩子，部分配置副本缺失`, `点击「补齐」或运行 owlgate guidance install --agent ${id}`);
-  if (id === "codex" && paths.some((p) => p.disabled === true)) return mk("disabled_by_user", "Codex 中 OwlGate 钩子被显式禁用（enabled = false），未自动启用", "如需启用，请在 Codex 中运行 /hooks 启用 OwlGate 钩子");
-  if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "已写入 Codex 钩子，等待用户首次确认信任", "请在 Codex 中运行 /hooks 确认信任 OwlGate 钩子");
-  if (!input.guidanceEnabled) return mk("paused_by_switch", "钩子已安装，但全局提醒开关已关闭", "打开「启用自动提醒」开关或运行 owlgate guidance on");
-  return mk("active", "已生效（会话启动、压缩后与每轮开始按需提醒）", null);
+  if (paths.length === 0 || installed === 0) return mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`);
+  if (installed < paths.length) return mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Click "Repair" or run owlgate guidance install --agent ${id}`);
+  if (id === "codex" && paths.some((p) => p.disabled === true)) return mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook");
+  if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook");
+  if (!input.guidanceEnabled) return mk("paused_by_switch", "Hook installed, but global guidance switch is off", 'Enable "Auto guidance" or run owlgate guidance on');
+  return mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null);
 }
 
 export const isOwlgateSpecPrompt = (text: string | null | undefined): boolean =>
   Boolean(text && (((text.includes("owlgate/cases/") || text.includes("owlgate\\cases\\")) && text.includes("conclusion_path")) || text.includes("# OwlGate Oracle") || text.includes("# OwlGate Reviewer")));
 
 export const buildSessionStartPrimerText = (): string => [
-  "[OwlGate 工作流提醒]",
-  "- 修改非文档源码前（明显 1–2 行小修除外），先将简明方案写入仓库外临时文件并运行 `owlgate oracle plan <plan-file.md>` 获 `APPROVE`；用户明确说跳过时直接开工。",
-  "- 提交推送或创建 PR 前，运行 `owlgate review` 获 `PASS`；未经用户明确授权不得擅自执行 `--skip`。",
+  "[OwlGate Workflow Reminder]",
+  "- Before editing non-doc source code (except trivial 1-2 line fixes), write a concise plan outside the repo and run `owlgate oracle plan <plan-file.md>` for `APPROVE`; skip directly if the user explicitly says so.",
+  "- Before pushing or opening a PR, run `owlgate review` for `PASS`; do not run `--skip` without explicit user authorization.",
 ].join("\n");
 
 export const buildMissingPlanReminderText = (branch: string | null): string =>
-  `[OwlGate 提醒] ${branch ? `分支 \`${branch}\`` : "当前分支"}尚无已批准的 \`owlgate oracle plan\` 记录。若本次不是 1–2 行极小修改，建议先写简明方案并运行 \`owlgate oracle plan <plan-file.md>\` 获 \`APPROVE\` 后再继续编码。`;
+  `[OwlGate Reminder] ${branch ? `Branch \`${branch}\`` : "Current branch"} has no approved \`owlgate oracle plan\` record yet. For non-trivial changes (>1-2 lines), write a concise plan and run \`owlgate oracle plan <plan-file.md>\` for \`APPROVE\` before coding.`;
 
 export const buildUnreviewedCommitsReminderText = (branch: string | null, headSha7: string): string =>
-  `[OwlGate 提醒] ${branch ? `分支 \`${branch}\` 的 ` : ""}HEAD \`${headSha7}\` 尚无 \`owlgate review\` 通过记录，推送或创建 PR 前请先运行 \`owlgate review\`。`;
+  `[OwlGate Reminder] ${branch ? `Branch \`${branch}\` ` : ""}HEAD \`${headSha7}\` has no passing \`owlgate review\` record; run \`owlgate review\` before pushing or opening a PR.`;
 
 export function formatHookRemindOutput(client: GuidanceClient, event: GuidanceEvent, text: string | null): string {
   if (!text?.trim()) return "{}\n";

@@ -69,13 +69,20 @@ describe("Orca plugin visual & UX contracts", () => {
     expect(scenarios).toEqual(
       expect.arrayContaining([
         "timeline_worktree",
+        "timeline_worktree_en",
         "timeline_worktree_empty",
         "timeline_project",
+        "timeline_project_en",
         "timeline_host",
+        "timeline_host_en",
         "settings_policy",
+        "settings_policy_en",
         "settings_system",
+        "settings_system_en",
         "cli_missing",
         "offline",
+        "delegation_active",
+        "delegation_active_en",
       ]),
     );
     for (const p of parsed.result?.panels ?? []) {
@@ -103,6 +110,7 @@ describe("Orca plugin visual & UX contracts", () => {
       cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(pluginDir, "panel.tsx"));
       cpSync(join(process.cwd(), "src/apps/plugin/worktree-path.ts"), join(pluginDir, "worktree-path.ts"));
       cpSync(join(process.cwd(), "src/apps/plugin/panel"), join(pluginDir, "panel"), { recursive: true });
+      cpSync(join(process.cwd(), "src/apps/plugin/i18n"), join(pluginDir, "i18n"), { recursive: true });
       cpSync(join(process.cwd(), "src/apps/shared/pipeline-view.ts"), join(sharedDir, "pipeline-view.ts"));
       cpSync(join(process.cwd(), "src/kernel/case-summary.ts"), join(kernelDir, "case-summary.ts"));
       const checkSrc = readFileSync(join(process.cwd(), "src/apps/plugin/panel.check.ts"), "utf8");
@@ -219,6 +227,7 @@ test("timeline scopes and settings sub-views pass Orca runtime layout validation
       "diagnostics.clear": { ok: true },
       "v1.jump": { ok: false, mode: "workspace_fallback", message: "会话已不在 Orca 历史中" },
       "v1.openFile": { ok: true },
+      "v1.setLocale": { ok: true },
       "v1.guidance.status": {
         ok: true,
         hostId: "local",

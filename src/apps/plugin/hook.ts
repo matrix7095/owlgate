@@ -7,7 +7,7 @@ const BLOCKED_FALLBACK_PATTERNS: readonly { readonly re: RegExp; readonly reason
   {
     re: /\bgit\s+push\b[^\n]*(--force|-f\b|--force-with-lease)[^\n]*\b(main|master)\b/i,
     reason:
-      "owlgate: 禁止 Agent 强推默认分支（main/master），属于 L2 红线保护。如确需执行，请由你本人在自己的终端中直接运行。",
+      "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed.",
   },
 ];
 

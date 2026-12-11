@@ -92,15 +92,15 @@ export async function handleConfig(
         return { ...okOutput("config", { scope, path: targetPath, exists: false, hash: null, hashes: hashes(null), layer: {} }), plainText: `# scope: ${scope} (${targetPath}, absent)\n{}\n` };
       }
       const parsed = parsePolicyOverlayFile(targetPath, scope);
-      if (!parsed.ok) return errOut("POLICY_CONFIG_ERROR", parsed.err.error, `检查 ${parsed.err.path}`);
+      if (!parsed.ok) return errOut("POLICY_CONFIG_ERROR", parsed.err.error, `Check ${parsed.err.path}`);
       return { ...okOutput("config", { scope, path: targetPath, exists: true, hash: parsed.sha256, hashes: hashes(parsed.sha256), layer: parsed.overlay }), plainText: `# scope: ${scope} (${targetPath})\n${stringifyYaml(parsed.overlay)}` };
     }
 
     const loaded = loadPolicy(resolvedRepoRoot ?? ctx.cwd, { ...envOpt, ...(resolvedRepoRoot ? {} : { repoPolicyOverride: null }) });
-    if (!loaded.ok) return errOut("POLICY_CONFIG_ERROR", loaded.error, `检查 ${loaded.path}`);
+    if (!loaded.ok) return errOut("POLICY_CONFIG_ERROR", loaded.error, `Check ${loaded.path}`);
     const warnings = [...loaded.warnings];
     const redundantRepoKeys = resolvedRepoRoot ? detectRedundantRepoKeys(resolvedRepoRoot, loaded.layers, ctx.env) : [];
-    if (redundantRepoKeys.length) warnings.push(`仓库策略中以下字段与下层相同，可移除以恢复继承：owlgate config unset --scope repo ${redundantRepoKeys.join(" ")}`);
+    if (redundantRepoKeys.length) warnings.push(`Repo policy keys duplicate lower layers and can be removed to inherit: owlgate config unset --scope repo ${redundantRepoKeys.join(" ")}`);
     return {
       ...okOutput("config", {
         scope: "effective", source: loaded.source, path: loaded.path, layers: loaded.layers,

@@ -417,7 +417,7 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
       expect(buildGuidanceStatus(opts).agents.find((a) => a.id === "claude")?.state).toBe("partial");
 
       const repairAttempt = installClientGuidanceHooks("claude", opts);
-      expect(repairAttempt.warnings.some((w) => w.includes("不是合法 JSON"))).toBe(true);
+      expect(repairAttempt.warnings.some((w) => w.includes("not valid JSON"))).toBe(true);
       expect(readFileSync(corruptPath, "utf8")).toBe("{ invalid json");
 
       writeFileSync(corruptPath, JSON.stringify({ theme: "dark" }, null, 2), "utf8");
@@ -736,12 +736,12 @@ describe("OpenCode interim guidance plugin", () => {
       writeFileSync(globalPlugin, "// user custom plugin\nexport default {};\n", "utf8");
       const refusedInstall = installClientGuidanceHooks("opencode", opts);
       expect(refusedInstall.updatedPaths).toEqual([]);
-      expect(refusedInstall.warnings.some((w) => w.includes("不是 OwlGate 托管"))).toBe(true);
+      expect(refusedInstall.warnings.some((w) => w.includes("not an OwlGate-managed"))).toBe(true);
       expect(readFileSync(globalPlugin, "utf8")).toContain("user custom plugin");
 
       const refusedUninstall = uninstallClientGuidanceHooks("opencode", opts);
       expect(refusedUninstall.updatedPaths).toEqual([]);
-      expect(refusedUninstall.warnings.some((w) => w.includes("不是 OwlGate 托管"))).toBe(true);
+      expect(refusedUninstall.warnings.some((w) => w.includes("not an OwlGate-managed"))).toBe(true);
       expect(existsSync(globalPlugin)).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -1490,7 +1490,7 @@ describe("OpenCode interim guidance plugin", () => {
       });
 
       await hookMap.get("prompt")!({ sessionID: "sess-real", prompt: { text: "实现新功能" } });
-      expect(entries.get("owlgate-guidance:primer")).toContain("[OwlGate 工作流提醒]");
+      expect(entries.get("owlgate-guidance:primer")).toContain("[OwlGate Workflow Reminder]");
       expect(entries.get("owlgate-guidance:turn")).toContain("owlgate oracle plan");
       await dispose();
     } finally {

@@ -1,3 +1,5 @@
+import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
+
 export type DelegationScriptDemoId = "weekend" | "holiday_cn";
 
 export interface DelegationScriptDemo {
@@ -96,21 +98,26 @@ const HOLIDAY_CN_DEMO_CODE = [
   "}",
 ].join("\n");
 
-export const DELEGATION_SCRIPT_DEMOS: readonly DelegationScriptDemo[] = [
-  {
-    id: "weekend",
-    label: "极简示例",
-    fileName: "weekend-probe.mjs",
-    suggestedPath: "~/.config/owlgate/probes/weekend-probe.mjs",
-    summary: "周末全天托管，工作日按默认托管时段",
-    code: WEEKEND_PROBE_DEMO_CODE,
-  },
-  {
-    id: "holiday_cn",
-    label: "中国节假日",
-    fileName: "holiday-cn.mjs",
-    suggestedPath: "~/.config/owlgate/probes/holiday-cn.mjs",
-    summary: "法定节假日与周末托管，调休补班与工作日按默认时段",
-    code: HOLIDAY_CN_DEMO_CODE,
-  },
-];
+export function getDelegationScriptDemos(locale: SupportedLocale = DEFAULT_LOCALE): readonly DelegationScriptDemo[] {
+  const o = { locale };
+  return [
+    {
+      id: "weekend",
+      label: m.delegation_demo_weekend_label({}, o),
+      fileName: "weekend-probe.mjs",
+      suggestedPath: "~/.config/owlgate/probes/weekend-probe.mjs",
+      summary: m.delegation_demo_weekend_summary({}, o),
+      code: WEEKEND_PROBE_DEMO_CODE,
+    },
+    {
+      id: "holiday_cn",
+      label: m.delegation_demo_holiday_label({}, o),
+      fileName: "holiday-cn.mjs",
+      suggestedPath: "~/.config/owlgate/probes/holiday-cn.mjs",
+      summary: m.delegation_demo_holiday_summary({}, o),
+      code: HOLIDAY_CN_DEMO_CODE,
+    },
+  ];
+}
+
+export const DELEGATION_SCRIPT_DEMOS: readonly DelegationScriptDemo[] = getDelegationScriptDemos("en");

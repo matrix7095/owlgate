@@ -439,7 +439,7 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
         env: {},
       });
       expect(rStart.exitCode).toBe(0);
-      expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain("[OwlGate 工作流提醒]");
+      expect((parsePlain(rStart.plainText) as { text?: string }).text).toContain("[OwlGate Workflow Reminder]");
 
       const rSpecStart = await runCli(["remind", "--client", "opencode", "--event", "session_start"], {
         cwd: repoDir,

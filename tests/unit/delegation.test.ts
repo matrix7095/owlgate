@@ -475,7 +475,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
         v1DbPath: dbPath,
       });
       expect(reportRes.exitCode).toBe(0);
-      expect(reportRes.plainText).toContain("按提交归属回滚");
+      expect(reportRes.plainText).toContain("Attributed commit revert");
       expect(reportRes.plainText).not.toContain("..HEAD");
       const reportDecisions = (reportRes.output.data?.["delegationDecisions"] ?? []) as Array<{ caseId: string }>;
       expect(reportDecisions.some((d) => d.caseId === decidedCaseId)).toBe(true);
