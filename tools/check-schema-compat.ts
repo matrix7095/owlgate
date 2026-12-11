@@ -240,7 +240,7 @@ function findComparisonRef(repoRoot: string): string | null {
   return null;
 }
 
-function readGitSchemas(repoRoot: string, ref: string): Map<string, JsonObj> {
+export function readGitSchemas(repoRoot: string, ref: string): Map<string, JsonObj> {
   const out = new Map<string, JsonObj>();
   let listRaw = "";
   try {

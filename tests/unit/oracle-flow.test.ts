@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
@@ -18,18 +18,31 @@ import { pickOracleModel, resolveOracleConfig } from "../../src/kernel/policy.js
 import type { CommitStatusInput, ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort, OrcaSendMessageRequest, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 
+let oracleTemplateRepo: string | null = null;
+afterAll(() => {
+  if (oracleTemplateRepo) {
+    rmSync(oracleTemplateRepo, { recursive: true, force: true });
+    oracleTemplateRepo = null;
+  }
+});
+
 function initRepo(): string {
+  if (!oracleTemplateRepo) {
+    const tpl = mkdtempSync(join(tmpdir(), "owlgate-phase5-repo-tpl-"));
+    execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: tpl, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tpl });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: tpl });
+    writeFileSync(join(tpl, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tpl });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: tpl, stdio: "ignore" });
+    execFileSync("git", ["checkout", "-b", "feat/oracle"], { cwd: tpl, stdio: "ignore" });
+    writeFileSync(join(tpl, "app.ts"), "export const v = 2;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tpl });
+    execFileSync("git", ["commit", "-m", "change"], { cwd: tpl, stdio: "ignore" });
+    oracleTemplateRepo = tpl;
+  }
   const dir = mkdtempSync(join(tmpdir(), "owlgate-phase5-repo-"));
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
-  writeFileSync(join(dir, "app.ts"), "export const v = 1;\n", "utf8");
-  execFileSync("git", ["add", "."], { cwd: dir });
-  execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["checkout", "-b", "feat/oracle"], { cwd: dir, stdio: "ignore" });
-  writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
-  execFileSync("git", ["add", "."], { cwd: dir });
-  execFileSync("git", ["commit", "-m", "change"], { cwd: dir, stdio: "ignore" });
+  cpSync(oracleTemplateRepo, dir, { recursive: true });
   return dir;
 }
 

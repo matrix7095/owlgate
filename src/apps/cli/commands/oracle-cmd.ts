@@ -8,7 +8,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { resolveRepoRoot, runGit, runGitRaw } from "../../../adapters/git/index.js";
+import { resolveHeadSha, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
@@ -435,7 +435,7 @@ export async function handleOracle(
       const authorNote = stringFlag(args.flags, "note")?.trim() || null, forcePlan = boolFlag(args.flags, "force");
       const normPlan = normalizeWorktreePath(planAbs);
       let headSha: string | null = null;
-      try { headSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
+      try { headSha = resolveHeadSha(repoRoot); } catch {}
       const matchesPlan = (c: CaseRecord) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlan;
       const latestPlan = store.listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 }).find(matchesPlan) ??
         store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, limit: 20 }).find((c) => matchesPlan(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
@@ -600,7 +600,7 @@ export async function handleOracle(
       if (!prep.ok) return prep.result;
       const { policy, pick, oracleMode } = prep, caseId = `dec-${randomUUID().slice(0, 8)}`;
       let preBaseSha: string | null = null;
-      try { preBaseSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
+      try { preBaseSha = resolveHeadSha(repoRoot); } catch {}
       const caseRec = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "running", round: 1, baseSha: preBaseSha, planPath: optAbs });
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
       const decideRubrics = resolveOracleStageRubrics("decide", preBaseSha, policy, 1, glob);

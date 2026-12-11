@@ -127,7 +127,7 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
         : filePath.endsWith(".ts") || filePath.endsWith(".mts")
           ? ts.ScriptKind.TS
           : ts.ScriptKind.JS;
-      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, true, kind);
+      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, false, kind);
 
       const lineOf = (node: ts.Node): number =>
         sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;

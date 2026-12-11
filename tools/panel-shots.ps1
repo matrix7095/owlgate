@@ -6,7 +6,8 @@ param(
   [string]$Views = 'timeline_worktree,timeline_worktree_empty,timeline_project,timeline_host,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480',
-  [int]$MaxAttempts = 5
+  [int]$MaxAttempts = 5,
+  [int]$SettleMs = 1000
 )
 $ErrorActionPreference = 'Continue'
 $log = "$Out\run.log"
@@ -15,6 +16,7 @@ $retryDelaysMs = @(1200, 1800, 2400, 3000)
 $hadFailure = $false
 if ((Test-Path $Out) -and (Get-ChildItem -Force $Out | Select-Object -First 1)) { Write-Error "$Out is not empty; pass a new -Out folder"; exit 2 }
 New-Item -ItemType Directory -Force $Out | Out-Null
+if (-not ('PngShotValidator' -as [type])) {
 Add-Type @'
 using System; using System.Collections.Generic; using System.IO; using System.IO.Compression; using System.Runtime.InteropServices; using System.Security.Cryptography;
 public struct WP { public int length, flags, showCmd; public int minX, minY, maxX, maxY; public int l, t, r, b; }
@@ -121,6 +123,7 @@ public static class PngShotValidator {
   }
 }
 '@
+}
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI;
 # PowerShell 7+ passes quotes natively, so only escape quotes on PS < 7 while keeping \uXXXX ASCII-safe.
 $rawActs = if ($Locale -eq 'en') {
@@ -239,7 +242,7 @@ try {
     if ($Mode -eq 'scenario' -and $viewList.Count -gt 0) {
       [void](& orca plugin shot '.' --panel owlgate --scenario $viewList[0] --theme $t --width $widthList[0] --out "$Out\warmup-$t.png" --json | Out-String)
       Remove-Item -LiteralPath "$Out\warmup-$t.png" -Force -EA SilentlyContinue
-      Start-Sleep -Milliseconds 1000
+      if ($SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
     }
     foreach ($v in $viewList) { foreach ($w in $widthList) {
       $key = "$v|$t|$w"
@@ -248,7 +251,7 @@ try {
       if (-not $res.passed -and $secondPassMax -gt 0) {
         [void]$deferred.Add(@($v, $t, $w, $key, $res.attempts))
       }
-      if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 1000 }
+      if ($Mode -eq 'scenario' -and $SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
     } }
   }
 

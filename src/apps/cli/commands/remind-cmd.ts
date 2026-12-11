@@ -5,7 +5,7 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
-import { resolveDefaultBranch, runGit } from "../../../adapters/git/index.js";
+import { resolveDefaultBranch, resolveHeadSha, runGit } from "../../../adapters/git/index.js";
 import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, defaultV1StateDir } from "../../../adapters/sqlite/store.js";
 import {
@@ -130,7 +130,7 @@ export function handleRemind(
 
     const debounce = readDebounceState(debPath), dirtyPaths = collectDirtyPaths(repoRoot);
     let headSha: string | null = null;
-    try { headSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
+    try { headSha = resolveHeadSha(repoRoot); } catch {}
     let committedFiles: readonly ChangedFileStat[] = [];
     if (headSha) {
       try {

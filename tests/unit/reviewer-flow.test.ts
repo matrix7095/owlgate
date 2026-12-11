@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   buildWorkerStartArgs,
   classifyReceipt,
@@ -1573,21 +1573,33 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
 });
 
 describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
+  let templateRepo: { dir: string; baseSha: string; headSha: string } | null = null;
+  afterAll(() => {
+    if (templateRepo) {
+      rmSync(templateRepo.dir, { recursive: true, force: true });
+      templateRepo = null;
+    }
+  });
   function initRepo(): { dir: string; baseSha: string; headSha: string } {
+    if (!templateRepo) {
+      const tpl = mkdtempSync(join(tmpdir(), "owlgate-review-e2e-tpl-"));
+      execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: tpl, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tpl });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: tpl });
+      writeFileSync(join(tpl, "app.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: tpl });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: tpl, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tpl, encoding: "utf8" }).trim();
+      execFileSync("git", ["checkout", "-b", "feat/bug"], { cwd: tpl, stdio: "ignore" });
+      writeFileSync(join(tpl, "app.ts"), "export const x = null!.toString();\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: tpl });
+      execFileSync("git", ["commit", "-m", "introduce bug"], { cwd: tpl, stdio: "ignore" });
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tpl, encoding: "utf8" }).trim();
+      templateRepo = { dir: tpl, baseSha, headSha };
+    }
     const dir = mkdtempSync(join(tmpdir(), "owlgate-review-e2e-"));
-    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
-    writeFileSync(join(dir, "app.ts"), "export const x = 1;\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: dir });
-    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
-    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
-    execFileSync("git", ["checkout", "-b", "feat/bug"], { cwd: dir, stdio: "ignore" });
-    writeFileSync(join(dir, "app.ts"), "export const x = null!.toString();\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: dir });
-    execFileSync("git", ["commit", "-m", "introduce bug"], { cwd: dir, stdio: "ignore" });
-    const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
-    return { dir, baseSha, headSha };
+    cpSync(templateRepo.dir, dir, { recursive: true });
+    return { dir, baseSha: templateRepo.baseSha, headSha: templateRepo.headSha };
   }
 
   function extractConclusionPath(specPath: string): string {

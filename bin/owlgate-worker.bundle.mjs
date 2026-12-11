@@ -9240,7 +9240,7 @@ var require_picomatch2 = __commonJS({
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync9, writeFileSync as writeFileSync7 } from "node:fs";
-import { homedir as homedir8 } from "node:os";
+import { homedir as homedir9 } from "node:os";
 import { join as join17 } from "node:path";
 
 // src/adapters/fs/policy.ts
@@ -9248,7 +9248,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir as homedir2 } from "node:os";
 import { join as join3, posix, win32 } from "node:path";
 
 // src/contracts/index.ts
@@ -10309,9 +10309,12 @@ function compareSemver(a, b) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
+var HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
 var runGit = (cwd, args, input) => runGitRaw(cwd, args, input).trim();
 var runGitRaw = (cwd, args, input) => execFileSync("git", [...args], { cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"] });
 var tryRunGit = (cwd, args) => {
@@ -10345,8 +10348,93 @@ function parseNumstatZ(raw) {
   }
   return out;
 }
-var resolveCurrentBranch = (cwd) => runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-var hasGitConfigEnv = (includeWorkTree = false) => Boolean(process.env["GIT_DIR"] || includeWorkTree && process.env["GIT_WORK_TREE"] || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_PARAMETERS"]);
+var hasGitConfigEnv = (includeWorkTree = false) => {
+  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || includeWorkTree && process.env["GIT_WORK_TREE"] || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_SYSTEM"] || process.env["GIT_CONFIG_NOSYSTEM"] || process.env["GIT_CONFIG_PARAMETERS"] || process.env["GIT_CONFIG_COUNT"]) {
+    return true;
+  }
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("GIT_CONFIG_KEY_")) return true;
+  }
+  return false;
+};
+function packedRefsHas(commonDir, fullRef) {
+  const packedPath = join(commonDir, "packed-refs");
+  if (!existsSync(packedPath)) return false;
+  try {
+    const raw = readFileSync(packedPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+      const space = line.indexOf(" ");
+      if (space !== -1 && line.slice(space + 1).trim() === fullRef) return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function resolveGitDirsFast(cwd) {
+  try {
+    for (let cur = resolve(cwd); ; ) {
+      if (basename(cur) === ".git") return null;
+      const dotGit = join(cur, ".git");
+      if (existsSync(dotGit)) {
+        const st = statSync(dotGit);
+        if (st.isDirectory()) {
+          if (!isNonBarePrimaryGitDir(dotGit, cur)) return null;
+          return { gitDir: dotGit, commonDir: dotGit };
+        }
+        if (st.isFile()) return readLinkedGitDirs(cur);
+        return null;
+      }
+      if (existsSync(join(cur, "HEAD")) && existsSync(join(cur, "objects"))) {
+        return { gitDir: cur, commonDir: cur };
+      }
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+function readHeadInfoFast(cwd) {
+  if (hasGitConfigEnv(true)) return null;
+  const dirs = resolveGitDirsFast(cwd);
+  if (!dirs) return null;
+  try {
+    const headPath = join(dirs.gitDir, "HEAD");
+    if (!existsSync(headPath)) return null;
+    const headRaw = readFileSync(headPath, "utf8").trim();
+    if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
+    if (headRaw.startsWith("ref: refs/heads/")) {
+      const branch = headRaw.slice("ref: refs/heads/".length).trim();
+      if (!branch || branch.includes("..") || branch.includes("\\")) return null;
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      if (!existsSync(refPath) || !statSync(refPath).isFile()) return null;
+      const sha = readFileSync(refPath, "utf8").trim();
+      if (!HEX_SHA_RE.test(sha)) return null;
+      const tagPath = join(dirs.commonDir, "refs", "tags", ...branch.split("/"));
+      const hasTagCollision = existsSync(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
+      return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
+    }
+  } catch {
+  }
+  return null;
+}
+function refDefinitelyAbsentFast(repoRoot, fullRef) {
+  if (hasGitConfigEnv(true) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return false;
+  const dirs = resolveGitDirsFast(repoRoot);
+  if (!dirs) return false;
+  if (existsSync(join(dirs.commonDir, "reftable")) || !existsSync(join(dirs.commonDir, "refs"))) return false;
+  if (existsSync(join(dirs.commonDir, ...fullRef.split("/")))) return false;
+  if (packedRefsHas(dirs.commonDir, fullRef)) return false;
+  return true;
+}
+function resolveCurrentBranch(cwd) {
+  const info = readHeadInfoFast(cwd);
+  if (info?.kind === "detached") return "HEAD";
+  if (info?.kind === "branch" && !info.hasTagCollision) return info.branch;
+  return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
 function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = false) {
   const raw = readFileSync(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
@@ -10431,6 +10519,61 @@ function resolveDefaultBranch(cwd, fallbackBranch) {
   }
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
+function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
+  const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
+  if (raw !== null) {
+    const symrefs = /* @__PURE__ */ new Map();
+    const oids = /* @__PURE__ */ new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      const [refname, symref = "", oid = ""] = line.split("	");
+      if (refname) {
+        symrefs.set(refname, symref);
+        if (oid) oids.set(refname, oid);
+      }
+    }
+    let defaultBranch2 = null;
+    const originHead = symrefs.get("refs/remotes/origin/HEAD");
+    if (originHead?.startsWith("refs/remotes/origin/")) {
+      const name = originHead.slice("refs/remotes/origin/".length);
+      if (name) defaultBranch2 = name;
+    }
+    if (!defaultBranch2) {
+      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
+        for (const cand of ["main", "master"]) {
+          if (symrefs.has(`${prefix}${cand}`)) {
+            defaultBranch2 = cand;
+            break;
+          }
+        }
+        if (defaultBranch2) break;
+      }
+    }
+    if (!defaultBranch2) defaultBranch2 = fallbackBranch || (() => {
+      try {
+        return resolveCurrentBranch(cwd);
+      } catch {
+        return null;
+      }
+    })() || "main";
+    if (defaultBranch2 === "main" || defaultBranch2 === "master") {
+      const localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null;
+      const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
+      if (localSha && remoteSha) {
+        return { defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
+      }
+      return { defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
+    }
+    return { defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
+  }
+  const defaultBranch = fallbackBranch || (() => {
+    try {
+      return resolveCurrentBranch(cwd);
+    } catch {
+      return null;
+    }
+  })() || "main";
+  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+}
 function readLinkedGitDirs(repoRoot) {
   try {
     const dotGit = join(repoRoot, ".git");
@@ -10478,12 +10621,75 @@ function resolvePrimaryRepoName(repoRoot) {
   }
   return fallback;
 }
-function resolveOriginUrl(cwd) {
-  if (!hasGitConfigEnv()) {
+function collectExternalGitConfigCandidates(platform = process.platform, env = process.env) {
+  const candidates = /* @__PURE__ */ new Set();
+  const homes = [env["HOME"], env["USERPROFILE"]].filter((h) => Boolean(h));
+  if (homes.length === 0) {
     try {
-      const cfg = resolveGitConfigPath(cwd);
-      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)?.get("url") : void 0;
-      if (url !== void 0) return url;
+      const hd = homedir();
+      if (hd) homes.push(hd);
+    } catch {
+    }
+  }
+  for (const h of homes) {
+    candidates.add(join(h, ".gitconfig"));
+    candidates.add(join(h, ".config", "git", "config"));
+  }
+  if (env["XDG_CONFIG_HOME"]) candidates.add(join(env["XDG_CONFIG_HOME"], "git", "config"));
+  if (platform !== "win32") {
+    candidates.add("/etc/gitconfig");
+    candidates.add("/usr/local/etc/gitconfig");
+    candidates.add("/opt/homebrew/etc/gitconfig");
+    return { paths: [...candidates], indeterminate: false };
+  }
+  const programData = env["PROGRAMDATA"] || env["ProgramData"] || "C:\\ProgramData";
+  candidates.add(join(programData, "Git", "config"));
+  const pathVal = env["PATH"] ?? env["Path"] ?? "";
+  let foundGit = false;
+  for (const rawDir of pathVal.split(";")) {
+    const dir = rawDir.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    const gitExe = join(dir, "git.exe");
+    if (!existsSync(gitExe)) continue;
+    foundGit = true;
+    const baseLower = basename(dir).toLowerCase();
+    const parent = dirname(dir);
+    const parentLower = basename(parent).toLowerCase();
+    const prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
+    candidates.add(join(prefix, "etc", "gitconfig"));
+    candidates.add(join(prefix, "mingw64", "etc", "gitconfig"));
+    candidates.add(join(prefix, "mingw32", "etc", "gitconfig"));
+    break;
+  }
+  return { paths: [...candidates], indeterminate: !foundGit };
+}
+function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = process.env) {
+  const { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
+  if (indeterminate) return true;
+  for (const p of paths) {
+    if (!existsSync(p)) continue;
+    try {
+      if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync(p, "utf8"))) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+function resolveOriginUrl(cwd) {
+  if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig()) {
+    try {
+      const dirs = resolveGitDirsFast(cwd);
+      const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
+      const hasWorktreeCfg = Boolean(dirs && existsSync(join(dirs.gitDir, "config.worktree")));
+      const section = !hasWorktreeCfg && cfg && existsSync(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, true) : null;
+      if (section !== null) {
+        const url = section.get("url");
+        if (url !== void 0) return url;
+        if (dirs && !existsSync(join(dirs.commonDir, "remotes", "origin")) && !existsSync(join(dirs.commonDir, "branches", "origin"))) {
+          return null;
+        }
+      }
     } catch {
     }
   }
@@ -10503,6 +10709,21 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
 function localBranchExists(repoRoot, branch) {
   if (!branch || branch === "HEAD") return false;
+  if (!hasGitConfigEnv(true) && !branch.includes("..") && !branch.includes("\\")) {
+    const dirs = resolveGitDirsFast(repoRoot);
+    if (dirs) {
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      try {
+        if (existsSync(refPath) && statSync(refPath).isFile() && HEX_SHA_RE.test(readFileSync(refPath, "utf8").trim())) {
+          return true;
+        }
+      } catch {
+      }
+      if (!existsSync(join(dirs.commonDir, "reftable")) && existsSync(join(dirs.commonDir, "refs"))) {
+        return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
+      }
+    }
+  }
   const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot, stdio: "ignore" });
   return !res.error && res.status === 0;
 }
@@ -10534,7 +10755,9 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
     if (mb) return mb;
     throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
   }
-  const remoteRef = `refs/remotes/origin/${targetRef}`, localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]);
+  const remoteMb = refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
   if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
   if (remoteMb || localMb) return remoteMb ?? localMb;
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
@@ -10635,7 +10858,7 @@ function resolveGlobalPolicyPath(env, platform = process.platform) {
   if (override) return override;
   const isWin = platform === "win32", pathMod = isWin ? win32 : posix, baseEnv = active[isWin ? "APPDATA" : "XDG_CONFIG_HOME"]?.trim();
   if (baseEnv && pathMod.isAbsolute(baseEnv)) return pathMod.join(baseEnv, "owlgate", "policy.yaml");
-  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir() : "");
+  const home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir2() : "");
   if (!home || !pathMod.isAbsolute(home)) return null;
   return isWin ? win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml") : posix.join(home, ".config", "owlgate", "policy.yaml");
 }
@@ -11367,7 +11590,7 @@ function formatRubricCatalogViews(docs) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile, execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync5 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { dirname as dirname4, isAbsolute, join as join5, relative, resolve as resolve3 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 2e3;
 var DEFAULT_CACHE_TTL_MS = 6e4;
@@ -11375,13 +11598,13 @@ var probeCache = /* @__PURE__ */ new Map();
 function resolveTrustedProbeBaseDir(env) {
   const globalPolicyPath = resolveGlobalPolicyPath(env);
   if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname4(globalPolicyPath);
-  const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
+  const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir3();
   return join5(home, ".config", "owlgate");
 }
 function resolveProbeScriptPath(rawScript, env) {
   const trimmed = rawScript.trim();
   if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir2();
+    const home = env?.["HOME"]?.trim() || env?.["USERPROFILE"]?.trim() || homedir3();
     return join5(home, trimmed.slice(2));
   }
   if (isAbsolute(trimmed)) return trimmed;
@@ -11486,7 +11709,7 @@ async function runDelegationScriptProbe(opts) {
 // src/adapters/sqlite/store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { mkdirSync as mkdirSync3 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
+import { homedir as homedir4 } from "node:os";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -11532,7 +11755,7 @@ function normalizeWorktreePath(input) {
 }
 
 // src/adapters/sqlite/store.ts
-var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join7(homedir3(), ".local", "state", "owlgate");
+var defaultV1StateDir = (env = process.env) => env["OWLGATE_STATE_DIR"]?.trim() || join7(homedir4(), ".local", "state", "owlgate");
 var defaultV1DbPath = (env = process.env) => env["OWLGATE_V1_DB_PATH"]?.trim() || join7(defaultV1StateDir(env), "owlgate.v1.sqlite");
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
@@ -11880,7 +12103,7 @@ var SqliteV1Store = class {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync6 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir5 } from "node:os";
 import { join as join8 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
@@ -12280,7 +12503,7 @@ var OrcaCliPort = class {
 };
 
 // src/adapters/orca-cli/index.ts
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir4()) {
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5()) {
   const candidates = [];
   const dataDir = process.env["ORCA_USER_DATA_PATH"];
   if (dataDir) candidates.push(...platform === "win32" ? [join8(dataDir, "cli", "bin", "orca.exe"), join8(dataDir, "cli", "bin", "orca.cmd")] : [join8(dataDir, "cli", "bin", "orca")]);
@@ -14149,7 +14372,7 @@ function promotePolicyKeys(input) {
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 import { join as join10, resolve as resolve5 } from "node:path";
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
@@ -14314,7 +14537,7 @@ var LocalTranscriptTokenResolver = class {
   tokenCache = /* @__PURE__ */ new Map();
   prefixCache = /* @__PURE__ */ new Map();
   agyDirsCache = null;
-  constructor(homeDir = homedir5(), env = process.env) {
+  constructor(homeDir = homedir6(), env = process.env) {
     this.homeDir = homeDir;
     this.env = env;
   }
@@ -14554,8 +14777,7 @@ function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) 
   };
   if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: false };
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
-  const defaultBranch = resolveDefaultBranch(repoRoot, currentBranch);
-  const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+  const { defaultBranch, targetRef } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
   if (targetRef !== currentBranch) {
     const mb = tryBase(targetRef);
     if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false };
@@ -14637,15 +14859,57 @@ function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
     return false;
   }
 }
+function readBatchedGitFileAtRef(repoRoot, ref, relPath, entries) {
+  if (entries) {
+    const firstSeg = relPath.split("/")[0];
+    const dirE = relPath.includes("/") ? entries.get(firstSeg) : void 0;
+    const e = entries.get(relPath);
+    if (dirE?.mode !== "120000") {
+      if (!e) return { status: "absent" };
+      if (e.mode !== "120000") {
+        if (e.kind !== "blob") return { status: "absent" };
+        try {
+          return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", e.sha]), blobSha: e.sha };
+        } catch {
+          return { status: "broken", reason: `Unable to read blob ${e.sha}` };
+        }
+      }
+    }
+  }
+  return readGitFileAtRef(repoRoot, ref, relPath);
+}
+function parseLsTreeEntries(repoRoot, ref, paths) {
+  try {
+    const out = runGitRaw(repoRoot, ["ls-tree", ref, "--", ...paths]).trim();
+    const entries = /* @__PURE__ */ new Map();
+    for (const line of out.split(/\r?\n/)) {
+      const m2 = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+      if (m2) entries.set(m2[4], { mode: m2[1], kind: m2[2], sha: m2[3] });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
 function resolveRefPolicyOverrides(repoRoot, ref) {
   let repoPolicyOverride = null, defaultPolicyOverride;
   if (ref) {
     const short = ref.slice(0, 7);
-    const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
+    const entries = parseLsTreeEntries(repoRoot, ref, [".owlgate", POLICY_REL_PATH, "policy", "policy/default.yaml", "package.json"]);
+    const repoEntry = readBatchedGitFileAtRef(repoRoot, ref, POLICY_REL_PATH, entries);
     if (repoEntry.status === "broken") return { ok: false, path: `${short}:${POLICY_REL_PATH}`, error: `Invalid policy at ${short}: ${repoEntry.reason}` };
     if (repoEntry.status === "found") repoPolicyOverride = { raw: repoEntry.raw, path: `${short}:${POLICY_REL_PATH}` };
-    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
-    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
+    const defEntry = readBatchedGitFileAtRef(repoRoot, ref, "policy/default.yaml", entries);
+    const isDevCheckout = defEntry.status !== "absent" && (() => {
+      const pkg = readBatchedGitFileAtRef(repoRoot, ref, "package.json", entries);
+      if (pkg.status !== "found") return false;
+      try {
+        return JSON.parse(pkg.raw).name === "owlgate";
+      } catch {
+        return false;
+      }
+    })();
+    if (isDevCheckout) {
       if (defEntry.status === "broken") return { ok: false, path: `${short}:policy/default.yaml`, error: `Invalid policy at ${short}: ${defEntry.reason}` };
       defaultPolicyOverride = { raw: defEntry.raw, path: `${short}:policy/default.yaml` };
     } else {
@@ -14942,7 +15206,7 @@ import { existsSync as existsSync13 } from "node:fs";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
-import { homedir as homedir6 } from "node:os";
+import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
@@ -15353,7 +15617,7 @@ async function grantCodexHookTrust(input) {
 
 // src/adapters/fs/client-hooks.ts
 var resolveEnv = (opts) => opts?.env ?? process.env;
-var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir6();
+var resolveHome = (opts) => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir7();
 var resolvePlatform = (opts) => opts?.platform ?? process.platform;
 var errMsg2 = (err) => err instanceof Error ? err.message : String(err);
 function resolveOrcaUserDataDir(opts) {
@@ -17596,7 +17860,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
+import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -17757,7 +18021,7 @@ var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   const entry = join14(pluginRoot, "bin", "owlgate.mjs");
   return existsSync16(entry) && (existsSync16(join14(pluginRoot, "dist", "owlgate.mjs")) || existsSync16(join14(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 };
-var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform) => {
+var resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform) => {
   const shimPath = localShimPath(homeDir, platform);
   return existsSync16(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
@@ -17836,7 +18100,7 @@ function inspectExistingShim(shimPath, isWin) {
     return err?.code === "ENOENT" ? { exists: false, managed: true } : { exists: true, managed: false };
   }
 }
-function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform, nodeExec = process.execPath) {
+function ensureLocalCliAutoInstalled(pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { installedPath: null, created: false, error: "Bundled CLI entry file not found in plugin." };
   try {
@@ -17881,7 +18145,7 @@ function extractManagedShimEntry(content, isWin) {
   }
   return null;
 }
-function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir7(), platform = process.platform, nodeExec = process.execPath) {
+function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDir = homedir8(), platform = process.platform, nodeExec = process.execPath) {
   const entry = resolveBundledCliEntry(pluginRoot);
   if (!entry) return { repaired: false, installedPath: null, reason: "no_entry" };
   const isWin = platform === "win32";
@@ -17989,7 +18253,7 @@ function extractExecErrorDetail(err) {
   return sanitizeExecMessage(typeof e.message === "string" ? e.message : "") || String(err);
 }
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
-function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir7()) {
+function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir8()) {
   const custom = env["ORCA_USER_DATA_PATH"]?.trim();
   if (custom) return join14(custom, "orca-environments.json");
   if (platform === "win32") return join14(env["APPDATA"] ?? join14(home, "AppData", "Roaming"), "orca", "orca-environments.json");
@@ -23940,7 +24204,7 @@ function createPluginWorker(deps = {}) {
       try {
         const targetHost = resolveTargetHost(req?.hostId);
         const content = typeof req?.text === "string" && req.text.trim() ? redactSecrets(req.text) : buildHostDiagReport(targetHost).reportText;
-        const logsDir = deps.exportLogsDir ?? join17(homedir8(), ".local", "state", "owlgate", "logs");
+        const logsDir = deps.exportLogsDir ?? join17(homedir9(), ".local", "state", "owlgate", "logs");
         mkdirSync8(logsDir, { recursive: true });
         const filePath = join17(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
         writeFileSync7(filePath, content, "utf8");
@@ -24197,7 +24461,7 @@ function createPluginWorker(deps = {}) {
             schedulePairedBackgroundStatusRefresh(activeHostId);
           }
         }
-      }, AGENT_DEBOUNCE_MS);
+      }, deps.agentDebounceMs ?? AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
     orca.events?.on("workspace.created", (raw) => {

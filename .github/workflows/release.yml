@@ -33,10 +33,24 @@ jobs:
           node-version: "24"
           cache: npm
 
-      - name: Install & Verify
+      - name: Install & Verify (publish path)
         run: |
           npm ci --no-audit --no-fund
-          npm run verify
+          # When pending changesets exist (excluding README.md), changesets/action runs
+          # version-packages:ci which already executes full `npm run verify`.
+          # Only run pre-action verify on the publish path (no pending changesets).
+          has_changesets="$(node -e '
+            const fs = require("node:fs");
+            const files = fs.existsSync(".changeset")
+              ? fs.readdirSync(".changeset").filter((f) => f.endsWith(".md") && f.toLowerCase() !== "readme.md")
+              : [];
+            process.stdout.write(files.length > 0 ? "1" : "0");
+          ')"
+          if [ "$has_changesets" = "0" ]; then
+            npm run verify
+          else
+            echo "Pending changesets detected; deferring full verification to version-packages:ci."
+          fi
 
       - name: Update Rolling Release PR or Publish Release
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2

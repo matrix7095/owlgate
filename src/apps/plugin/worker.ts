@@ -132,6 +132,7 @@ export interface PluginWorkerDeps {
   readonly exportLogsDir?: string;
   readonly now?: () => number;
   readonly existsSync?: (path: string) => boolean;
+  readonly agentDebounceMs?: number;
 }
 
 const eachObj = (v: unknown, fn: (k: string, val: Record<string, unknown>) => void): void => {
@@ -2510,7 +2511,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             schedulePairedBackgroundStatusRefresh(activeHostId);
           }
         }
-      }, AGENT_DEBOUNCE_MS);
+      }, deps.agentDebounceMs ?? AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
     orca.events?.on("workspace.created", (raw) => {

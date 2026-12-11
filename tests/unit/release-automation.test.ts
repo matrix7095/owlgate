@@ -1,7 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import YAML from "yaml";
+import { diffSchemas, isBreakingSchemaChangeCovered, readGitSchemas } from "../../tools/check-schema-compat.js";
 import { syncVersionFiles } from "../../tools/sync-version.js";
 import {
   classifyGithubReleaseState,
@@ -267,16 +270,74 @@ describe("release workflow wiring", () => {
     expect(autoMergeYml).toContain("changeset-release/main");
     expect(autoMergeYml).toContain("wait-quiet-window:");
 
-    const osRaw = ciYml.match(/os:\s*\[([^\]]+)\]/)?.[1];
-    const nodeRaw = ciYml.match(/node:\s*\[([^\]]+)\]/)?.[1];
-    expect(osRaw).toBeDefined();
-    expect(nodeRaw).toBeDefined();
-    const osList = (osRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
-    const nodeList = (nodeRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const ciDoc = YAML.parse(ciYml) as {
+      jobs?: {
+        verify?: {
+          strategy?: {
+            matrix?: {
+              include?: Array<{ os?: string; node?: string; full?: boolean; fetch_depth?: number }>;
+            };
+          };
+          steps?: Array<{ name?: string; with?: Record<string, unknown> }>;
+        };
+      };
+    };
+    const includeList = ciDoc.jobs?.verify?.strategy?.matrix?.include ?? [];
+    expect(includeList.length).toBeGreaterThan(0);
+    const checkoutStep = ciDoc.jobs?.verify?.steps?.find((s) => s.name === "Checkout");
+    expect(checkoutStep?.with?.["fetch-depth"]).toBe("${{ matrix.fetch_depth }}");
+    for (const entry of includeList) {
+      if (entry.full) {
+        expect(entry.os).toBe("ubuntu-latest");
+        expect(entry.node).toBe("24");
+        expect(entry.fetch_depth).toBe(0);
+      } else {
+        expect(entry.fetch_depth).toBe(1);
+      }
+    }
     const expectedCiChecks = [
-      ...osList.flatMap((os) => nodeList.map((node) => `Verify (${os} · Node ${node})`)),
+      ...includeList.map((entry) => `Verify (${entry.os} · Node ${entry.node})`),
       "PR Governance (ADR & Changeset)",
     ];
     expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);
+
+    // Confirm a full-depth PR checkout (fetch-depth: 0) can read base schemas and reject an uncovered breaking schema change
+    const schemaRepo = mkdtempSync(join(tmpdir(), "owlgate-schema-depth-"));
+    try {
+      execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: schemaRepo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: schemaRepo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: schemaRepo, stdio: "ignore" });
+      mkdirSync(join(schemaRepo, "contracts", "schemas"), { recursive: true });
+      mkdirSync(join(schemaRepo, ".changeset"), { recursive: true });
+      writeFileSync(
+        join(schemaRepo, "contracts", "schemas", "sample.schema.json"),
+        JSON.stringify({ type: "object", properties: { a: { type: "string" }, b: { type: "string" } }, required: ["a"] }, null, 2),
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: schemaRepo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: schemaRepo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: schemaRepo, encoding: "utf8" }).trim();
+      writeFileSync(
+        join(schemaRepo, "contracts", "schemas", "sample.schema.json"),
+        JSON.stringify({ type: "object", properties: { a: { type: "string" } }, required: ["a"] }, null, 2),
+        "utf8",
+      );
+      execFileSync("git", ["add", "."], { cwd: schemaRepo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "breaking schema removal"], { cwd: schemaRepo, stdio: "ignore" });
+
+      const prevSchemas = readGitSchemas(schemaRepo, baseSha);
+      expect(prevSchemas.has("sample.schema.json")).toBe(true);
+      const nextSchema = JSON.parse(readFileSync(join(schemaRepo, "contracts", "schemas", "sample.schema.json"), "utf8")) as Record<string, unknown>;
+      const breaking = diffSchemas("sample.schema.json", prevSchemas.get("sample.schema.json")!, nextSchema);
+      expect(breaking.length).toBeGreaterThan(0);
+      const coverage = isBreakingSchemaChangeCovered({
+        changesetDir: join(schemaRepo, ".changeset"),
+        baseVersion: "3.5.0",
+        currentVersion: "3.5.0",
+      });
+      expect(coverage.covered).toBe(false);
+    } finally {
+      rmSync(schemaRepo, { recursive: true, force: true });
+    }
   });
 });

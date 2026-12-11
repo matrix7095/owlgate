@@ -12,8 +12,8 @@ import {
 import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
 import { LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
-  getMergeBase, parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch,
-  resolveDefaultTargetRef, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit, runGitRaw,
+  getMergeBase, parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranchAndTarget,
+  resolveHeadSha, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit, runGitRaw,
 } from "../../../adapters/git/index.js";
 import { deriveRetryRequestUUID, discoverOrcaModelCatalog, fetchOrcaRateLimits, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
@@ -132,7 +132,7 @@ export function makeRoundRecord(
 }
 
 export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string): boolean {
-  try { return runGit(repoRoot, ["rev-parse", "HEAD"]) !== expectedHeadSha || runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0; }
+  try { return resolveHeadSha(repoRoot) !== expectedHeadSha || runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0; }
   catch { return true; }
 }
 
@@ -142,8 +142,7 @@ export function resolveReviewBaseDetails(repoRoot: string, headSha: string, expl
   const tryBase = (ref: string): string | null => { try { return getMergeBase(repoRoot, ref, headSha); } catch { return null; } };
   if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: false };
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
-  const defaultBranch = resolveDefaultBranch(repoRoot, currentBranch);
-  const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+  const { defaultBranch, targetRef } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
   if (targetRef !== currentBranch) { const mb = tryBase(targetRef); if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false }; }
   if (targetRef === currentBranch || targetRef === defaultBranch) {
     try { return { baseSha: runGit(repoRoot, ["rev-parse", "--verify", "-q", `${headSha}~1`]), usedRollingParentFallback: true }; }
@@ -556,17 +555,59 @@ function isOwlgateDevCheckoutAtRef(repoRoot: string, ref: string): boolean {
   try { return (JSON.parse(pkg.raw) as { name?: unknown }).name === "owlgate"; } catch { return false; }
 }
 
+function readBatchedGitFileAtRef(
+  repoRoot: string,
+  ref: string,
+  relPath: string,
+  entries: ReadonlyMap<string, { readonly mode: string; readonly kind: string; readonly sha: string }> | null,
+): { readonly status: "found"; readonly raw: string; readonly blobSha: string } | { readonly status: "absent" } | { readonly status: "broken"; readonly reason: string } {
+  if (entries) {
+    const firstSeg = relPath.split("/")[0]!;
+    const dirE = relPath.includes("/") ? entries.get(firstSeg) : undefined;
+    const e = entries.get(relPath);
+    if (dirE?.mode !== "120000") {
+      if (!e) return { status: "absent" };
+      if (e.mode !== "120000") {
+        if (e.kind !== "blob") return { status: "absent" };
+        try { return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", e.sha]), blobSha: e.sha }; }
+        catch { return { status: "broken", reason: `Unable to read blob ${e.sha}` }; }
+      }
+    }
+  }
+  return readGitFileAtRef(repoRoot, ref, relPath);
+}
+
+function parseLsTreeEntries(repoRoot: string, ref: string, paths: readonly string[]): ReadonlyMap<string, { readonly mode: string; readonly kind: string; readonly sha: string }> | null {
+  try {
+    const out = runGitRaw(repoRoot, ["ls-tree", ref, "--", ...paths]).trim();
+    const entries = new Map<string, { readonly mode: string; readonly kind: string; readonly sha: string }>();
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+      if (m) entries.set(m[4]!, { mode: m[1]!, kind: m[2]!, sha: m[3]! });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
 function resolveRefPolicyOverrides(repoRoot: string, ref: string | null):
   | { readonly ok: true; readonly loadOverrides: Pick<LoadPolicyOptions, "repoPolicyOverride" | "defaultPolicyOverride"> }
   | { readonly ok: false; readonly path: string; readonly error: string } {
   let repoPolicyOverride: PolicyLayerRawOverride | null = null, defaultPolicyOverride: PolicyLayerRawOverride | undefined;
   if (ref) {
     const short = ref.slice(0, 7);
-    const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
+    const entries = parseLsTreeEntries(repoRoot, ref, [".owlgate", POLICY_REL_PATH, "policy", "policy/default.yaml", "package.json"]);
+    const repoEntry = readBatchedGitFileAtRef(repoRoot, ref, POLICY_REL_PATH, entries);
     if (repoEntry.status === "broken") return { ok: false, path: `${short}:${POLICY_REL_PATH}`, error: `Invalid policy at ${short}: ${repoEntry.reason}` };
     if (repoEntry.status === "found") repoPolicyOverride = { raw: repoEntry.raw, path: `${short}:${POLICY_REL_PATH}` };
-    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
-    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
+    const defEntry = readBatchedGitFileAtRef(repoRoot, ref, "policy/default.yaml", entries);
+    const isDevCheckout = defEntry.status !== "absent" && (() => {
+      const pkg = readBatchedGitFileAtRef(repoRoot, ref, "package.json", entries);
+      if (pkg.status !== "found") return false;
+      try { return (JSON.parse(pkg.raw) as { name?: unknown }).name === "owlgate"; } catch { return false; }
+    })();
+    if (isDevCheckout) {
       if (defEntry.status === "broken") return { ok: false, path: `${short}:policy/default.yaml`, error: `Invalid policy at ${short}: ${defEntry.reason}` };
       defaultPolicyOverride = { raw: defEntry.raw, path: `${short}:policy/default.yaml` };
     } else {
@@ -652,7 +693,7 @@ export function resolvePreviewPolicyDiff(repoRoot: string, workingCopyPolicy: Ow
       try { runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]); } catch { headRef = null; }
       return resolvePolicyDiffForRange(repoRoot, headRef, null, workingCopyPolicy, options);
     }
-    const targetRef = resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot));
+    const { targetRef } = resolveDefaultBranchAndTarget(repoRoot);
     return resolvePolicyDiffForRange(repoRoot, getMergeBase(repoRoot, targetRef, "HEAD"), "HEAD", undefined, options);
   } catch { return undefined; }
 }

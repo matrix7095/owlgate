@@ -50,35 +50,37 @@ async function main(): Promise<void> {
     banner: { js: BANNER },
   };
 
-  await esbuild.build({
-    ...common,
-    outfile: join(outDir, "owlgate.mjs"),
-  });
+  await Promise.all([
+    esbuild.build({
+      ...common,
+      outfile: join(outDir, "owlgate.mjs"),
+    }),
 
-  // Ship a compact minified zero-dep bundle inside bin/ so Orca plugin Git installs work without npm install.
-  await esbuild.build({
-    ...common,
-    minify: true,
-    outfile: join(ROOT, "bin", "owlgate.bundle.mjs"),
-  });
+    // Ship a compact minified zero-dep bundle inside bin/ so Orca plugin Git installs work without npm install.
+    esbuild.build({
+      ...common,
+      minify: true,
+      outfile: join(ROOT, "bin", "owlgate.bundle.mjs"),
+    }),
 
-  // Ship an unminified zero-dep Orca plugin worker bundle inside bin/
-  // so Orca GitHub plugin installs (which do not run npm install) start with zero node_modules
-  // while remaining directly auditable for plugin directory review.
-  await esbuild.build({
-    entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
-    bundle: true,
-    format: "esm",
-    platform: "node",
-    target: "node24",
-    external: ["node:*", "orca", "orca/*"],
-    mainFields: ["module", "main"],
-    sourcemap: false,
-    minify: false,
-    define,
-    banner: { js: WORKER_BANNER },
-    outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),
-  });
+    // Ship an unminified zero-dep Orca plugin worker bundle inside bin/
+    // so Orca GitHub plugin installs (which do not run npm install) start with zero node_modules
+    // while remaining directly auditable for plugin directory review.
+    esbuild.build({
+      entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      target: "node24",
+      external: ["node:*", "orca", "orca/*"],
+      mainFields: ["module", "main"],
+      sourcemap: false,
+      minify: false,
+      define,
+      banner: { js: WORKER_BANNER },
+      outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),
+    }),
+  ]);
 
   console.log("Built dist/owlgate.mjs, bin/owlgate.bundle.mjs, and bin/owlgate-worker.bundle.mjs");
 }
