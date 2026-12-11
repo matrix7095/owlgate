@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.2
+
+### Patch Changes
+
+- ff28157: Fix Windows PowerShell `$global:LASTEXITCODE` scoping in `buildManualUpgradeCmd`, clean up non-essential repository comments, and refactor flagged code paths for self-documenting behavior.
+- 8261600: Synchronize `README.md`, `README.zh-CN.md`, `orca-plugin.json`, and `assets/cover.png` with OwlGate 4.0.1 capabilities (composable rubrics, Pi agent support, and updated panel metadata).
+
 ## 4.0.1
 
 ### Patch Changes
