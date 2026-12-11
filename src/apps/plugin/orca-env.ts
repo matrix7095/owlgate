@@ -19,7 +19,7 @@ import { extractRepoIdFromWorktreeId } from "./worktree-path.js";
 
 export { compareSemver, normalizeVersion, normRepoPathKey };
 
-export const DEFAULT_RELEASE_TAG = "v3.4.2";
+export const DEFAULT_RELEASE_TAG = "v3.5.0";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 export const DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 export const HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
