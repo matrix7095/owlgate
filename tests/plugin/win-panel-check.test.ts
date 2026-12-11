@@ -388,8 +388,8 @@ function buildSolidPng(
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const stride = width * 3;
   const raw = Buffer.alloc(height * (stride + 1));
   for (let y = 0; y < height; y++) {
@@ -425,13 +425,11 @@ describe("tools/validate-panel-shot.mjs frame validator", () => {
       writeFileSync(light480, buildSolidPng(480, 200, [250, 250, 250]));
       writeFileSync(bleed, buildSolidPng(480, 200, [23, 23, 23], { x: 400, y: 2, rgb: [10, 14, 20] }));
 
-      // Matching widths pass (exported API + CLI)
       expect(validatePanelShotPng(dark360, "dark", 360).ok).toBe(true);
       expect(validatePanelShotPng(dark480, "dark", 480).ok).toBe(true);
       expect(validatePanelShotPng(light360, "light", 360).ok).toBe(true);
       expect(validatePanelShotPng(light480, "light", 480).ok).toBe(true);
 
-      // Both width mismatch directions fail (480 requested at 360, and 360 requested at 480)
       expect(validatePanelShotPng(dark480, "dark", 360)).toMatchObject({ ok: false, reason: "width_mismatch(480!=360)" });
       expect(validatePanelShotPng(dark360, "dark", 480)).toMatchObject({ ok: false, reason: "width_mismatch(360!=480)" });
       const cliMismatch = spawnSync(
@@ -442,7 +440,6 @@ describe("tools/validate-panel-shot.mjs frame validator", () => {
       expect(cliMismatch.status).toBe(1);
       expect(JSON.parse(cliMismatch.stdout)).toMatchObject({ ok: false, reason: "width_mismatch(480!=360)", width: 480 });
 
-      // Wrong theme and border bleed fail
       expect(validatePanelShotPng(dark360, "light", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("light_canvas_too_dark") });
       expect(validatePanelShotPng(light360, "dark", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("dark_canvas_too_bright") });
       expect(validatePanelShotPng(bleed, "dark", 480)).toMatchObject({ ok: false, reason: expect.stringContaining("top_edge_nonuniform") });
@@ -472,7 +469,6 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       writeFileSync(valid480, buildSolidPng(480, 120, [23, 23, 23]));
       writeFileSync(bleed360, buildSolidPng(360, 120, [23, 23, 23], { x: 100, y: 2, rgb: [10, 14, 20] }));
 
-      // Minimal Windows batch shim for `orca` — requires zero node.exe
       const orcaCmd = join(binDir, "orca.cmd");
       writeFileSync(
         orcaCmd,
@@ -506,7 +502,6 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
         "utf8",
       );
 
-      // Strip every directory containing node.exe from PATH so panel-shots.ps1 cannot invoke Node
       const sysRoot = process.env["SystemRoot"] ?? "C:\\Windows";
       const cleanPath = [binDir, `${sysRoot}\\System32`, `${sysRoot}\\System32\\WindowsPowerShell\\v1.0`].join(";");
       const psExe = existsSync("C:\\Program Files\\PowerShell\\7\\pwsh.exe")
@@ -522,9 +517,6 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       };
       const script = join(REPO_ROOT, "tools/panel-shots.ps1");
 
-      // Run all 4 scenarios in a single PowerShell process (one Add-Type Roslyn compile),
-      // invoking panel-shots.ps1 directly with explicit named parameters (each `& $Script` runs
-      // in a fresh child script scope) and capturing each scenario's exit code independently.
       const runnerPs1 = join(tmp, "run-all.ps1");
       writeFileSync(
         runnerPs1,
@@ -561,22 +553,18 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       expect(codesLine, batchRun.stdout).toBeDefined();
       const [validCode, bleedCode, mismatchCode, dupCode] = codesLine!.slice("RESULTS_CODES=".length).trim().split(",").map(Number);
 
-      // 1. Valid 360 + 480 captures pass with exit 0 and zero node on PATH
       expect(validCode).toBe(0);
       const okLog = readFileSync(join(outValid, "run.log"), "utf8");
       expect(okLog).toContain("timeline_worktree dark 360 -> ok");
       expect(okLog).toContain("timeline_worktree dark 480 -> ok");
       expect(okLog).toContain("summary: passed=2/2 first_attempt=2 retried=0 failed=0 flake_rate=0%");
 
-      // 2. Bad border frame is rejected with exit 42
       expect(bleedCode).toBe(42);
       expect(readFileSync(join(outBad, "run.log"), "utf8")).toContain("-> invalid (top_edge_nonuniform");
 
-      // 3. Oversized 480px frame requested at 360px is rejected with width_mismatch
       expect(mismatchCode).toBe(42);
       expect(readFileSync(join(outMismatch, "run.log"), "utf8")).toContain("-> invalid (width_mismatch(480!=360)");
 
-      // 4. Repeated identical frame across two scenarios is rejected with duplicate_frame_hash
       expect(dupCode).toBe(42);
       expect(readFileSync(join(outDup, "run.log"), "utf8")).toContain("-> invalid (duplicate_frame_hash");
     } finally {
@@ -638,7 +626,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     expect(enCatalogOnly.views).toContain("delegation_active_en");
     expect(resolveChangedPanelTargets(["messages/en.json"], { locale: "zh-CN" }).skip).toBe(true);
 
-    // Fail-closed: any unmapped plugin/shared file triggers full visual rebuild (7 base views x 2 locales = 14)
     for (const unmapped of [
       "src/apps/plugin/policy-format.ts",
       "src/apps/plugin/worker.ts",
@@ -702,7 +689,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     const repo = makeTempGitPluginRepo();
     const resolverPath = join(REPO_ROOT, "tools/resolve-changed-panel-views.mjs");
     try {
-      // 1. Clean empty diff against valid base skips cleanly (also via symlinked script path on POSIX, as on macOS /var -> /private/var)
       const symlinkDir = process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "owlgate-resolver-link-")) : null;
       const invokedResolver = symlinkDir ? join(symlinkDir, "resolve-changed-panel-views.mjs") : resolverPath;
       if (symlinkDir) symlinkSync(resolverPath, invokedResolver);
@@ -718,7 +704,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
         if (symlinkDir) rmSync(symlinkDir, { recursive: true, force: true });
       }
 
-      // 2. Unavailable base ref fails closed to full coverage (14 views including delegation_active/_en)
       const missingRes = spawnSync(
         process.execPath,
         [resolverPath, "--base", "missing-review-ref", "--cwd", repo.dir],
@@ -734,7 +719,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(missingJson.views).toContain("delegation_active");
       expect(missingJson.views).toContain("delegation_active_en");
 
-      // 3. Checkout with no merge base (orphan branch) fails closed to full coverage
       const gitEnv = {
         ...process.env,
         GIT_AUTHOR_NAME: "OwlGate Test",
@@ -789,13 +773,11 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
         }
       };
 
-      // 1. Clean empty diff skips --shots
       const clean = runCheck(["--base", "base-ref"], "clean");
       expect(clean.res.status, clean.res.stderr).toBe(0);
       expect(clean.res.stdout).toContain("SHOTS_STATUS=skipped");
       expect(clean.launchText).not.toContain("-DoShots");
 
-      // 2. Unavailable base ref falls back to full coverage (all 14 views including delegation_active/_en)
       const missing = runCheck(["--base", "missing-review-ref"], "missing");
       expect(missing.res.status, missing.res.stderr).toBe(0);
       expect(missing.launchText).toContain("-DoShots");
@@ -803,7 +785,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(missing.views).toContain("delegation_active");
       expect(missing.views).toContain("delegation_active_en");
 
-      // 3. Changing src/apps/plugin/panel/delegation.ts passes delegation_active & delegation_active_en to the capture runner
       writeFileSync(join(repo.dir, "src/apps/plugin/panel/delegation.ts"), "export const v = 2;\n", "utf8");
       const delAll = runCheck(["--base", "base-ref"], "del-all");
       expect(delAll.res.status, delAll.res.stderr).toBe(0);
@@ -826,7 +807,6 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       expect(delZh.res.status, delZh.res.stderr).toBe(0);
       expect(delZh.views).toEqual(["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"]);
 
-      // 4. Changing src/apps/plugin/delegation-demos.ts also selects delegation_active/_en
       execFileSync("git", ["checkout", "--", "src/apps/plugin/panel/delegation.ts"], { cwd: repo.dir });
       writeFileSync(join(repo.dir, "src/apps/plugin/delegation-demos.ts"), "export const d = 2;\n", "utf8");
       const demosAll = runCheck(["--base", "base-ref"], "demos-all");

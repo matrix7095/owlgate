@@ -177,7 +177,6 @@ describe("host-capabilities pure helpers", () => {
       tooltip: "OwlGate: click to toggle sidebar",
     });
 
-    // cliMissing beats offline, human, running, paused, resting
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -190,7 +189,6 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ id: "owlgate", icon: "gauge", text: "OwlGate · Disconnected", tone: "danger" });
 
-    // dataStale offline beats human/running
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -200,7 +198,6 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ text: "OwlGate · Offline", tone: "warning" });
 
-    // [P1] currentHost.stale offline even when snap.dataStale is false
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -215,7 +212,6 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ text: "OwlGate · Offline", tone: "warning" });
 
-    // human beats running/paused/resting (single and plural)
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -233,7 +229,6 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ text: "OwlGate · 2 Human", tone: "danger" });
 
-    // running uses neutral tone (never accent), co-displays resting mode, single and plural
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -251,7 +246,6 @@ describe("host-capabilities pure helpers", () => {
       ),
     ).toMatchObject({ text: "OwlGate · 2 running", tone: "neutral" });
 
-    // Concrete running stages: plan, review R2, active worktree priority (+N), resting co-display, and progressive tooltip
     const mkStep = (kind: string, role: "oracle" | "reviewer", round: number, durationMs: number | null) => ({
       key: `${kind}#${round}`, caseId: `${kind}-1`, role, kind, label: kind, round,
       agent: "claude", model: "claude-opus", effort: "high", family: "anthropic",
@@ -289,7 +283,6 @@ describe("host-capabilities pure helpers", () => {
       tooltip: expect.stringContaining("Delegated"),
     });
 
-    // zh-CN locale returns localized status bar text and tooltip
     expect(
       deriveStatusBarUpdate(
         makeSnap({
@@ -308,17 +301,14 @@ describe("host-capabilities pure helpers", () => {
       tooltip: expect.stringContaining("休息托管中"),
     });
 
-    // paused beats resting
     expect(
       deriveStatusBarUpdate(makeSnap({ paused: true, presence: "resting" })),
     ).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
-    // resting uses neutral tone (panel-design-system §3.3)
     expect(
       deriveStatusBarUpdate(makeSnap({ presence: "resting" })),
     ).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
 
-    // idle / healthy
     expect(deriveStatusBarUpdate(makeSnap())).toMatchObject({
       text: "OwlGate",
       tone: "neutral",
@@ -331,7 +321,6 @@ describe("host-capabilities pure helpers", () => {
     expect(normalizeFindingPathForEditor("/repo/wt", "/repo/wt/src/a.ts")).toBe("src/a.ts");
     expect(normalizeFindingPathForEditor("C:\\repo\\wt", "c:\\repo\\wt\\src\\App.tsx")).toBe("src/App.tsx");
 
-    // Reject traversal, prefix collision, worktree root itself, drive mismatch, empty, null byte
     expect(normalizeFindingPathForEditor("/repo/wt", "../secret.ts")).toBeNull();
     expect(normalizeFindingPathForEditor("/repo/wt", "src/../../secret.ts")).toBeNull();
     expect(normalizeFindingPathForEditor("/repo/wt", "/repo/wt/../other/a.ts")).toBeNull();
@@ -350,7 +339,6 @@ describe("worker Host API 1.10 integrations", () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-sb-"));
     try {
       const dbPath = join(tmpDir, "v1.sqlite");
-      // 1. Supported host: updates, deduplicates, reacts to pause/presence/activeHost, and catches errors
       let failStatusBar = false;
       const mock = createMockWorkerOrca({
         supportedMethods: new Set(["statusBar.update", "workspace.list"]),
@@ -373,33 +361,27 @@ describe("worker Host API 1.10 integrations", () => {
       expect(statusCalls().length).toBeGreaterThanOrEqual(1);
       expect(statusCalls().at(-1)?.params).toMatchObject({ id: "owlgate", text: "OwlGate", tone: "neutral" });
 
-      // Identical snapshot does not emit duplicate statusBar.update
       const countBefore = statusCalls().length;
       await mock.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: tmpDir, force: true });
       expect(statusCalls().length).toBe(countBefore);
 
-      // Pause updates to warning; presence resting updates to neutral after unpause
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
-      // paused takes precedence over resting
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: false });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
 
-      // Switching activeHost without cached snapshot resets to neutral default
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate", tone: "neutral" });
 
-      // Host error on statusBar.update does not break v1.snapshot
       failStatusBar = true;
       const snap = (await mock.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: tmpDir, force: true })) as V1PanelSnapshot;
       expect(snap.hostId).toBe("local");
       expect(snap.presence).toBe("resting");
 
-      // 2. Startup with paired activeHost syncs cached/default status bar without triggering remote RPCs
       const runRemote = vi.fn();
       const pairedStorage = new Map<string, unknown>([["activeHost", "env:Gcp"]]);
       const pairedStartupMock = createMockWorkerOrca({
@@ -411,7 +393,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(pairedStartupMock.hostCalls.filter((c) => c.method === "statusBar.update").length).toBe(1);
       expect(runRemote).not.toHaveBeenCalled();
 
-      // 3. Unsupported host or missing host.has: never calls statusBar.update
       const noHasMock = createMockWorkerOrca({ supportedMethods: null });
       createPluginWorker({ v1DbPath: dbPath, discoverHosts })(noHasMock.api);
       await noHasMock.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: tmpDir, force: true });
@@ -452,7 +433,6 @@ describe("worker Host API 1.10 integrations", () => {
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       mock.posted.length = 0;
 
-      // Event for active paired host schedules debounced post with structured metadata
       mock.events.get("agent.status.changed")!({
         workspaceId: "ws::gcp",
         workspaceListId: "ws::gcp",
@@ -461,7 +441,6 @@ describe("worker Host API 1.10 integrations", () => {
         terminalId: "term-gcp-99",
       });
 
-      // Unrelated local event arrives mid-debounce: must NOT cancel the pending paired-host timer
       mock.events.get("agent.status.changed")!({
         workspaceId: "ws::local",
         workspaceListId: "ws::local",
@@ -475,7 +454,7 @@ describe("worker Host API 1.10 integrations", () => {
         {
           event: "v1.agentStatus.changed",
           payload: {
-            hostId: "env:Gcp",
+            activeHostId: "env:Gcp",
             workspaceId: "ws::gcp",
             workspaceListId: "ws::gcp",
             state: "working",
@@ -485,7 +464,6 @@ describe("worker Host API 1.10 integrations", () => {
         },
       ]);
 
-      // v1.jump on env:Gcp reuses host-scoped liveTerminalBySessionId fallback ("term-gcp-99")
       mock.hostCalls.length = 0;
       const jumpGcp = (await mock.handlers.get("v1.jump")!({
         hostId: "env:Gcp",
@@ -496,7 +474,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(jumpGcp).toEqual({ ok: true, mode: "focused" });
       expect(mock.hostCalls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "term-gcp-99")).toBe(true);
 
-      // Local session handle MUST NOT leak to paired host jump
       mock.hostCalls.length = 0;
       await mock.handlers.get("v1.jump")!({
         hostId: "env:Gcp",
@@ -506,7 +483,6 @@ describe("worker Host API 1.10 integrations", () => {
       });
       expect(mock.hostCalls.some((c) => c.method === "terminal.focus" && c.params?.["terminalId"] === "term-local-1")).toBe(false);
 
-      // "done" clears liveTerminalBySessionId
       mock.events.get("agent.status.changed")!({
         workspaceId: "ws::gcp",
         state: "done",
@@ -541,7 +517,6 @@ describe("worker Host API 1.10 integrations", () => {
       })(mock.api);
       await vi.advanceTimersByTimeAsync(10);
 
-      // Seed Host API paired workspace cache so we can verify invalidation
       let hostApiListCount = 0;
       const bridge: HostApiBridge = {
         call: async (method) => {
@@ -562,11 +537,9 @@ describe("worker Host API 1.10 integrations", () => {
         { id: "ws::existing", path: tmpDir, hostId: "local" },
         { id: "ws::new", path: newPath, hostId: "local" },
       ]);
-      // Rapid create + remove burst coalesces into one workspace.list refresh
       mock.events.get("workspace.created")!({ workspaceId: "ws::new", path: newPath, hostId: "local" });
       mock.events.get("workspace.removed")!({ workspaceId: "ws::existing", hostId: "local" });
 
-      // Cache was invalidated immediately so paired Host API list refetches
       await resolvePairedEnvViaHostApi(bridge, "Gcp");
       expect(hostApiListCount).toBe(2);
 
@@ -600,7 +573,6 @@ describe("worker Host API 1.10 integrations", () => {
       createPluginWorker({ v1DbPath: dbPath })(mock.api);
       await new Promise((r) => setTimeout(r, 20));
 
-      // 1. Unfocused workspace: calls editor.open FIRST with strictly { workspaceId, path }, then workspace.open
       const okRes = (await mock.handlers.get("v1.openFile")!({
         hostId: "local",
         worktreePath: wsDir,
@@ -613,10 +585,8 @@ describe("worker Host API 1.10 integrations", () => {
       expect(openCall?.params).toEqual({ workspaceId: "ws::a", path: "src/panel.tsx" });
       expect(Object.keys(openCall?.params ?? {}).sort()).toEqual(["path", "workspaceId"]);
 
-      // 2. When workspace is already focused via workspace.changed, skip workspace.open
       callOrder.length = 0;
       await mock.events.get("workspace.changed")!({ context: { workspaceId: "ws::a", branch: "main", displayName: "a", terminals: [] } });
-      // Also set activeWorkspaceId for workspace.readContext inside workspace.changed
       const focusedMock = createMockWorkerOrca({
         supportedMethods: new Set(["workspace.list", "workspace.readContext", "editor.open", "workspace.open"]),
         workspaces: [{ id: "ws::a", path: wsDir, hostId: "local" }],
@@ -632,7 +602,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(await focusedMock.handlers.get("v1.openFile")!({ worktreePath: wsDir, file: "src/a.ts", line: 10 })).toEqual({ ok: true });
       expect(callOrder).toEqual(["editor.open"]);
 
-      // 3. Traversal rejected without calling editor.open
       mock.hostCalls.length = 0;
       const travRes = (await mock.handlers.get("v1.openFile")!({
         worktreePath: wsDir,
@@ -642,7 +611,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(travRes.ok).toBe(false);
       expect(mock.hostCalls.some((c) => c.method === "editor.open")).toBe(false);
 
-      // 4. Missing workspace returns clean error
       const missingWs = (await mock.handlers.get("v1.openFile")!({
         worktreePath: join(tmpDir, "untracked-wt"),
         file: "src/a.ts",
@@ -650,7 +618,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(missingWs.ok).toBe(false);
       expect(missingWs.message).toContain("workspace");
 
-      // 5. editor.open error does NOT call workspace.open and logs a warning diagnostic
       callOrder.length = 0;
       failEditorOpen = true;
       const errRes = (await mock.handlers.get("v1.openFile")!({
@@ -663,7 +630,6 @@ describe("worker Host API 1.10 integrations", () => {
       const diag = (await mock.handlers.get("diagnostics.list")!({ hostId: "local" })) as V1DiagnosticsListResponse;
       expect(diag.entries.some((e) => e.level === "warn" && e.event === "v1.openFile")).toBe(true);
 
-      // 6. Unsupported capability returns clean error without calling editor.open
       const noEditorMock = createMockWorkerOrca({
         supportedMethods: new Set(["workspace.list"]),
         workspaces: [{ id: "ws::a", path: wsDir, hostId: "local" }],
@@ -713,17 +679,14 @@ describe("worker Host API 1.10 integrations", () => {
         return mock.hostCalls.filter((c) => c.method === "agents.list");
       };
 
-      // API 1.9 omits workspaceId param
       const calls19 = await runWith({ major: 1, minor: 9 }, new Set(["workspace.list", "agents.list"]));
       expect(calls19).toHaveLength(1);
       expect(calls19[0]?.params).toEqual({});
 
-      // API 1.10 sends workspaceId param
       const calls110 = await runWith({ major: 1, minor: 10 }, new Set(["workspace.list", "agents.list"]));
       expect(calls110).toHaveLength(1);
       expect(calls110[0]?.params).toEqual({ workspaceId: "ws::repo" });
 
-      // Missing host.has("agents.list") skips agents.list call
       const callsNoCap = await runWith({ major: 1, minor: 10 }, new Set(["workspace.list"]));
       expect(callsNoCap).toHaveLength(0);
     } finally {
@@ -738,7 +701,6 @@ describe("worker Host API 1.10 integrations", () => {
       const sharedPath = "/srv/app";
       const mock = createMockWorkerOrca({
         supportedMethods: new Set(["workspace.list", "workspace.readContext", "editor.open", "workspace.open"]),
-        // Paired runtime row FIRST, local row SECOND at the identical path
         workspaces: [
           { id: "ws::remote", path: sharedPath, hostId: "runtime:paired" },
           { id: "ws::local", path: sharedPath, hostId: "local" },
@@ -756,7 +718,6 @@ describe("worker Host API 1.10 integrations", () => {
       })(mock.api);
       await new Promise((r) => setTimeout(r, 20));
 
-      // 1. Local v1.openFile must open the local workspace (both editor.open and workspace.open), never the paired row
       mock.hostCalls.length = 0;
       const localOpen = (await mock.handlers.get("v1.openFile")!({
         hostId: "local",
@@ -768,7 +729,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(mock.hostCalls.find((c) => c.method === "editor.open")?.params).toEqual({ workspaceId: "ws::local", path: "src/app.ts" });
       expect(mock.hostCalls.find((c) => c.method === "workspace.open")?.params).toEqual({ workspaceId: "ws::local" });
 
-      // 2. Paired v1.openFile must open its own paired workspace
       mock.hostCalls.length = 0;
       const pairedOpen = (await mock.handlers.get("v1.openFile")!({
         hostId: "env:Paired",
@@ -780,7 +740,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(mock.hostCalls.find((c) => c.method === "editor.open")?.params).toEqual({ workspaceId: "ws::remote", path: "src/app.ts" });
       expect(mock.hostCalls.find((c) => c.method === "workspace.open")?.params).toEqual({ workspaceId: "ws::remote" });
 
-      // 3. Local v1.jump fallback must open the local workspace, never the paired row
       mock.hostCalls.length = 0;
       await mock.handlers.get("v1.jump")!({
         hostId: "local",
@@ -790,11 +749,9 @@ describe("worker Host API 1.10 integrations", () => {
       });
       expect(mock.hostCalls.filter((c) => c.method === "workspace.open").map((c) => c.params)).toEqual([{ workspaceId: "ws::local" }]);
 
-      // 4. Remove the local row (leaving only the paired runtime row at /srv/app)
       mock.setWorkspaces([{ id: "ws::remote", path: sharedPath, hostId: "runtime:paired" }]);
       mock.events.get("workspace.removed")!({ workspaceId: "ws::local", hostId: "local" });
 
-      // Local v1.openFile must return an error without calling editor.open or workspace.open on the paired workspace
       mock.hostCalls.length = 0;
       const localMissing = (await mock.handlers.get("v1.openFile")!({
         hostId: "local",
@@ -806,7 +763,6 @@ describe("worker Host API 1.10 integrations", () => {
       expect(mock.hostCalls.some((c) => c.method === "editor.open")).toBe(false);
       expect(mock.hostCalls.some((c) => c.method === "workspace.open")).toBe(false);
 
-      // Local v1.jump fallback in v1-panel-service.ts must also NOT open the paired workspace
       mock.hostCalls.length = 0;
       const localJumpMissing = (await mock.handlers.get("v1.jump")!({
         hostId: "local",
@@ -883,16 +839,13 @@ describe("worker Host API 1.10 integrations", () => {
       })(mock.api);
       await vi.advanceTimersByTimeAsync(20);
 
-      // 1. workspace.readContext strips managed prefix from displayName
       const wsHost = (await mock.handlers.get("v1.workspaceHost")!({})) as { displayName?: string };
       expect(wsHost.displayName).toBe("Feat live review");
 
-      // 2. Local v1.worktreeBadge.set persists style & enabled in snapshot
       const localSet = (await mock.handlers.get("v1.worktreeBadge.set")!({ hostId: "local", enabled: true, style: "minimal" })) as { ok: boolean; snapshot?: V1PanelSnapshot };
       expect(localSet.ok).toBe(true);
       expect(localSet.snapshot?.worktreeBadge).toEqual({ enabled: true, style: "minimal" });
 
-      // 3. Paired remote agent.status.changed with statusBar.update supported triggers throttled background refresh
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       runRemote.mockClear();
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
@@ -901,12 +854,10 @@ describe("worker Host API 1.10 integrations", () => {
       const lastSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
       expect(lastSb).toMatchObject({ text: "OwlGate · Reviewing R2 · Delegated", tone: "neutral" });
 
-      // Rapid second event within 5s cooldown does NOT fire another remote RPC
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
 
-      // 4. Remote v1.worktreeBadge.set forwards to `owlgate badge set`
       const remoteSet = (await mock.handlers.get("v1.worktreeBadge.set")!({ hostId: "env:Gcp", enabled: false, style: "minimal" })) as { ok: boolean; snapshot?: V1PanelSnapshot };
       expect(remoteSet.ok).toBe(true);
       expect(remoteSet.snapshot?.worktreeBadge).toEqual({ enabled: false, style: "minimal" });
@@ -988,7 +939,6 @@ describe("worker Host API 1.10 integrations", () => {
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       runRemote.mockClear();
 
-      // (a) `working` fetches running state; `done` arrives 2s later (inside 5s cooldown) with no further events -> trailing refresh fires after cooldown
       remoteStage = "running";
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
@@ -999,15 +949,12 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
-      // Still inside 5s cooldown -> no immediate second RPC yet
       expect(runRemote).toHaveBeenCalledTimes(1);
 
-      // Advance past remaining cooldown -> trailing refresh fires and clears stale running status
       await vi.advanceTimersByTimeAsync(3_000);
       expect(runRemote).toHaveBeenCalledTimes(2);
       expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate" });
 
-      // (b) `blocked` arrives while a status fetch is in-flight -> trailing refresh runs after in-flight finishes + cooldown
       await vi.advanceTimersByTimeAsync(6_000);
       remoteStage = "running";
       holdNextStatusFetch = true;
@@ -1015,19 +962,16 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(3);
 
-      // While fetch #3 is in-flight, agent becomes blocked (human)
       remoteStage = "human";
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "blocked", sessionId: "s2", terminalId: "t2" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(3);
 
-      // Resolve fetch #3 and advance past 5s cooldown -> trailing refresh #4 fetches human state
       releaseBlockedFetch!();
       await vi.advanceTimersByTimeAsync(5_500);
       expect(runRemote).toHaveBeenCalledTimes(4);
       expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · Human" });
 
-      // (c) Pending trailing refresh is cancelled if activeHostId switches away from env:Gcp
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s2", terminalId: "t2" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(4);

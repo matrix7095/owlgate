@@ -1596,9 +1596,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(winCopied[0]).toContain('call `"$g`" %*');
     expect(winCopied[0]).toContain('$env:LOCALAPPDATA\\owlgate;$env:SystemRoot\\System32');
     expect(winCopied[0]).not.toMatch(/Remove-Item[^}]+owlgate\.cmd/i);
-    // rev-9d6941dc F3/F7: Windows upgrade command moves bundle aside before probing an existing launcher, deletes it only if independent, and restores it if launcher depends on it
     expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $b -Destination $bk');
     expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $bk -Destination $b');
+    expect(winCopied[0]).toContain("$global:LASTEXITCODE = 1");
   });
 
   it("executes System tab upgrade command preserving bundle-dependent shims (F3) and removing stale bundles for independent launchers (F7)", async () => {
@@ -1668,7 +1668,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         mkdirSync(fakeNpmBin, { recursive: true });
         mkdirSync(fakeTools, { recursive: true });
 
-        // Fake global npm + updated global owlgate (1.1.3)
         const fakeGlobalCli = join(fakeNpmBin, "owlgate");
         writeFileSync(
           fakeGlobalCli,
@@ -1680,7 +1679,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(fakeNpm, `#!/bin/sh\nif [ "$1" = "prefix" ]; then echo "${fakeNpmPrefix}"; exit 0; fi\nexit 0\n`, "utf8");
         chmodSync(fakeNpm, 0o755);
 
-        // 1) F3: Unmarked bundle-dependent launcher must keep owlgate.bundle.mjs intact
         const depHome = join(f3Dir, "home-dep");
         const depBin = join(depHome, ".local", "bin");
         const depShareBin = join(depHome, ".local", "share", "owlgate", "bin");
@@ -1703,7 +1701,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(existsSync(join(depShareBin, "owlgate.bundle.mjs"))).toBe(true);
         expect(execFileSync(unmarkedShim, ["version"], { env: { ...process.env, HOME: depHome }, encoding: "utf8" }).trim()).toBe("1.11.0");
 
-        // 2) F7: Prior npm-linked symlink alongside older installed bundle (1.0.0) -> upgrade removes stale bundle so buildPairedEnvCommand reports 1.1.3
         const linkHome = join(f3Dir, "home-link");
         const linkBin = join(linkHome, ".local", "bin");
         const linkShareBin = join(linkHome, ".local", "share", "owlgate", "bin");
@@ -1743,7 +1740,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           "utf8",
         );
 
-        // 1) F3 Windows: Unmarked bundle-dependent launcher preserves owlgate.bundle.mjs
         const depAppData = join(f7WinDir, "appdata-dep");
         const depOg = join(depAppData, "owlgate");
         const depBin = join(depOg, "bin");
@@ -1757,7 +1753,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const depLauncher = join(depOg, "owlgate.cmd");
         writeFileSync(depLauncher, `@echo off\r\n"${process.execPath}" "${join(depBin, "owlgate.mjs")}" %*\r\n`, "utf8");
 
-        // 2) F7 Windows: Independent npm-forwarding launcher alongside older installed bundle (1.0.0) -> removes stale bundle so buildPairedEnvCommand reports 1.1.3
         const fwdAppData = join(f7WinDir, "appdata-fwd");
         const fwdOg = join(fwdAppData, "owlgate");
         const fwdBin = join(fwdOg, "bin");
@@ -1765,10 +1760,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
 
-        // Run all four Windows operations (F3 upgrade, F7 before-probe, F7 upgrade, F7 after-probe)
-        // inside a single PowerShell launch via -EncodedCommand so winUpgradeCmd executes in global
-        // scope (matching interactive PowerShell; -File or & { ... } causes `$LASTEXITCODE = 1` in
-        // winUpgradeCmd to shadow `$global:LASTEXITCODE` and mask external .cmd exit codes).
         const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
         const resetStepState =
           "$env:PATH = $basePath; $LASTEXITCODE = 0; $script:_ogP = $null; $script:_ogN = $null; " +
@@ -7343,7 +7334,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(wtText).not.toContain("缓存一致性验证通过");
     expect(wtText).not.toContain("其他项目通过");
 
-    // Per design system §3.1: block is neutral, never danger
     const blockBadges = findNodes(wtTree, (n) => n.type === "Text" && collectText(n) === "拦截");
     expect(blockBadges.length).toBeGreaterThanOrEqual(1);
     for (const b of blockBadges) expect(b.props["tone"]).toBe("neutral");
@@ -7546,7 +7536,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-f1-f3-")));
     const dbPath = join(tmpDir, "v1.sqlite");
     try {
-      // F1a: Paired host with 2 Codex terminals, clicking session-B (with sessionId) must NOT focus terminal A
       {
         const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
         const orca = makeFakeOrcaApi(async (method, params) => {
@@ -7572,7 +7561,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         );
       }
 
-      // F1b: Paired host with 2 Codex terminals and NO sessionId must NOT focus terminal A; opens workspace with message
       {
         const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
         const orca = makeFakeOrcaApi(async (method, params) => {
@@ -7592,7 +7580,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
       }
 
-      // F1c: Local host with 2 Codex terminals returning only { id, title } must NOT focus terminal A; opens workspace
       {
         const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
         const orca = makeFakeOrcaApi(async (method, params) => {
@@ -7619,7 +7606,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
       }
 
-      // F1d: Paired & local with 2 terminals where one has agent title ("Codex") and target has task title ("worker-task_123")
       for (const sessionId of ["session-B", null] as const) {
         const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
         const orca = makeFakeOrcaApi(async (method, params) => {
@@ -7675,7 +7661,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(res).toEqual(expect.objectContaining({ ok: true, mode: "workspace_focused" }));
       }
 
-      // F3: ssh:box listed BEFORE runtime:rt-1 for same /srv/app must NOT hijack paired env:box in v1.jump, v1.workspaceHost, or workspace.changed
       {
         const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
         const workerEvents = new Map<string, () => Promise<void>>();
@@ -8569,7 +8554,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         result: JSON.stringify({ verdict: "PASS", summary: "问题全部修复" }),
       });
 
-      // 1) Local buildV1PanelSnapshot
       const fakeOrca = makeFakeOrcaApi(async (method) => {
         if (method === "agent.listSessions") {
           return {
@@ -8602,7 +8586,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(p0.totals.resolved).toBe(1);
       expect(p0.totals.open).toBe(0);
 
-      // 2) CLI status --all outputs pipelines AND keeps reviewers/oracles
       const cliRes = handleV1Status(
         { positionals: [], flags: new Map([["all", true]]), json: false },
         { cwd: tmpDir, v1DbPath: dbPath },
@@ -8617,7 +8600,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(cliOut.pipelines).toHaveLength(1);
       expect(cliOut.pipelines[0]!.steps).toHaveLength(3);
 
-      // 3) Remote buildPairedEnvSnapshot: new CLI (with pipelines) vs legacy CLI (without pipelines)
       const remoteWithPipelines = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
         hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
@@ -8674,7 +8656,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(remoteOutdated.hostError).toContain("v1.9.0");
       expect(remoteOutdated.hostError).toContain("upgrade");
 
-      // 4) Panel rendering: step expand shows trigger, findings, safe jump labels, and legacy CLI hint
       const h = loadV1PanelHarness(
         {
           "v1.workspaceHost": () => ({
@@ -8709,21 +8690,17 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const deletedNode = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "-1,659")[0]!;
       expect(addedNode.props["tone"]).toBe("success");
       expect(deletedNode.props["tone"]).toBe("danger");
-      // Step R1 (block) must be neutral, never danger
       const blockTxt = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "拦截")[0]!;
       expect(blockTxt.props["tone"]).toBe("neutral");
 
-      // Expand R2 (sessionAlive=true -> 打开终端)
       const r2Item = findNodes(tree0, (n) => n.type === "ListItem" && collectText(n).includes("审查 R2"))[0]!;
       (r2Item.props["onPress"] as () => void)();
       const r2Expanded = collectText(h.Panel());
-      expect(r2Expanded).toContain("推送前自动审查".slice(0, 0)); // sanity
       expect(r2Expanded).toContain("修复后复审");
       expect(r2Expanded).toContain("2222222");
       expect(r2Expanded).toContain("打开终端");
       expect(r2Expanded).toContain("本轮确认修复");
 
-      // Expand 方案 (sessionAlive=false -> 恢复会话 · 会重启 agent)
       const planItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
       (planItem.props["onPress"] as () => void)();
       const planExpanded = collectText(h.Panel());
@@ -8829,7 +8806,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.setup({ subscriptions: [] });
       await flush();
 
-      // Case 1: dirty draft in /repo-ov while active workspace switches to /repo-plain
       const revSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
       (revSel.props["onChange"] as (v: string) => void)("require_cross");
       await flush();
@@ -8854,7 +8830,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(saveReqs[0]).toEqual({ hostId, repoRoot: "/repo-ov" });
 
-      // Case 2: saved (clean) repo scope /repo-ov while Timeline is open, workspace switches to /repo-plain
       selectMainTab(h.Panel(), "timeline");
       await flush();
       h.emit("v1.workspaceHost.changed", {
@@ -9102,7 +9077,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         rulingReason: "TARGET_RULING",
       });
 
-      // Unrelated disputed review on the same worktree/branch
       store.upsertCase({
         caseId: "rev-unrelated",
         role: "reviewer",
@@ -9153,7 +9127,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         rulingReason: "UNRELATED_RULING",
       });
 
-      // Arbitration linked ONLY to rev-target
       store.upsertCase({
         caseId: "arb-target",
         role: "oracle",
@@ -9194,7 +9167,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         endedAt: "2026-12-08T08:10:00.000Z",
       });
 
-      // Second arbitration on rev-target while still pending (result=null)
       store.upsertCase({
         caseId: "arb-target-2",
         role: "oracle",
@@ -9286,7 +9258,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           return collectText(box);
         };
 
-        // Expand rev-target (审查 R1 with 拦截)
         const revItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1") && collectText(n).includes("拦截"))[0]!;
         (revItem.props["onPress"] as () => void)();
         const revTxt = getExpandedDetailText(h.Panel());
@@ -9295,7 +9266,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(revTxt, `${label} rev`).not.toContain("PLAN_ONLY_CLAIM");
         expect(revTxt, `${label} rev`).not.toContain("UNRELATED_CLAIM");
 
-        // Expand plan-same-wt (方案)
         const planItem = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
         (planItem.props["onPress"] as () => void)();
         const planTxt = getExpandedDetailText(h.Panel());
@@ -9303,7 +9273,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(planTxt, `${label} plan`).toContain("plan-doc.md:12");
         expect(planTxt, `${label} plan`).not.toContain("REVIEW_ONLY_CLAIM");
 
-        // Expand pending arb-target-2 (进行中): must NOT show prior arbitration's TARGET_RULING
         const arbItems = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"));
         expect(arbItems).toHaveLength(2);
         (arbItems[0]!.props["onPress"] as () => void)();
@@ -9311,7 +9280,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(pendingArbTxt, `${label} pending arb-2`).not.toContain("TARGET_RULING");
         expect(pendingArbTxt, `${label} pending arb-2`).not.toContain("UNRELATED_RULING");
 
-        // Expand completed arb-target (已裁决): shows TARGET_RULING only
         (arbItems[1]!.props["onPress"] as () => void)();
         const arb1Txt = getExpandedDetailText(h.Panel());
         expect(arb1Txt, `${label} arb-1`).toContain("TARGET_RULING");
@@ -9319,7 +9287,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(arb1Txt, `${label} arb-1`).not.toContain("UNRELATED_RULING");
       }
 
-      // Now settle arb-target-2 with a DIFFERENT reason on F1 and update the mutable finding
       store.upsertFinding({
         caseId: "rev-target",
         findingId: "F1",
@@ -9403,12 +9370,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         };
         const arbItems = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("仲裁"));
         expect(arbItems).toHaveLength(2);
-        // arb-target-2 (newest) shows SECOND_ARB_RULING only
         (arbItems[0]!.props["onPress"] as () => void)();
         const arb2Txt = getExpandedDetailText(h.Panel());
         expect(arb2Txt, `${label} settled arb-2`).toContain("SECOND_ARB_RULING");
         expect(arb2Txt, `${label} settled arb-2`).not.toContain("TARGET_RULING");
-        // arb-target (earlier) preserves its own TARGET_RULING (not overwritten by mutable finding)
         (arbItems[1]!.props["onPress"] as () => void)();
         const arb1Txt = getExpandedDetailText(h.Panel());
         expect(arb1Txt, `${label} settled arb-1`).toContain("TARGET_RULING");
@@ -9424,7 +9389,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("F5: jumpPairedEnvViaCli never starts an agent or focuses wrong terminals on open-only actions, and only resumes explicitly closed sessions", async () => {
-    // 1) Empty terminal list + open-only (running=true) -> NO terminal create, activates workspace
     const emptyCalls: string[][] = [];
     const emptyRes = await jumpPairedEnvViaCli(
       "Gcp",
@@ -9444,7 +9408,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(emptyCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
     expect(emptyCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
 
-    // 2) Mismatched sessionId in terminal list -> must NOT switch to other Codex terminal or create terminal
     const mismatchCalls: string[][] = [];
     const mismatchRes = await jumpPairedEnvViaCli(
       "Gcp",
@@ -9472,7 +9435,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(mismatchCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
     expect(mismatchCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
 
-    // 3) Ambiguous terminal list -> must NOT switch to arbitrary terminal or create terminal
     const ambigCalls: string[][] = [];
     const ambigRes = await jumpPairedEnvViaCli(
       "Gcp",
@@ -9502,7 +9464,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "switch")).toBe(false);
     expect(ambigCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
 
-    // 3b) Stale requested handle + null sessionId + one unrelated metadata-poor terminal (with and without agent)
     for (const agentVal of ["codex", null] as const) {
       const staleCalls: string[][] = [];
       const staleRes = await jumpPairedEnvViaCli(
@@ -9531,7 +9492,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(staleCalls.some((a) => a[0] === "terminal" && a[1] === "create")).toBe(false);
     }
 
-    // 4) Matching handle -> focuses exact handle with zero terminal create
     const matchCalls: string[][] = [];
     const matchRes = await jumpPairedEnvViaCli(
       "Gcp",
@@ -9550,7 +9510,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(matchRes).toEqual({ ok: true, mode: "focused" });
     expect(matchCalls).toEqual([["terminal", "switch", "--environment", "Gcp", "--terminal", "t-exact"]]);
 
-    // 5) Explicitly closed Codex and Claude sessions -> creates terminal with exact resume command
     for (const [agent, sess, expectedCmd] of [
       ["codex", "sess-codex-1", "codex resume sess-codex-1"],
       ["claude", "sess-claude-1", "claude --resume sess-claude-1"],
@@ -9580,7 +9539,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(createCall).toContain(expectedCmd);
     }
 
-    // 6) Rendered panel buttons: collapsed & expanded 打开终端 send allowResume=false, closed restore sends allowResume=true
     const jumpPayloads: Array<Record<string, unknown>> = [];
     const jumpSnap: V1PanelSnapshot = {
       hostId: "env:Gcp",
@@ -9691,19 +9649,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     hJump.setup({ subscriptions: [] });
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-    // Collapsed running step 打开终端 -> allowResume: false, running: true
     const collapsedOpen = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n) === "打开终端")[0]!;
     await (collapsedOpen.props["onPress"] as () => Promise<void>)();
     expect(jumpPayloads[0]).toMatchObject({ sessionId: "sess-live", running: true, allowResume: false });
 
-    // Expanded live step 打开终端 -> allowResume: false, running: true
     const r2Item = findNodes(hJump.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R2"))[0]!;
     (r2Item.props["onPress"] as () => void)();
     const expandedOpen = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n) === "打开终端")[0]!;
     await (expandedOpen.props["onPress"] as () => Promise<void>)();
     expect(jumpPayloads[1]).toMatchObject({ sessionId: "sess-live", running: true, allowResume: false });
 
-    // Expanded closed step 恢复会话 · 会重启 agent -> allowResume: true, running: false
     const r1Item = findNodes(hJump.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1"))[0]!;
     (r1Item.props["onPress"] as () => void)();
     const restoreBtn = findNodes(hJump.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
@@ -9959,7 +9914,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       { pluginStore, storageStore },
     );
 
-    // Synchronous render before initPanel finishes must NOT throw on legacy panel.snapshot
     const flush = async (n = 20) => { for (let i = 0; i < n; i += 1) await Promise.resolve(); };
     expect(() => h.Panel()).not.toThrow();
     h.setup({ subscriptions: [] });
@@ -9977,7 +9931,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(liveSnapCalls).toContain("local");
     const localTree = assertSettingsUsable();
 
-    // Switching to paired host with v1.11 panel.hostCache + panel.scopedPolicyCache must also recover via live refresh
     const hostSelect = findNodes(localTree, (n) => n.type === "Select" && Array.isArray(n.props["options"]) && (n.props["options"] as Array<{ value?: string }>).some((o) => o.value === "env:Gcp"))[0];
     expect(hostSelect).toBeDefined();
     (hostSelect!.props["onChange"] as (v: string) => void)("env:Gcp");
@@ -10195,25 +10148,22 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       h.Panel();
       expect(collectText(h.Panel())).toContain("还没有门禁记录");
 
-      // 1. Mismatched hostId on v1.agentStatus.changed is ignored.
       const snapsAfterInit = liveSnaps;
-      h.emit("v1.agentStatus.changed", { hostId: "env:Other" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Other" });
       await vi.advanceTimersByTimeAsync(7_000);
       await flush();
       expect(liveSnaps).toBe(snapsAfterInit);
 
-      // 2. Visible paired host reacts to v1.agentStatus.changed (coalescing bursts, respecting 6s rate-limit) and displays running Oracle plan.
       currentRemotePipelines = [runningOraclePipeline];
-      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Gcp" });
       await vi.advanceTimersByTimeAsync(500);
-      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Gcp" });
       await vi.advanceTimersByTimeAsync(1_100);
       await flush();
       expect(liveSnaps).toBe(snapsAfterInit + 1);
       expect(collectText(h.Panel())).toContain("方案");
       expect(collectText(h.Panel())).toContain("进行中");
 
-      // 3. Running paired host polls at 8s cadence (no tick at 7s, 1 tick at 8s).
       const snapsAtRunning = liveSnaps;
       await vi.advanceTimersByTimeAsync(7_000);
       await flush();
@@ -10222,7 +10172,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnaps).toBe(snapsAtRunning + 1);
 
-      // 4. Transition from running -> pass does not trigger an extra immediate fetch and steps down to 15s idle timeline cadence.
       currentRemotePipelines = [passedOraclePipeline];
       await vi.advanceTimersByTimeAsync(8_000);
       await flush();
@@ -10238,7 +10187,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnaps).toBe(snapsAfterPass + 1);
 
-      // 5. Switching to Settings tab does not trigger an immediate fetch and steps down to 60s cadence.
       const snapsBeforeSettings = liveSnaps;
       selectMainTab(h.Panel(), "settings");
       await flush();
@@ -10250,20 +10198,19 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(liveSnaps).toBe(snapsBeforeSettings + 1);
 
-      // 6. Agent activity arriving while a remote refresh is in flight defers one follow-up refresh (before keep-alive ticks).
       selectMainTab(h.Panel(), "timeline");
       await flush();
       await vi.advanceTimersByTimeAsync(2_000);
       holdNextSnap = true;
       currentRemotePipelines = [];
       const snapsBeforeInFlight = liveSnaps;
-      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Gcp" });
       await vi.advanceTimersByTimeAsync(4_100);
       await flush();
       expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
       expect(releaseHeldSnap).not.toBeNull();
       currentRemotePipelines = [runningOraclePipeline];
-      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Gcp" });
       await vi.advanceTimersByTimeAsync(6_100);
       await flush();
       expect(liveSnaps).toBe(snapsBeforeInFlight + 1);
@@ -10275,16 +10222,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(liveSnaps).toBe(snapsBeforeInFlight + 2);
       expect(collectText(h.Panel())).toContain("进行中");
 
-      // 7. Hidden panel ignores v1.agentStatus.changed and stops polling completely.
       visibleAtom.value = false;
       h.Panel();
       const snapsWhileHidden = liveSnaps;
-      h.emit("v1.agentStatus.changed", { hostId: "env:Gcp" });
+      h.emit("v1.agentStatus.changed", { activeHostId: "env:Gcp" });
       await vi.advanceTimersByTimeAsync(120_000);
       await flush();
       expect(liveSnaps).toBe(snapsWhileHidden);
 
-      // 8. Local host does not poll while idle, polls at 5s while running, and stops once settled.
       let localPipelines: V1PanelSnapshot["pipelines"] = [];
       let localSnaps = 0;
       const localVisible = { value: true };
@@ -10517,20 +10462,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.setup({ subscriptions: [] });
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
-    // Start non-blocking repo quota reset
     const resetBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("仓库覆盖"))[0]!;
     const resetPromise = (resetBtn.props["onPress"] as () => Promise<void>)();
 
-    // While reset is still pending, user edits Codex weekly quota to 15%
     const codexWeekly = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Codex 周额度阈值")[0]!;
     (codexWeekly.props["onChange"] as (v: string) => void)("15");
 
-    // Reset completes with Claude back to global 10%
     resolveUnset({ ok: true, message: "已恢复继承全局设置", policy: afterResetPol, snapshot: { ...snap, policy: afterResetPol } });
     await resetPromise;
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-    // Save now must send ONLY Codex, never restoring Claude at 30%
     const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
     await (saveBtn.props["onPress"] as () => Promise<void>)();
     await Promise.resolve();
@@ -10575,7 +10516,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           "v1.workspaceHost": () => ({ hostId, workspaceId: null, repoRoot: "/repo", worktreePath: "/repo" }),
           "v1.snapshot": () => snap,
           "v1.config.show": () => ({ ok: true, scope: "global", policy: basePol }),
-          // Model catalog only contains claude & codex (production 4-agent allowlist excludes cursor)
           "v1.models.list": () => ({
             ok: true,
             hostId,
@@ -10584,7 +10524,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
               { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", efforts: ["high"] },
             ],
           }),
-          // Installed agents include 5th agent "cursor" with missing (local) or unavailable (paired) quota and no candidate/model/policy entry
           "v1.quotas.list": () => ({
             ok: true,
             hostId,
@@ -10617,7 +10556,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-fast-jump-")));
     const dbPath = join(tmpDir, "v1.sqlite");
     try {
-      // 1) Warm paired worker: v1.jump resolves workspaceId without calling discoverHosts again.
       let discoverCalls = 0;
       const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const hostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
@@ -10662,14 +10600,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // Warm up host & workspace cache once via v1.workspaceHost and let startup background warmup settle.
       const wsHost = await workerHandlers.get("v1.workspaceHost")!({});
       expect(wsHost).toEqual(expect.objectContaining({ hostId: "env:Gcp", workspaceId: "ws-gcp-1" }));
       await new Promise((r) => setTimeout(r, 20));
       const discoverCountAfterWarmup = discoverCalls;
       hostCalls.length = 0;
 
-      // Now jump with workspaceId hint — must NOT call discoverHosts or workspace.list, and must pick ws-gcp-1 (not ssh:Gcp).
       const jumpRes = await workerHandlers.get("v1.jump")!({
         hostId: "env:Gcp",
         workspaceId: "ws-gcp-1",
@@ -10685,7 +10621,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-gcp-1")).toBe(true);
       expect(hostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-gcp")).toBe(false);
 
-      // 2) Cold cache F3 guard: when target paired host is not yet cached, v1.jump still discovers hosts and never hijacks ssh:box.
       let coldDiscoverCalls = 0;
       const coldHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const coldHostCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
@@ -10741,7 +10676,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-rt-box")).toBe(true);
       expect(coldHostCalls.some((c) => c.method === "agent.resume" && c.params?.["workspaceId"] === "ws-ssh-box")).toBe(false);
 
-      // 3) F2: jumpPairedEnvViaCli explicit closed resume issues terminal create --focus as the FIRST (and only, when navigated=true) CLI call for all 4 agents.
       for (const [agent, sess, expectedCmd] of [
         ["claude", "cc379512-79f7-4f7f-aba7-41d8eb99454a", "claude --resume cc379512-79f7-4f7f-aba7-41d8eb99454a"],
         ["codex", "01a25e00-27d6-7353-853a-4f809239d633", "codex resume 01a25e00-27d6-7353-853a-4f809239d633"],
@@ -10771,7 +10705,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(calls.some((a) => a[0] === "terminal" && (a[1] === "list" || a[1] === "switch"))).toBe(false);
       }
 
-      // 4) Panel UI: clicking 恢复会话 · 会重启 agent shows busy state (正在恢复…), passes workspaceId, and blocks duplicate clicks while in flight.
       let releaseJump: ((res: V1JumpResult) => void) | null = null;
       const jumpPayloads: Array<Record<string, unknown>> = [];
       const snap: V1PanelSnapshot = {
@@ -10859,11 +10792,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       try {
         (h.setup as (ctx: { visible: unknown; subscriptions: unknown[] }) => void)({ visible: { value: true }, subscriptions: panelSubs });
         await new Promise((r) => setTimeout(r, 20));
-        // Expand the step first
         const stepRow = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
         (stepRow.props["onPress"] as () => void)();
         const restoreBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).includes("恢复会话"))[0]!;
-        // Click twice rapidly — only one v1.jump should fire, and button enters disabled 正在恢复… state.
         (restoreBtn.props["onPress"] as () => void)();
         (restoreBtn.props["onPress"] as () => void)();
         expect(jumpPayloads.length).toBe(1);
@@ -10873,7 +10804,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const busyBtn = findNodes(busyTree, (n) => n.type === "Button" && collectText(n).includes("正在恢复…"))[0]!;
         expect(busyBtn.props["disabled"]).toBe(true);
 
-        // Release in-flight jump -> button returns to 恢复会话 · 会重启 agent
         releaseJump!({ ok: true, mode: "resumed" });
         await new Promise((r) => setTimeout(r, 10));
         expect(collectText(h.Panel())).toContain("恢复会话 · 会重启 agent");
@@ -10923,7 +10853,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ...over,
     });
     const pipelines: V1PanelSnapshot["pipelines"] = [
-      // State 1: 0 blockers, 5 advisory findings (includes a soft-landed blocker on an approved plan; simulates legacy CLI omitting blockers field!)
       {
         worktreePath: "/home/dev/wt/advisory-only",
         repo: "matrix7095/owlgate",
@@ -10955,7 +10884,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           { caseId: "plan-adv", id: "P5", severity: "minor", claim: "同步构建产物", file: "plan.md", line: null, acceptanceCriteria: null, status: "open", firstRound: 1, lastRound: 1, dispute: null, rulingReason: null },
         ],
       },
-      // State 2: active blockers (2 open, 1 resolved)
       {
         worktreePath: "/home/dev/wt/blocking",
         repo: "matrix7095/owlgate",
@@ -10966,7 +10894,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         steps: [mkStep({ key: "rev-blk#2", caseId: "rev-blk", label: "审查 R2", round: 2, verdict: "block", conclusion: "BLOCK" })],
         findings: [],
       },
-      // State 3: all 3 blockers resolved + passed
       {
         worktreePath: "/home/dev/wt/all-fixed",
         repo: "matrix7095/owlgate",
@@ -10977,7 +10904,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         steps: [mkStep({ key: "rev-fix#3", caseId: "rev-fix", label: "审查 R3", round: 3, verdict: "pass" })],
         findings: [],
       },
-      // State 4: clean pass (0 blockers, 0 advisories)
       {
         worktreePath: "/home/dev/wt/clean-pass",
         repo: "matrix7095/owlgate",
@@ -11032,7 +10958,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     h.setup({ subscriptions: [] });
     await flush();
 
-    // State 1 (advisory-only): shows 无阻断 · 5 建议, step snippet says 5 条建议, no sibling block
     const s1Tree = h.Panel();
     const s1Text = collectText(s1Tree);
     expect(s1Text).toContain("无阻断 · 5 建议");
@@ -11040,7 +10965,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(s1Text).not.toContain("5 · 修 0");
     expect(s1Text).not.toContain("同项目其他 worktree");
 
-    // Expanding approved plan step tags both non-blockers and soft-landed watchpoint as 参考
     const planStepItem = findNodes(s1Tree, (n) => n.type === "ListItem" && collectText(n).includes("方案"))[0]!;
     (planStepItem.props["onPress"] as () => void)();
     await flush();
@@ -11048,7 +10972,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(expandedText).toContain("软着陆观察点");
     expect(expandedText).toContain("参考");
 
-    // Project scope inline totals reflect blocker/advisory split
     selectTimelineScope(h.Panel(), "project");
     await flush();
     const projText = collectText(h.Panel());
@@ -11056,7 +10979,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(projText).toContain("剩 2 阻断 · 修 1");
     expect(projText).toContain("3 阻断全修");
 
-    // Host scope brief summary uses blocker-only counts
     selectTimelineScope(h.Panel(), "host");
     await flush();
     const hostText = collectText(h.Panel());
@@ -11064,7 +10986,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(hostText).toContain("审查 R2 · 拦截 · 2 待修");
     expect(hostText).not.toContain("5 待修");
 
-    // Select blocking worktree -> State 2: 剩 2 · 修 1
     const selectWt = (name: string) => {
       selectTimelineScope(h.Panel(), "project");
       const item = findNodes(h.Panel(), (n) => n.type === "ListItem" && collectText(n).includes(name))[0]!;
@@ -11074,12 +10995,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(collectText(h.Panel())).toContain("问题 剩 2 · 修 1");
 
-    // Select all-fixed worktree -> State 3: 修 3
     selectWt("all-fixed");
     await flush();
     expect(collectText(h.Panel())).toContain("问题 修 3");
 
-    // Select clean-pass worktree -> State 4: 无
     selectWt("clean-pass");
     await flush();
     expect(collectText(h.Panel())).toContain("问题 无");
@@ -11185,7 +11104,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     hOpen.setup({ subscriptions: [] });
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
-    // Expand step R1 to reveal finding file:line button
     const r1Item = findNodes(hOpen.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("审查 R1"))[0]!;
     (r1Item.props["onPress"] as () => void)();
 
@@ -11198,13 +11116,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(fileBtn?.props["tone"]).toBe("accent");
     expect(fileBtn?.props["size"]).toBe("xs");
 
-    // Pressing button sends v1.openFile with hostId, worktreePath, file, line
     await (fileBtn!.props["onPress"] as () => Promise<void>)();
     expect(openFilePayloads).toEqual([
       expect.objectContaining({ hostId: "local", worktreePath: "/repo/wt", file: "src/apps/plugin/panel.tsx", line: 42, locale: "zh-CN" }),
     ]);
 
-    // Failed v1.openFile surfaces a warning notice without throwing
     openFileResponse = { ok: false, message: "未找到对应的 Orca 工作区" };
     await (fileBtn!.props["onPress"] as () => Promise<void>)();
     const notices = findNodes(
@@ -11245,7 +11161,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const codexOpt = { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["high" as const] };
     const claudeOpt = { id: "claude/opus", agent: "claude", model: "opus", family: "claude", label: "Opus", efforts: ["high" as const] };
 
-    // Case 1: claude missing from catalog + warning + stale-token quota -> shows renewal hint in candidate row, picker, and quota section
     const hStaleCold = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
       "v1.snapshot": () => baseSnap,
@@ -11271,14 +11186,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const coldText = collectText(hStaleCold.Panel());
     expect(coldText).toContain("登录凭证需刷新");
     expect(coldText).toContain("短期登录凭证已过期，运行一次后恢复");
-    // Open inline picker on the claude candidate row and verify renewal instruction is shown
     const claudeItem = findNodes(hStaleCold.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("opus"))[0]!;
     (claudeItem.props["onPress"] as () => void)();
     const pickerText = collectText(hStaleCold.Panel());
     expect(pickerText).toContain("在终端运行一次 claude 后点刷新即可恢复");
     expect(pickerText).not.toContain("无匹配模型");
 
-    // Case 2: claude carried forward from cache + warning + stale-token -> shows pretty label + warning tone renewal hint
     const hStaleCached = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
       "v1.snapshot": () => baseSnap,
@@ -11306,7 +11219,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(cachedText).toContain("登录凭证需刷新");
     expect(cachedText).not.toContain("模型目录暂不可用");
 
-    // Case 3: claude carried forward + generic timeout warning (no stale-token) -> muted cached catalog hint
     const hGenericCached = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
       "v1.snapshot": () => baseSnap,
@@ -11329,7 +11241,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (cachedItem.props["onPress"] as () => void)();
     expect(collectText(hGenericCached.Panel())).toContain("已沿用上次缓存的模型；点刷新重试");
 
-    // Case 4: stale-token quota snapshot WITHOUT catalog warning -> candidate row must NOT show renewal warning
     const hHealthyCatalog = loadV1PanelHarness({
       "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
       "v1.snapshot": () => baseSnap,
@@ -11349,7 +11260,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(hHealthyCatalog.Panel())).not.toContain("登录凭证需刷新");
     expect(collectText(hHealthyCatalog.Panel())).toContain("短期登录凭证已过期，运行一次后恢复");
 
-    // Case 5: explicit missing-CLI warnings report the omitted candidate as uninstalled rather than retryable catalog unavailable
     for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
       const hCliMissing = loadV1PanelHarness({
         "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),

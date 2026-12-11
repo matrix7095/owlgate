@@ -131,7 +131,6 @@ function findVerifiedCaseCommits(
   baseSha: string,
   caseId: string,
 ): { readonly totalCommits: number; readonly verifiedShas: readonly string[] } {
-  // Use Git's native trailer parser so quoted examples inside the commit body are never treated as trailers (F1).
   const raw = runGit(["log", "--format=%H%x00%(trailers:key=OwlGate-Decision,valueonly,separator=%x1f)%x1e", `${baseSha}..HEAD`]);
   const records = raw.split("\x1e").map((r) => r.trim()).filter(Boolean);
   const want = caseId.trim().toLowerCase();
@@ -181,7 +180,6 @@ export function handleDecideReview(
       };
     }
 
-    // F1: Idempotent side-effect-free retry when already rolled back.
     if (decision.reviewStatus === "rolled_back") {
       return {
         ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, alreadyRolledBack: true, decision }),
@@ -235,7 +233,6 @@ export function handleDecideReview(
       const wt = caseRec.worktreePath;
       const runGit = (gitArgs: readonly string[]) => execFileSync("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
 
-      // Verify repository identity and branch match the recorded case.
       if (caseRec.repo) {
         try {
           const curCtx = resolveRepoContext(wt);
@@ -283,7 +280,6 @@ export function handleDecideReview(
         return errorOutput("decide-review", "BASE_NOT_ANCESTOR", `Pre-decision base_sha ${effectiveBaseSha.slice(0, 7)} is not an ancestor of current HEAD (${headSha.slice(0, 7)}).`, 2);
       }
 
-      // Bind automatic revert strictly to commits explicitly attributed to this decision caseId (e.g. `OwlGate-Decision: <caseId>`).
       const { totalCommits, verifiedShas } = findVerifiedCaseCommits(runGit, effectiveBaseSha, caseId);
       if (totalCommits === 0) {
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
@@ -315,7 +311,6 @@ export function handleDecideReview(
       };
     }
 
-    // Never pass LLM-authored shell commands to a shell; validate against trusted baseline + repo L2 command patterns.
     let l2Rules: ReturnType<typeof loadBundledL2Rules>;
     try {
       l2Rules = loadBundledL2Rules(caseRec.worktreePath);

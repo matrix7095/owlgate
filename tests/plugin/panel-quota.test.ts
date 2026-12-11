@@ -302,7 +302,6 @@ describe("panel quota helpers & remote quota transport", () => {
           return [
             { agent: "codex", status: "ok", weekly: { remainingPct: 0, usedPercent: 100, resetsAt: future } },
             { agent: "claude", status: "ok", weekly: { remainingPct: 80, usedPercent: 20, resetsAt: future } },
-            // 5th agent "cursor" has unavailable quota and no model/candidate/policy entry
             { agent: "cursor", status: "unavailable" },
           ];
         },
@@ -326,23 +325,19 @@ describe("panel quota helpers & remote quota transport", () => {
         },
       })(orca);
       try {
-        // Warm allowlisted model catalog (only codex/claude) and trigger guidance so guidance caches the model-derived list
         await handlers.get("v1.models.list")!({ hostId: "local" });
         await handlers.get("v1.guidance.status")!({ hostId: "local" });
         expect(installedAgentCalls).toBe(0);
 
-        // Non-forced v1.quotas.list must bypass the model-derived guidance cache and return the real installed 5th agent ("cursor")
         const localQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "local" })) as { ok: boolean; installedAgents?: string[] };
         expect(localQuotas.ok).toBe(true);
         expect(installedAgentCalls).toBe(1);
         expect(localQuotas.installedAgents).toContain("cursor");
 
-        // Warm model cache -> v1.policyTest skips exhausted codex and selects claude
         const warmRes = (await handlers.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
         expect(warmRes.ok).toBe(true);
         expect(warmRes.agent).toBe("claude");
 
-        // Paired-host installedAgents path preserves 5th installed agent even with unavailable quota
         const remoteQuotas = (await handlers.get("v1.quotas.list")!({ hostId: "env:Gcp" })) as { ok: boolean; installedAgents?: string[] };
         expect(remoteQuotas.ok).toBe(true);
         expect(remoteQuotas.installedAgents).toContain("cursor");
@@ -350,7 +345,6 @@ describe("panel quota helpers & remote quota transport", () => {
         deactivate();
       }
 
-      // Cold model cache -> v1.policyTest also skips exhausted codex and selects claude
       const coldHandlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>();
       const coldOrca: OrcaWorkerApi = {
         ...orca,

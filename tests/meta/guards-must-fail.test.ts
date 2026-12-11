@@ -456,14 +456,12 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       props: children !== undefined ? { ...props, children } : props,
     });
 
-    // 1. Element child inside text-only Button (exact v3.4.0 rubric regression)
     const badButton = validateOrcaDeclarativeTree(
       el("Button", { onPress: () => {} }, el("Stack", {}, el("Text", {}, "bad"))),
     );
     expect(badButton.ok).toBe(false);
     expect(badButton.issues.some((i) => i.severity === "refusal" && i.message.includes("Button accepts only text"))).toBe(true);
 
-    // 2. Leaf component with element or text children
     const leafWithEl = validateOrcaDeclarativeTree(el("Separator", {}, el("Text", {}, "nope")));
     expect(leafWithEl.ok).toBe(false);
     expect(leafWithEl.issues.some((i) => i.severity === "refusal" && i.message.includes("Separator does not accept children"))).toBe(true);
@@ -472,7 +470,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(leafWithText.ok).toBe(false);
     expect(leafWithText.issues.some((i) => i.severity === "refusal" && i.message.includes("Switch does not accept text"))).toBe(true);
 
-    // 3. ListItem outside List & non-ListItem inside List
     const orphanListItem = validateOrcaDeclarativeTree(el("Stack", {}, el("ListItem", { title: "Orphan" })));
     expect(orphanListItem.ok).toBe(false);
     expect(orphanListItem.issues.some((i) => i.severity === "refusal" && i.message.includes("ListItem must be a direct child of List"))).toBe(true);
@@ -481,7 +478,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(badListChild.ok).toBe(false);
     expect(badListChild.issues.some((i) => i.severity === "refusal" && i.message.includes("List holds only ListItem"))).toBe(true);
 
-    // 4. Pressable ListItem containing interactive descendants (direct and nested)
     const pressableWithSwitch = validateOrcaDeclarativeTree(
       el("List", { label: "r" }, el("ListItem", { onPress: () => {} }, el("Stack", {}, el("Switch", { label: "On" })))),
     );
@@ -494,7 +490,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(pressableWithButton.ok).toBe(false);
     expect(pressableWithButton.issues.some((i) => i.severity === "refusal" && i.message.includes("a ListItem with onPress cannot contain a Button"))).toBe(true);
 
-    // 5. Lowercase HTML tag & bare text root
     const htmlDiv = validateOrcaDeclarativeTree(el("Stack", {}, el("div", {}, "html")));
     expect(htmlDiv.ok).toBe(false);
     expect(htmlDiv.issues.some((i) => i.severity === "refusal" && i.code === "invalid-component-name")).toBe(true);
@@ -503,12 +498,10 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(bareTextRoot.ok).toBe(false);
     expect(bareTextRoot.issues.some((i) => i.severity === "refusal" && i.code === "root-text")).toBe(true);
 
-    // 6. Unknown PascalCase component
     const unknownComp = validateOrcaDeclarativeTree(el("Stack", {}, el("FancyWidget", {})));
     expect(unknownComp.ok).toBe(false);
     expect(unknownComp.issues.some((i) => i.severity === "warning" && i.code === "unknown-component")).toBe(true);
 
-    // 7. Unknown prop & invalid prop value
     const unknownProp = validateOrcaDeclarativeTree(el("Button", { bogusProp: true }, "Click"));
     expect(unknownProp.ok).toBe(false);
     expect(unknownProp.issues.some((i) => i.code === "unknown-prop")).toBe(true);
@@ -517,17 +510,14 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(badAlign.ok).toBe(false);
     expect(badAlign.issues.some((i) => i.code === "invalid-prop")).toBe(true);
 
-    // 8. Missing required prop
     const missingLabel = validateOrcaDeclarativeTree(el("Switch", {}));
     expect(missingLabel.ok).toBe(false);
     expect(missingLabel.issues.some((i) => i.code === "missing-required-prop" && i.message.includes("label"))).toBe(true);
 
-    // 9. Unknown icon name
     const badIcon = validateOrcaDeclarativeTree(el("IconButton", { icon: "not-in-orca-catalog", label: "Help" }));
     expect(badIcon.ok).toBe(false);
     expect(badIcon.issues.some((i) => i.code === "unknown-icon")).toBe(true);
 
-    // 10. Raw CSS color literal in non-content prop (while allowing code/log content strings)
     const rawHex = validateOrcaDeclarativeTree(el("Badge", { tone: "#ff0000" }, "err"));
     expect(rawHex.ok).toBe(false);
     expect(rawHex.issues.some((i) => i.code === "raw-css-color")).toBe(true);
@@ -544,7 +534,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     );
     expect(safeCodeAndText.ok).toBe(true);
 
-    // 11. Non-finite numbers (NaN child & RelativeTime.at = NaN)
     const nanChild = validateOrcaDeclarativeTree(el("Text", {}, Number.NaN));
     expect(nanChild.ok).toBe(false);
     expect(nanChild.issues.some((i) => i.severity === "refusal" && i.code === "non-finite-number")).toBe(true);
@@ -553,7 +542,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(nanRelativeTime.ok).toBe(false);
     expect(nanRelativeTime.issues.some((i) => i.severity === "refusal" && i.code === "non-finite-prop")).toBe(true);
 
-    // 12. Duplicate sibling keys
     const dupKeys = validateOrcaDeclarativeTree(
       el("Stack", {}, [el("Text", {}, "a", "dup"), el("Text", {}, "b", "dup")]),
     );
@@ -567,21 +555,18 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       props: children !== undefined ? { ...props, children } : props,
     });
 
-    // 1. Solid neutral Button inside muted Box (0 RGB contrast segmented tab regression)
     const flatTab = auditDesignSystemInvariants(
       el("Box", { background: "muted" }, el("Button", { variant: "solid", tone: "neutral" }, "Worktree")),
     );
     expect(flatTab.ok).toBe(false);
     expect(flatTab.issues.some((i) => i.code === "contrast-muted-solid-neutral")).toBe(true);
 
-    // 2. Borderless neutral Badge inside current ListItem (0 RGB contrast in light mode)
     const flatBadge = auditDesignSystemInvariants(
       el("List", {}, el("ListItem", { current: true }, el("Badge", { tone: "neutral" }, "R3 Running"))),
     );
     expect(flatBadge.ok).toBe(false);
     expect(flatBadge.issues.some((i) => i.code === "contrast-muted-neutral-badge")).toBe(true);
 
-    // 3. Status color semantics (§3.3: accent for Running, danger for Block)
     const badStatus = auditDesignSystemInvariants(
       el("Stack", {}, [
         el("Text", { tone: "accent" }, "Running"),
@@ -591,7 +576,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(badStatus.ok).toBe(false);
     expect(badStatus.issues.filter((i) => i.code === "semantic-status-tone").length).toBe(2);
 
-    // 4. Danger element budget (> 3 top-level danger elements)
     const tooManyDanger = auditDesignSystemInvariants(
       el("Stack", {}, [
         el("Badge", { tone: "danger" }, "A"),
@@ -603,7 +587,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(tooManyDanger.ok).toBe(false);
     expect(tooManyDanger.issues.some((i) => i.code === "semantic-danger-budget")).toBe(true);
 
-    // 5. English CJK leak (exact timeline_worktree_empty_en "src/** 有改动" regression)
     const cjkLeak = auditDesignSystemInvariants(
       el("Text", {}, "Rule #2 · src/** 有改动 · Codex"),
       { locale: "en" },
@@ -611,7 +594,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(cjkLeak.ok).toBe(false);
     expect(cjkLeak.issues.some((i) => i.code === "locale-en-cjk-leak")).toBe(true);
 
-    // 6. Unresolved placeholder, NaN/undefined, and raw i18n key leaks
     const interpLeak = auditDesignSystemInvariants(
       el("Stack", {}, [
         el("Text", {}, "Hello {name}"),
@@ -622,7 +604,6 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(interpLeak.ok).toBe(false);
     expect(interpLeak.issues.filter((i) => i.code === "text-interpolation-leak").length).toBe(3);
 
-    // 7. Duplicate adjacent header title + muted branch (exact "rorqual rorqual" regression)
     const dupHeader = auditDesignSystemInvariants(
       el("Row", {}, [
         el("Box", {}, el("Text", { weight: "semibold" }, "rorqual")),

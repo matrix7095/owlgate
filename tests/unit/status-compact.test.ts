@@ -25,7 +25,6 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     const store = new SqliteV1Store(dbPath);
     try {
       const longText = "X".repeat(900);
-      // Create 25 worktrees; oldest (#0) is running, #1 is human, rest are pass.
       for (let i = 0; i < 25; i += 1) {
         const caseId = `rev-${String(i).padStart(4, "0")}`;
         const wt = `/home/test/wt-${String(i).padStart(2, "0")}`;
@@ -124,17 +123,14 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     expect(compactData["oracles"]).toEqual([]);
     const pipelines = compactData["pipelines"] as WorktreePipelineView[];
     expect(pipelines.length).toBeLessThanOrEqual(20);
-    // Pinned oldest running & human worktrees must survive cap.
     expect(pipelines.some((p) => p.worktreePath === "/home/test/wt-00")).toBe(true);
     expect(pipelines.some((p) => p.worktreePath === "/home/test/wt-01")).toBe(true);
 
-    // 20-round worktree has steps capped to 16 while preserving original totals.findings === 2.
     const busy = pipelines.find((p) => p.worktreePath === "/home/test/wt-24")!;
     expect(busy.steps.length).toBe(16);
     expect(busy.totals.findings).toBe(2);
     expect(busy.totals.resolved).toBe(1);
     expect(busy.totals.open).toBe(1);
-    // Unreferenced round-1 resolved finding F1 is pruned; open finding F2 is kept & truncated.
     expect(busy.findings.map((f) => f.id)).toEqual(["F2"]);
     expect(busy.findings[0]!.claim.length).toBeLessThanOrEqual(400);
     expect(busy.steps[0]!.summary!.length).toBeLessThanOrEqual(400);

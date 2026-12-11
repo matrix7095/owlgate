@@ -180,12 +180,10 @@ describe("worktree badge kernel & lease lifecycle", () => {
       action: "restore_fixed",
       displayName: "My Custom Name",
     });
-    // User manually renamed while keeping prefix -> strip prefix only, keep user's new text
     expect(computeRestoredWorktreeDisplay("🔦 Renamed By User", fixedLease)).toEqual({
       action: "restore_fixed",
       displayName: "Renamed By User",
     });
-    // User manually replaced whole name without prefix -> noop
     expect(computeRestoredWorktreeDisplay("Brand New Name", fixedLease)).toEqual({ action: "noop" });
   });
 
@@ -218,34 +216,27 @@ describe("worktree badge kernel & lease lifecycle", () => {
       store.upsertCase(makeCase({ caseId: "plan-a", role: "oracle", kind: "plan", worktreePath: "/repo/wt-a", status: "running" }));
       store.upsertCase(makeCase({ caseId: "rev-b", role: "reviewer", kind: "review", worktreePath: "/repo/wt-b", status: "running", round: 2 }));
 
-      // Interleave: acquire A -> acquire B -> settle A -> settle B
       await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "plan-a", stage: "plan", round: 1, nowMs: t0 });
       await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-b", worktreePath: "/repo/wt-b", caseId: "rev-b", stage: "review", round: 2, nowMs: t0 + 1000 });
 
       expect(state.get("/repo/wt-a")?.displayName).toBe("💡 Branch A");
       expect(state.get("/repo/wt-b")?.displayName).toBe("🔦 Custom B");
-      // Always uses stable id: selector, never name:
       expect(setCalls.every((c) => c.worktree.startsWith("id:"))).toBe(true);
 
-      // Both per-worktree lease rows coexist independently
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-b"))).not.toBeNull();
 
-      // Transition B from review -> arbitrate preserves original "Custom B"
       store.upsertCase(makeCase({ caseId: "arb-b", role: "oracle", kind: "arbitrate", worktreePath: "/repo/wt-b", status: "running" }));
       await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-b", worktreePath: "/repo/wt-b", caseId: "arb-b", stage: "arbitrate", round: 1, nowMs: t0 + 2000 });
       expect(state.get("/repo/wt-b")?.displayName).toBe("🧭 Custom B");
 
-      // Settle A (auto mode -> restored with "")
       store.upsertCase(makeCase({ caseId: "plan-a", role: "oracle", kind: "plan", worktreePath: "/repo/wt-a", status: "approve" }));
       await settleWorktreeBadge(store, orca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "plan-a", outcome: "clear" });
       expect(state.get("/repo/wt-a")?.displayNameMode).toBe("auto");
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).toBeNull();
-      // B's lease is completely unaffected
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-b"))).not.toBeNull();
       expect(state.get("/repo/wt-b")?.displayName).toBe("🧭 Custom B");
 
-      // Settle B -> human (sets ❗ and unread=true), then clear -> restores "Custom B" and unread=false
       store.upsertCase(makeCase({ caseId: "rev-b", role: "reviewer", kind: "review", worktreePath: "/repo/wt-b", status: "human" }));
       await settleWorktreeBadge(store, orca, { repoRoot: "/repo/wt-b", worktreePath: "/repo/wt-b", caseId: "rev-b", outcome: "human", round: 2, nowMs: t0 + 3000 });
       expect(state.get("/repo/wt-b")?.displayName).toBe("❗ Custom B");
@@ -271,24 +262,20 @@ describe("worktree badge kernel & lease lifecycle", () => {
       await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-1", stage: "review", round: 1, timeoutMinutes: 15, nowMs: t0 });
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
 
-      // Case transitions to pass, but within 10s grace window reconcile skips it
       store.upsertCase(makeCase({ caseId: "rev-1", worktreePath: "/repo/wt-a", status: "pass" }));
       expect(await reconcileWorktreeBadges(store, orca, { nowMs: t0 + 5_000 })).toBe(0);
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
 
-      // After grace window, reconcile restores and removes the lease
       expect(await reconcileWorktreeBadges(store, orca, { nowMs: t0 + 15_000 })).toBe(1);
       expect(state.get("/repo/wt-a")?.displayName).toBe("Alpha");
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).toBeNull();
 
-      // Re-read guard ([P10]): if owner rewrites row mid-reconcile, reconciler does NOT delete the new lease
       store.upsertCase(makeCase({ caseId: "rev-2", worktreePath: "/repo/wt-a", status: "running" }));
       await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-2", stage: "review", round: 1, timeoutMinutes: 15, nowMs: t0 + 20_000 });
       store.upsertCase(makeCase({ caseId: "rev-2", worktreePath: "/repo/wt-a", status: "block" }));
       const racingOrca: OrcaPort = {
         ...orca,
         getWorktreeInfo: async (wt, cwd) => {
-          // Simulate concurrent owner rewriting lease row while reconciler awaits Orca
           store.setSetting(leaseKeyForWorktree("/repo/wt-a"), JSON.stringify({
             worktreePath: "/repo/wt-a", worktreeId: "r1::/repo/wt-a", caseId: "arb-2", stage: "arbitrate",
             round: 1, originalDisplayName: "Alpha", originalDisplayNameMode: "fixed", decoratedDisplayName: "🧭 Alpha",
@@ -322,7 +309,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(loadWorktreeBadgeConfig(store)).toEqual({ enabled: true, style: "minimal" });
       store.close();
 
-      // CLI dispatch: status, off (force-clears active lease), style, set, invalid
       const st1 = await dispatchCli(["badge", "status", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(st1.exitCode).toBe(0);
       expect(st1.output.data).toMatchObject({ enabled: true, style: "minimal", activeLeases: 1 });
@@ -339,7 +325,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const badStyle = await dispatchCli(["badge", "style", "nope", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(badStyle.exitCode).toBe(2);
 
-      // buildWorkerStartArgs includes --task-title when provided
       const args = buildWorkerStartArgs({
         specPath: "/tmp/spec.md",
         agent: "claude",
@@ -397,7 +382,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
           if (mode === "dispatch_fail") {
             return { status: "failed", recoverableStartUnknown: false, errorMessage: "boom", notes: [] };
           }
-          // While running, badge must already be set to 🔦 Feat badge
           expect(state.get(repoDir)?.displayName).toBe("🔦 Feat badge");
           writeFileSync(extractConclusionPath(req.specPath), JSON.stringify({
             verdict: "BLOCK",
@@ -411,7 +395,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         workerRead: async () => ({ ok: true, dispatchId: "disp-1", workerState: "completed", outcome: "succeeded", attention: [] }),
       };
 
-      // 1. BLOCK flow: emits pending -> failure, acquires 🔦 then restores "Feat badge", names & renames terminal
       const blockRes = await dispatchCli(["review", "--json"], {
         cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1,
         env: { ...process.env, ORCA_TERMINAL_HANDLE: "term-caller" },
@@ -425,7 +408,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get(repoDir)?.displayName).toBe("Feat badge");
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "failure"]);
 
-      // 2. dispatch_failed flow: clears badge and overwrites pending with error so GitHub doesn't stay stuck
       forgeWrites.length = 0;
       mode = "dispatch_fail";
       const failRes = await dispatchCli(["review", "--force", "--json"], {
@@ -462,21 +444,18 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
 
-      // Failed getWorktreeInfo during settle retains lease
       store.upsertCase(makeCase({ caseId: "rev-f1", worktreePath: "/repo/wt-a", status: "pass" }));
       failGet = true;
       await settleWorktreeBadge(store, flakyOrca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-f1", outcome: "clear" });
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
 
-      // Failed setWorktreeDisplay during settle retains lease
       failGet = false;
       failSet = true;
       await settleWorktreeBadge(store, flakyOrca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-f1", outcome: "clear" });
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
       expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
 
-      // Failed reconcile (write or read) returns 0 and retains lease
       expect(await reconcileWorktreeBadges(store, flakyOrca, { nowMs: t0 + 30_000 })).toBe(0);
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
       failSet = false;
@@ -485,7 +464,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
       store.close();
 
-      // Failed `badge off` and `badge set --enabled off` report cleared=0 and retain lease
       failGet = false;
       failSet = true;
       const offFail = await dispatchCli(["badge", "off", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca: flakyOrca });
@@ -496,7 +474,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(setOffFail.exitCode).toBe(0);
       expect(setOffFail.output.data).toMatchObject({ enabled: false, cleared: 0, activeLeases: 1 });
 
-      // Once Orca recovers, reconcile restores exact original displayName + mode and deletes lease
       failSet = false;
       const store2 = new SqliteV1Store(dbPath);
       try {
@@ -523,7 +500,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       });
       const t0 = Date.parse("2026-12-09T10:00:00.000Z");
 
-      // (a) Fixed title starting with 💡 with no prior lease
       const store = new SqliteV1Store(dbPath);
       try {
         store.upsertCase(makeCase({ caseId: "rev-ideas", worktreePath: "/repo/wt-ideas", status: "running" }));
@@ -533,13 +509,11 @@ describe("worktree badge kernel & lease lifecycle", () => {
         await refreshActiveWorktreeBadgesForStyle(store, orca, "minimal", { nowMs: t0 + 500 });
         expect(state.get("/repo/wt-ideas")?.displayName).toBe("◎ 💡 Ideas");
 
-        // Normal settle restores exact "💡 Ideas" (fixed)
         store.upsertCase(makeCase({ caseId: "rev-ideas", worktreePath: "/repo/wt-ideas", status: "pass" }));
         await settleWorktreeBadge(store, orca, { repoRoot: "/repo/wt-ideas", worktreePath: "/repo/wt-ideas", caseId: "rev-ideas", outcome: "clear" });
         expect(state.get("/repo/wt-ideas")?.displayName).toBe("💡 Ideas");
         expect(state.get("/repo/wt-ideas")?.displayNameMode).toBe("fixed");
 
-        // Re-acquire and verify expiry reconcile also restores exact "💡 Ideas" (fixed)
         store.upsertCase(makeCase({ caseId: "rev-ideas-2", worktreePath: "/repo/wt-ideas", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-ideas", worktreePath: "/repo/wt-ideas", caseId: "rev-ideas-2", stage: "plan", round: 1, nowMs: t0 + 1000 });
         expect(state.get("/repo/wt-ideas")?.displayName).toBe("💡 💡 Ideas");
@@ -548,30 +522,24 @@ describe("worktree badge kernel & lease lifecycle", () => {
         expect(state.get("/repo/wt-ideas")?.displayName).toBe("💡 Ideas");
         expect(state.get("/repo/wt-ideas")?.displayNameMode).toBe("fixed");
 
-        // (b) Initially auto worktree manually renamed before style refresh + stage transition
         store.upsertCase(makeCase({ caseId: "rev-auto", worktreePath: "/repo/wt-auto", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-auto", worktreePath: "/repo/wt-auto", caseId: "rev-auto", stage: "review", round: 1, nowMs: t0 });
         expect(state.get("/repo/wt-auto")?.displayName).toBe("🔦 wt-auto");
-        // User renames to "🔦 BetaAuto"
         state.set("/repo/wt-auto", { ...state.get("/repo/wt-auto")!, displayName: "🔦 BetaAuto", displayNameMode: "fixed" });
         await refreshActiveWorktreeBadgesForStyle(store, orca, "text", { nowMs: t0 + 500 });
         expect(state.get("/repo/wt-auto")?.displayName).toBe("[Rev R1] BetaAuto");
-        // Stage transition to arbitrate preserves BetaAuto
         saveWorktreeBadgeConfig(store, { enabled: true, style: "text" });
         store.upsertCase(makeCase({ caseId: "arb-auto", role: "oracle", kind: "arbitrate", worktreePath: "/repo/wt-auto", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-auto", worktreePath: "/repo/wt-auto", caseId: "arb-auto", stage: "arbitrate", round: 1, nowMs: t0 + 2000 });
         expect(state.get("/repo/wt-auto")?.displayName).toBe("[Arb] BetaAuto");
-        // Settle restores BetaAuto (fixed), never wt-auto / auto
         await settleWorktreeBadge(store, orca, { repoRoot: "/repo/wt-auto", worktreePath: "/repo/wt-auto", caseId: "arb-auto", outcome: "clear" });
         expect(state.get("/repo/wt-auto")?.displayName).toBe("BetaAuto");
         expect(state.get("/repo/wt-auto")?.displayNameMode).toBe("fixed");
 
-        // (c) Initially fixed worktree manually renamed without prefix before style refresh + stage transition
         saveWorktreeBadgeConfig(store, { enabled: true, style: "emoji" });
         store.upsertCase(makeCase({ caseId: "rev-fixed", worktreePath: "/repo/wt-fixed", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-fixed", worktreePath: "/repo/wt-fixed", caseId: "rev-fixed", stage: "review", round: 1, nowMs: t0 });
         expect(state.get("/repo/wt-fixed")?.displayName).toBe("🔦 Alpha");
-        // User renames to "BetaFixed" (dropped prefix entirely)
         state.set("/repo/wt-fixed", { ...state.get("/repo/wt-fixed")!, displayName: "BetaFixed", displayNameMode: "fixed" });
         await refreshActiveWorktreeBadgesForStyle(store, orca, "minimal", { nowMs: t0 + 500 });
         expect(state.get("/repo/wt-fixed")?.displayName).toBe("◎ BetaFixed");
@@ -579,7 +547,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         store.upsertCase(makeCase({ caseId: "arb-fixed", role: "oracle", kind: "arbitrate", worktreePath: "/repo/wt-fixed", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-fixed", worktreePath: "/repo/wt-fixed", caseId: "arb-fixed", stage: "arbitrate", round: 1, nowMs: t0 + 2000 });
         expect(state.get("/repo/wt-fixed")?.displayName).toBe("◈ BetaFixed");
-        // Re-acquire 💡 Ideas so `badge off` also proves exact restoration
         store.upsertCase(makeCase({ caseId: "rev-ideas-3", worktreePath: "/repo/wt-ideas", status: "running" }));
         await acquireWorktreeBadge(store, orca, { repoRoot: "/repo/wt-ideas", worktreePath: "/repo/wt-ideas", caseId: "rev-ideas-3", stage: "review", round: 1, nowMs: Date.now() });
         expect(state.get("/repo/wt-ideas")?.displayName).toBe("◎ 💡 Ideas");
@@ -587,7 +554,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         store.close();
       }
 
-      // `badge off` restores BetaFixed (fixed) and 💡 Ideas (fixed), never Alpha or stripped Ideas
       const offRes = await dispatchCli(["badge", "off", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(offRes.exitCode).toBe(0);
       expect(state.get("/repo/wt-fixed")?.displayName).toBe("BetaFixed");
@@ -595,8 +561,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get("/repo/wt-ideas")?.displayName).toBe("💡 Ideas");
       expect(state.get("/repo/wt-ideas")?.displayNameMode).toBe("fixed");
 
-      // (d) Operator resets a fixed worktree title back to auto during an active lease:
-      // style refresh, stage transitions (arbitrate/human), settlement, badge off, and expiry must all restore auto mode.
       expect(extractUserBaselineFromCurrent("feature/alpha", "auto", {
         worktreePath: "/repo/wt-reset", worktreeId: "r1::/repo/wt-reset", caseId: "rev-r", stage: "review", round: 1,
         originalDisplayName: "My label", originalDisplayNameMode: "fixed", decoratedDisplayName: "🔦 My label",
@@ -609,7 +573,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const storeReset = new SqliteV1Store(dbPath);
       try {
         saveWorktreeBadgeConfig(storeReset, { enabled: true, style: "emoji" });
-        // Sub-case 1: clear fixed title to auto -> style refresh -> normal settle restores auto mode
         storeReset.upsertCase(makeCase({ caseId: "rev-reset-1", worktreePath: "/repo/wt-reset", status: "running" }));
         await acquireWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-1", stage: "review", round: 1, nowMs: t0 });
         expect(resetState.state.get("/repo/wt-reset")?.displayName).toBe("🔦 My label");
@@ -619,7 +582,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         await settleWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-1", outcome: "clear" });
         expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
 
-        // Sub-case 2: clear fixed title to auto -> review-to-arbitration -> human handoff -> badge off restores auto mode
         resetState.state.set("/repo/wt-reset", { ...resetState.state.get("/repo/wt-reset")!, displayName: "My label", displayNameMode: "fixed" });
         storeReset.upsertCase(makeCase({ caseId: "rev-reset-2", worktreePath: "/repo/wt-reset", status: "running" }));
         await acquireWorktreeBadge(storeReset, resetState.orca, { repoRoot: "/repo/wt-reset", worktreePath: "/repo/wt-reset", caseId: "rev-reset-2", stage: "review", round: 1, nowMs: Date.now() });
@@ -637,7 +599,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(offResetRes.exitCode).toBe(0);
       expect(resetState.state.get("/repo/wt-reset")?.displayNameMode).toBe("auto");
 
-      // Sub-case 3: clear fixed title to auto -> style refresh -> expiry reconcile restores auto mode
       const storeReset2 = new SqliteV1Store(dbPath);
       try {
         saveWorktreeBadgeConfig(storeReset2, { enabled: true, style: "emoji" });
@@ -670,7 +631,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const setSpy = vi.fn(baseOrca.setWorktreeDisplay!);
       const orca: OrcaPort = { ...baseOrca, getWorktreeInfo: getSpy, setWorktreeDisplay: setSpy };
 
-      // 1. Empty store: status and status --all --include-policy --compact make 0 Orca worktree calls
       const sEmpty1 = await dispatchCli(["status", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
       expect(sEmpty1.exitCode).toBe(0);
       const sEmpty2 = await dispatchCli(["status", "--all", "--include-policy", "--compact", "--json"], { cwd: tmpDir, v1DbPath: dbPath, orca });
@@ -678,7 +638,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(getSpy).not.toHaveBeenCalled();
       expect(setSpy).not.toHaveBeenCalled();
 
-      // 2. Live lease only: status makes 0 Orca worktree calls and preserves live lease
       const nowMs = Date.now();
       const store = new SqliteV1Store(dbPath);
       store.upsertCase(makeCase({ caseId: "rev-live", worktreePath: "/repo/wt-live", status: "running" }));
@@ -692,7 +651,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(setSpy).not.toHaveBeenCalled();
       expect(state.get("/repo/wt-live")?.displayName).toBe("🔦 LiveWt");
 
-      // 3. Add expired lease: status reconciles stale lease while preserving live lease
       const store2 = new SqliteV1Store(dbPath);
       store2.upsertCase(makeCase({ caseId: "rev-stale", worktreePath: "/repo/wt-stale", status: "running" }));
       await acquireWorktreeBadge(store2, baseOrca, { repoRoot: "/repo/wt-stale", worktreePath: "/repo/wt-stale", caseId: "rev-stale", stage: "review", round: 1, nowMs: nowMs - 60_000 });
@@ -718,7 +676,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
   });
 
   it("[F4] emits honest final commit status on every exit path, retries final write even if pending failed, and maps error->failed on GitLab", async () => {
-    // 1. GitLabForgePort maps "error" -> "failed" in outgoing payload
     let capturedGitLabBody: Record<string, unknown> | null = null;
     const gl = new GitLabForgePort({
       apiBaseUrl: "https://gitlab.example/api/v4",
@@ -733,7 +690,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
     expect(glRes.ok).toBe(true);
     expect(capturedGitLabBody).toMatchObject({ state: "failed", name: "owlgate/review" });
 
-    // 2. End-to-end review + auto-arbitration forge status sequences
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-f4-"));
     const dbPath = join(tmpDir, "v1.sqlite");
     const stateDir = join(tmpDir, "state");
@@ -823,14 +779,12 @@ describe("worktree badge kernel & lease lifecycle", () => {
 
       const env = { ...process.env, ORCA_TERMINAL_HANDLE: "term-caller", OWLGATE_GLOBAL_POLICY_PATH: join(stateDir, "global-policy.yaml") };
 
-      // (a) Initial pending write fails (503) + auto-arbitration has no Oracle model -> final "error" is STILL written!
       failFirstPending = true;
       includeOracleModel = false;
       const noModelRes = await dispatchCli(["review", "--force", "--json"], { cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1, env });
       expect(noModelRes.exitCode).toBe(4);
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "error"]);
 
-      // (b) Auto-arbitration Oracle dispatch fails -> pending -> error
       forgeWrites.length = 0;
       failFirstPending = false;
       includeOracleModel = true;
@@ -839,7 +793,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(arbFailRes.exitCode).toBe(10);
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "error"]);
 
-      // (c) Auto-arbitration Oracle question -> pending -> pending with 需人工
       forgeWrites.length = 0;
       reviewerMode = "block";
       oracleMode = "question";
@@ -848,7 +801,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "pending"]);
       expect(forgeWrites[1]?.description).toContain("human input");
 
-      // (d) Direct reviewer question -> pending -> pending with 需人工
       forgeWrites.length = 0;
       reviewerMode = "question";
       const qRes = await dispatchCli(["review", "--force", "--json"], { cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1, env });
@@ -917,7 +869,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
 
       const env = { ...process.env, ORCA_TERMINAL_HANDLE: "term-caller", OWLGATE_GLOBAL_POLICY_PATH: join(stateDir, "global-policy.yaml") };
 
-      // 1. Direct L2 policy escalation sets ❗ + unread=true and survives reconciliation past 10s grace window
       const l2Res = await dispatchCli(["review", "--json"], { cwd: repoDir, v1DbPath: dbPath, stateDir, orca, forge, pollIntervalMs: 1, env });
       expect(l2Res.exitCode).toBe(3);
       expect(state.get(repoDir)?.displayName).toBe("❗ Feat L2");
@@ -931,7 +882,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         storeCheck1.close();
       }
 
-      // Disabled badges: L2 escalation leaves worktree untouched
       await dispatchCli(["badge", "off", "--json"], { cwd: repoDir, v1DbPath: dbPath, orca });
       expect(state.get(repoDir)?.displayName).toBe("Feat L2");
       expect(state.get(repoDir)?.isUnread).toBe(false);
@@ -940,10 +890,8 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(state.get(repoDir)?.displayName).toBe("Feat L2");
       expect(state.get(repoDir)?.isUnread).toBe(false);
 
-      // Re-enable badges for resumed Oracle plan test
       await dispatchCli(["badge", "on", "--json"], { cwd: repoDir, v1DbPath: dbPath, orca });
 
-      // 2. Resumed Oracle plan R2 question: sets ❗ + unread=true, keeps case.status="revise" & round=1, survives reconciliation past 10s grace
       const planFile = join(stateDir, "f6-plan.md");
       mkdirSync(stateDir, { recursive: true });
       writeFileSync(planFile, "# Plan\n## 1. Design\nInitial draft.\n", "utf8");
@@ -970,7 +918,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
         storeCheck2.close();
       }
 
-      // Disabled badges: resumed plan R2 question leaves worktree untouched
       await dispatchCli(["badge", "off", "--json"], { cwd: repoDir, v1DbPath: dbPath, orca });
       expect(state.get(repoDir)?.displayName).toBe("Feat L2");
       expect(state.get(repoDir)?.isUnread).toBe(false);

@@ -115,6 +115,32 @@ async function restoreWorktreeFromLease(
   }).catch(() => false);
 }
 
+function isLeaseUnchanged(store: StorePort, key: string, expectedRaw: string): boolean {
+  return store.getSetting(key) === expectedRaw;
+}
+
+function deleteLeaseIfUnchanged(store: StorePort, key: string, expectedRaw: string): boolean {
+  if (!isLeaseUnchanged(store, key, expectedRaw)) return false;
+  store.deleteSetting(key);
+  return true;
+}
+
+async function persistLeaseAndApply(
+  store: StorePort,
+  key: string,
+  nextRaw: string,
+  rollbackRaw: string | null,
+  apply: () => Promise<boolean>,
+): Promise<boolean> {
+  store.setSetting(key, nextRaw);
+  const ok = await apply().catch(() => false);
+  if (!ok && isLeaseUnchanged(store, key, nextRaw)) {
+    if (rollbackRaw !== null) store.setSetting(key, rollbackRaw);
+    else store.deleteSetting(key);
+  }
+  return ok;
+}
+
 export async function reconcileWorktreeBadges(
   store: StorePort,
   orca: OrcaPort,
@@ -137,7 +163,7 @@ export async function reconcileWorktreeBadges(
   for (const row of allRows) {
     const lease = parseWorktreeBadgeLease(row.value);
     if (!lease) {
-      if (store.getSetting(row.key) === row.value) store.deleteSetting(row.key);
+      deleteLeaseIfUnchanged(store, row.key, row.value);
       continue;
     }
     const normWt = normalizeWorktreePath(lease.worktreePath);
@@ -145,12 +171,9 @@ export async function reconcileWorktreeBadges(
     if (excludeNorm && normWt === excludeNorm) continue;
     if (!shouldReconcileLease(store, lease, nowMs, forceClearAll)) continue;
 
-    // Re-read right before mutating Orca to avoid racing an owner transition (e.g. review -> arbitrate).
-    if (store.getSetting(row.key) !== row.value) continue;
+    if (!isLeaseUnchanged(store, row.key, row.value)) continue;
     const restored = await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
-    // Retain recovery lease if reading or restoring the worktree title failed.
-    if (restored && store.getSetting(row.key) === row.value) {
-      store.deleteSetting(row.key);
+    if (restored && deleteLeaseIfUnchanged(store, row.key, row.value)) {
       cleared += 1;
     }
   }
@@ -171,13 +194,12 @@ export async function refreshActiveWorktreeBadgesForStyle(
 
   for (const { key, raw, lease } of entries) {
     if (shouldReconcileLease(store, lease, nowMs, false)) continue;
-    if (store.getSetting(key) !== raw) continue;
+    if (!isLeaseUnchanged(store, key, raw)) continue;
     const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
     const info = (await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null))
       ?? (await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null));
     if (!info) continue;
 
-    // Preserve any user manual rename made while this lease was active.
     const baseline = extractUserBaselineFromCurrent(info.displayName, info.displayNameMode, lease);
     const { decoratedDisplayName, appliedPrefix } = formatDecoratedWorktreeDisplay(
       baseline.originalDisplayName,
@@ -188,7 +210,7 @@ export async function refreshActiveWorktreeBadgesForStyle(
     if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
       continue;
     }
-    if (store.getSetting(key) !== raw) continue;
+    if (!isLeaseUnchanged(store, key, raw)) continue;
     const nextLease: WorktreeBadgeLease = {
       ...lease,
       originalDisplayName: baseline.originalDisplayName,
@@ -197,19 +219,14 @@ export async function refreshActiveWorktreeBadgesForStyle(
       appliedPrefix,
       updatedAt: new Date(nowMs).toISOString(),
     };
-    const nextRaw = JSON.stringify(nextLease);
-    store.setSetting(key, nextRaw);
-    const ok = await orca.setWorktreeDisplay({
-      worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
-      displayName: decoratedDisplayName,
-      cwd: lease.worktreePath,
-    }).catch(() => false);
-    if (ok) {
-      updated += 1;
-    } else if (store.getSetting(key) === nextRaw) {
-      // Revert lease snapshot if the style update write failed so the previous decorated title stays restorable.
-      store.setSetting(key, raw);
-    }
+    const ok = await persistLeaseAndApply(store, key, JSON.stringify(nextLease), raw, () =>
+      orca.setWorktreeDisplay!({
+        worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
+        displayName: decoratedDisplayName,
+        cwd: lease.worktreePath,
+      }),
+    );
+    if (ok) updated += 1;
   }
   return updated;
 }
@@ -275,20 +292,14 @@ export async function acquireWorktreeBadge(
     expiresAt: new Date(nowMs + ttlMs).toISOString(),
   };
 
-  // Persist lease BEFORE mutating Orca so crash recovery always has the original displayName & mode.
-  const nextRaw = JSON.stringify(nextLease);
-  store.setSetting(key, nextRaw);
-  const ok = await orca.setWorktreeDisplay({
-    worktree: toStableWorktreeSelector(info.id, input.worktreePath),
-    displayName: decoratedDisplayName,
-    ...(input.stage === "human" ? { unread: true } : {}),
-    cwd: input.repoRoot,
-  }).catch(() => false);
-  if (!ok && store.getSetting(key) === nextRaw) {
-    if (prevRaw) store.setSetting(key, prevRaw);
-    else store.deleteSetting(key);
-  }
-  return ok;
+  return persistLeaseAndApply(store, key, JSON.stringify(nextLease), prevRaw || null, () =>
+    orca.setWorktreeDisplay!({
+      worktree: toStableWorktreeSelector(info.id, input.worktreePath),
+      displayName: decoratedDisplayName,
+      ...(input.stage === "human" ? { unread: true } : {}),
+      cwd: input.repoRoot,
+    }),
+  );
 }
 
 export async function settleWorktreeBadge(
@@ -325,9 +336,8 @@ export async function settleWorktreeBadge(
   if (lease.caseId !== input.caseId) return false;
 
   const ok = await restoreWorktreeFromLease(orca, lease, input.repoRoot).catch(() => false);
-  // Retain the recovery lease if reading or restoring the worktree title failed.
-  if (ok && store.getSetting(key) === raw) {
-    store.deleteSetting(key);
+  if (ok && raw !== null) {
+    deleteLeaseIfUnchanged(store, key, raw);
   }
   return ok;
 }

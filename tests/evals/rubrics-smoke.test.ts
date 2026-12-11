@@ -41,8 +41,6 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       "owlgate/reviewer-new-comments",
     ]);
 
-    // Per-document token ceilings: the three revised built-ins stay <= 160 tokens and fit alone at max_tokens_per_stage=160.
-    // Exception: owlgate/reviewer-new-comments (219 tokens) is intentionally preserved unchanged.
     const revisedStageSpecs = [
       { id: "owlgate/reviewer-lean-diff", role: "reviewer" as const, stage: "review" as const, changedPaths: ["src/app.ts"] },
       { id: "owlgate/oracle-plan-sharpen", role: "oracle" as const, stage: "plan" as const },
@@ -83,8 +81,6 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       expect(res.renderedSection).not.toMatch(/\b(?:ponytail|delete-comment|poteto|pstack)\b/i);
     }
 
-    // Smoke check declarative precheck on shipped owlgate/reviewer-lean-diff:
-    // Small source diff + large rebuilt bundle skips owlgate/reviewer-lean-diff (min_added_lines: 15)
     const tinyDiffWithBundle = [
       "diff --git a/src/ports/store.ts b/src/ports/store.ts",
       "+++ b/src/ports/store.ts",

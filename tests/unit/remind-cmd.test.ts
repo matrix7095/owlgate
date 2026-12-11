@@ -545,7 +545,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect((parsePlain(rTurn.plainText) as { text?: string }).text).toContain("owlgate oracle plan");
 
-      // Second ordinary turn on same session/branch is debounced -> empty {} (NOT suppressed)
       const rOrdinaryEmpty = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -555,7 +554,6 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rOrdinaryEmpty.plainText)).toEqual({});
 
-      // Active worker terminal suppresses both session_start and turn_start for Pi
       const activeStore = new SqliteV1Store(dbPath);
       try {
         const nowIso = new Date().toISOString();

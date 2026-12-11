@@ -35,15 +35,12 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
       samples: [
         { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { x: 1 } },
         { schema_version: 1, ok: false, command: "review", protocol_version: 1, error: { code: "E", message: "m", details: { a: 1 } } },
-        // Explicit undefined on optional vs required vs additional properties
         { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: undefined, warnings: undefined },
         { schema_version: 1, ok: true, command: undefined, protocol_version: 1 },
         { schema_version: 1, ok: true, command: "status", protocol_version: 1, extra: undefined },
-        // Non-finite numbers and -0
         { schema_version: 1, ok: true, command: "status", protocol_version: Number.NaN },
         { schema_version: 1, ok: true, command: "status", protocol_version: Number.POSITIVE_INFINITY },
         { schema_version: 1, ok: true, command: "status", protocol_version: -0 },
-        // Null-prototype objects & Unicode surrogate pairs
         Object.assign(Object.create(null), { schema_version: 1, ok: true, command: "😀", protocol_version: 1 }),
         { schema_version: 2, ok: true, command: "status", protocol_version: 1 },
         { schema_version: 1, ok: true, command: "", protocol_version: 1 },
@@ -72,26 +69,19 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
           rubrics: { max_tokens_per_stage: 800, items: { "owlgate/lean-diff": { enforcement: "blocking", paths: ["src/**"] } } },
           rules: [{ when: { paths: ["src/**"], only: true, lines_changed: ">= 10", risk: "L1", event: "push" }, then: { action: "review", effort: "high" } }, { default: null, then: { action: "review" } }],
         },
-        // Retired keys fail closed
         { version: 1, enforce: true, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
         { version: 1, review: { reviewer_family: "any" }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
-        // dependencies: only requires paths (including explicit undefined)
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ when: { only: true }, then: { action: "review" } }] },
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ when: { only: true, paths: undefined }, then: { action: "review" } }] },
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ when: { only: undefined, risk: "L0" }, then: { action: "review" } }] },
-        // minProperties: empty when
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ when: {}, then: { action: "review" } }] },
-        // oneOf: both when and default
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ when: { risk: "L0" }, default: true, then: { action: "review" } }] },
-        // propertyNames invalid (including RFC 6901 ~ and / characters)
         { version: 1, quota: { agents: { BadAgent: { session: 10 } } }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
         { version: 1, quota: { agents: { "a~b/c": { session: 10 } } }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
         { version: 1, "a~b/c": 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
         { version: 1, rubrics: { items: { "bad/id": { enforcement: "off" } } }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
-        // maximum / minimum / pattern
         { version: 1, quota: { agents: { claude: { session: 101 } } }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
         { version: 1, delegation: { quiet_window: { start: "25:00", end: "08:00", timezone: "UTC" } }, roles: { oracle: [], reviewer: [] }, rules: [{ default: true, then: { action: "review" } }] },
-        // minItems
         { version: 1, roles: { oracle: [], reviewer: [] }, rules: [] },
       ],
     },
@@ -119,7 +109,6 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
           findings: [{ id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "c", evidence: "e", repro: null, prior_id: null, rubric_id: undefined }],
           resolved_prior_ids: [],
         },
-        // Unicode surrogate pair code-point length check (6 emojis = 12 UTF-16 units but < 7 code points)
         { verdict: "BLOCK", head_sha: "😀😀😀😀😀😀", summary: "6 emojis", findings: [], resolved_prior_ids: [] },
         { verdict: "BLOCK", head_sha: "abcdef", summary: "short sha", findings: [], resolved_prior_ids: [] },
         { verdict: "BLOCK", head_sha: "abcdef1234", summary: "bad line", findings: [{ id: "F1", severity: "major", file: null, line: 0, claim: "c", evidence: "e", repro: null, prior_id: null }], resolved_prior_ids: [] },

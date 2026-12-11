@@ -339,7 +339,6 @@ export async function buildContractArtifacts(
     return { file, ...names, schema };
   });
 
-  // Enforce strict Ajv schema compilation AND our supported-keyword allowlist at codegen time.
   const ajv = new Ajv({ allErrors: true, strict: true });
   for (const entry of entries) {
     assertSupportedSchemaKeywords(entry.schema, entry.file);

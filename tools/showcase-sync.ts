@@ -493,7 +493,6 @@ function main(): void {
     return;
   }
 
-  // --precheck mode: exit 0 to trigger agent, exit 1 to skip
   if (!args.noFetch) {
     try {
       runGit(args.repoDir, ["fetch", "--quiet", "origin", "main"]);

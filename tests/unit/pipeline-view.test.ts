@@ -103,7 +103,6 @@ describe("buildWorktreePipelines", () => {
         caseRecord: revCase,
         repoRoot: "/repo",
         caseTokens: 5_100_000,
-        // R1 and R2 share session (R2 token null), R3 rotated to new session
         roundTokens: [3_100_000, null, 2_000_000],
         sessionAliveByRound: [false, false, true],
         rounds: [
@@ -119,7 +118,7 @@ describe("buildWorktreePipelines", () => {
             round: 2,
             startedAt: "2026-12-08T01:16:00.000Z",
             endedAt: "2026-12-08T01:19:00.000Z",
-            result: null, // earlier round without explicit result -> inferred block
+            result: null,
           }),
           mkRound({
             caseId: "rev-1",
@@ -160,7 +159,6 @@ describe("buildWorktreePipelines", () => {
     expect(p.branch).toBe("feat/pipeline");
     expect(p.state).toBe("running");
 
-    // Reverse chronological steps: R3 -> R2 -> R1 -> plan#2 -> plan#1
     expect(p.steps.map((s) => s.key)).toEqual(["rev-1#3", "rev-1#2", "rev-1#1", "plan-1#2", "plan-1#1"]);
     expect(p.steps[0]!.verdict).toBe("running");
     expect(p.steps[0]!.sessionAlive).toBe(true);
@@ -173,7 +171,6 @@ describe("buildWorktreePipelines", () => {
     expect(p.steps[3]!.verdict).toBe("approve");
     expect(p.steps[4]!.verdict).toBe("revise");
 
-    // Totals: case-level tokens summed once (5.1M + 2.2M = 7.3M), duration summed across all 5 steps
     expect(p.totals.tokens).toBe(7_300_000);
     expect(p.totals.durationMs).toBe((3 + 4 + 4 + 3) * 60_000 + 72_000);
     expect(p.totals.findings).toBe(2);
@@ -431,7 +428,6 @@ describe("buildWorktreePipelines", () => {
     expect(overruledPipe.steps[0]!.verdict).toBe("ruled");
     expect(overruledPipe.steps[1]!.verdict).toBe("block");
 
-    // Older completed error followed by subsequent successful retry
     const retryPipe = buildWorktreePipelines([
       {
         caseRecord: mkCase({
@@ -485,7 +481,6 @@ describe("buildWorktreePipelines", () => {
     ])[0]!;
     expect(retryPipe.state).toBe("pass");
 
-    // F12: passed review (01:00) + plan revise (02:00) + ESCALATE_HUMAN decide (03:00) -> human
     const combinedCurrent = buildWorktreePipelines([
       {
         caseRecord: mkCase({
@@ -617,7 +612,6 @@ describe("buildWorktreePipelines", () => {
     expect(p.totals.blockersResolved).toBe(0);
     expect(p.totals.advisories).toBe(3);
 
-    // Legacy remote payload without blockers/advisories falls back accurately using findings + steps.
     const legacyTotals = { durationMs: p.totals.durationMs, tokens: p.totals.tokens, findings: 3, resolved: 0, open: 3 };
     expect(resolveBlockerCounts(legacyTotals, p.findings, p.steps)).toEqual({
       blockers: 0,
@@ -625,7 +619,6 @@ describe("buildWorktreePipelines", () => {
       open: 0,
       advisories: 3,
     });
-    // Legacy payload without findings array falls back to legacy totals.
     expect(resolveBlockerCounts({ durationMs: null, tokens: null, findings: 2, resolved: 1, open: 1 })).toEqual({
       blockers: 2,
       resolved: 1,

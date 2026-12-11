@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
-import { resolveSessionIdForTerminal } from "../../src/apps/cli/commands/review-helpers.js";
+import { resolveProviderSessionIdForTerminal } from "../../src/apps/cli/commands/review-helpers.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import type { WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
@@ -19,20 +19,20 @@ afterEach(() => {
 });
 
 describe("provider session ID resolution for resume", () => {
-  it("resolveSessionIdForTerminal returns provider sessionId and never falls back to orcaSessionId", async () => {
+  it("resolveProviderSessionIdForTerminal returns provider sessionId and never falls back to orcaSessionId", async () => {
     const mkOrca = (agents: readonly { agent: string; paneKey?: string; sessionId?: string; orcaSessionId?: string }[]): OrcaPort =>
       ({
         showTerminal: async () => ({ paneKey: "pane-1" }),
         listAgents: async () => agents,
       }) as unknown as OrcaPort;
 
-    const onlyOrcaId = await resolveSessionIdForTerminal(
+    const onlyOrcaId = await resolveProviderSessionIdForTerminal(
       mkOrca([{ agent: "claude", paneKey: "pane-1", orcaSessionId: "d92ab363-7617-4e45-9878-eb661a1bc22a" }]),
       "term-1",
     );
     expect(onlyOrcaId).toBeNull();
 
-    const withProviderId = await resolveSessionIdForTerminal(
+    const withProviderId = await resolveProviderSessionIdForTerminal(
       mkOrca([{ agent: "claude", paneKey: "pane-1", orcaSessionId: "orca-1", sessionId: "cc379512-79f7-4f7f-aba7-41d8eb99454a" }]),
       "term-1",
     );
@@ -47,7 +47,6 @@ describe("provider session ID resolution for resume", () => {
     const claudeDir = join(home, ".claude", "projects", encoded);
     mkdirSync(claudeDir, { recursive: true });
 
-    // Author's own Claude session in the same worktree (started 1s before worker, no worker task needle)
     const authorSid = "11111111-1111-4111-8111-111111111111";
     const workerSid = "cc379512-79f7-4f7f-aba7-41d8eb99454a";
     const startIso = "2026-12-10T03:24:08.000Z";
@@ -73,7 +72,6 @@ describe("provider session ID resolution for resume", () => {
 
     const resolver = new LocalTranscriptTokenResolver(home);
 
-    // 1) Poisoned orcaSessionId is overridden when needle confirms the real Claude transcript.
     const claudeRes = resolver.resolveCaseRoundTranscripts(wt, [
       {
         agent: "claude",
@@ -87,7 +85,6 @@ describe("provider session ID resolution for resume", () => {
     expect(claudeRes.roundSessionIds).toEqual([workerSid]);
     expect(claudeRes.caseTokens).toBe(5_200);
 
-    // 2) Without a matching needle, a non-null stored sessionId is NOT blindly overridden by an unrelated author session (P1).
     const unverifiedRes = resolver.resolveCaseRoundTranscripts(wt, [
       {
         agent: "claude",
@@ -100,7 +97,6 @@ describe("provider session ID resolution for resume", () => {
     ]);
     expect(unverifiedRes.roundSessionIds).toEqual([null]);
 
-    // 3) Codex R1 + reused R2 on same terminalHandle: R1 matches by needle, R2 inherits sessionId without double-counting tokens.
     const r1Start = "2026-12-09T12:52:32.000Z";
     const d = new Date(Date.parse(r1Start));
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -145,7 +141,6 @@ describe("provider session ID resolution for resume", () => {
     expect(codexRes.roundTokens).toEqual([12_345, null]);
     expect(codexRes.caseTokens).toBe(12_345);
 
-    // 4) Antigravity conversation ID matched by dispatch needle.
     const agyConvId = "f0869f26-c86a-4470-b92e-907a5147d371";
     const agyLogsDir = join(home, ".gemini", "antigravity-cli", "brain", agyConvId, ".system_generated", "logs");
     mkdirSync(agyLogsDir, { recursive: true });
@@ -243,7 +238,6 @@ describe("provider session ID resolution for resume", () => {
     tempDirs.push(home);
     const wt = "/home/dev/wt/f1-reuse";
 
-    // Claude R1 + concurrent unrelated Claude session started at R2 (10 minutes later)
     const claudeDir = join(home, ".claude", "projects", wt.replace(/[^a-zA-Z0-9-]/g, "-"));
     mkdirSync(claudeDir, { recursive: true });
     const claudeR1Sid = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -290,7 +284,6 @@ describe("provider session ID resolution for resume", () => {
     expect(claudeRes.roundTokens).toEqual([1_000, null]);
     expect(claudeRes.caseTokens).toBe(1_000);
 
-    // Codex R1 + concurrent unrelated Codex session started at R2 (10 minutes later)
     const r1Start = "2026-12-10T03:00:00.000Z";
     const d = new Date(Date.parse(r1Start));
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -348,9 +341,8 @@ describe("provider session ID resolution for resume", () => {
 
     const roundStartMs = Date.parse("2026-12-10T02:50:26.000Z");
     const roundEndMs = Date.parse("2026-12-10T02:55:53.000Z");
-    const resumedMtime = new Date(roundEndMs + 10 * 60_000); // Modified 10 minutes after round ended!
+    const resumedMtime = new Date(roundEndMs + 10 * 60_000);
 
-    // Target Antigravity transcript with dispatch marker placed at ~20 KiB (between 16 KiB and 32 KiB)
     const targetConvId = "f0869f26-c86a-4470-b92e-907a5147d371";
     const targetPath = join(home, ".gemini", "antigravity-cli", "brain", targetConvId, ".system_generated", "logs", "transcript.jsonl");
     mkdirSync(join(home, ".gemini", "antigravity-cli", "brain", targetConvId, ".system_generated", "logs"), { recursive: true });
@@ -364,7 +356,6 @@ describe("provider session ID resolution for resume", () => {
     );
     utimesSync(targetPath, resumedMtime, resumedMtime);
 
-    // Unrelated Antigravity conversation created at the exact same time with no matching dispatch marker
     const unrelatedConvId = "99999999-9999-4999-8999-999999999999";
     const unrelatedPath = join(home, ".gemini", "antigravity-cli", "brain", unrelatedConvId, ".system_generated", "logs", "transcript.jsonl");
     mkdirSync(join(home, ".gemini", "antigravity-cli", "brain", unrelatedConvId, ".system_generated", "logs"), { recursive: true });
@@ -375,7 +366,6 @@ describe("provider session ID resolution for resume", () => {
     );
     utimesSync(unrelatedPath, new Date(roundEndMs), new Date(roundEndMs));
 
-    // Add 40 newer unrelated Antigravity conversations modified after the resumed target to prove creation-time indexing prevents displacement.
     for (let i = 0; i < 40; i += 1) {
       const newerId = `88888888-0000-4000-8000-${String(i).padStart(12, "0")}`;
       const newerDir = join(home, ".gemini", "antigravity-cli", "brain", newerId, ".system_generated", "logs");
@@ -403,7 +393,6 @@ describe("provider session ID resolution for resume", () => {
     ]);
     expect(resolved.roundSessionIds).toEqual([targetConvId]);
 
-    // Unrelated round needles must NOT match the unrelated conversation.
     const noMatch = resolver.resolveCaseRoundTranscripts(wt, [
       {
         agent: "antigravity",
@@ -416,7 +405,6 @@ describe("provider session ID resolution for resume", () => {
     ]);
     expect(noMatch.roundSessionIds).toEqual([null]);
 
-    // Verify through handleV1Status (paired host & CLI status path) as well.
     const store = new SqliteV1Store(dbPath);
     try {
       store.upsertCase({
@@ -497,18 +485,12 @@ describe("provider session ID resolution for resume", () => {
       [
         JSON.stringify({ type: "session", version: 3, id: workerSid, timestamp: "2026-12-10T10:00:02.000Z", cwd: wt }),
         JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: "2026-12-10T10:00:03.000Z", message: { role: "user", content: "Review task_pi_1 on term_pi_1" } }),
-        // Assistant message with totalTokens
         JSON.stringify({ type: "message", id: "m1", parentId: "u1", timestamp: "2026-12-10T10:00:20.000Z", message: { role: "assistant", usage: { input: 1_000, output: 200, cacheRead: 300, cacheWrite: 0, totalTokens: 1_500 } } }),
-        // Assistant message without totalTokens (sums components) + duplicate id should take max, not double-count
         JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-10T10:00:30.000Z", message: { role: "assistant", usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 50 } } }),
         JSON.stringify({ type: "message", id: "m2", parentId: "m1", timestamp: "2026-12-10T10:00:31.000Z", message: { role: "assistant", usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 50 } } }),
-        // Non-assistant message usage must be ignored
         JSON.stringify({ type: "message", id: "t1", parentId: "m2", timestamp: "2026-12-10T10:00:35.000Z", message: { role: "toolResult", usage: { totalTokens: 77_777 } } }),
-        // Top-level usage entry
         JSON.stringify({ type: "usage", id: "w1", parentId: "t1", timestamp: "2026-12-10T10:00:40.000Z", kind: "cache_warm", usage: { totalTokens: 400 } }),
-        // Compaction entry: sum usage (250), NEVER tokensBefore (50_000)
         JSON.stringify({ type: "compaction", id: "c1", parentId: "w1", timestamp: "2026-12-10T10:01:00.000Z", tokensBefore: 50_000, usage: { totalTokens: 250 } }),
-        // Branch summary entry
         JSON.stringify({ type: "branch_summary", id: "b1", parentId: "c1", timestamp: "2026-12-10T10:01:30.000Z", usage: { input: 100, output: 50 } }),
       ].join("\n") + "\n",
       "utf8",
@@ -518,15 +500,12 @@ describe("provider session ID resolution for resume", () => {
     const resolver = new LocalTranscriptTokenResolver(home, {});
     const res = resolver.resolveCaseRoundTranscripts(wt, [
       { agent: "pi", startedAt: new Date(startMs).toISOString(), endedAt: new Date(endMs).toISOString(), sessionId: null, terminalHandle: "term_pi_1", orcaTaskId: "task_pi_1" },
-      // Reused terminal inherits sessionId and does not double-count tokens
       { agent: "pi", startedAt: new Date(endMs + 10_000).toISOString(), endedAt: new Date(endMs + 20_000).toISOString(), sessionId: null, terminalHandle: "term_pi_1", orcaTaskId: "task_pi_2" },
     ]);
     expect(res.roundSessionIds).toEqual([workerSid, workerSid]);
-    // 1500 + 600 + 400 + 250 + 150 = 2900
     expect(res.roundTokens).toEqual([2_900, null]);
     expect(res.caseTokens).toBe(2_900);
 
-    // Override session dir filters by header cwd and falls back to default dir when override lacks matching cwd
     const sharedOverrideDir = join(home, "shared-pi-sessions");
     mkdirSync(sharedOverrideDir, { recursive: true });
     const otherRepoFile = join(sharedOverrideDir, "2026-12-10T10-00-01-000Z_other.jsonl");
@@ -548,7 +527,6 @@ describe("provider session ID resolution for resume", () => {
     expect(fallbackRes.roundSessionIds).toEqual([workerSid]);
     expect(fallbackRes.caseTokens).toBe(2_900);
 
-    // Leading-tilde expansion for both PI_CODING_AGENT_DIR and PI_CODING_AGENT_SESSION_DIR under distinct cwd
     const tildeHome = mkdtempSync(join(tmpdir(), "owlgate-pi-tilde-home-"));
     const distinctCwd = mkdtempSync(join(tmpdir(), "owlgate-pi-tilde-cwd-"));
     tempDirs.push(tildeHome, distinctCwd);

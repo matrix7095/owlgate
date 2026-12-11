@@ -95,7 +95,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     h.setup({ subscriptions: [] });
     await flush();
 
-    // Global scope: verify collapsible order (托管 right before 额度保底, after Oracle)
     const globalTree = h.Panel();
     const globalText = collectText(globalTree);
     const idxOracle = globalText.indexOf("Oracle 方案 · 决策 · 仲裁");
@@ -109,7 +108,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const titles = collapsibles.map((c) => c.props["title"]);
     expect(titles).toEqual(["托管", "额度保底", "循环与轮换"]);
 
-    // Verify Global 托管 collapsible controls: quiet window input, timezone select, custom script input + demo toggle
     const delegationCol = collapsibles[0]!;
     const delInputs = findNodes(delegationCol, (n) => n.type === "Input");
     const delSelects = findNodes(delegationCol, (n) => n.type === "Select");
@@ -118,7 +116,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(delSelects[0]!.props["value"]).toBe("Asia/Shanghai");
     expect(findNodes(delegationCol, (n) => n.type === "Switch")).toHaveLength(0);
 
-    // Custom timezone mode: selecting __custom__ keeps Select on __custom__, never writes __custom__ into draft, and opens custom Input
     (delSelects[0]!.props["onChange"] as (v: string) => void)(CUSTOM_TIMEZONE_OPTION);
     const customTree = h.Panel();
     const customCol = findNodes(customTree, (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
@@ -132,13 +129,11 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(typingSelect.props["value"]).toBe(CUSTOM_TIMEZONE_OPTION);
     const typingOpts = typingSelect.props["options"] as Array<{ value: string }>;
     expect(typingOpts.some((o) => o.value === "Europe/Am")).toBe(false);
-    // Switching back to a preset exits custom mode and restores normal Select value
     (typingSelect.props["onChange"] as (v: string) => void)("Asia/Tokyo");
     const presetCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
     expect(findNodes(presetCol, (n) => n.type === "Input" && n.props["label"] === "自定义 IANA 时区")).toHaveLength(0);
     expect(findNodes(presetCol, (n) => n.type === "Select" && n.props["label"] === "时区")[0]!.props["value"]).toBe("Asia/Tokyo");
 
-    // Expand script demo, switch preset, and fill path
     const demoToggle = findNodes(presetCol, (n) => n.type === "Button" && collectText(n) === "查看示例")[0]!;
     (demoToggle.props["onPress"] as () => void)();
     const demoCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
@@ -153,11 +148,9 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const filledCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
     expect(findNodes(filledCol, (n) => n.type === "Input" && n.props["label"] === "自定义脚本路径")[0]!.props["value"]).toBe("~/.config/owlgate/probes/holiday-cn.mjs");
 
-    // Undo draft changes before testing repo switch below
     const undoBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!;
     (undoBtn.props["onPress"] as () => void)();
 
-    // Click 测试 button inside 托管
     const cleanCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
     const testBtn = findNodes(cleanCol, (n) => n.type === "Button" && collectText(n) === "测试")[0]!;
     (testBtn.props["onPress"] as () => void)();
@@ -165,7 +158,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(testScriptCalls).toHaveLength(1);
     expect(collectText(h.Panel())).toContain("脚本正常 · 当前托管（周末）");
 
-    // Switch to Repo scope: verify ONLY 1 switch (`允许本仓库托管`) inside 托管
     const repoSegBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("本仓库"))[0]!;
     (repoSegBtn.props["onPress"] as () => void)();
     await flush();
@@ -176,7 +168,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(repoSwitches[0]!.props["label"]).toBe("允许本仓库托管");
     expect(findNodes(repoDelCol, (n) => n.type === "Input")).toHaveLength(0);
 
-    // Toggle repo switch off and save -> patch only contains delegation.enabled (never global-only keys)
     (repoSwitches[0]!.props["onChange"] as (v: boolean) => void)(false);
     await flush();
     const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
@@ -274,14 +265,12 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     h.setup({ subscriptions: [] });
     await flush();
 
-    // Open lease drawer from footer 托管 button
     const openBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (openBtn.props["onPress"] as () => void)();
     const drawerText = collectText(h.Panel());
     expect(drawerText).toContain("签发托管租约");
     expect(drawerText).toContain("至 09:00");
 
-    // Pick 至 09:00 and toggle sync remote hosts, then click 签发租约
     const untilBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "至 09:00")[0]!;
     (untilBtn.props["onPress"] as () => void)();
     const syncSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("远端主机"))[0]!;
@@ -301,13 +290,11 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(activeText).toContain("待审阅托管决策");
     expect(activeText).toContain("基准 abcdef1 · 仅回滚本决策提交");
 
-    // Click 确认采纳 in handover section
     const acceptBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "确认采纳")[0]!;
     (acceptBtn.props["onPress"] as () => void)();
     await flush();
     expect(reviewCalls[0]).toEqual(expect.objectContaining({ caseId: "dec-ui-1", action: "accept" }));
 
-    // Click 撤销租约 in footer
     const revokeBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销租约")[0]!;
     (revokeBtn.props["onPress"] as () => void)();
     await flush();
@@ -392,7 +379,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const remoteCmds: Array<{ env: string; args: string[] }> = [];
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
     try {
-      // Create an originless local git repo named "service" (production slug = "local/service")
       execFileSync("git", ["init", "-b", "main", originlessLocalDir], { stdio: "ignore" });
       execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: originlessLocalDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: originlessLocalDir });
@@ -430,7 +416,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
                     repo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : "local/service",
                     verifiedOriginRepo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : null,
                     presence: "online", paused: false,
-                    // Stale historical pipeline entry at /srv/owlgate claiming matrix7095/owlgate despite changed live origin!
                     pipelines: isChanged ? [{ worktreePath: "/srv/owlgate", repo: "matrix7095/owlgate", branch: "main", updatedAt: "2026-12-01T00:00:00Z", state: "pass", totals: { durationMs: 0, tokens: 0, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [] }] : [],
                     delegation: { presence: "online", route: "default_online" },
                     policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
@@ -461,10 +446,8 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         storage: { get: async () => null, set: async () => {} },
       });
 
-      // Warm snapshot cache for ChangedOriginStalePipe so stale pipeline entry is in memory
       await handlers.get("v1.snapshot")!({ hostId: "env:ChangedOriginStalePipe" });
 
-      // F4 Case 1: Originless local repo ("local/service") must NOT sync to OriginlessRemote ("local/service")
       remoteCmds.length = 0;
       const originlessSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
@@ -477,7 +460,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(remoteCmds.some((c) => c.args[0] === "presence" && c.args[1] === "resting")).toBe(false);
       expect(originlessSync.skippedHosts).toHaveLength(3);
 
-      // F4 Case 2: Verified local origin -> matches ExactMatchRenamed (/srv/renamed-checkout), skips ChangedOriginStalePipe (live origin beats stale pipeline!) and OriginlessRemote
       remoteCmds.length = 0;
       const repoSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
@@ -496,7 +478,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(remoteCmds.some((c) => c.env === "OriginlessRemote" && c.args[0] === "presence")).toBe(false);
       expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:ChangedOriginStalePipe", "env:OriginlessRemote"]);
 
-      // F4 Case 3: Explicit global sync -> all 3 capable remotes receive --global
       remoteCmds.length = 0;
       const globalSync = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
@@ -507,7 +488,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(globalSync.ok).toBe(true);
       expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(3);
 
-      // F5: Remote reviewDecision inspects executed/manualRequired before res.ok (real CLI envelope for manual rollback vs executed Git rollback)
       const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {
         runRemote: async () => ({
           ok: true,
@@ -588,12 +568,10 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(String(infoBtn.props["tooltip"])).toContain("方案中 💡");
     expect(String(infoBtn.props["tooltip"])).toContain("需人工 ❗");
 
-    // Clicking the info icon expands the explanation inline without side effects
     (infoBtn.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("方案中 💡");
     expect(badgeCalls).toHaveLength(0);
 
-    // Toggling the single switch sends only enabled (no style selector)
     const badgeSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已开启")[0]!;
     (badgeSwitch.props["onChange"] as (v: boolean) => void)(false);
     await flush();
@@ -601,7 +579,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect("style" in (badgeCalls[0] as Record<string, unknown>)).toBe(false);
     expect(findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "已关闭")).toHaveLength(1);
 
-    // Non-emoji CLI style updates tooltip text to match actual badges
     badgeState = { enabled: true, style: "minimal" };
     const hMin = mountPanel(
       {
@@ -736,7 +713,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
             }
             if (args[0] === "presence" && args[1] === "resting") {
               if (envName === "LegacyAccept" || envName === "AutoDecideAccept") {
-                // Older host would silently accept bare presence resting without creating a bounded lease!
                 return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
               }
               if (envName === "CapableNoReceipt") {
@@ -775,8 +751,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
       const grant = handlers.get("v1.delegation.grantLease")!;
 
-      // 1) Incompatible hosts (missing delegation OR unrecognized auto_decide route) that would acknowledge presence mutation:
-      // direct global & repo grants fail with upgrade guidance and send NO presence command.
       for (const incompatibleEnv of ["LegacyAccept", "AutoDecideAccept"] as const) {
         for (const scopeType of ["global", "repo"] as const) {
           remoteCmds.length = 0;
@@ -792,7 +766,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         }
       }
 
-      // 2) Capable host returning missing lease receipt: direct global & repo grants fail.
       for (const scopeType of ["global", "repo"] as const) {
         const res = (await grant({
           hostId: "env:CapableNoReceipt",
@@ -804,7 +777,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         expect(res.error?.toLowerCase()).toContain("receipt");
       }
 
-      // 3) Capable host returning valid lease receipt: direct global & repo grants succeed with receipt.
       const directGlobalOk = (await grant({ hostId: "env:CapableValid", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
       expect(directGlobalOk.ok).toBe(true);
       expect(directGlobalOk.lease?.leaseId).toBe("lease-cap-global");
@@ -815,7 +787,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(directRepoOk.lease?.leaseId).toBe("lease-cap-repo");
       expect(directRepoOk.lease?.scopeType).toBe("repo");
 
-      // 4) syncRemoteHosts (both global and repo): LegacyAccept & AutoDecideAccept receive NO grant and are skipped with upgrade guidance; CapableNoReceipt is skipped; CapableValid succeeds.
       for (const scopeType of ["global", "repo"] as const) {
         remoteCmds.length = 0;
         const syncRes = (await grant({
@@ -837,7 +808,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         }
       }
 
-      // 5) Cold worker hydrated from persisted snapshotCache:v1 claiming a host was previously capable MUST still probe live before mutating!
       const cachedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const cachedCmds: Array<{ env: string; args: readonly string[] }> = [];
       const persistedGoodSnap: V1PanelSnapshot = {
@@ -879,7 +849,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           runRemote: async (envName, args) => {
             cachedCmds.push({ env: envName, args });
             if (args[0] === "status") {
-              // Live host is actually incompatible (no delegation)!
               return {
                 ok: true,
                 output: {
@@ -907,7 +876,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(hydratedDirect.error?.toLowerCase()).toContain("upgrade");
       expect(cachedCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
 
-      // 6) Invalid lease receipt where usedDecisions > maxDecisions is rejected.
       const badReceiptHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       createPluginWorker({
         v1DbPath: join(tmpDir, "f2-bad-receipt.sqlite"),
@@ -985,7 +953,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           },
         });
 
-      // Independent checks: missing pipelines, missing cliVersion (even with cached knownCliVersion), invalid cliVersion, missing delegation, invalid delegation
       const noPipelines = await mkSnapFrom({ ...completeData, pipelines: undefined });
       expect(noPipelines.hostError).toContain("pipelines");
       expect(noPipelines.hostError?.toLowerCase()).toContain("upgrade");
@@ -1062,7 +1029,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(restingDefaultOnlineMismatch.cliUpdateAvailable).toBe(true);
       expect(restingDefaultOnlineMismatch.hostError).toContain("delegation");
 
-      // Worker path: cached valid cliVersion from first snapshot must NOT conceal missing cliVersion on a subsequent live response
       let liveStatusSeq = 0;
       const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       createPluginWorker({
@@ -1105,17 +1071,14 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(secondLiveMissingVer.cliUpdateAvailable).toBe(true);
       expect(secondLiveMissingVer.hostError).toContain("cliVersion");
       expect(secondLiveMissingVer.hostError?.toLowerCase()).toContain("upgrade");
-      // Non-forced snapshot with maxAgeMs must NOT resurrect firstLive from goodHostSnap after host became incompatible!
       const afterIncompatibleNonForced = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 60_000 })) as V1PanelSnapshot;
       expect(afterIncompatibleNonForced.cliVersion).toBeNull();
       expect(afterIncompatibleNonForced.cliUpdateAvailable).toBe(true);
       expect(afterIncompatibleNonForced.hostError).toContain("cliVersion");
-      // Same-version CLI missing delegation must also preserve cliUpdateAvailable through worker decorateSnapshot!
       const fourthLiveNoDelegation = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
       expect(fourthLiveNoDelegation.cliVersion).toBe("3.5.0");
       expect(fourthLiveNoDelegation.cliUpdateAvailable).toBe(true);
       expect(fourthLiveNoDelegation.hostError).toContain("delegation");
-      // Same-version CLI with unrecognized delegation route (`auto_decide`) must also be flagged as incompatible through worker decorateSnapshot!
       const fifthLiveAutoDecide = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
       expect(fifthLiveAutoDecide.cliVersion).toBe("3.5.0");
       expect(fifthLiveAutoDecide.delegation).toBeUndefined();
@@ -1123,7 +1086,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(fifthLiveAutoDecide.hostError).toContain("delegation");
       expect(fifthLiveAutoDecide.hostError?.toLowerCase()).toContain("upgrade");
 
-      // Panel rendering: incomplete snapshots (including real worker-decorated snapshots and pending decisions) surface CLI-outdated upgrade notice + Upgrade button and keep delegation controls unavailable
       const noPipelinesWithPending = await mkSnapFrom({
         ...completeData,
         pipelines: undefined,
@@ -1158,7 +1120,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         expect(txt).not.toContain("签发托管租约");
       }
 
-      // Complete current-protocol snapshot stays usable in panel (delegation button opens drawer)
       const completeSnap = await mkSnapFrom(completeData);
       expect(completeSnap.hostError).toBeNull();
       const hGood = mountPanel(

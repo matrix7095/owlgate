@@ -41,7 +41,6 @@ describe("tools/showcase-sync", () => {
   });
 
   it("triggers immediately on major bumps, strictly on weeklyDay for minor bumps, and skips off-days/patch/open PR/gh errors", () => {
-    // Major bump triggers any weekday
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -52,7 +51,6 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: true, reason: "major_bump" });
 
-    // Minor bump waits until weeklyDay even when 8 days old (Tuesday != Monday)
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -64,7 +62,6 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: false, reason: "minor_waiting_weekly_day" });
 
-    // 8-day-old minor bump triggers on Monday (configured weeklyDay)
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -76,7 +73,6 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: true, reason: "minor_bump_weekly" });
 
-    // Patch bump skips even on weeklyDay
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -87,7 +83,6 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: false, reason: "up_to_date" });
 
-    // Open sync PR skips even on major bump
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -98,7 +93,6 @@ describe("tools/showcase-sync", () => {
       }),
     ).toMatchObject({ shouldRun: false, reason: "open_sync_pr_exists" });
 
-    // gh failure fails safe to skip
     expect(
       evaluateShowcasePrecheck({
         syncedVersion: "3.2.2",
@@ -156,7 +150,6 @@ describe("tools/showcase-sync", () => {
   });
 
   it("computes weekday accurately in Asia/Shanghai timezone", () => {
-    // 2026-12-06T20:30:00Z is Monday 2026-12-07 04:30 in Asia/Shanghai
     expect(getDayOfWeekInTimezone(new Date("2026-12-06T20:30:00Z"), "Asia/Shanghai")).toBe(1);
   });
 });
