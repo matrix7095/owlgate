@@ -83,15 +83,35 @@ if [[ "$DO_SHOTS" -eq 1 && -z "$VIEWS" && "$LOCALE" == "en" ]]; then
   VIEWS="timeline_worktree_en,timeline_project_en,timeline_host_en,settings_policy_en,settings_system_en"
 fi
 
+assert_out_dir_empty() {
+  local dir="$1"
+  if [[ -L "$dir" && ! -e "$dir" ]]; then
+    echo "ERROR: --out path is a broken symlink: ${dir}" >&2
+    return 2
+  fi
+  if [[ -e "$dir" && ! -d "$dir" ]]; then
+    echo "ERROR: --out path exists and is not a directory: ${dir}" >&2
+    return 2
+  fi
+  if [[ -d "$dir" ]]; then
+    local entries
+    entries="$(node -e '
+      const fs = require("node:fs");
+      const resolved = fs.realpathSync(process.argv[1]);
+      process.stdout.write(String(fs.readdirSync(resolved).length));
+    ' "$dir")"
+    if [[ "$entries" != "0" ]]; then
+      echo "ERROR: --out directory is not empty: ${dir}. Pass a new or empty directory to preserve existing artifacts." >&2
+      return 2
+    fi
+  fi
+}
+
 if [[ "$DO_SHOTS" -eq 1 ]]; then
   if [[ -z "$OUT_DIR" ]]; then
     OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/owlgate-win-shots-XXXXXX")"
-  elif [[ -e "$OUT_DIR" && ! -d "$OUT_DIR" ]]; then
-    echo "ERROR: --out path exists and is not a directory: ${OUT_DIR}" >&2
-    exit 2
-  elif [[ -d "$OUT_DIR" && -n "$(find "$OUT_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
-    echo "ERROR: --out directory is not empty: ${OUT_DIR}. Pass a new or empty directory to preserve existing artifacts." >&2
-    exit 2
+  else
+    assert_out_dir_empty "$OUT_DIR" || exit $?
   fi
 fi
 
@@ -150,6 +170,7 @@ ps_quote() {
 LOCAL_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.tar.gz")"
 LOCAL_PS1="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.ps1")"
 LOCAL_SHOTS_TAR="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-shots-XXXXXX.tar.gz")"
+LOCAL_SHOTS_EXTRACT=""
 LOCAL_REMOTE_LOG="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-remote-XXXXXX.log")"
 REMOTE_STAGE=""
 REMOTE_ARCHIVE=""
@@ -158,6 +179,9 @@ REMOTE_SCRIPT=""
 cleanup() {
   local rc=$?
   rm -f "$LOCAL_ARCHIVE" "$LOCAL_PS1" "$LOCAL_SHOTS_TAR" "$LOCAL_REMOTE_LOG" 2>/dev/null || true
+  if [[ -n "$LOCAL_SHOTS_EXTRACT" ]]; then
+    rm -rf "$LOCAL_SHOTS_EXTRACT" 2>/dev/null || true
+  fi
   if [[ -n "$REMOTE_STAGE" ]]; then
     local cleanup_ps cleanup_enc
     cleanup_ps="foreach (\$p in @($(ps_quote "$REMOTE_STAGE"), $(ps_quote "$REMOTE_ARCHIVE"), $(ps_quote "$REMOTE_SCRIPT"))) { if (\$p -and (Test-Path -LiteralPath \$p)) { Remove-Item -LiteralPath \$p -Recurse -Force -ErrorAction SilentlyContinue } }"
@@ -589,12 +613,62 @@ set -e
 SHOTS_STATUS="$(tr -d '\r' < "$LOCAL_REMOTE_LOG" | grep -E '^\[win-panel-check\] SHOTS_STATUS=(ok|partial)$' | tail -n 1 | cut -d= -f2 || true)"
 
 if [[ "$DO_SHOTS" -eq 1 && ( "$SHOTS_STATUS" == "ok" || "$SHOTS_STATUS" == "partial" || "$REMOTE_RC" -eq 0 || "$REMOTE_RC" -eq 42 ) ]]; then
-  mkdir -p "$OUT_DIR"
   echo "[win-panel-check] Copying shots + run.log back to ${OUT_DIR}..."
   scp "${SSH_OPTS[@]}" "${WIN_HOST}:${REMOTE_SHOTS_TAR_SCP}" "$LOCAL_SHOTS_TAR" >/dev/null
-  tar -xzf "$LOCAL_SHOTS_TAR" -C "$OUT_DIR"
+  LOCAL_SHOTS_EXTRACT="$(mktemp -d "${TMPDIR:-/tmp}/owlgate-panel-shots-extract-XXXXXX")"
+  tar -xzf "$LOCAL_SHOTS_TAR" -C "$LOCAL_SHOTS_EXTRACT"
   rm -f "$LOCAL_SHOTS_TAR"
-  PNG_COUNT="$(find "$OUT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l | tr -d ' ')"
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const srcRoot = fs.realpathSync(process.argv[1]);
+    const outArg = process.argv[2];
+    if (fs.existsSync(outArg) && !fs.statSync(outArg).isDirectory()) {
+      console.error(`ERROR: --out path exists and is not a directory: ${outArg}`);
+      process.exit(2);
+    }
+    fs.mkdirSync(outArg, { recursive: true });
+    const outRoot = fs.realpathSync(outArg);
+    if (fs.readdirSync(outRoot).length > 0) {
+      console.error(`ERROR: --out directory became non-empty after preflight: ${outArg}. Preserving existing artifacts.`);
+      process.exit(2);
+    }
+    const collect = (dir, rel = "") => {
+      const files = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
+        const nextRel = rel ? path.join(rel, entry.name) : entry.name;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...collect(full, nextRel));
+        } else if (entry.isFile()) {
+          files.push({ src: full, rel: nextRel });
+        }
+      }
+      return files;
+    };
+    const files = collect(srcRoot);
+    for (const f of files) {
+      const dst = path.resolve(outRoot, f.rel);
+      if (!dst.startsWith(outRoot + path.sep)) {
+        console.error(`ERROR: Refusing unsafe archive entry path: ${f.rel}`);
+        process.exit(2);
+      }
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      try {
+        fs.copyFileSync(f.src, dst, fs.constants.COPYFILE_EXCL);
+      } catch (err) {
+        if (err && err.code === "EEXIST") {
+          console.error(`ERROR: Refusing to overwrite existing file in --out: ${dst}`);
+          process.exit(2);
+        }
+        throw err;
+      }
+    }
+  ' "$LOCAL_SHOTS_EXTRACT" "$OUT_DIR"
+  rm -rf "$LOCAL_SHOTS_EXTRACT"
+  LOCAL_SHOTS_EXTRACT=""
+  PNG_COUNT="$(find -H "$OUT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l | tr -d ' ')"
   echo "[win-panel-check] Local artifacts in ${OUT_DIR}: ${PNG_COUNT} PNG(s), run.log=$(test -f "${OUT_DIR}/run.log" && echo yes || echo no)"
   if [[ "$SHOTS_STATUS" == "partial" || "$REMOTE_RC" -eq 42 || "$PNG_COUNT" -eq 0 ]]; then
     echo "ERROR: Scenario shot capture had missing PNGs. Inspect ${OUT_DIR}/run.log:" >&2
