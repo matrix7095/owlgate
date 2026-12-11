@@ -24,7 +24,7 @@ export interface ReviewerSpecInput {
   readonly incrementalChangedFiles?: readonly string[]; readonly conclusionPath: string; readonly approvedPlanPath?: string | null;
   readonly planAdvisoryWatchpoints?: readonly PlanAdvisoryWatchpoint[]; readonly priorFindings?: readonly PriorFindingContext[];
   readonly reservedFindingIds?: readonly string[]; readonly overruledFindings?: readonly OverruledFindingContext[];
-  readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly retryErrors?: readonly string[];
+  readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[];
 }
 export interface FilterOverruledResult { readonly conclusion: ReviewerConclusion; readonly ignoredOverruledIds: readonly string[]; }
 export interface RawDiffEntry { readonly path: string; readonly oldMode: string; readonly newMode: string; readonly oldBlob: string; readonly newBlob: string; readonly status: string; }
@@ -342,12 +342,13 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     const trimmed = filtered.length > 16_000 ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`git diff ${input.lastReviewedSha ?? input.baseSha}..${input.headSha}\` for full changes)` : filtered;
     appendUntrustedBlock(lines, "## Incremental Diff Since Last Reviewed Commit", "DIFF", trimmed, "diff");
   }
+  if (input.rubricsSection?.trim()) lines.push("", input.rubricsSection.trim());
   appendRetryErrorsSection(lines, input.retryErrors, "## Previous Conclusion Format Errors (Fix and Re-Write)");
   appendJsonFormatSection(lines, `Write a single valid JSON object to \`${input.conclusionPath}\` (do NOT modify any repository files):`, {
     verdict: "PASS | BLOCK", head_sha: input.headSha, summary: "One-sentence verdict summary",
-    findings: [{ id: "F1", severity: "blocker | major | minor", file: "src/example.ts", line: 42, claim: "What the defect is", evidence: "Why it is broken", repro: null, acceptance_criteria: "Exact pass condition, all sibling entry points to update, and required regression test(s) (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null }],
+    findings: [{ id: "F1", severity: "blocker | major | minor", file: "src/example.ts", line: 42, claim: "What the defect is", evidence: "Why it is broken", repro: null, acceptance_criteria: "Exact pass condition, all sibling entry points to update, and required regression test(s) (REQUIRED non-empty for blocker; null allowed for major/minor)", prior_id: null, rubric_id: null }],
     resolved_prior_ids: [],
-  }, `Rules: \`verdict\` MUST be \`BLOCK\` iff at least one finding has \`severity: "blocker"\`; if only \`major\`/\`minor\` or empty findings, \`verdict\` MUST be \`PASS\`. Every \`blocker\` MUST provide non-empty \`acceptance_criteria\`. \`file\` MUST be a repository-relative path (e.g. \`src/example.ts\`, no leading \`./\` or absolute path) or \`null\`. \`head_sha\` MUST equal \`${input.headSha}\`.`);
+  }, `Rules: \`verdict\` MUST be \`BLOCK\` iff at least one finding has \`severity: "blocker"\`; if only \`major\`/\`minor\` or empty findings, \`verdict\` MUST be \`PASS\`. Every \`blocker\` MUST provide non-empty \`acceptance_criteria\`. \`file\` MUST be a repository-relative path (e.g. \`src/example.ts\`, no leading \`./\` or absolute path) or \`null\`. \`head_sha\` MUST equal \`${input.headSha}\`. Set \`rubric_id\` ONLY when a finding comes specifically from an active rubric (leave \`null\` for core defects).`);
   return `${lines.join("\n")}\n`;
 }
 

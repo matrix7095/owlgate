@@ -97,9 +97,20 @@ export interface FindingRecord {
   readonly line: number | null;
   readonly claim: string;
   readonly acceptanceCriteria?: string | null;
+  readonly rubricId?: string | null;
   readonly status: FindingStatus;
   readonly dispute: string | null;
   readonly rulingReason: string | null;
+}
+
+export interface RubricStatsRecord {
+  readonly rubricId: string;
+  readonly total: number;
+  readonly overruled: number;
+  readonly resolved: number;
+  readonly open: number;
+  readonly upheld: number;
+  readonly effectiveFalsePositiveRate: number;
 }
 
 export interface CaseFilter {
@@ -126,6 +137,7 @@ export interface StorePort {
   upsertFinding(record: FindingRecord): void;
   getFinding(caseId: string, findingId: string): FindingRecord | null;
   listFindings(caseId: string, status?: FindingStatus): readonly FindingRecord[];
+  listRubricStats?(sinceIso?: string): readonly RubricStatsRecord[];
 
   getSetting(key: string): string | null;
   setSetting(key: string, value: string): void;

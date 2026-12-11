@@ -13,7 +13,7 @@ import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
   type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
-  type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
+  type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type RubricCatalogItemView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
 const REMOTE_ROOT_PROBE_TTL_MS = 5 * 60 * 1000;
@@ -243,6 +243,29 @@ function mapRemoteWorktreeDiff(raw: unknown): WorktreeDiffSummaryView | null {
     : null;
 }
 
+function parseRemoteRubricsCatalog(raw: unknown): readonly RubricCatalogItemView[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: RubricCatalogItemView[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const id = asStr(o["id"]), ns = asStr(o["namespace"]), desc = asStr(o["description"]), sourcePath = asStr(o["sourcePath"]);
+    if (!id || (ns !== "owlgate" && ns !== "user" && ns !== "repo")) continue;
+    const roles = Array.isArray(o["roles"]) ? o["roles"].filter((r): r is "reviewer" | "oracle" => r === "reviewer" || r === "oracle") : [];
+    const stages = Array.isArray(o["stages"]) ? o["stages"].filter((s): s is "review" | "plan" | "decide" | "arbitrate" => s === "review" || s === "plan" || s === "decide" || s === "arbitrate") : [];
+    const paths = Array.isArray(o["paths"]) ? o["paths"].filter((p): p is string => typeof p === "string") : ["**/*"];
+    const defEnf = o["defaultEnforcement"] === "off" || o["defaultEnforcement"] === "advisory" || o["defaultEnforcement"] === "blocking" ? o["defaultEnforcement"] : "advisory";
+    out.push({
+      id, namespace: ns, version: typeof o["version"] === "number" ? o["version"] : 1,
+      description: desc ?? "", roles, stages, paths, defaultEnforcement: defEnf,
+      estimatedTokens: typeof o["estimatedTokens"] === "number" ? o["estimatedTokens"] : 0,
+      sourcePath: sourcePath ?? "", hasPrecheck: o["hasPrecheck"] === true,
+      preview: asStr(o["preview"]) ?? "",
+    });
+  }
+  return out;
+}
+
 export async function buildPairedEnvSnapshot(
   envName: string,
   options: {
@@ -380,13 +403,18 @@ export async function buildPairedEnvSnapshot(
         style: isWorktreeBadgeStyle((rawBadge as Record<string, unknown>)["style"]) ? ((rawBadge as Record<string, unknown>)["style"] as WorktreeBadgeStyle) : DEFAULT_WORKTREE_BADGE_CONFIG.style,
       }
     : DEFAULT_WORKTREE_BADGE_CONFIG;
+  const rubricsCatalog = parseRemoteRubricsCatalog(data["rubricsCatalog"]);
+  const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w): w is string => typeof w === "string") : undefined;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
     presence: delegation.presence, delegation, paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
     ...(worktreeDiff ? { worktreeDiff } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
-    ...(globalPolicy ? { globalPolicy } : {}), dataStale: false, lastSuccessAt: nowIso,
+    ...(globalPolicy ? { globalPolicy } : {}),
+    ...(rubricsCatalog ? { rubricsCatalog } : {}),
+    ...(rubricsWarnings && rubricsWarnings.length > 0 ? { rubricsWarnings } : {}),
+    dataStale: false, lastSuccessAt: nowIso,
   };
 }
 

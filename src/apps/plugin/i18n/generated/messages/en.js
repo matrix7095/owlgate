@@ -323,6 +323,39 @@
 /** @typedef {{}} Quota_Tag_BelowInputs */
 /** @typedef {{}} Quota_Tag_ExhaustedInputs */
 /** @typedef {{}} Quota_UnavailableInputs */
+/** @typedef {{}} Rubrics_Baseline_AlwaysInputs */
+/** @typedef {{}} Rubrics_Baseline_TitleInputs */
+/** @typedef {{ id: NonNullable<unknown> }} Rubrics_Created_NoticeInputs */
+/** @typedef {{}} Rubrics_Empty_CustomInputs */
+/** @typedef {{}} Rubrics_Enforcement_AdvisoryInputs */
+/** @typedef {{}} Rubrics_Enforcement_BlockingInputs */
+/** @typedef {{}} Rubrics_Enforcement_LabelInputs */
+/** @typedef {{}} Rubrics_Enforcement_OffInputs */
+/** @typedef {{}} Rubrics_Group_CustomInputs */
+/** @typedef {{}} Rubrics_Group_OracleInputs */
+/** @typedef {{}} Rubrics_Group_ReviewerInputs */
+/** @typedef {{ paths: NonNullable<unknown> }} Rubrics_Meta_PathsInputs */
+/** @typedef {{}} Rubrics_Meta_Paths_NondiffInputs */
+/** @typedef {{ roles: NonNullable<unknown>, tokens: NonNullable<unknown> }} Rubrics_Meta_Roles_TokensInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Rubrics_Meta_SourceInputs */
+/** @typedef {{}} Rubrics_New_CreateInputs */
+/** @typedef {{}} Rubrics_New_PlaceholderInputs */
+/** @typedef {{}} Rubrics_New_TemplateInputs */
+/** @typedef {{}} Rubrics_Open_FileInputs */
+/** @typedef {{ tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_Over_BudgetInputs */
+/** @typedef {{}} Rubrics_Precheck_TagInputs */
+/** @typedef {{}} Rubrics_Remote_Create_UnsupportedInputs */
+/** @typedef {{}} Rubrics_Remote_Local_OnlyInputs */
+/** @typedef {{}} Rubrics_Source_BuiltinInputs */
+/** @typedef {{}} Rubrics_Source_GlobalInputs */
+/** @typedef {{}} Rubrics_Source_RepoInputs */
+/** @typedef {{}} Rubrics_Stage_ArbitrateInputs */
+/** @typedef {{}} Rubrics_Stage_DecideInputs */
+/** @typedef {{}} Rubrics_Stage_PlanInputs */
+/** @typedef {{}} Rubrics_Stage_ReviewInputs */
+/** @typedef {{ active: NonNullable<unknown>, tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_SummaryInputs */
+/** @typedef {{ max: NonNullable<unknown> }} Rubrics_Summary_EmptyInputs */
+/** @typedef {{}} Rubrics_TitleInputs */
 /** @typedef {{}} Scope_HostInputs */
 /** @typedef {{}} Scope_ProjectInputs */
 /** @typedef {{}} Scope_WorktreeInputs */
@@ -1972,6 +2005,138 @@ export const quota_tag_exhausted = /** @type {(inputs: Quota_Tag_ExhaustedInputs
 
 export const quota_unavailable = /** @type {(inputs: Quota_UnavailableInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Quota unavailable`)
+};
+
+export const rubrics_baseline_always = /** @type {(inputs: Rubrics_Baseline_AlwaysInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Always on`)
+};
+
+export const rubrics_baseline_title = /** @type {(inputs: Rubrics_Baseline_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Core baseline · Read-only gate & noise filter`)
+};
+
+export const rubrics_created_notice = /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Created rubric template ${i?.id}`)
+};
+
+export const rubrics_empty_custom = /** @type {(inputs: Rubrics_Empty_CustomInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`No custom rubrics found in .owlgate/rubrics/ or ~/.config/owlgate/rubrics/`)
+};
+
+export const rubrics_enforcement_advisory = /** @type {(inputs: Rubrics_Enforcement_AdvisoryInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Advisory`)
+};
+
+export const rubrics_enforcement_blocking = /** @type {(inputs: Rubrics_Enforcement_BlockingInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Blocking`)
+};
+
+export const rubrics_enforcement_label = /** @type {(inputs: Rubrics_Enforcement_LabelInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Enforcement`)
+};
+
+export const rubrics_enforcement_off = /** @type {(inputs: Rubrics_Enforcement_OffInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Off`)
+};
+
+export const rubrics_group_custom = /** @type {(inputs: Rubrics_Group_CustomInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Custom · repo/* · user/*`)
+};
+
+export const rubrics_group_oracle = /** @type {(inputs: Rubrics_Group_OracleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Oracle · Plan & Decide`)
+};
+
+export const rubrics_group_reviewer = /** @type {(inputs: Rubrics_Group_ReviewerInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Reviewer · Code review`)
+};
+
+export const rubrics_meta_paths = /** @type {(inputs: Rubrics_Meta_PathsInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Paths: ${i?.paths}`)
+};
+
+export const rubrics_meta_paths_nondiff = /** @type {(inputs: Rubrics_Meta_Paths_NondiffInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Paths: ignored on Plan/Decide`)
+};
+
+export const rubrics_meta_roles_tokens = /** @type {(inputs: Rubrics_Meta_Roles_TokensInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Roles: ${i?.roles} · ${i?.tokens} tok`)
+};
+
+export const rubrics_meta_source = /** @type {(inputs: Rubrics_Meta_SourceInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Source: ${i?.path}`)
+};
+
+export const rubrics_new_create = /** @type {(inputs: Rubrics_New_CreateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Create`)
+};
+
+export const rubrics_new_placeholder = /** @type {(inputs: Rubrics_New_PlaceholderInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Rubric slug (e.g. sql-safety)`)
+};
+
+export const rubrics_new_template = /** @type {(inputs: Rubrics_New_TemplateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`+ New rubric template`)
+};
+
+export const rubrics_open_file = /** @type {(inputs: Rubrics_Open_FileInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Open file`)
+};
+
+export const rubrics_over_budget = /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Active rubrics exceed stage token budget (${i?.tokens}/${i?.max} tok)`)
+};
+
+export const rubrics_precheck_tag = /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Pre-scan`)
+};
+
+export const rubrics_remote_create_unsupported = /** @type {(inputs: Rubrics_Remote_Create_UnsupportedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Creating rubric templates is only supported on the local host`)
+};
+
+export const rubrics_remote_local_only = /** @type {(inputs: Rubrics_Remote_Local_OnlyInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Available on local host only`)
+};
+
+export const rubrics_source_builtin = /** @type {(inputs: Rubrics_Source_BuiltinInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Built-in`)
+};
+
+export const rubrics_source_global = /** @type {(inputs: Rubrics_Source_GlobalInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Global`)
+};
+
+export const rubrics_source_repo = /** @type {(inputs: Rubrics_Source_RepoInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Repo`)
+};
+
+export const rubrics_stage_arbitrate = /** @type {(inputs: Rubrics_Stage_ArbitrateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Arbitrate`)
+};
+
+export const rubrics_stage_decide = /** @type {(inputs: Rubrics_Stage_DecideInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Decide`)
+};
+
+export const rubrics_stage_plan = /** @type {(inputs: Rubrics_Stage_PlanInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Plan`)
+};
+
+export const rubrics_stage_review = /** @type {(inputs: Rubrics_Stage_ReviewInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Review`)
+};
+
+export const rubrics_summary = /** @type {(inputs: Rubrics_SummaryInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.active} active · ${i?.tokens}/${i?.max} tok`)
+};
+
+export const rubrics_summary_empty = /** @type {(inputs: Rubrics_Summary_EmptyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`None active · 0/${i?.max} tok`)
+};
+
+export const rubrics_title = /** @type {(inputs: Rubrics_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Rubrics`)
 };
 
 export const scope_host = /** @type {(inputs: Scope_HostInputs) => LocalizedString} */ () => {

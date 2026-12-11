@@ -7,6 +7,7 @@ import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOve
 import { findForbiddenRepoDelegationKeys, isValidIanaTimezone, resolveDelegationConfig } from "../../kernel/delegation.js";
 import { resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../kernel/policy.js";
 import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.js";
+import { resolveRubricsConfig } from "../../kernel/rubrics.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
@@ -44,6 +45,17 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
     const lDel = resolveDelegationConfig(lowerPolicy);
     if (repoOverlay.delegation.enabled !== undefined && repoOverlay.delegation.enabled === lDel.enabled) out.push("delegation.enabled");
     if (sameJson(repoOverlay.delegation.allowed_paths, lDel.allowed_paths)) out.push("delegation.allowed_paths");
+  }
+  if (repoOverlay.rubrics) {
+    const lRub = resolveRubricsConfig(lowerPolicy);
+    if (repoOverlay.rubrics.max_tokens_per_stage !== undefined && repoOverlay.rubrics.max_tokens_per_stage === lRub.maxTokensPerStage) out.push("rubrics.max_tokens_per_stage");
+    if (repoOverlay.rubrics.items) {
+      for (const [id, entry] of Object.entries(repoOverlay.rubrics.items)) {
+        if (!entry) continue;
+        const lower = lRub.items[id];
+        if (lower && entry.enforcement === lower.enforcement && sameJson(entry.paths ?? null, lower.paths ?? null)) out.push(`rubrics.items.${id}`);
+      }
+    }
   }
   if (sameJson(repoOverlay.rules, lowerPolicy.rules)) out.push("rules");
   return out;
@@ -150,6 +162,15 @@ function normalizeWrittenLayer(obj: Record<string, unknown>): Record<string, unk
   if (isPlainObject(next["delegation"])) {
     for (const k of DELEGATION_KEYS) if (next["delegation"][k] === null || (k === "script" && typeof next["delegation"][k] === "string" && !next["delegation"][k].trim())) delete next["delegation"][k];
     if (Object.keys(next["delegation"]).length === 0) delete next["delegation"];
+  }
+  if (isPlainObject(next["rubrics"])) {
+    if (isPlainObject(next["rubrics"]["items"])) {
+      for (const [id, entry] of Object.entries(next["rubrics"]["items"])) {
+        if (entry === null || (isPlainObject(entry) && Object.keys(entry).length === 0)) delete next["rubrics"]["items"][id];
+      }
+      if (Object.keys(next["rubrics"]["items"]).length === 0) delete next["rubrics"]["items"];
+    }
+    if (Object.keys(next["rubrics"]).length === 0) delete next["rubrics"];
   }
   for (const k of ["cross_family", "roles", "review", "oracle"]) if (isPlainObject(next[k]) && Object.keys(next[k]).length === 0) delete next[k];
   if (next["version"] === undefined) next["version"] = 1;
@@ -293,6 +314,30 @@ export function applyPolicyPatch(input: BaseWriteInput & { readonly patch: Recor
       }
       if (Object.keys(dst).length > 0) next["delegation"] = dst;
       else delete next["delegation"];
+    }
+    if (isPlainObject(patch["rubrics"])) {
+      const dst = isPlainObject(next["rubrics"]) ? { ...next["rubrics"] } : {};
+      if (patch["rubrics"]["max_tokens_per_stage"] !== undefined) {
+        if (patch["rubrics"]["max_tokens_per_stage"] === null) delete dst["max_tokens_per_stage"];
+        else dst["max_tokens_per_stage"] = patch["rubrics"]["max_tokens_per_stage"];
+      }
+      if (isPlainObject(patch["rubrics"]["items"])) {
+        const dstItems = isPlainObject(dst["items"]) ? { ...dst["items"] } : {};
+        for (const [id, entry] of Object.entries(patch["rubrics"]["items"])) {
+          if (entry === undefined) continue;
+          if (entry === null) delete dstItems[id];
+          else if (isPlainObject(entry)) {
+            const cur = isPlainObject(dstItems[id]) ? { ...dstItems[id] } : {};
+            if (entry["enforcement"] !== undefined) cur["enforcement"] = entry["enforcement"];
+            if (entry["paths"] !== undefined) cur["paths"] = structuredClone(entry["paths"]);
+            dstItems[id] = cur;
+          }
+        }
+        if (Object.keys(dstItems).length > 0) dst["items"] = dstItems;
+        else delete dst["items"];
+      }
+      if (Object.keys(dst).length > 0) next["rubrics"] = dst;
+      else delete next["rubrics"];
     }
     return null;
   });

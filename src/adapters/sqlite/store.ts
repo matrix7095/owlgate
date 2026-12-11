@@ -6,7 +6,7 @@ import { normalizeWorktreePath } from "../fs/path.js";
 import type {
   CaseFilter, CaseKind, CaseRecord, CaseRole, CaseStatus, DelegationDecisionRecord, DelegationLeaseRecord,
   DelegationLeaseScope, DelegationReviewStatus, FindingRecord, FindingSeverity, FindingStatus, RoundRecord,
-  RoundTrigger, StorePort,
+  RoundTrigger, RubricStatsRecord, StorePort,
 } from "../../ports/store.js";
 
 export const defaultV1StateDir = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
@@ -83,7 +83,7 @@ const mapRoundRow = (r: RowObj): RoundRecord => ({
 const mapFindingRow = (r: RowObj): FindingRecord => ({
   caseId: String(r["case_id"]), findingId: String(r["finding_id"]), firstRound: Number(r["first_round"]), lastRound: Number(r["last_round"]),
   severity: r["severity"] as FindingSeverity, file: optStr(r, "file"), line: optNum(r, "line"), claim: String(r["claim"]),
-  acceptanceCriteria: optStr(r, "acceptance_criteria"), status: r["status"] as FindingStatus,
+  acceptanceCriteria: optStr(r, "acceptance_criteria"), rubricId: optStr(r, "rubric_id"), status: r["status"] as FindingStatus,
   dispute: optStr(r, "dispute"), rulingReason: optStr(r, "ruling_reason"),
 });
 
@@ -111,6 +111,7 @@ export class SqliteV1Store implements StorePort {
     this.ensureColumn("rounds", "cli_version", "TEXT");
     this.ensureColumn("rounds", "prompt_hash", "TEXT");
     this.ensureColumn("findings", "acceptance_criteria", "TEXT");
+    this.ensureColumn("findings", "rubric_id", "TEXT");
   }
 
   private ensureColumn(table: "rounds" | "findings", column: string, definition: string): void {
@@ -171,10 +172,10 @@ export class SqliteV1Store implements StorePort {
 
   upsertFinding(r: FindingRecord): void {
     this.db.prepare(
-      "INSERT INTO findings (case_id, finding_id, first_round, last_round, severity, file, line, claim, acceptance_criteria, status, dispute, ruling_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "INSERT INTO findings (case_id, finding_id, first_round, last_round, severity, file, line, claim, acceptance_criteria, rubric_id, status, dispute, ruling_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
       "ON CONFLICT(case_id, finding_id) DO UPDATE SET last_round=excluded.last_round, severity=excluded.severity, file=excluded.file, line=excluded.line, claim=excluded.claim, " +
-      "acceptance_criteria=COALESCE(excluded.acceptance_criteria, findings.acceptance_criteria), status=excluded.status, dispute=excluded.dispute, ruling_reason=excluded.ruling_reason",
-    ).run(r.caseId, r.findingId, r.firstRound, r.lastRound, r.severity, r.file, r.line, r.claim, r.acceptanceCriteria ?? null, r.status, r.dispute, r.rulingReason);
+      "acceptance_criteria=COALESCE(excluded.acceptance_criteria, findings.acceptance_criteria), rubric_id=COALESCE(excluded.rubric_id, findings.rubric_id), status=excluded.status, dispute=excluded.dispute, ruling_reason=excluded.ruling_reason",
+    ).run(r.caseId, r.findingId, r.firstRound, r.lastRound, r.severity, r.file, r.line, r.claim, r.acceptanceCriteria ?? null, r.rubricId ?? null, r.status, r.dispute, r.rulingReason);
   }
 
   getFinding(caseId: string, findingId: string): FindingRecord | null { const row = this.getRow("SELECT * FROM findings WHERE case_id = ? AND finding_id = ?", caseId, findingId); return row ? mapFindingRow(row) : null; }
@@ -184,6 +185,26 @@ export class SqliteV1Store implements StorePort {
       ? this.allRows("SELECT * FROM findings WHERE case_id = ? AND status = ? ORDER BY finding_id ASC", caseId, status)
       : this.allRows("SELECT * FROM findings WHERE case_id = ? ORDER BY finding_id ASC", caseId);
     return rows.map(mapFindingRow);
+  }
+
+  listRubricStats(sinceIso?: string): readonly RubricStatsRecord[] {
+    const sql = sinceIso
+      ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND c.updated_at >= ? GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC"
+      : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
+    const rows = sinceIso ? this.allRows(sql, sinceIso) : this.allRows(sql);
+    return rows.map((r) => {
+      const total = Number(r["total"] ?? 0);
+      const overruled = Number(r["overruled"] ?? 0);
+      return {
+        rubricId: String(r["rubric_id"]),
+        total,
+        overruled,
+        resolved: Number(r["resolved"] ?? 0),
+        open: Number(r["open_cnt"] ?? 0),
+        upheld: Number(r["upheld"] ?? 0),
+        effectiveFalsePositiveRate: total > 0 ? overruled / total : 0,
+      };
+    });
   }
 
   getSetting(key: string): string | null { const row = this.getRow("SELECT value FROM settings WHERE key = ?", key); return typeof row?.["value"] === "string" ? row["value"] : null; }

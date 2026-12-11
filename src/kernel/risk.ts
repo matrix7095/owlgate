@@ -122,6 +122,29 @@ export function detectDelegationRelaxation(previous: OwlGatePolicy, next: OwlGat
   return reasons;
 }
 
+export function detectRubricRelaxation(previous: OwlGatePolicy, next: OwlGatePolicy, glob?: GlobMatcher): readonly string[] {
+  const reasons: string[] = [];
+  const prevItems = previous.rubrics?.items;
+  if (!prevItems) return reasons;
+  const nextItems = next.rubrics?.items ?? {};
+  for (const [id, prevEntry] of Object.entries(prevItems)) {
+    if (!prevEntry || prevEntry.enforcement !== "blocking") continue;
+    const nextEntry = nextItems[id];
+    const nextEnforcement = nextEntry?.enforcement ?? "default";
+    if (nextEnforcement !== "blocking") {
+      reasons.push(`gate-relaxation: blocking rubric weakened (${id}: blocking -> ${nextEnforcement})`);
+      continue;
+    }
+    const prevPaths = prevEntry.paths && prevEntry.paths.length > 0 ? prevEntry.paths : ["**/*"];
+    const nextPaths = nextEntry?.paths && nextEntry.paths.length > 0 ? nextEntry.paths : ["**/*"];
+    const coversAll = prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob)));
+    if (!coversAll) {
+      reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
+    }
+  }
+  return reasons;
+}
+
 export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobMatcher): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -134,6 +157,7 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) reasons.push("gate-relaxation: skip rule added or broadened");
   reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob));
+  reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob));
   return reasons;
 }
 

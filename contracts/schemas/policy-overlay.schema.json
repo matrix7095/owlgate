@@ -54,6 +54,9 @@
     "delegation": {
       "$ref": "#/definitions/OverlayDelegationPolicy"
     },
+    "rubrics": {
+      "$ref": "#/definitions/OverlayRubricsPolicy"
+    },
     "rules": {
       "type": "array",
       "minItems": 1,
@@ -86,6 +89,26 @@
         "default_lease_ttl": { "type": "string", "pattern": "^\\d+\\s*[smhd]$" },
         "max_decisions_per_lease": { "type": "integer", "minimum": 1 },
         "allowed_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "OverlayRubricPolicyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enforcement": { "type": "string", "enum": ["off", "advisory", "blocking"] },
+        "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "OverlayRubricsPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tokens_per_stage": { "type": "integer", "minimum": 100 },
+        "items": {
+          "type": "object",
+          "propertyNames": { "pattern": "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" },
+          "additionalProperties": { "$ref": "#/definitions/OverlayRubricPolicyEntry" }
+        }
       }
     },
     "OverlayAgentQuotaRule": {

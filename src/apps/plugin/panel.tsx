@@ -27,6 +27,11 @@ import {
   formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
 } from "./panel/quota.js";
 import {
+  computeRubricsBudgetSummary, DEFAULT_RUBRICS_DRAFT, diffRubricsPatch, formatRubricsSectionSummary,
+  getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, normalizeRubricsDraft,
+  rebaseRubricsDraft, type RubricEnforcement, type RubricsDraftState,
+} from "./panel/rubrics.js";
+import {
   formatLocalHostLabel, formatRelativeTimeCompact, isLocalePreference, m, resolveLocale, shouldUseNativeRelativeTime,
   type LocalePreference, type SupportedLocale,
 } from "./i18n/index.js";
@@ -73,6 +78,7 @@ interface DraftState {
   readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
   readonly quota: QuotaDraftMap;
   readonly delegation: DelegationDraftState;
+  readonly rubrics: RubricsDraftState;
   readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
 }
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
@@ -141,7 +147,7 @@ function getAgentStateBadge(state: GuidanceAgentState, locale: SupportedLocale):
 const EMPTY_DRAFT: DraftState = {
   dirty: false, scope: GLOBAL_SCOPE, baseline: null,
   reviewerFamily: "prefer_cross", oracleFamily: "prefer_cross",
-  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, delegation: DEFAULT_DELEGATION_DRAFT, oracle: [], reviewer: [],
+  arbitrateAfter: "3", maxRounds: "6", rotateRounds: "3", rotateTokens: "400000", quota: {}, delegation: DEFAULT_DELEGATION_DRAFT, rubrics: DEFAULT_RUBRICS_DRAFT, oracle: [], reviewer: [],
 };
 const CLOSED_PICKER: PickerState = { open: null, agent: "", query: "" };
 const PLACEHOLDER_REPO_POLICY: PolicySummaryView = {
@@ -195,6 +201,9 @@ const scriptTestStateAtom = atom<ScriptTestState>(IDLE_SCRIPT_TEST);
 const scriptDemoOpenAtom = atom<boolean>(false);
 const scriptDemoIdAtom = atom<DelegationScriptDemoId>("weekend");
 const customTzModeAtom = atom<boolean>(false);
+const expandedRubricIdAtom = atom<string | null>(null);
+const newRubricOpenAtom = atom<boolean>(false);
+const newRubricSlugAtom = atom<string>("");
 const worktreeBadgeTipOpenAtom = atom<boolean>(false);
 const guidanceBusyAtom = atom<string | null>(null);
 const pingingAtom = atom<boolean>(false);
@@ -541,6 +550,7 @@ function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: 
     rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
     quota: normalizeQuotaMap(pol.quota?.agents),
     delegation: normalizeDelegationDraft(pol.delegation),
+    rubrics: normalizeRubricsDraft(pol.rubrics),
     oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
   };
 }
@@ -558,6 +568,7 @@ function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummary
     arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
     rotateTokens: pick("rotateTokens"), quota: rebaseQuotaMap(curDraft.quota, oldBase?.quota ?? null, nextBase.quota),
     delegation: rebaseDelegationDraft(curDraft.delegation, oldBase?.delegation ?? null, nextBase.delegation),
+    rubrics: rebaseRubricsDraft(curDraft.rubrics, oldBase?.rubrics ?? null, nextBase.rubrics),
     oracle: pick("oracle"), reviewer: pick("reviewer"),
   };
 }
@@ -620,12 +631,27 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
       ...Object.keys(patch.review ?? {}).map((k) => `review.${k}`),
       ...Object.keys(patch.quota?.agents ?? {}).map((ag) => `quota.agents.${ag}`),
       ...Object.keys(patch.delegation ?? {}).map((k) => `delegation.${k}`),
+      ...(patch.rubrics?.max_tokens_per_stage !== undefined ? ["rubrics.max_tokens_per_stage"] : []),
+      ...Object.keys(patch.rubrics?.items ?? {}).map((id) => `rubrics.items.${id}`),
     ];
     for (const k of keys) fieldSources[k] = targetSource;
   }
   const nextQuotaAgents = patch.quota?.agents
     ? { ...(base.quota?.agents ?? {}), ...patch.quota.agents }
     : base.quota?.agents;
+  const nextRubrics = patch.rubrics
+    ? (() => {
+        const items = { ...(base.rubrics?.items ?? {}) };
+        for (const [id, entry] of Object.entries(patch.rubrics.items ?? {})) {
+          if (entry === null) delete items[id];
+          else items[id] = { ...(items[id] ?? {}), ...entry };
+        }
+        return {
+          max_tokens_per_stage: patch.rubrics.max_tokens_per_stage ?? base.rubrics?.max_tokens_per_stage ?? 800,
+          items,
+        };
+      })()
+    : base.rubrics;
   const nextDelegation = patch.delegation
     ? {
         enabled: patch.delegation.enabled ?? base.delegation?.enabled ?? true,
@@ -642,6 +668,7 @@ function applyPatchOptimistically(base: PolicySummaryView, patch: PolicySavePatc
     review: { ...base.review, ...(patch.review ?? {}) },
     ...(nextQuotaAgents ? { quota: { agents: nextQuotaAgents } } : {}),
     ...(nextDelegation ? { delegation: nextDelegation } : {}),
+    ...(nextRubrics ? { rubrics: nextRubrics } : {}),
     oracleCandidates: patch.roles?.oracle ? normCandidates(patch.roles.oracle, "xhigh") : base.oracleCandidates,
     reviewerCandidates: patch.roles?.reviewer ? normCandidates(patch.roles.reviewer, "high") : base.reviewerCandidates,
     ...(Object.keys(fieldSources).length > 0 ? { fieldSources } : {}),
@@ -1355,12 +1382,14 @@ function validateConfigDraft(
   const delValid = validateDelegationDraft(d.delegation, draftScope, locale);
   if (!delValid.ok) return { ok: false, reason: delValid.reason };
   const delegationPatch = diffDelegationPatch(d.delegation, baseline ? normalizeDelegationDraft(baseline.delegation) : null, draftScope);
+  const rubricsPatch = diffRubricsPatch(d.rubrics, baseline ? normalizeRubricsDraft(baseline.rubrics) : null);
   const patch: PolicySavePatch = {
     ...(Object.keys(rolesPatch).length > 0 ? { roles: rolesPatch } : {}),
     ...(Object.keys(cfPatch).length > 0 ? { cross_family: cfPatch } : {}),
     ...(Object.keys(revPatch).length > 0 ? { review: revPatch } : {}),
     ...(quotaPatch ? { quota: quotaPatch } : {}),
     ...(delegationPatch ? { delegation: delegationPatch } : {}),
+    ...(rubricsPatch ? { rubrics: rubricsPatch } : {}),
   };
   return { ok: true, patch, hasChanges: Object.keys(patch).length > 0 };
 }
@@ -2868,6 +2897,197 @@ export default function Panel() {
               <Separator />
               {renderCandidateEditor("oracle", "Oracle", m.settings_oracle_desc({}, lo), quotaSnapshots)}
               <Separator />
+              {(() => {
+                const rubricsCatalog = snap?.rubricsCatalog ?? [];
+                if (rubricsCatalog.length === 0) return null;
+                const groupedRubrics = groupRubricsCatalog(rubricsCatalog);
+                const rubricStats = computeRubricsBudgetSummary(rubricsCatalog, draft.rubrics);
+                const expandedId = read(expandedRubricIdAtom);
+                const newOpen = read(newRubricOpenAtom);
+                const newSlug = read(newRubricSlugAtom);
+                const isLocalHost = hostId === "local";
+                const setRubricEnforcement = (id: string, nextEnf: RubricEnforcement) => {
+                  const cur = read(draftAtom).rubrics;
+                  const prevEntry = cur.items[id] ?? {};
+                  patchDraft({
+                    rubrics: {
+                      ...cur,
+                      items: { ...cur.items, [id]: { ...prevEntry, enforcement: nextEnf } },
+                    },
+                  });
+                };
+                const stageLabel = (st: string): string =>
+                  st === "review" ? m.rubrics_stage_review({}, lo)
+                    : st === "plan" ? m.rubrics_stage_plan({}, lo)
+                      : st === "decide" ? m.rubrics_stage_decide({}, lo)
+                        : m.rubrics_stage_arbitrate({}, lo);
+                const sourceTag = (ns: string): string =>
+                  ns === "owlgate" ? m.rubrics_source_builtin({}, lo)
+                    : ns === "user" ? m.rubrics_source_global({}, lo)
+                      : m.rubrics_source_repo({}, lo);
+                const enfLabel = (enf: RubricEnforcement): string =>
+                  enf === "off" ? m.rubrics_enforcement_off({}, lo)
+                    : enf === "blocking" ? m.rubrics_enforcement_blocking({}, lo)
+                      : m.rubrics_enforcement_advisory({}, lo);
+                const renderRubricRow = (item: (typeof rubricsCatalog)[number], idx: number) => {
+                  const enf = getEffectiveRubricEnforcement(draft.rubrics, item);
+                  const isOn = enf !== "off";
+                  const isOpen = expandedId === item.id;
+                  const shortName = item.namespace === "owlgate" ? item.id.replace(/^owlgate\/(?:reviewer-|oracle-)/, "") : item.id;
+                  const stagesText = item.stages.map(stageLabel).join(" · ");
+                  const effPaths = getEffectiveRubricPaths(draft.rubrics, item);
+                  const metaParts = [
+                    sourceTag(item.namespace),
+                    ...(item.roles.length > 1 ? [item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · ")] : []),
+                    ...(item.namespace === "owlgate" && item.roles.includes("oracle") ? [stagesText] : []),
+                    enfLabel(enf),
+                    ...(item.hasPrecheck ? [m.rubrics_precheck_tag({}, lo)] : []),
+                    `${item.estimatedTokens} tok`,
+                  ];
+                  const canOpenLocal = isLocalHost && item.namespace !== "owlgate" && Boolean(activeRepoScopeKey) && Boolean(item.sourcePath);
+                  return (
+                    <Stack key={item.id} gap="xs">
+                      {idx > 0 ? <Separator /> : null}
+                      <SplitRow>
+                        <Grow>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={locked}
+                            onPress={() => set(expandedRubricIdAtom, isOpen ? null : item.id)}
+                          >
+                            <Stack gap="none">
+                              <Text size="xs" weight="semibold" truncate>{`${isOpen ? "▾" : "▸"} ${shortName}`}</Text>
+                              <Text size="xs" muted truncate>{metaParts.join(" · ")}</Text>
+                            </Stack>
+                          </Button>
+                        </Grow>
+                        <NoShrink>
+                          <HRow>
+                            {renderSourceBadgeOrReset([`rubrics.items.${item.id}`], locked)}
+                            <Switch
+                              label={item.id}
+                              checked={isOn}
+                              disabled={locked}
+                              onChange={(checked: boolean) => setRubricEnforcement(item.id, checked ? (item.defaultEnforcement === "off" ? "advisory" : item.defaultEnforcement) : "off")}
+                            />
+                          </HRow>
+                        </NoShrink>
+                      </SplitRow>
+                      {isOpen ? (
+                        <Box {...PICKER_BOX}>
+                          <Stack gap="xs">
+                            <SplitRow>
+                              <Grow><Muted>{m.rubrics_meta_source({ path: item.sourcePath }, lo)}</Muted></Grow>
+                              {item.namespace !== "owlgate" ? (
+                                <NoShrink>
+                                  {canOpenLocal ? (
+                                    <Button variant="ghost" tone="accent" size="xs" onPress={() => {
+                                      void plugin.request<V1OpenFileResponse>("v1.openFile", { hostId, worktreePath: activeRepoScopeKey!, file: item.sourcePath, locale });
+                                    }}>{m.rubrics_open_file({}, lo)}</Button>
+                                  ) : (
+                                    <Muted>{m.rubrics_remote_local_only({}, lo)}</Muted>
+                                  )}
+                                </NoShrink>
+                              ) : null}
+                            </SplitRow>
+                            <Muted>{m.rubrics_meta_roles_tokens({ roles: item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · "), tokens: String(item.estimatedTokens) }, lo)}</Muted>
+                            <Muted>{item.stages.includes("review") ? m.rubrics_meta_paths({ paths: effPaths.join(", ") }, lo) : m.rubrics_meta_paths_nondiff({}, lo)}</Muted>
+                            {isOn ? (
+                              <SplitRow>
+                                <Text size="xs">{m.rubrics_enforcement_label({}, lo)}</Text>
+                                <Segmented items={[
+                                  { id: "advisory", label: m.rubrics_enforcement_advisory({}, lo), active: enf === "advisory", disabled: locked, onPress: () => setRubricEnforcement(item.id, "advisory") },
+                                  { id: "blocking", label: m.rubrics_enforcement_blocking({}, lo), active: enf === "blocking", disabled: locked, onPress: () => setRubricEnforcement(item.id, "blocking") },
+                                ]} />
+                              </SplitRow>
+                            ) : null}
+                            {item.preview ? <CodeView code={item.preview} language="markdown" /> : null}
+                          </Stack>
+                        </Box>
+                      ) : null}
+                    </Stack>
+                  );
+                };
+                return (
+                  <>
+                    <Collapsible
+                      title={m.rubrics_title({}, lo)}
+                      description={formatRubricsSectionSummary(rubricsCatalog, draft.rubrics, locale)}
+                      defaultOpen={false}
+                    >
+                      <Stack gap="xs">
+                        <SplitRow>
+                          <Grow><Muted>{m.rubrics_baseline_title({}, lo)}</Muted></Grow>
+                          <NoShrink><Muted>{m.rubrics_baseline_always({}, lo)}</Muted></NoShrink>
+                        </SplitRow>
+                        {rubricStats.overBudget ? (
+                          <Text size="xs" tone="warning">{m.rubrics_over_budget({ tokens: String(rubricStats.maxStageTokens), max: String(rubricStats.maxTokensPerStage) }, lo)}</Text>
+                        ) : null}
+                        {groupedRubrics.reviewerBuiltin.length > 0 ? (
+                          <>
+                            <Separator />
+                            <Muted>{m.rubrics_group_reviewer({}, lo)}</Muted>
+                            {groupedRubrics.reviewerBuiltin.map((item, idx) => renderRubricRow(item, idx))}
+                          </>
+                        ) : null}
+                        {groupedRubrics.oracleBuiltin.length > 0 ? (
+                          <>
+                            <Separator />
+                            <Muted>{m.rubrics_group_oracle({}, lo)}</Muted>
+                            {groupedRubrics.oracleBuiltin.map((item, idx) => renderRubricRow(item, idx))}
+                          </>
+                        ) : null}
+                        <Separator />
+                        <Muted>{m.rubrics_group_custom({}, lo)}</Muted>
+                        {groupedRubrics.custom.length > 0
+                          ? groupedRubrics.custom.map((item, idx) => renderRubricRow(item, idx))
+                          : <Muted>{m.rubrics_empty_custom({}, lo)}</Muted>}
+                        <Separator />
+                        {isLocalHost && activeRepoScopeKey ? (
+                          newOpen ? (
+                            <Row gap="xs">
+                              <Box grow minWidth={0}>
+                                <Input
+                                  label={m.rubrics_new_placeholder({}, lo)}
+                                  labelHidden
+                                  value={newSlug}
+                                  placeholder={m.rubrics_new_placeholder({}, lo)}
+                                  disabled={locked}
+                                  onChange={(v: string) => set(newRubricSlugAtom, v)}
+                                />
+                              </Box>
+                              <Btn v="solid" tone="accent" disabled={locked || !newSlug.trim()} onPress={() => {
+                                const slug = read(newRubricSlugAtom).trim();
+                                if (!slug) return;
+                                void plugin.request<{ readonly ok: boolean; readonly id?: string; readonly error?: string; readonly snapshot?: V1PanelSnapshot }>(
+                                  "v1.rubrics.createTemplate",
+                                  { hostId, repoRoot: activeRepoScopeKey, slug, locale },
+                                ).then((res) => {
+                                  if (res?.ok) {
+                                    set(newRubricSlugAtom, "");
+                                    set(newRubricOpenAtom, false);
+                                    if (res.snapshot) applySnapshot(res.snapshot, false);
+                                    set(noticeAtom, { tone: "success", text: m.rubrics_created_notice({ id: res.id ?? slug }, lo) });
+                                  } else {
+                                    set(noticeAtom, { tone: "danger", text: res?.error ?? m.common_operation_failed({}, lo) });
+                                  }
+                                });
+                              }}>{m.rubrics_new_create({}, lo)}</Btn>
+                              <Btn onPress={() => { set(newRubricOpenAtom, false); set(newRubricSlugAtom, ""); }}>{m.common_cancel({}, lo)}</Btn>
+                            </Row>
+                          ) : (
+                            <Btn disabled={locked} onPress={() => set(newRubricOpenAtom, true)}>{m.rubrics_new_template({}, lo)}</Btn>
+                          )
+                        ) : (
+                          <Muted>{`${m.rubrics_new_template({}, lo)} · ${m.rubrics_remote_local_only({}, lo)}`}</Muted>
+                        )}
+                      </Stack>
+                    </Collapsible>
+                    <Separator />
+                  </>
+                );
+              })()}
               {(() => {
                 const scriptTest = read(scriptTestStateAtom);
                 const curScript = draft.delegation.script.trim();

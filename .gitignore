@@ -3,7 +3,9 @@ dist/
 coverage/
 reports/
 .stryker-tmp/
-.owlgate/
+.owlgate/*
+!.owlgate/rubrics/
+!.owlgate/rubrics/*.md
 *.sqlite-wal
 *.sqlite-shm
 *.log
