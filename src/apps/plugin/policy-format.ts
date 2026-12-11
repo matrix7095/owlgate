@@ -77,7 +77,3 @@ export function formatPolicyRule(rule: Record<string, unknown>, locale: Supporte
   const subtitle = subParts.join(" · ");
   return { title: titleParts.join(m.policy_cond_and({}, o)) || m.policy_cond_custom({}, o), ...(subtitle ? { subtitle } : {}), actionLabel, actionTone };
 }
-
-export function formatPolicyRuleZh(rule: Record<string, unknown>): FormattedPolicyRule {
-  return formatPolicyRule(rule, "zh-CN");
-}

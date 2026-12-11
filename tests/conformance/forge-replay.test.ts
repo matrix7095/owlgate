@@ -73,9 +73,6 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
     expect(calls[0]?.url).toBe(`https://api.github.com/repos/o/r/statuses/${sha}`);
     expect(calls[0]?.url).not.toContain("check-runs");
 
-    const got = await gh.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
-    expect(got?.state).toBe("success");
-
     const pr = await gh.getPullRequest("42");
     expect(pr?.baseBranch).toBe("main");
   });
@@ -109,12 +106,9 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
     });
     expect(setRes.ok).toBe(true);
     expect(calls[0]?.url).toBe(`https://gitlab.example.com/api/v4/projects/grp%2Fapp/statuses/${sha}`);
-
-    const got = await gl.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
-    expect(got?.state).toBe("failure");
   });
 
-  it("GiteaForgePort writes & reads commit statuses via /repos/:owner/:repo/statuses/:sha", async () => {
+  it("GiteaForgePort writes commit statuses via /repos/:owner/:repo/statuses/:sha", async () => {
     const { calls, fetchFn } = makeFakeFetch((url, init) => {
       if (init?.method === "POST" && url.endsWith(`/statuses/${sha}`)) {
         return { status: 201, body: { status: "success", context: OWLGATE_REVIEW_CONTEXT } };
@@ -143,9 +137,6 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
     });
     expect(setRes.ok).toBe(true);
     expect(calls[0]?.url).toBe(`https://git.local/api/v1/repos/team/svc/statuses/${sha}`);
-
-    const got = await gt.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT);
-    expect(got?.state).toBe("pending");
   });
 
   it("GenericGitForgePort reports unsupported cleanly without network calls", async () => {
@@ -158,7 +149,6 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
       description: "PASS",
     });
     expect(setRes.ok).toBe(false);
-    expect(await gen.getCommitStatus(sha, OWLGATE_REVIEW_CONTEXT)).toBeNull();
     expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).configured).toBe(false);
   });
 });

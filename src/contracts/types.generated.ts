@@ -19,19 +19,18 @@ export interface CliOutput {
     };
   };
   warnings?: string[];
-  next_cursor?: string;
 }
 
 // Source: contracts/schemas/oracle-conclusion.schema.json
 export interface OracleConclusion {
   kind: "plan" | "decide" | "arbitrate";
   result: "APPROVE" | "REVISE" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  summary?: string | null;
   option_id?: string | null;
   rollback_plan?: string | null;
   confidence?: "high" | "medium" | "low" | null;
   rationale?: string | null;
   compensation?: null | OracleCompensation;
-  points?: string[];
   findings?: OraclePlanFinding[];
   resolved_prior_ids?: string[];
   rulings?: OracleRuling[];

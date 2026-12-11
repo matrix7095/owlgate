@@ -2,6 +2,7 @@ import type { OracleConclusion, OraclePlanFinding, OwlGatePolicy, ReviewerConclu
 import type { GlobMatcher } from "./risk.js";
 import { parseRubricPrecheck } from "./rubric-precheck.js";
 
+import { isPlainObject as isPlainObj } from "./utils.js";
 export type RubricNamespace = "owlgate" | "user" | "repo";
 export type RubricRole = "reviewer" | "oracle";
 export type RubricStage = "review" | "plan" | "decide" | "arbitrate";
@@ -91,7 +92,6 @@ const VALID_ROLES = new Set<string>(["reviewer", "oracle"]);
 const VALID_STAGES = new Set<string>(["review", "plan", "decide", "arbitrate"]);
 const VALID_ENFORCEMENTS = new Set<string>(["off", "advisory", "blocking"]);
 
-const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const normPath = (p: string): string => p.replace(/^\/+/, "").replace(/\\/g, "/").trim();
 
 export function estimateRubricTokens(text: string): number {
@@ -191,7 +191,14 @@ export function validateRubricDocument(
   };
 }
 
-export function resolveRubricsConfig(policy: Pick<OwlGatePolicy, "rubrics"> | null | undefined): ResolvedRubricsConfig {
+export function resolveRubricsConfig(
+  policy: {
+    readonly rubrics?: {
+      readonly max_tokens_per_stage?: number;
+      readonly items?: Readonly<Record<string, { readonly enforcement?: RubricEnforcement; readonly paths?: readonly string[] } | undefined>>;
+    };
+  } | null | undefined,
+): ResolvedRubricsConfig {
   const raw = policy?.rubrics;
   const maxTokensPerStage = typeof raw?.max_tokens_per_stage === "number" && Number.isInteger(raw.max_tokens_per_stage) && raw.max_tokens_per_stage >= 100
     ? raw.max_tokens_per_stage
@@ -239,34 +246,18 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
     const enforcement = resolveEffectiveRubricEnforcement(input.policy, doc);
     const paths = resolveEffectiveRubricPaths(input.policy, doc);
     const pathFilterApplied = input.stage === "review";
-
-    if (!doc.roles.includes(input.role) || !doc.stages.includes(input.stage)) {
-      skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths: [], included: false, skipReason: "role_stage_mismatch" });
-      continue;
-    }
-    if (enforcement === "off") {
-      skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths: [], included: false, skipReason: "disabled" });
-      continue;
-    }
-    if (round >= 2 && enforcement === "advisory") {
-      skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths: [], included: false, skipReason: "round_2_advisory" });
-      continue;
-    }
-
+    const skip = (skipReason: RubricSkipReason, matchedPaths: readonly string[] = []) => {
+      skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths, included: false, skipReason });
+    };
+    if (!doc.roles.includes(input.role) || !doc.stages.includes(input.stage)) { skip("role_stage_mismatch"); continue; }
+    if (enforcement === "off") { skip("disabled"); continue; }
+    if (round >= 2 && enforcement === "advisory") { skip("round_2_advisory"); continue; }
     let matchedPaths: string[] = [];
     if (pathFilterApplied && changedNorm !== undefined) {
       matchedPaths = changedNorm.filter((p) => paths.some((pat) => glob.match(pat, p)));
-      if (matchedPaths.length === 0) {
-        skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths: [], included: false, skipReason: "path_mismatch" });
-        continue;
-      }
+      if (matchedPaths.length === 0) { skip("path_mismatch"); continue; }
     }
-
-    if (input.precheckSkippedIds?.has(doc.id)) {
-      skipped.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths, included: false, skipReason: "precheck_no_hits" });
-      continue;
-    }
-
+    if (input.precheckSkippedIds?.has(doc.id)) { skip("precheck_no_hits", matchedPaths); continue; }
     eligible.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths, included: true, skipReason: null });
   }
 
@@ -334,73 +325,44 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
   };
 }
 
+function capAdvisoryFindings<T extends { readonly id: string; readonly severity: string; readonly rubric_id?: string | null }>(
+  findings: readonly T[],
+  activeRubrics: readonly ResolvedRubricItem[],
+  annotate: (finding: T, rubricId: string) => T,
+): { readonly findings: T[]; readonly downgraded: readonly RubricDowngradeNote[] } {
+  const advisoryIds = new Set(activeRubrics.filter((r) => r.enforcement === "advisory").map((r) => r.doc.id));
+  if (advisoryIds.size === 0 || findings.length === 0) return { findings: [...findings], downgraded: [] };
+  const downgraded: RubricDowngradeNote[] = [];
+  const next = findings.map((f) => {
+    const rid = typeof f.rubric_id === "string" ? f.rubric_id.trim() : "";
+    if (f.severity !== "blocker" || !rid || !advisoryIds.has(rid)) return f;
+    downgraded.push({ id: f.id, rubricId: rid, fromSeverity: "blocker" });
+    return annotate(f, rid);
+  });
+  return { findings: next, downgraded };
+}
+
 export function enforceReviewerRubricSeverityCap(
   conclusion: ReviewerConclusion,
   activeRubrics: readonly ResolvedRubricItem[],
 ): { readonly conclusion: ReviewerConclusion; readonly downgraded: readonly RubricDowngradeNote[] } {
-  const advisoryIds = new Set(activeRubrics.filter((r) => r.enforcement === "advisory").map((r) => r.doc.id));
-  if (advisoryIds.size === 0 || conclusion.findings.length === 0) return { conclusion, downgraded: [] };
-
-  const downgraded: RubricDowngradeNote[] = [];
-  const nextFindings: ReviewerFinding[] = conclusion.findings.map((f) => {
-    const rid = typeof f.rubric_id === "string" ? f.rubric_id.trim() : "";
-    if (f.severity === "blocker" && rid && advisoryIds.has(rid)) {
-      downgraded.push({ id: f.id, rubricId: rid, fromSeverity: "blocker" });
-      return {
-        ...f,
-        severity: "major",
-        evidence: `${f.evidence} [downgraded from blocker: advisory rubric ${rid}]`,
-      };
-    }
-    return f;
-  });
-
-  if (downgraded.length === 0) return { conclusion, downgraded: [] };
-  const hasBlocker = nextFindings.some((f) => f.severity === "blocker");
+  const { findings, downgraded } = capAdvisoryFindings(conclusion.findings, activeRubrics, (f: ReviewerFinding, rid) => ({
+    ...f, severity: "major" as const, evidence: `${f.evidence} [downgraded from blocker: advisory rubric ${rid}]`,
+  }));
+  if (downgraded.length === 0) return { conclusion, downgraded };
+  const hasBlocker = findings.some((f) => f.severity === "blocker");
   const note = ` [downgraded ${downgraded.length} advisory rubric finding(s) from blocker to major: ${downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}]`;
-  return {
-    conclusion: {
-      ...conclusion,
-      verdict: hasBlocker ? "BLOCK" : "PASS",
-      findings: nextFindings,
-      summary: `${conclusion.summary}${note}`,
-    },
-    downgraded,
-  };
+  return { conclusion: { ...conclusion, verdict: hasBlocker ? "BLOCK" : "PASS", findings, summary: `${conclusion.summary}${note}` }, downgraded };
 }
 
 export function enforcePlanRubricSeverityCap(
   conclusion: OracleConclusion,
   activeRubrics: readonly ResolvedRubricItem[],
 ): { readonly conclusion: OracleConclusion; readonly downgraded: readonly RubricDowngradeNote[] } {
-  const advisoryIds = new Set(activeRubrics.filter((r) => r.enforcement === "advisory").map((r) => r.doc.id));
-  const rawFindings = conclusion.findings ?? [];
-  if (advisoryIds.size === 0 || rawFindings.length === 0) return { conclusion, downgraded: [] };
-
-  const downgraded: RubricDowngradeNote[] = [];
-  const nextFindings: OraclePlanFinding[] = rawFindings.map((f) => {
-    const rid = typeof f.rubric_id === "string" ? f.rubric_id.trim() : "";
-    if (f.severity === "blocker" && rid && advisoryIds.has(rid)) {
-      downgraded.push({ id: f.id, rubricId: rid, fromSeverity: "blocker" });
-      return {
-        ...f,
-        severity: "major",
-        claim: `${f.claim} [downgraded from blocker: advisory rubric ${rid}]`,
-      };
-    }
-    return f;
-  });
-
-  if (downgraded.length === 0) return { conclusion, downgraded: [] };
-  const hasBlocker = nextFindings.some((f) => f.severity === "blocker");
-  const extraPoint = `Downgraded ${downgraded.length} advisory rubric finding(s) from blocker to major: ${downgraded.map((d) => `${d.id}(${d.rubricId})`).join(", ")}`;
-  return {
-    conclusion: {
-      ...conclusion,
-      result: hasBlocker ? "REVISE" : "APPROVE",
-      findings: nextFindings,
-      points: [...(conclusion.points ?? []), extraPoint],
-    },
-    downgraded,
-  };
+  const { findings, downgraded } = capAdvisoryFindings(conclusion.findings ?? [], activeRubrics, (f: OraclePlanFinding, rid) => ({
+    ...f, severity: "major" as const, claim: `${f.claim} [downgraded from blocker: advisory rubric ${rid}]`,
+  }));
+  if (downgraded.length === 0) return { conclusion, downgraded };
+  const hasBlocker = findings.some((f) => f.severity === "blocker");
+  return { conclusion: { ...conclusion, result: hasBlocker ? "REVISE" : "APPROVE", findings }, downgraded };
 }

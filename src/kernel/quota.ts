@@ -41,7 +41,7 @@ export interface ModelQuotaClassification {
   readonly poolLabel?: string;
 }
 
-const clampPct = (v: unknown): number =>
+export const clampPct = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
 
 export function normalizeQuotaAgentKey(agent: string): string {
@@ -73,10 +73,6 @@ export function getAgentQuotaThreshold(
   return config.agents[normalizeQuotaAgentKey(agent)] ?? EMPTY_AGENT_QUOTA_THRESHOLD;
 }
 
-export function hasActiveQuotaThreshold(threshold: AgentQuotaThreshold): boolean {
-  return threshold.session > 0 || threshold.weekly > 0;
-}
-
 export function computeRemainingPctFromUsed(usedPercent: number): { readonly remainingPct: number; readonly exhausted: boolean } {
   if (!Number.isFinite(usedPercent)) return { remainingPct: 100, exhausted: false };
   if (usedPercent >= 100) return { remainingPct: 0, exhausted: true };
@@ -84,7 +80,7 @@ export function computeRemainingPctFromUsed(usedPercent: number): { readonly rem
   return { remainingPct: Math.max(1, Math.min(100, Math.round(100 - usedPercent))), exhausted: false };
 }
 
-function isWindowActive(win: OrcaQuotaWindow | null | undefined, nowMs?: number): win is OrcaQuotaWindow {
+export function isWindowActive(win: OrcaQuotaWindow | null | undefined, nowMs?: number): win is OrcaQuotaWindow {
   if (!win || !Number.isFinite(win.usedPercent)) return false;
   if (nowMs !== undefined && typeof win.resetsAt === "number" && Number.isFinite(win.resetsAt) && win.resetsAt <= nowMs) {
     return false;
@@ -151,41 +147,22 @@ export function resolveModelQuotaFromSnapshots(
 ): ModelQuotaInfo | undefined {
   const normAgent = normalizeQuotaAgentKey(agent);
   const snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok");
-  if (!snap) return undefined;
-  const source = selectQuotaPool(normAgent, model, family, snap);
+  const source = snap ? selectQuotaPool(normAgent, model, family, snap) : null;
   if (!source) return undefined;
-  const out: {
-    sessionRemainingPct?: number; sessionExhausted?: boolean; sessionResetsAt?: number | null;
-    weeklyRemainingPct?: number; weeklyExhausted?: boolean; weeklyResetsAt?: number | null;
-    monthlyRemainingPct?: number; monthlyExhausted?: boolean; monthlyResetsAt?: number | null;
-    poolLabel?: string;
-  } = {};
-  let hasAny = false;
-  if (isWindowActive(source.session, nowMs)) {
-    const r = computeRemainingPctFromUsed(source.session.usedPercent);
-    out.sessionRemainingPct = r.remainingPct;
-    out.sessionExhausted = r.exhausted;
-    out.sessionResetsAt = source.session.resetsAt ?? null;
-    hasAny = true;
-  }
-  const activeWeekly = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs);
-  if (activeWeekly) {
-    const r = computeRemainingPctFromUsed(activeWeekly.usedPercent);
-    out.weeklyRemainingPct = r.remainingPct;
-    out.weeklyExhausted = r.exhausted;
-    out.weeklyResetsAt = activeWeekly.resetsAt ?? null;
-    hasAny = true;
-  }
-  if (isWindowActive(source.monthly, nowMs)) {
-    const r = computeRemainingPctFromUsed(source.monthly.usedPercent);
-    out.monthlyRemainingPct = r.remainingPct;
-    out.monthlyExhausted = r.exhausted;
-    out.monthlyResetsAt = source.monthly.resetsAt ?? null;
-    hasAny = true;
-  }
-  if (!hasAny) return undefined;
-  if (source.poolLabel) out.poolLabel = source.poolLabel;
-  return out;
+  const out: Record<string, unknown> = {};
+  const assign = (kind: ModelQuotaWindowKind, win: OrcaQuotaWindow | null | undefined) => {
+    if (!isWindowActive(win, nowMs)) return;
+    const r = computeRemainingPctFromUsed(win.usedPercent);
+    out[`${kind}RemainingPct`] = r.remainingPct;
+    out[`${kind}Exhausted`] = r.exhausted;
+    out[`${kind}ResetsAt`] = win.resetsAt ?? null;
+  };
+  assign("session", source.session);
+  assign("weekly", pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs));
+  assign("monthly", source.monthly);
+  if (Object.keys(out).length === 0) return undefined;
+  if (source.poolLabel) out["poolLabel"] = source.poolLabel;
+  return out as ModelQuotaInfo;
 }
 
 export function classifyModelQuota(
@@ -195,17 +172,23 @@ export function classifyModelQuota(
   if (!quota) return { state: "healthy" };
   const prefix = quota.poolLabel ? `${quota.poolLabel} ` : "";
   const poolProp = quota.poolLabel ? { poolLabel: quota.poolLabel } : {};
-  if (quota.sessionExhausted || quota.sessionRemainingPct === 0) {
-    return { state: "exhausted", window: "session", remainingPct: 0, ...poolProp, detail: `${prefix}5h quota exhausted (0%)`, shortHint: "Quota exhausted" };
+  const exhaustedSpecs: readonly [ModelQuotaWindowKind, string, boolean | undefined, number | undefined][] = [
+    ["session", "5h", quota.sessionExhausted, quota.sessionRemainingPct],
+    ["weekly", "weekly", quota.weeklyExhausted, quota.weeklyRemainingPct],
+    ["monthly", "monthly", quota.monthlyExhausted, quota.monthlyRemainingPct],
+  ];
+  for (const [window, label, exhausted, remaining] of exhaustedSpecs) {
+    if (exhausted || remaining === 0) {
+      return {
+        state: "exhausted", window, remainingPct: 0, ...poolProp,
+        detail: `${prefix}${label} quota exhausted (0%)`, shortHint: "Quota exhausted",
+      };
+    }
   }
-  if (quota.weeklyExhausted || quota.weeklyRemainingPct === 0) {
-    return { state: "exhausted", window: "weekly", remainingPct: 0, ...poolProp, detail: `${prefix}weekly quota exhausted (0%)`, shortHint: "Quota exhausted" };
-  }
-  if (quota.monthlyExhausted || quota.monthlyRemainingPct === 0) {
-    return { state: "exhausted", window: "monthly", remainingPct: 0, ...poolProp, detail: `${prefix}monthly quota exhausted (0%)`, shortHint: "Quota exhausted" };
-  }
-
-  const violations: Array<{ readonly window: ModelQuotaWindowKind; readonly label: string; readonly shortLabel: string; readonly remaining: number; readonly limit: number }> = [];
+  const violations: Array<{
+    readonly window: ModelQuotaWindowKind; readonly label: string;
+    readonly shortLabel: string; readonly remaining: number; readonly limit: number;
+  }> = [];
   if (threshold.session > 0 && quota.sessionRemainingPct !== undefined && quota.sessionRemainingPct < threshold.session) {
     violations.push({ window: "session", label: "5h", shortLabel: "5h left", remaining: quota.sessionRemainingPct, limit: threshold.session });
   }
@@ -213,15 +196,10 @@ export function classifyModelQuota(
     violations.push({ window: "weekly", label: "weekly", shortLabel: "Weekly left", remaining: quota.weeklyRemainingPct, limit: threshold.weekly });
   }
   if (violations.length === 0) return { state: "healthy" };
-
   violations.sort((a, b) => a.remaining - b.remaining);
   const worst = violations[0]!;
   return {
-    state: "degraded",
-    window: worst.window,
-    remainingPct: worst.remaining,
-    limitPct: worst.limit,
-    ...poolProp,
+    state: "degraded", window: worst.window, remainingPct: worst.remaining, limitPct: worst.limit, ...poolProp,
     detail: `${prefix}${worst.label} left ${worst.remaining}% < ${worst.limit}%`,
     shortHint: `${worst.shortLabel} ${worst.remaining}%, skip preferred`,
   };

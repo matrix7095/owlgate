@@ -65,24 +65,6 @@ function buildProbeEnv(opts: { readonly nowMs: number; readonly tz: string; read
   };
 }
 
-export function getCachedDelegationScriptProbe(opts: {
-  readonly script: string;
-  readonly nowMs?: number;
-  readonly timezone?: string | null;
-  readonly repo?: string | null;
-  readonly cacheTtlMs?: number;
-  readonly env?: NodeJS.ProcessEnv;
-}): DelegationScriptProbeResult | null {
-  const nowMs = opts.nowMs ?? Date.now();
-  const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
-  if (cacheTtlMs === 0) return null;
-  const resolved = resolveProbeScriptPath(opts.script, opts.env);
-  const tz = opts.timezone?.trim() || "UTC";
-  const repo = opts.repo?.trim() || "";
-  const hit = probeCache.get(`${resolved}::${tz}::${repo}`);
-  return hit && nowMs - hit.fetchedAtMs < cacheTtlMs ? hit.result : null;
-}
-
 export interface RunDelegationScriptOptions {
   readonly script: string;
   readonly nowMs?: number;
@@ -94,7 +76,14 @@ export interface RunDelegationScriptOptions {
   readonly env?: NodeJS.ProcessEnv;
 }
 
-export function runDelegationScriptProbeSync(opts: RunDelegationScriptOptions): DelegationScriptProbeResult {
+type PreparedProbe =
+  | { readonly hit: DelegationScriptProbeResult }
+  | {
+    readonly hit: null; readonly nowMs: number; readonly timeoutMs: number; readonly cacheTtlMs: number;
+    readonly cacheKey: string; readonly cmd: string; readonly args: string[]; readonly childEnv: NodeJS.ProcessEnv;
+  };
+
+function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   const nowMs = opts.nowMs ?? Date.now();
   const timeoutMs = Math.max(200, Math.min(5_000, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
   const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
@@ -102,90 +91,75 @@ export function runDelegationScriptProbeSync(opts: RunDelegationScriptOptions): 
   const tz = opts.timezone?.trim() || "UTC";
   const repo = opts.repo?.trim() || "";
   const cacheKey = `${resolved}::${tz}::${repo}`;
-
   if (!opts.bypassCache && cacheTtlMs > 0) {
     const hit = probeCache.get(cacheKey);
-    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return hit.result;
+    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return { hit: hit.result };
   }
-
   if (!existsSync(resolved)) {
     const res: DelegationScriptProbeResult = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
     if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
-    return res;
+    return { hit: res };
   }
-
-  const startedAt = Date.now();
   const [cmd, args] = resolveProbeCommand(resolved);
   const childEnv = buildProbeEnv({ nowMs, tz, repo, ...(opts.env ? { env: opts.env } : {}) });
-  let result: DelegationScriptProbeResult;
-  try {
-    const stdout = execFileSync(cmd, args, {
-      timeout: timeoutMs,
-      maxBuffer: 64 * 1024,
-      encoding: "utf8",
-      env: childEnv,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const durationMs = Math.max(0, Date.now() - startedAt);
-    const parsed = parseAvailabilityScriptOutput(stdout ?? "");
-    result = parsed
-      ? { ok: true, state: parsed.state, reason: parsed.reason, durationMs }
-      : { ok: false, error: `Invalid script output (expected online|resting|default or JSON): ${(stdout ?? "").trim().slice(0, 120) || "(empty)"}`, durationMs };
-  } catch (err) {
-    const durationMs = Math.max(0, Date.now() - startedAt);
-    const e = err as { killed?: boolean; code?: string | number; stderr?: string | Buffer; message?: string };
-    const timedOut = e.killed === true || e.code === "ETIMEDOUT";
-    const stderrText = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
-    result = { ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : (stderrText || e.message || String(err)), durationMs };
-  }
+  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, cmd, args, childEnv };
+}
 
-  if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result });
+function finalizeProbeResult(
+  prep: Exclude<PreparedProbe, { readonly hit: DelegationScriptProbeResult }>,
+  result: DelegationScriptProbeResult,
+): DelegationScriptProbeResult {
+  if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, result });
   return result;
 }
 
-export async function runDelegationScriptProbe(opts: RunDelegationScriptOptions): Promise<DelegationScriptProbeResult> {
-  const nowMs = opts.nowMs ?? Date.now();
-  const timeoutMs = Math.max(200, Math.min(5_000, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
-  const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
-  const resolved = resolveProbeScriptPath(opts.script, opts.env);
-  const tz = opts.timezone?.trim() || "UTC";
-  const repo = opts.repo?.trim() || "";
-  const cacheKey = `${resolved}::${tz}::${repo}`;
+function parseProbeSuccess(stdout: string | null | undefined, startedAt: number): DelegationScriptProbeResult {
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const text = stdout ?? "";
+  const parsed = parseAvailabilityScriptOutput(text);
+  return parsed
+    ? { ok: true, state: parsed.state, reason: parsed.reason, durationMs }
+    : {
+      ok: false,
+      error: `Invalid script output (expected online|resting|default or JSON): ${text.trim().slice(0, 120) || "(empty)"}`,
+      durationMs,
+    };
+}
 
-  if (!opts.bypassCache && cacheTtlMs > 0) {
-    const hit = probeCache.get(cacheKey);
-    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return hit.result;
-  }
+function parseProbeFailure(err: unknown, stderr: string | Buffer | undefined, timeoutMs: number, startedAt: number): DelegationScriptProbeResult {
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const e = err as { killed?: boolean; code?: string | number; stderr?: string | Buffer; message?: string };
+  const timedOut = e.killed === true || e.code === "ETIMEDOUT";
+  const rawErr = stderr ?? e.stderr;
+  const stderrText = typeof rawErr === "string" ? rawErr.trim() : Buffer.isBuffer(rawErr) ? rawErr.toString("utf8").trim() : "";
+  return { ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : (stderrText || e.message || String(err)), durationMs };
+}
 
-  if (!existsSync(resolved)) {
-    const res: DelegationScriptProbeResult = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
-    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
-    return res;
-  }
-
+export function runDelegationScriptProbeSync(opts: RunDelegationScriptOptions): DelegationScriptProbeResult {
+  const prep = prepareProbe(opts);
+  if (prep.hit) return prep.hit;
   const startedAt = Date.now();
-  const childEnv = buildProbeEnv({ nowMs, tz, repo, ...(opts.env ? { env: opts.env } : {}) });
-  const [cmd, args] = resolveProbeCommand(resolved);
-
-  const result = await new Promise<DelegationScriptProbeResult>((done) => {
-    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: childEnv, windowsHide: true }, (err, stdout, stderr) => {
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      if (err) {
-        const timedOut = (err as { killed?: boolean; code?: string | number }).killed === true || (err as { code?: string | number }).code === "ETIMEDOUT";
-        const detail = stderr?.trim() || err.message;
-        done({ ok: false, error: timedOut ? `Script timed out after ${timeoutMs}ms` : detail, durationMs });
-        return;
-      }
-      const parsed = parseAvailabilityScriptOutput(stdout ?? "");
-      if (!parsed) {
-        done({ ok: false, error: `Invalid script output (expected online|resting|default or JSON): ${(stdout ?? "").trim().slice(0, 120) || "(empty)"}`, durationMs });
-        return;
-      }
-      done({ ok: true, state: parsed.state, reason: parsed.reason, durationMs });
+  try {
+    const stdout = execFileSync(prep.cmd, prep.args, {
+      timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8",
+      env: prep.childEnv, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
-  });
+    return finalizeProbeResult(prep, parseProbeSuccess(stdout, startedAt));
+  } catch (err) {
+    return finalizeProbeResult(prep, parseProbeFailure(err, undefined, prep.timeoutMs, startedAt));
+  }
+}
 
-  if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result });
-  return result;
+export async function runDelegationScriptProbe(opts: RunDelegationScriptOptions): Promise<DelegationScriptProbeResult> {
+  const prep = prepareProbe(opts);
+  if (prep.hit) return prep.hit;
+  const startedAt = Date.now();
+  const result = await new Promise<DelegationScriptProbeResult>((done) => {
+    execFile(
+      prep.cmd, prep.args,
+      { timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: prep.childEnv, windowsHide: true },
+      (err, stdout, stderr) => done(err ? parseProbeFailure(err, stderr, prep.timeoutMs, startedAt) : parseProbeSuccess(stdout, startedAt)),
+    );
+  });
+  return finalizeProbeResult(prep, result);
 }

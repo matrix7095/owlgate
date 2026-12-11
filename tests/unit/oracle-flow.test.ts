@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { CLI_VERSION, formatCliStdout, runCli } from "../../src/apps/cli/index.js";
@@ -9,6 +9,7 @@ import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   computePlanSectionDiff,
   enforcePlanConvergenceFreeze,
+  formatPlanFindingsForDisplay,
   hydratePriorPlanBlockerAcceptanceCriteria,
   parsePlanMarkdownSections,
   validateOracleConclusionSemantics,
@@ -115,7 +116,6 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
         statuses.push(s);
         return { ok: true };
       },
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -168,9 +168,10 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
             "utf8",
           );
         } else if (nextOracleMode === "plan_approve") {
+          expect(specText).not.toContain('"points"');
           writeFileSync(
             conclusionPath,
-            JSON.stringify({ kind: "plan", result: "APPROVE", points: ["Looks solid"] }),
+            JSON.stringify({ kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] }),
             "utf8",
           );
         } else if (nextOracleMode === "decide_bad_then_good") {
@@ -414,17 +415,23 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     );
     expect(approveWithBlocker.ok).toBe(false);
 
-    const legacyRevise = validateOracleConclusionSemantics(
+    const strayPointsRevise = validateOracleConclusionSemantics(
       { kind: "plan", result: "REVISE", points: ["Fix this"] },
       { kind: "plan" },
     );
-    expect(legacyRevise.ok).toBe(false);
+    expect(strayPointsRevise.ok).toBe(false);
 
-    const legacyApprove = validateOracleConclusionSemantics(
+    const strayPointsApprove = validateOracleConclusionSemantics(
       { kind: "plan", result: "APPROVE", points: ["Looks good"] },
       { kind: "plan" },
     );
-    expect(legacyApprove.ok).toBe(true);
+    expect(strayPointsApprove.ok).toBe(false);
+
+    const cleanApprove = validateOracleConclusionSemantics(
+      { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] },
+      { kind: "plan" },
+    );
+    expect(cleanApprove.ok).toBe(true);
 
     const hydrated = hydratePriorPlanBlockerAcceptanceCriteria(
       {
@@ -661,7 +668,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -983,7 +989,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     const fakeForge: ForgePort = {
       kind: "github",
       setCommitStatus: async () => ({ ok: true }),
-      getCommitStatus: async () => null,
       requireStatus: async () => ({ configured: true, manualSteps: [] }),
       getPullRequest: async () => null,
     };
@@ -1442,7 +1447,6 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const fakeForge: ForgePort = {
         kind: "github",
         setCommitStatus: async () => ({ ok: true, state: "success", context: "owlgate/review" }),
-        getCommitStatus: async () => null,
         requireStatus: async () => ({ configured: true, manualSteps: [] }),
         getPullRequest: async () => null,
       };
@@ -1538,6 +1542,119 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(arbSpec).toContain("export const x = 2;");
       expect(arbSpec).not.toContain("BUNDLE_NOISE");
       expect(arbSpec).toContain("Omitted generated artifact diff(s): app.bundle.mjs");
+
+      // Regression: stray legacy "points" in oracle plan conclusion fails closed and recovers via structured retry.
+      const retryPlan = join(stateDir, "stray-points-plan.md");
+      writeFileSync(retryPlan, "# Plan\n\n## Design\n- Test stray points retry.\n", "utf8");
+      let strayAttempt = 0;
+      const retrySpecs: string[] = [];
+      const retryCtx = {
+        ...ctx,
+        orca: {
+          ...ctx.orca,
+          workerStart: async (req: OrcaWorkerStartRequest) => {
+            const spec = readFileSync(req.specPath, "utf8");
+            retrySpecs.push(spec);
+            const conc = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+            mkdirSync(dirname(conc), { recursive: true });
+            strayAttempt += 1;
+            writeFileSync(
+              conc,
+              JSON.stringify(
+                strayAttempt === 1
+                  ? { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [], points: ["legacy stray field"] }
+                  : { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] },
+              ),
+              "utf8",
+            );
+            return {
+              status: "ready" as const, recoverableStartUnknown: false, runId: `run_stray_${strayAttempt}`,
+              taskId: `task_stray_${strayAttempt}`, dispatchId: `ctx_stray_${strayAttempt}`,
+              terminal: `term_stray_${strayAttempt}`, state: "ready" as const, keptOpen: true, notes: ["ready"],
+            };
+          },
+        },
+      };
+      const strayRes = await runCli(["oracle", "plan", retryPlan, "--json"], retryCtx);
+      expect(strayRes.exitCode).toBe(0);
+      expect(strayAttempt).toBe(2);
+      expect(retrySpecs[1]).toContain("additionalProperty");
+
+      // F4: clean approval with top-level summary and empty findings succeeds on first response and surfaces identically across oracle plan plain/JSON, round, status, and pipeline timeline.
+      const cleanSummaryText = "Plan architecture is cohesive, reversible, and ready to implement.";
+      const cleanPlan = join(stateDir, "clean-summary-plan.md");
+      writeFileSync(cleanPlan, "# Clean Plan\n\n## Design\n- Keep contract simple and well-scoped.\n", "utf8");
+      let cleanAttempt = 0;
+      const cleanSpecs: string[] = [];
+      const cleanCtx = {
+        ...ctx,
+        orca: {
+          ...ctx.orca,
+          workerStart: async (req: OrcaWorkerStartRequest) => {
+            const spec = readFileSync(req.specPath, "utf8");
+            cleanSpecs.push(spec);
+            const conc = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+            mkdirSync(dirname(conc), { recursive: true });
+            cleanAttempt += 1;
+            writeFileSync(
+              conc,
+              JSON.stringify({
+                kind: "plan",
+                result: "APPROVE",
+                summary: cleanSummaryText,
+                findings: [],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+            return {
+              status: "ready" as const, recoverableStartUnknown: false, runId: `run_clean_${cleanAttempt}`,
+              taskId: `task_clean_${cleanAttempt}`, dispatchId: `ctx_clean_${cleanAttempt}`,
+              terminal: `term_clean_${cleanAttempt}`, state: "ready" as const, keptOpen: true, notes: ["ready"],
+            };
+          },
+        },
+      };
+      const cleanRes = await runCli(["oracle", "plan", cleanPlan], cleanCtx);
+      expect(cleanRes.exitCode).toBe(0);
+      expect(cleanAttempt).toBe(1);
+      expect(cleanSpecs[0]).toContain('"summary"');
+      const cleanData = cleanRes.output.data as { caseId: string; result: string; summary: string | null; findings: unknown[] };
+      expect(cleanData.result).toBe("APPROVE");
+      expect(cleanData.findings).toEqual([]);
+      expect(cleanData.summary).toBe(cleanSummaryText);
+      expect(cleanRes.plainText).toContain(cleanSummaryText);
+
+      const cleanJsonRes = await runCli(["oracle", "plan", cleanPlan, "--json"], cleanCtx);
+      expect(cleanJsonRes.exitCode).toBe(0);
+      expect(cleanAttempt).toBe(1);
+      expect((cleanJsonRes.output.data as { summary?: string | null }).summary).toBe(cleanSummaryText);
+      expect(formatCliStdout(cleanJsonRes)).toContain(cleanSummaryText);
+
+      const cleanStore = new SqliteV1Store(dbPath);
+      try {
+        const storedRound = cleanStore.getRound(cleanData.caseId, 1);
+        expect(JSON.parse(storedRound?.result ?? "{}")).toEqual(expect.objectContaining({ summary: cleanSummaryText }));
+      } finally {
+        cleanStore.close();
+      }
+
+      const statusRes = await runCli(["status", "--all", "--json"], cleanCtx);
+      expect(statusRes.exitCode).toBe(0);
+      const statusData = statusRes.output.data as {
+        oracles: Array<{ caseId: string; summary: string | null }>;
+        pipelines: Array<{ steps: Array<{ caseId: string; summary: string | null }> }>;
+      };
+      expect(statusData.oracles.find((o) => o.caseId === cleanData.caseId)?.summary).toBe(cleanSummaryText);
+      const timelineStep = statusData.pipelines.flatMap((p) => p.steps).find((s) => s.caseId === cleanData.caseId);
+      expect(timelineStep?.summary).toBe(cleanSummaryText);
+
+      const formattedWithAdvisory = formatPlanFindingsForDisplay(
+        [{ id: "P1", severity: "minor", section: "Design", claim: "Consider naming", acceptance_criteria: null, prior_id: null, rubric_id: null }],
+        { summary: cleanSummaryText },
+      );
+      expect(formattedWithAdvisory).toContain(`Summary: ${cleanSummaryText}\n\nNon-blocking advisory notes`);
+      expect(formattedWithAdvisory).not.toContain("\n\n\n");
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

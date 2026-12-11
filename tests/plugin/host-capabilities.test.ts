@@ -382,7 +382,7 @@ describe("worker Host API 1.10 integrations", () => {
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: true });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
-      await mock.handlers.get("v1.presence.set")!({ hostId: "local", mode: "resting" });
+      await mock.handlers.get("v1.delegation.grantLease")!({ hostId: "local", scopeType: "global", forDuration: "2h" });
       // paused takes precedence over resting
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 

@@ -118,6 +118,22 @@ const JSON_HOOK_AGENTS = {
   antigravity: { discover: discoverAntigravityHookPaths, inspect: inspectAntigravityHooks, merge: mergeAntigravityHooks, remove: removeAntigravityHooks },
   claude: { discover: discoverClaudeSettingsPaths, inspect: inspectClaudeSettingsHooks, merge: mergeClaudeSettingsHooks, remove: removeClaudeSettingsHooks },
 } as const;
+const FILE_HOOK_AGENTS = {
+  opencode: {
+    label: "OpenCode plugin",
+    discover: discoverOpenCodePluginPaths,
+    targetPath: (opts?: ClientHooksOptions) => join(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME),
+    inspect: inspectOpenCodePluginSource,
+    build: buildOpenCodeGuidancePluginSource,
+  },
+  pi: {
+    label: "Pi extension",
+    discover: discoverPiExtensionPaths,
+    targetPath: (opts?: ClientHooksOptions) => join(resolvePiAgentDir(opts), "extensions", OWLGATE_PI_EXTENSION_FILENAME),
+    inspect: inspectPiExtensionSource,
+    build: buildPiGuidanceExtensionSource,
+  },
+} as const;
 const PINNED_LAUNCHER_RE = /'(\/[^']+)' '(\/[^']+)' remind --client /;
 
 function pinnedLauncherPresent(hooksDoc: Record<string, unknown>): boolean {
@@ -149,16 +165,12 @@ export function inspectClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
       try { return { path: filePath, installed: spec.inspect(readJsonObjectStrict(filePath)).installed }; } catch { return { path: filePath, installed: false }; }
     });
   }
-  if (agentId === "opencode") {
-    return discoverOpenCodePluginPaths(opts).map((filePath) => {
+  if (agentId === "opencode" || agentId === "pi") {
+    const spec = FILE_HOOK_AGENTS[agentId];
+    return spec.discover(opts).map((filePath) => {
       if (!existsSync(filePath)) return { path: filePath, installed: false };
-      try { return { path: filePath, installed: inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).installed }; } catch { return { path: filePath, installed: false }; }
-    });
-  }
-  if (agentId === "pi") {
-    return discoverPiExtensionPaths(opts).map((filePath) => {
-      if (!existsSync(filePath)) return { path: filePath, installed: false };
-      try { return { path: filePath, installed: inspectPiExtensionSource(readFileSync(filePath, "utf8")).installed }; } catch { return { path: filePath, installed: false }; }
+      try { return { path: filePath, installed: spec.inspect(readFileSync(filePath, "utf8")).installed }; }
+      catch { return { path: filePath, installed: false }; }
     });
   }
   const codex = discoverCodexHookLocations(opts);
@@ -186,24 +198,22 @@ export function installClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Clie
     }
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
-  if (agentId === "opencode") {
-    const targetPath = join(resolveOpenCodeGlobalConfigDir(opts), "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
+  if (agentId === "opencode" || agentId === "pi") {
+    const spec = FILE_HOOK_AGENTS[agentId];
+    const targetPath = spec.targetPath(opts);
     if (existsSync(targetPath)) {
       try {
-        if (!inspectOpenCodePluginSource(readFileSync(targetPath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped overwrite: ${targetPath}`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
-      } catch (err) { warnings.push(`Failed to read existing OpenCode plugin file; skipped overwrite: ${targetPath} (${errMsg(err)})`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
+        if (!spec.inspect(readFileSync(targetPath, "utf8")).owned) {
+          warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped overwrite: ${targetPath}`);
+          return { updatedPaths, preservedInertSlots: 0, warnings };
+        }
+      } catch (err) {
+        warnings.push(`Failed to read existing ${spec.label} file; skipped overwrite: ${targetPath} (${errMsg(err)})`);
+        return { updatedPaths, preservedInertSlots: 0, warnings };
+      }
     }
-    writeTextAtomic(targetPath, buildOpenCodeGuidancePluginSource()); updatedPaths.push(targetPath);
-    return { updatedPaths, preservedInertSlots: 0, warnings };
-  }
-  if (agentId === "pi") {
-    const targetPath = join(resolvePiAgentDir(opts), "extensions", OWLGATE_PI_EXTENSION_FILENAME);
-    if (existsSync(targetPath)) {
-      try {
-        if (!inspectPiExtensionSource(readFileSync(targetPath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed Pi extension; skipped overwrite: ${targetPath}`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
-      } catch (err) { warnings.push(`Failed to read existing Pi extension file; skipped overwrite: ${targetPath} (${errMsg(err)})`); return { updatedPaths, preservedInertSlots: 0, warnings }; }
-    }
-    writeTextAtomic(targetPath, buildPiGuidanceExtensionSource()); updatedPaths.push(targetPath);
+    writeTextAtomic(targetPath, spec.build());
+    updatedPaths.push(targetPath);
     return { updatedPaths, preservedInertSlots: 0, warnings };
   }
   const codex = discoverCodexHookLocations({ ...opts, agentInstalled: true }), current = tryReadJson(codex.hooksJsonPath, warnings);
@@ -245,23 +255,20 @@ export function uninstallClientGuidanceHooks(agentId: GuidanceAgentId, opts?: Cl
     }
     return { updatedPaths, preservedInertSlots, warnings };
   }
-  if (agentId === "opencode") {
-    for (const filePath of discoverOpenCodePluginPaths(opts)) {
+  if (agentId === "opencode" || agentId === "pi") {
+    const spec = FILE_HOOK_AGENTS[agentId];
+    for (const filePath of spec.discover(opts)) {
       if (!existsSync(filePath)) continue;
       try {
-        if (!inspectOpenCodePluginSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed OpenCode plugin; skipped removal: ${filePath}`); continue; }
-        unlinkSync(filePath); updatedPaths.push(filePath);
-      } catch (err) { warnings.push(`Failed to remove OpenCode plugin: ${filePath} (${errMsg(err)})`); }
-    }
-    return { updatedPaths, preservedInertSlots, warnings };
-  }
-  if (agentId === "pi") {
-    for (const filePath of discoverPiExtensionPaths(opts)) {
-      if (!existsSync(filePath)) continue;
-      try {
-        if (!inspectPiExtensionSource(readFileSync(filePath, "utf8")).owned) { warnings.push(`File is not an OwlGate-managed Pi extension; skipped removal: ${filePath}`); continue; }
-        unlinkSync(filePath); updatedPaths.push(filePath);
-      } catch (err) { warnings.push(`Failed to remove Pi extension: ${filePath} (${errMsg(err)})`); }
+        if (!spec.inspect(readFileSync(filePath, "utf8")).owned) {
+          warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped removal: ${filePath}`);
+          continue;
+        }
+        unlinkSync(filePath);
+        updatedPaths.push(filePath);
+      } catch (err) {
+        warnings.push(`Failed to remove ${spec.label}: ${filePath} (${errMsg(err)})`);
+      }
     }
     return { updatedPaths, preservedInertSlots, warnings };
   }

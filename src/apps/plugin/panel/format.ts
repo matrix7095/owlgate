@@ -21,22 +21,12 @@ const AGENT_DISPLAY: Readonly<Record<string, string>> = {
 };
 const SEVERITY_TONE: Readonly<Record<FindingView["severity"], PanelTone>> = { blocker: "danger", major: "warning", minor: "neutral" };
 
-function stepVerdictText(verdict: StepVerdict, locale: SupportedLocale): string {
-  const o = { locale };
-  switch (verdict) {
-    case "running": return m.status_running({}, o);
-    case "block": return m.status_block({}, o);
-    case "revise": return m.status_revise({}, o);
-    case "pass": return m.status_pass({}, o);
-    case "approve": return m.status_approve({}, o);
-    case "decided": return m.status_decided({}, o);
-    case "ruled": return m.status_ruled({}, o);
-    case "skipped": return m.status_skipped({}, o);
-    case "human": return m.status_human({}, o);
-    case "error": return m.status_error({}, o);
-    case "tampered": return m.status_tampered({}, o);
-  }
-}
+const VERDICT_MSG: Readonly<Record<StepVerdict, (p: Record<string, never>, o: { locale: SupportedLocale }) => string>> = {
+  running: m.status_running, block: m.status_block, revise: m.status_revise, pass: m.status_pass,
+  approve: m.status_approve, decided: m.status_decided, ruled: m.status_ruled, skipped: m.status_skipped,
+  human: m.status_human, error: m.status_error, tampered: m.status_tampered,
+};
+const stepVerdictText = (verdict: StepVerdict, locale: SupportedLocale): string => VERDICT_MSG[verdict]({}, { locale });
 
 export function formatStepLabel(
   step: Pick<PipelineStepView, "role" | "kind" | "round">,
@@ -49,6 +39,15 @@ export function formatStepLabel(
   return m.step_plan({}, o);
 }
 
+const GUIDANCE_REASON_SIMPLE: Readonly<Record<string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string>> = {
+  unsupported: m.guidance_reason_unsupported,
+  not_installed: m.guidance_reason_not_installed,
+  disabled_by_user: m.guidance_reason_disabled,
+  needs_trust: m.guidance_reason_needs_trust,
+  paused_by_switch: m.guidance_reason_paused,
+  active: m.guidance_reason_active,
+};
+
 export function formatGuidanceAgentReason(
   ag: Pick<GuidanceAgentStatus, "state" | "configPaths" | "reason" | "reasonCode" | "reasonParams">,
   locale: SupportedLocale = DEFAULT_LOCALE,
@@ -56,23 +55,21 @@ export function formatGuidanceAgentReason(
   const code = ag.reasonCode;
   if (!code) return ag.reason;
   const o = { locale };
-  switch (code) {
-    case "unsupported": return m.guidance_reason_unsupported({}, o);
-    case "not_installed": return m.guidance_reason_not_installed({}, o);
-    case "partial": {
-      const total = typeof ag.reasonParams?.["total"] === "number" ? ag.reasonParams["total"] : ag.configPaths.length;
-      const installed = typeof ag.reasonParams?.["installed"] === "number"
-        ? ag.reasonParams["installed"]
-        : ag.configPaths.filter((p) => p.installed).length;
-      return total > 0 ? m.guidance_reason_partial({ installed, total }, o) : ag.reason;
-    }
-    case "disabled_by_user": return m.guidance_reason_disabled({}, o);
-    case "needs_trust": return m.guidance_reason_needs_trust({}, o);
-    case "paused_by_switch": return m.guidance_reason_paused({}, o);
-    case "active": return m.guidance_reason_active({}, o);
-    default: return ag.reason;
+  if (code === "partial") {
+    const total = typeof ag.reasonParams?.["total"] === "number" ? ag.reasonParams["total"] : ag.configPaths.length;
+    const installed = typeof ag.reasonParams?.["installed"] === "number"
+      ? ag.reasonParams["installed"]
+      : ag.configPaths.filter((p) => p.installed).length;
+    return total > 0 ? m.guidance_reason_partial({ installed, total }, o) : ag.reason;
   }
+  return GUIDANCE_REASON_SIMPLE[code]?.({}, o) ?? ag.reason;
 }
+
+const GUIDANCE_HINT_SIMPLE: Readonly<Record<string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string>> = {
+  disabled_by_user: m.guidance_action_hint_disabled,
+  needs_trust: m.guidance_action_hint_needs_trust,
+  paused_by_switch: m.guidance_action_hint_paused,
+};
 
 export function formatGuidanceAgentActionHint(
   ag: Pick<GuidanceAgentStatus, "state" | "id" | "actionHint" | "actionHintCode" | "actionHintParams">,
@@ -85,15 +82,17 @@ export function formatGuidanceAgentActionHint(
   const targetId = typeof ag.actionHintParams?.["id"] === "string" && ag.actionHintParams["id"]
     ? ag.actionHintParams["id"]
     : ag.id;
-  switch (code) {
-    case "install": return m.guidance_action_hint_install({ id: targetId }, o);
-    case "partial": return m.guidance_action_hint_partial({ id: targetId }, o);
-    case "disabled_by_user": return m.guidance_action_hint_disabled({}, o);
-    case "needs_trust": return m.guidance_action_hint_needs_trust({}, o);
-    case "paused_by_switch": return m.guidance_action_hint_paused({}, o);
-    default: return ag.actionHint;
-  }
+  if (code === "install") return m.guidance_action_hint_install({ id: targetId }, o);
+  if (code === "partial") return m.guidance_action_hint_partial({ id: targetId }, o);
+  return GUIDANCE_HINT_SIMPLE[code]?.({}, o) ?? ag.actionHint;
 }
+
+const DELEGATION_REASON_SIMPLE: Readonly<Record<string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string>> = {
+  paused: m.delegation_reason_paused,
+  disabled_in_repo: m.delegation_reason_disabled_in_repo,
+  online_default: m.delegation_reason_online_default,
+  pep_blocked: m.delegation_reason_pep_blocked,
+};
 
 export function formatDelegationReason(
   d: {
@@ -109,45 +108,32 @@ export function formatDelegationReason(
   const p = d.reasonParams ?? {};
   const o = { locale };
   const str = (k: string): string => (p[k] !== undefined && p[k] !== null ? String(p[k]) : "");
-  switch (code) {
-    case "paused": return m.delegation_reason_paused({}, o);
-    case "disabled_in_repo": return m.delegation_reason_disabled_in_repo({}, o);
-    case "lease_active": {
-      const leaseId = str("leaseId"), remaining = str("remaining"), max = str("max");
-      return leaseId && remaining && max ? m.delegation_reason_lease_active({ leaseId, remaining, max }, o) : fallback;
-    }
-    case "lease_budget_exhausted": {
-      const leaseId = str("leaseId"), used = str("used"), max = str("max");
-      return leaseId && used && max ? m.delegation_reason_lease_budget_exhausted({ leaseId, used, max }, o) : fallback;
-    }
-    case "script_resting": {
-      const detail = str("detail");
-      return detail ? m.delegation_reason_script_resting_detail({ detail }, o) : m.delegation_reason_script_resting({}, o);
-    }
-    case "script_online": {
-      const detail = str("detail");
-      return detail ? m.delegation_reason_script_online_detail({ detail }, o) : m.delegation_reason_script_online({}, o);
-    }
-    case "quiet_window": {
-      const start = str("start"), end = str("end"), timezone = str("timezone");
-      return start && end && timezone ? m.delegation_reason_quiet_window({ start, end, timezone }, o) : fallback;
-    }
-    case "online_default": return m.delegation_reason_online_default({}, o);
-    case "pep_blocked": return m.delegation_reason_pep_blocked({}, o);
-    case "pep_invalid_path": {
-      const detail = str("detail");
-      return detail ? m.delegation_reason_pep_invalid_path({ detail }, o) : fallback;
-    }
-    case "pep_l2_risk": {
-      const rules = str("rules");
-      return rules ? m.delegation_reason_pep_l2_risk({ rules }, o) : fallback;
-    }
-    case "pep_outside_allowed_paths": {
-      const paths = str("paths");
-      return paths ? m.delegation_reason_pep_outside_allowed_paths({ paths }, o) : fallback;
-    }
-    default: return fallback;
+  const simple = DELEGATION_REASON_SIMPLE[code];
+  if (simple) return simple({}, o);
+  if (code === "lease_active") {
+    const [leaseId, remaining, max] = [str("leaseId"), str("remaining"), str("max")];
+    return leaseId && remaining && max ? m.delegation_reason_lease_active({ leaseId, remaining, max }, o) : fallback;
   }
+  if (code === "lease_budget_exhausted") {
+    const [leaseId, used, max] = [str("leaseId"), str("used"), str("max")];
+    return leaseId && used && max ? m.delegation_reason_lease_budget_exhausted({ leaseId, used, max }, o) : fallback;
+  }
+  if (code === "script_resting") {
+    const detail = str("detail");
+    return detail ? m.delegation_reason_script_resting_detail({ detail }, o) : m.delegation_reason_script_resting({}, o);
+  }
+  if (code === "script_online") {
+    const detail = str("detail");
+    return detail ? m.delegation_reason_script_online_detail({ detail }, o) : m.delegation_reason_script_online({}, o);
+  }
+  if (code === "quiet_window") {
+    const [start, end, timezone] = [str("start"), str("end"), str("timezone")];
+    return start && end && timezone ? m.delegation_reason_quiet_window({ start, end, timezone }, o) : fallback;
+  }
+  if (code === "pep_invalid_path") return str("detail") ? m.delegation_reason_pep_invalid_path({ detail: str("detail") }, o) : fallback;
+  if (code === "pep_l2_risk") return str("rules") ? m.delegation_reason_pep_l2_risk({ rules: str("rules") }, o) : fallback;
+  if (code === "pep_outside_allowed_paths") return str("paths") ? m.delegation_reason_pep_outside_allowed_paths({ paths: str("paths") }, o) : fallback;
+  return fallback;
 }
 
 export const stepVerdictTone = (verdict: StepVerdict | string): PanelTone =>

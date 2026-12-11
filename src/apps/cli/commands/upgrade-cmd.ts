@@ -2,10 +2,10 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliOutput } from "../../../contracts/index.js";
+import { compareSemver, normalizeVersion as normalizeSemver } from "../../../kernel/utils.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 
-const VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/matrix7095/owlgate/releases/latest";
 const GITHUB_RELEASE_TAG_BASE = "https://github.com/matrix7095/owlgate/releases/tag";
 
@@ -14,58 +14,6 @@ export interface UpgradeCommandDeps {
   readonly platform?: NodeJS.Platform;
   readonly currentModulePath?: string;
   readonly installRoot?: string;
-}
-
-interface ParsedSemver {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: readonly string[];
-}
-
-function parseSemver(raw: string): ParsedSemver | null {
-  const m = VERSION_RE.exec(raw.trim());
-  if (!m) return null;
-  return {
-    major: Number.parseInt(m[1]!, 10),
-    minor: Number.parseInt(m[2]!, 10),
-    patch: Number.parseInt(m[3]!, 10),
-    prerelease: m[4] ? m[4].split(".") : [],
-  };
-}
-
-function normalizeSemver(raw: string | undefined | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!VERSION_RE.test(trimmed)) return null;
-  return trimmed.replace(/^v/, "");
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return a.localeCompare(b);
-  if (pa.major !== pb.major) return pa.major - pb.major;
-  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
-  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
-  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
-  if (pa.prerelease.length === 0) return 1;
-  if (pb.prerelease.length === 0) return -1;
-  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
-  for (let i = 0; i < len; i += 1) {
-    const ai = pa.prerelease[i];
-    const bi = pb.prerelease[i];
-    if (ai === undefined) return -1;
-    if (bi === undefined) return 1;
-    if (ai === bi) continue;
-    const aNum = /^\d+$/.test(ai);
-    const bNum = /^\d+$/.test(bi);
-    if (aNum && bNum) return Number.parseInt(ai, 10) - Number.parseInt(bi, 10);
-    if (aNum) return -1;
-    if (bNum) return 1;
-    return ai.localeCompare(bi);
-  }
-  return 0;
 }
 
 function resolveDefaultInstallRoot(

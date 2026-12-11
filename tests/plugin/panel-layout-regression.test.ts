@@ -203,9 +203,8 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         ...baseSnap,
         presence: "resting",
         delegation: {
-          supported: true,
           presence: "resting",
-          route: "auto_decide",
+          route: "lease",
           enabled: true,
           activeLease: {
             leaseId: "lease-reg-1",

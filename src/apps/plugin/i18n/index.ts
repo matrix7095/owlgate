@@ -3,7 +3,6 @@ import { m } from "./generated/messages.js";
 export type SupportedLocale = "en" | "zh-CN";
 export type LocalePreference = "auto" | SupportedLocale;
 
-export const SUPPORTED_LOCALES: readonly SupportedLocale[] = ["en", "zh-CN"];
 export const DEFAULT_LOCALE: SupportedLocale = "en";
 
 export function isSupportedLocale(value: unknown): value is SupportedLocale {

@@ -22,110 +22,53 @@ export interface ToolBeforeHookOptions {
 
 const POLICY_TEST_HINT_SUFFIX = ". Fix it and run `owlgate policy test` to verify.";
 
+const POLICY_RELAX_MAP: Readonly<Record<string, (p: Record<string, never>, o: { locale: SupportedLocale }) => string>> = {
+  "gate-relaxation: L2 rules removed or weakened": m.gate_relax_l2_rules,
+  "gate-relaxation: L2 human escalation rule removed or weakened": m.gate_relax_l2_human,
+  "gate-relaxation: skip rule added or broadened": m.gate_relax_skip_rule,
+  "gate-relaxation: delegation.enabled re-enabled over disabled baseline": m.gate_relax_delegation_enabled,
+  "gate-relaxation: delegation.allowed_paths removed or emptied": m.gate_relax_delegation_paths_removed,
+  "gate-relaxation: delegation.allowed_paths broadened beyond baseline": m.gate_relax_delegation_paths_broadened,
+};
+
 function formatPolicyRelaxation(raw: string, locale: SupportedLocale): string {
   const trimmed = raw.trim();
   const o = { locale };
-  switch (trimmed) {
-    case "gate-relaxation: L2 rules removed or weakened":
-      return m.gate_relax_l2_rules({}, o);
-    case "gate-relaxation: L2 human escalation rule removed or weakened":
-      return m.gate_relax_l2_human({}, o);
-    case "gate-relaxation: skip rule added or broadened":
-      return m.gate_relax_skip_rule({}, o);
-    case "gate-relaxation: delegation.enabled re-enabled over disabled baseline":
-      return m.gate_relax_delegation_enabled({}, o);
-    case "gate-relaxation: delegation.allowed_paths removed or emptied":
-      return m.gate_relax_delegation_paths_removed({}, o);
-    case "gate-relaxation: delegation.allowed_paths broadened beyond baseline":
-      return m.gate_relax_delegation_paths_broadened({}, o);
-  }
-  const cfMatch = /^gate-relaxation: cross_family\.(reviewer|oracle) weakened \(([^)]+) -> ([^)]+)\)$/.exec(trimmed);
-  if (cfMatch) return m.gate_relax_cross_family({ role: cfMatch[1]!, prev: cfMatch[2]!, next: cfMatch[3]! }, o);
-  return trimmed;
+  const exact = POLICY_RELAX_MAP[trimmed];
+  if (exact) return exact({}, o);
+  const cf = /^gate-relaxation: cross_family\.(reviewer|oracle) weakened \(([^)]+) -> ([^)]+)\)$/.exec(trimmed);
+  return cf ? m.gate_relax_cross_family({ role: cf[1]!, prev: cf[2]!, next: cf[3]! }, o) : trimmed;
 }
 
-function formatRelaxationList(items: readonly string[], locale: SupportedLocale): string {
-  return items.map((item) => formatPolicyRelaxation(item, locale)).join(locale === "zh-CN" ? "；" : "; ");
-}
+const formatRelaxationList = (items: readonly string[], locale: SupportedLocale): string =>
+  items.map((item) => formatPolicyRelaxation(item, locale)).join(locale === "zh-CN" ? "；" : "; ");
+
+const POLICY_ERR_RULES: readonly [RegExp, (match: RegExpExecArray, locale: SupportedLocale) => string][] = [
+  [/^Repo policy (.+?) cannot relax global delegation boundary: ([\s\S]+)$/, (r, l) => m.gate_policy_err_delegation_conflict({ path: r[1]!, detail: formatRelaxationList(r[2]!.split(/\s*;\s*/).filter(Boolean), l) }, { locale: l })],
+  [/^Global policy (.+?) cannot remove the L2 human escalation rule \(INV-18\)\.?$/, (r, l) => m.gate_policy_err_l2_human_removed({ path: r[1]! }, { locale: l })],
+  [/^Invalid repo policy (.+?): personal delegation keys \(([^)]+)\) must be configured in global policy only\.?$/, (r, l) => m.gate_policy_err_forbidden_repo_keys({ path: r[1]!, keys: r[2]! }, { locale: l })],
+  [/^Invalid policy config in (.+?): invalid IANA timezone "([^"]+)"\.?$/, (r, l) => m.gate_policy_err_invalid_timezone({ path: r[1]!, timezone: r[2]! }, { locale: l })],
+  [/^Built-in default policy not found \(expected policy\/default\.yaml\)\.?$/, (_r, l) => m.gate_policy_err_default_missing({}, { locale: l })],
+  [/^Invalid YAML syntax in (.+?): ([\s\S]+)$/, (r, l) => m.gate_policy_err_yaml({ path: r[1]!, detail: r[2]! }, { locale: l })],
+  [/^Failed to read policy file (.+?): ([\s\S]+)$/, (r, l) => m.gate_policy_err_io({ path: r[1]!, detail: r[2]! }, { locale: l })],
+  [/^Invalid merged policy after global layer (.+?): ([\s\S]+)$/, (r, l) => m.gate_policy_err_merged_global({ path: r[1]!, detail: r[2]! }, { locale: l })],
+  [/^Invalid merged policy config in (.+?): ([\s\S]+)$/, (r, l) => m.gate_policy_err_merged_config({ path: r[1]!, detail: r[2]! }, { locale: l })],
+  [/^Invalid policy config in (.+?): ([\s\S]+)$/, (r, l) => m.gate_policy_err_invalid_config({ path: r[1]!, detail: r[2]! }, { locale: l })],
+];
 
 function formatPolicyLoadError(raw: string, locale: SupportedLocale): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const o = { locale };
   const hasTestHint = trimmed.endsWith(POLICY_TEST_HINT_SUFFIX);
   const core = hasTestHint ? trimmed.slice(0, -POLICY_TEST_HINT_SUFFIX.length).trim() : trimmed;
   let translated = core;
-  let matched = false;
-  const delMatch = /^Repo policy (.+?) cannot relax global delegation boundary: ([\s\S]+)$/.exec(core);
-  if (delMatch) {
-    const detail = formatRelaxationList(delMatch[2]!.split(/\s*;\s*/).filter(Boolean), locale);
-    translated = m.gate_policy_err_delegation_conflict({ path: delMatch[1]!, detail }, o);
-    matched = true;
+  for (const [re, fmt] of POLICY_ERR_RULES) {
+    const hit = re.exec(core);
+    if (hit) { translated = fmt(hit, locale); break; }
   }
-  if (!matched) {
-    const l2Match = /^Global policy (.+?) cannot remove the L2 human escalation rule \(INV-18\)\.?$/.exec(core);
-    if (l2Match) {
-      translated = m.gate_policy_err_l2_human_removed({ path: l2Match[1]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const forbiddenMatch = /^Invalid repo policy (.+?): personal delegation keys \(([^)]+)\) must be configured in global policy only\.?$/.exec(core);
-    if (forbiddenMatch) {
-      translated = m.gate_policy_err_forbidden_repo_keys({ path: forbiddenMatch[1]!, keys: forbiddenMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const tzMatch = /^Invalid policy config in (.+?): invalid IANA timezone "([^"]+)"\.?$/.exec(core);
-    if (tzMatch) {
-      translated = m.gate_policy_err_invalid_timezone({ path: tzMatch[1]!, timezone: tzMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched && /^Built-in default policy not found \(expected policy\/default\.yaml\)\.?$/.test(core)) {
-    translated = m.gate_policy_err_default_missing({}, o);
-    matched = true;
-  }
-  if (!matched) {
-    const yamlMatch = /^Invalid YAML syntax in (.+?): ([\s\S]+)$/.exec(core);
-    if (yamlMatch) {
-      translated = m.gate_policy_err_yaml({ path: yamlMatch[1]!, detail: yamlMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const ioMatch = /^Failed to read policy file (.+?): ([\s\S]+)$/.exec(core);
-    if (ioMatch) {
-      translated = m.gate_policy_err_io({ path: ioMatch[1]!, detail: ioMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const mergedGlobalMatch = /^Invalid merged policy after global layer (.+?): ([\s\S]+)$/.exec(core);
-    if (mergedGlobalMatch) {
-      translated = m.gate_policy_err_merged_global({ path: mergedGlobalMatch[1]!, detail: mergedGlobalMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const mergedCfgMatch = /^Invalid merged policy config in (.+?): ([\s\S]+)$/.exec(core);
-    if (mergedCfgMatch) {
-      translated = m.gate_policy_err_merged_config({ path: mergedCfgMatch[1]!, detail: mergedCfgMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (!matched) {
-    const invalidCfgMatch = /^Invalid policy config in (.+?): ([\s\S]+)$/.exec(core);
-    if (invalidCfgMatch) {
-      translated = m.gate_policy_err_invalid_config({ path: invalidCfgMatch[1]!, detail: invalidCfgMatch[2]! }, o);
-      matched = true;
-    }
-  }
-  if (hasTestHint) {
-    return m.gate_notify_invalid_policy_allow_body({ error: translated.replace(/[.。]+$/, "") }, o);
-  }
-  return translated;
+  return hasTestHint
+    ? m.gate_notify_invalid_policy_allow_body({ error: translated.replace(/[.。]+$/, "") }, { locale })
+    : translated;
 }
 
 function formatGateNoticeItem(
@@ -149,13 +92,6 @@ function formatGateNoticeItem(
         ? { title: m.gate_notify_global_relaxed_title({}, o), body: m.gate_notify_global_relaxed_body({ path: item.path, detail }, o) }
         : { title: m.gate_notify_primary_relaxed_title({}, o), body: m.gate_notify_primary_relaxed_body({ path: item.path, detail }, o) };
     }
-    case "retired_key":
-      return {
-        title: m.gate_notify_retired_key_title({}, o),
-        body: item.key === "enforce"
-          ? m.gate_notify_retired_enforce_body({ path: item.path }, o)
-          : m.gate_notify_retired_reviewer_family_body({ path: item.path }, o),
-      };
     case "delegation_conflict":
       return {
         title: item.blocking

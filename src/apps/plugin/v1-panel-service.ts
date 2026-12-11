@@ -6,13 +6,13 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
-import { loadRubricCatalog } from "../../adapters/fs/rubrics.js";
+import { formatRubricCatalogViews, loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
-import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
+import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationRouteKind, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
@@ -60,9 +60,8 @@ export interface PolicyDelegationView {
   readonly allowed_paths: readonly string[] | null;
 }
 export interface DelegationSnapshotView {
-  readonly supported: boolean;
   readonly presence: "online" | "resting";
-  readonly route: string;
+  readonly route: DelegationRouteKind;
   readonly reason?: string;
   readonly reasonCode?: string;
   readonly reasonParams?: Readonly<Record<string, string | number>>;
@@ -128,7 +127,7 @@ export interface PolicySavePatch {
 export interface V1QuotasListResponse {
   readonly ok: boolean; readonly hostId: string; readonly agents: readonly OrcaAgentQuotaSnapshot[];
   readonly installedAgents?: readonly string[];
-  readonly fetchedAt?: string; readonly unsupported?: boolean; readonly error?: string; readonly cached?: boolean;
+  readonly fetchedAt?: string; readonly error?: string; readonly cached?: boolean;
 }
 export interface V1ModelsListResponse { readonly ok: boolean; readonly hostId: string; readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string; readonly cached?: boolean }
 export interface V1WorkspaceHostResponse { readonly hostId: string | null; readonly workspaceId: string | null; readonly repoRoot: string | null; readonly worktreePath?: string | null; readonly displayName?: string | null; readonly branch?: string | null; readonly unresolved?: boolean }
@@ -187,8 +186,6 @@ export interface V1OpenFileResponse {
   readonly ok: boolean;
   readonly message?: string;
 }
-
-export const SESSION_MISSING_MESSAGE = m.worker_session_missing({}, { locale: DEFAULT_LOCALE });
 
 export const policyHasRepoOverride = (pol: PolicySummaryView | null | undefined): boolean | undefined =>
   !pol ? undefined : pol.layers !== undefined ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : undefined;
@@ -418,12 +415,7 @@ export async function buildV1PanelSnapshot(
     const presence = delegation.presence;
     const worktreeDiff = (activeWorkspace ?? repoRoot) ? await collectWorktreeDiffSummaryAsync((activeWorkspace ?? repoRoot)!) : null;
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
-    const rubricsCatalog: RubricCatalogItemView[] = rubricCat.docs.map((d) => ({
-      id: d.id, namespace: d.namespace, version: d.version, description: d.description,
-      roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
-      estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
-      preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
-    }));
+    const rubricsCatalog: RubricCatalogItemView[] = formatRubricCatalogViews(rubricCat.docs);
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
@@ -624,7 +616,7 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<{ readonl
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 
-export async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
+async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
   if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
   try {
     const stats = await collectChangedFileStatsAsync(worktreePath);

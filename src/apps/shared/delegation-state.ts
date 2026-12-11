@@ -10,7 +10,6 @@ import type { DelegationDecisionRecord, DelegationLeaseRecord, DelegationLeaseSc
 import { runDelegationScriptProbe, runDelegationScriptProbeSync } from "../../adapters/probe/index.js";
 
 export interface DelegationStatusView {
-  readonly supported: true;
   readonly presence: EffectivePresenceMode;
   readonly route: DelegationRouteResult["route"];
   readonly reason: string;
@@ -54,6 +53,65 @@ export function syncPresenceMirror(
   return active ? toLeaseView(active) : null;
 }
 
+export const DEFAULT_EMPTY_POLICY: OwlGatePolicy = {
+  version: 1,
+  roles: { oracle: [], reviewer: [] },
+  rules: [{ default: true, then: { action: "review" } }],
+};
+
+interface DelegationContext {
+  readonly nowMs: number;
+  readonly effectivePolicy: OwlGatePolicy;
+  readonly cfg: ReturnType<typeof resolveDelegationConfig>;
+  readonly paused: boolean;
+  readonly activeLease: ActiveDelegationLeaseView | null;
+}
+
+function prepareDelegationContext(
+  store: StorePort,
+  policy: OwlGatePolicy | null,
+  repo?: string | null,
+  nowMs = Date.now(),
+): DelegationContext {
+  const effectivePolicy = policy ?? DEFAULT_EMPTY_POLICY;
+  const cfg = resolveDelegationConfig(effectivePolicy);
+  const paused = store.getSetting("paused") === "1";
+  const activeLease = syncPresenceMirror(store, nowMs, repo ?? null);
+  return { nowMs, effectivePolicy, cfg, paused, activeLease };
+}
+
+function finalizeDelegationStatus(
+  store: StorePort,
+  ctx: DelegationContext,
+  scriptProbe: DelegationScriptProbeResult | null,
+  pep: DelegationPepResult | null = null,
+): DelegationStatusView {
+  const routeRes = resolveDelegationRoute({
+    policy: ctx.effectivePolicy,
+    nowMs: ctx.nowMs,
+    paused: ctx.paused,
+    activeLease: ctx.activeLease,
+    scriptProbe,
+    pep,
+  });
+  return {
+    presence: routeRes.presence,
+    route: routeRes.route,
+    reason: routeRes.reason,
+    ...(routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {}),
+    ...(routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {}),
+    allowOracleDecide: routeRes.allowOracleDecide,
+    enabled: ctx.cfg.enabled,
+    activeLease: routeRes.activeLease,
+    remainingLeaseMs: routeRes.remainingLeaseMs,
+    remainingBudget: routeRes.remainingBudget,
+    quietWindow: ctx.cfg.quiet_window,
+    script: ctx.cfg.script,
+    scriptProbe,
+    pendingDecisions: store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 }),
+  };
+}
+
 export function syncAndResolveDelegationSync(input: {
   readonly store: StorePort;
   readonly policy: OwlGatePolicy | null;
@@ -61,49 +119,17 @@ export function syncAndResolveDelegationSync(input: {
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): DelegationStatusView {
-  const nowMs = input.nowMs ?? Date.now();
-  const effectivePolicy: OwlGatePolicy = input.policy ?? {
-    version: 1,
-    roles: { oracle: [], reviewer: [] },
-    rules: [{ default: true, then: { action: "review" } }],
-  };
-  const cfg = resolveDelegationConfig(effectivePolicy);
-  const paused = input.store.getSetting("paused") === "1";
-  const activeLease = syncPresenceMirror(input.store, nowMs, input.repo ?? null);
-  const scriptProbe = cfg.script && !activeLease && !paused
+  const ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs);
+  const scriptProbe = ctx.cfg.script && !ctx.activeLease && !ctx.paused
     ? runDelegationScriptProbeSync({
-      script: cfg.script,
-      nowMs,
-      timezone: cfg.quiet_window?.timezone ?? "UTC",
+      script: ctx.cfg.script,
+      nowMs: ctx.nowMs,
+      timezone: ctx.cfg.quiet_window?.timezone ?? "UTC",
       repo: input.repo ?? null,
       ...(input.env ? { env: input.env } : {}),
     })
     : null;
-  const routeRes = resolveDelegationRoute({
-    policy: effectivePolicy,
-    nowMs,
-    paused,
-    activeLease,
-    scriptProbe,
-  });
-  const pendingDecisions = input.store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 });
-  return {
-    supported: true,
-    presence: routeRes.presence,
-    route: routeRes.route,
-    reason: routeRes.reason,
-    ...(routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {}),
-    ...(routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {}),
-    allowOracleDecide: routeRes.allowOracleDecide,
-    enabled: cfg.enabled,
-    activeLease: routeRes.activeLease,
-    remainingLeaseMs: routeRes.remainingLeaseMs,
-    remainingBudget: routeRes.remainingBudget,
-    quietWindow: cfg.quiet_window,
-    script: cfg.script,
-    scriptProbe,
-    pendingDecisions,
-  };
+  return finalizeDelegationStatus(input.store, ctx, scriptProbe);
 }
 
 export async function syncAndResolveDelegation(input: {
@@ -116,51 +142,18 @@ export async function syncAndResolveDelegation(input: {
   readonly bypassScriptCache?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<DelegationStatusView> {
-  const nowMs = input.nowMs ?? Date.now();
-  const cfg = resolveDelegationConfig(input.policy);
-  const paused = input.store.getSetting("paused") === "1";
-  const activeLease = syncPresenceMirror(input.store, nowMs, input.repo ?? null);
-
-  let scriptProbe: DelegationScriptProbeResult | null = null;
-  if (input.runScript !== false && cfg.script && !activeLease && !paused) {
-    scriptProbe = await runDelegationScriptProbe({
-      script: cfg.script,
-      nowMs,
-      timezone: cfg.quiet_window?.timezone ?? "UTC",
+  const ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs);
+  const scriptProbe = input.runScript !== false && ctx.cfg.script && !ctx.activeLease && !ctx.paused
+    ? await runDelegationScriptProbe({
+      script: ctx.cfg.script,
+      nowMs: ctx.nowMs,
+      timezone: ctx.cfg.quiet_window?.timezone ?? "UTC",
       repo: input.repo ?? null,
       bypassCache: input.bypassScriptCache === true,
       ...(input.env ? { env: input.env } : {}),
-    });
-  }
-
-  const routeRes = resolveDelegationRoute({
-    policy: input.policy,
-    nowMs,
-    paused,
-    activeLease,
-    scriptProbe,
-    pep: input.pep ?? null,
-  });
-
-  const pendingDecisions = input.store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 });
-
-  return {
-    supported: true,
-    presence: routeRes.presence,
-    route: routeRes.route,
-    reason: routeRes.reason,
-    ...(routeRes.reasonCode ? { reasonCode: routeRes.reasonCode } : {}),
-    ...(routeRes.reasonParams ? { reasonParams: routeRes.reasonParams } : {}),
-    allowOracleDecide: routeRes.allowOracleDecide,
-    enabled: cfg.enabled,
-    activeLease: routeRes.activeLease,
-    remainingLeaseMs: routeRes.remainingLeaseMs,
-    remainingBudget: routeRes.remainingBudget,
-    quietWindow: cfg.quiet_window,
-    script: cfg.script,
-    scriptProbe,
-    pendingDecisions,
-  };
+    })
+    : null;
+  return finalizeDelegationStatus(input.store, ctx, scriptProbe, input.pep ?? null);
 }
 
 export function grantBoundedDelegationLease(input: {

@@ -167,6 +167,40 @@ function resolveProjectKeyForPipeline(
   return { key: wtNorm || leaf, name: leaf };
 }
 
+const DecisionReviewActions = ({ caseId, reviewingCaseId, locale, onReviewDecision }: {
+  readonly caseId: string; readonly reviewingCaseId?: string | null | undefined; readonly locale: SupportedLocale;
+  readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
+}) => !onReviewDecision ? null : (
+  <HRow wrap>
+    <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(caseId, "accept")}>
+      {reviewingCaseId === caseId ? m.common_submitting({}, { locale }) : m.delegation_accept({}, { locale })}
+    </Button>
+    <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(caseId, "rollback")}>
+      {m.delegation_rollback({}, { locale })}
+    </Button>
+  </HRow>
+);
+
+const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, locale, onJumpStep }: {
+  readonly step: PipelineStepView; readonly worktreePath: string; readonly alive: boolean;
+  readonly jumpingStepKey?: string | null | undefined; readonly locale: SupportedLocale;
+  readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
+}) => {
+  const o = { locale }, busy = jumpingStepKey === step.key;
+  const busyLabel = alive ? m.timeline_btn_opening({}, o) : m.timeline_btn_resuming({}, o);
+  return (
+    <HRow>
+      {busy ? <Spinner label={busyLabel} labelHidden /> : null}
+      <Button
+        variant={alive ? "solid" : "outline"} tone={alive ? "accent" : "neutral"} size="xs"
+        disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, alive ? "open" : "resume")}
+      >
+        {busy ? busyLabel : alive ? m.timeline_btn_open({}, o) : m.timeline_btn_resume({}, o)}
+      </Button>
+    </HRow>
+  );
+};
+
 function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, locale, onJumpStep, onOpenFile, onReviewDecision }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
   readonly decision?: DelegationDecisionRecord | null;
@@ -256,31 +290,18 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
             {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
             {decision.reviewStatus === "accepted" ? <Text size="xs" tone="success">{m.delegation_accepted({}, o)}</Text>
               : decision.reviewStatus === "rolled_back" ? <Text size="xs" tone="warning">{m.delegation_rolled_back({}, o)}</Text>
-                : onReviewDecision ? (
-                  <HRow wrap>
-                    <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(decision.caseId, "accept")}>
-                      {reviewingCaseId === decision.caseId ? m.common_submitting({}, o) : m.delegation_accept({}, o)}
-                    </Button>
-                    <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(decision.caseId, "rollback")}>
-                      {m.delegation_rollback({}, o)}
-                    </Button>
-                  </HRow>
-                ) : null}
+                : <DecisionReviewActions caseId={decision.caseId} reviewingCaseId={reviewingCaseId} locale={locale} {...(onReviewDecision ? { onReviewDecision } : {})} />}
           </Stack>
         );
       })() : null}
-      <HRow>
-        {jumpingStepKey === step.key ? (
-          <>
-            <Spinner label={step.sessionAlive ? m.timeline_btn_opening({}, o) : m.timeline_btn_resuming({}, o)} labelHidden />
-            <Button variant={step.sessionAlive ? "solid" : "outline"} tone={step.sessionAlive ? "accent" : "neutral"} size="xs" disabled>
-              {step.sessionAlive ? m.timeline_btn_opening({}, o) : m.timeline_btn_resuming({}, o)}
-            </Button>
-          </>
-        ) : step.sessionAlive
-          ? <Button variant="solid" tone="accent" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, "open")}>{m.timeline_btn_open({}, o)}</Button>
-          : <Button variant="outline" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, "resume")}>{m.timeline_btn_resume({}, o)}</Button>}
-      </HRow>
+      <StepJumpControl
+        step={step}
+        worktreePath={worktreePath}
+        alive={step.sessionAlive}
+        jumpingStepKey={jumpingStepKey}
+        locale={locale}
+        onJumpStep={onJumpStep}
+      />
     </Box>
   );
 }
@@ -425,16 +446,14 @@ export function TimelineView({
                     </List>
                     {isRunning && !isExpanded ? (
                       <Box paddingX="xs">
-                        <Row gap="xs" align="center">
-                          {jumpingStepKey === step.key ? (
-                            <>
-                              <Spinner label={m.timeline_btn_opening({}, o)} labelHidden />
-                              <Button variant="solid" tone="accent" size="xs" disabled>{m.timeline_btn_opening({}, o)}</Button>
-                            </>
-                          ) : (
-                            <Button variant="solid" tone="accent" size="xs" disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, currentPipeline!.worktreePath, "open")}>{m.timeline_btn_open({}, o)}</Button>
-                          )}
-                        </Row>
+                        <StepJumpControl
+                          step={step}
+                          worktreePath={currentPipeline!.worktreePath}
+                          alive
+                          jumpingStepKey={jumpingStepKey}
+                          locale={locale}
+                          onJumpStep={onJumpStep}
+                        />
                       </Box>
                     ) : null}
                   </Box>
@@ -543,16 +562,12 @@ export function TimelineView({
                   </SplitRow>
                   {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
                   {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
-                  {onReviewDecision ? (
-                    <HRow wrap>
-                      <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(d.caseId, "accept")}>
-                        {reviewingCaseId === d.caseId ? m.common_submitting({}, o) : m.delegation_accept({}, o)}
-                      </Button>
-                      <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(d.caseId, "rollback")}>
-                        {m.delegation_rollback({}, o)}
-                      </Button>
-                    </HRow>
-                  ) : null}
+                  <DecisionReviewActions
+                    caseId={d.caseId}
+                    reviewingCaseId={reviewingCaseId}
+                    locale={locale}
+                    {...(onReviewDecision ? { onReviewDecision } : {})}
+                  />
                 </Stack>
               );
             })}

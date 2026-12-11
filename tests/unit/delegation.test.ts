@@ -17,6 +17,8 @@ import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   evaluateDelegationPep,
   findForbiddenRepoDelegationKeys,
+  isDelegationRouteKind,
+  isValidDelegationRouteState,
   isValidIanaTimezone,
   isWithinQuietWindow,
   parseAvailabilityScriptOutput,
@@ -190,6 +192,31 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       glob,
     );
     expect(okPep.allowed).toBe(true);
+
+    // Protocol route-state validator matches resolveDelegationRoute invariants and rejects legacy/contradictory states
+    expect(isDelegationRouteKind("default_online")).toBe(true);
+    expect(isDelegationRouteKind("auto_decide")).toBe(false);
+    expect(isDelegationRouteKind("ask_human")).toBe(false);
+    expect(isDelegationRouteKind("legacy")).toBe(false);
+    for (const r of [
+      resolveDelegationRoute({ policy: basePolicy, paused: true, activeLease: null, nowMs }),
+      resolveDelegationRoute({ policy: basePolicy, paused: true, activeLease: liveLease, nowMs }),
+      resolveDelegationRoute({ policy: { ...basePolicy, delegation: { enabled: false } }, activeLease: liveLease, nowMs }),
+      resolveDelegationRoute({ policy: basePolicy, activeLease: liveLease, nowMs }),
+      resolveDelegationRoute({ policy: basePolicy, activeLease: null, scriptProbe: { ok: true, state: "online", reason: null }, nowMs }),
+      resolveDelegationRoute({ policy: basePolicy, activeLease: null, scriptProbe: { ok: true, state: "resting", reason: null }, nowMs }),
+      byScriptDefault,
+      resolveDelegationRoute({ policy: { ...basePolicy, delegation: { enabled: true } }, activeLease: null, nowMs }),
+    ]) {
+      expect(isValidDelegationRouteState(r.presence, r.route, Boolean(r.activeLease))).toBe(true);
+    }
+    expect(isValidDelegationRouteState("resting", "auto_decide", false)).toBe(false);
+    expect(isValidDelegationRouteState("resting", "lease", false)).toBe(false);
+    expect(isValidDelegationRouteState("online", "lease", true)).toBe(false);
+    expect(isValidDelegationRouteState("resting", "default_online", false)).toBe(false);
+    expect(isValidDelegationRouteState("online", "quiet_window", false)).toBe(false);
+    expect(isValidDelegationRouteState("resting", "paused", false)).toBe(false);
+    expect(isValidDelegationRouteState("resting", "pep_blocked", false)).toBe(false);
   });
 
   it("clears legacy sticky settings.presence=resting and expired leases across status & snapshot (Oracle P1)", async () => {
@@ -820,7 +847,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       expect(coldPresenceRest.output.data?.["presence"]).toBe("resting");
       clearDelegationProbeCache();
       const coldSnapRest = await buildV1PanelSnapshot(fakeOrca as never, { repoRoot: repoDir, v1DbPath: dbPath });
-      expect(coldSnapRest.delegation?.supported).toBe(true);
+      expect(coldSnapRest.delegation?.presence).toBe("online");
 
       // Flip script to online inside an always-matching quiet window
       writeFileSync(trustedProbe, 'console.log("online");\n', "utf8");

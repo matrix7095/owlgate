@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS rounds (
 );
 CREATE TABLE IF NOT EXISTS findings (
   case_id TEXT NOT NULL, finding_id TEXT NOT NULL, first_round INTEGER NOT NULL, last_round INTEGER NOT NULL,
-  severity TEXT NOT NULL, file TEXT, line INTEGER, claim TEXT NOT NULL, acceptance_criteria TEXT,
+  severity TEXT NOT NULL, file TEXT, line INTEGER, claim TEXT NOT NULL, acceptance_criteria TEXT, rubric_id TEXT,
   status TEXT NOT NULL, dispute TEXT, ruling_reason TEXT, PRIMARY KEY (case_id, finding_id)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -108,10 +108,9 @@ export class SqliteV1Store implements StorePort {
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA_SQL);
-    this.ensureColumn("rounds", "cli_version", "TEXT");
-    this.ensureColumn("rounds", "prompt_hash", "TEXT");
-    this.ensureColumn("findings", "acceptance_criteria", "TEXT");
-    this.ensureColumn("findings", "rubric_id", "TEXT");
+    for (const [t, c, d] of [["rounds", "cli_version", "TEXT"], ["rounds", "prompt_hash", "TEXT"], ["findings", "acceptance_criteria", "TEXT"], ["findings", "rubric_id", "TEXT"]] as const) {
+      this.ensureColumn(t, c, d);
+    }
   }
 
   private ensureColumn(table: "rounds" | "findings", column: string, definition: string): void {

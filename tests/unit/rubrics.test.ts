@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { validateOracleConclusion } from "../../src/contracts/index.js";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { createStarterRubricFile, loadBuiltinRubrics, loadDirectoryRubrics, loadRepoRubricsAtRef, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -229,10 +230,11 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
         { id: "P1", severity: "blocker", section: "3.1", claim: "Could be smaller", acceptance_criteria: "Shrink", prior_id: null, rubric_id: "owlgate/oracle-plan-sharpen" },
       ],
       resolved_prior_ids: [],
-      points: [],
     }, planResolved.active);
     expect(planCapped.downgraded).toHaveLength(1);
     expect(planCapped.conclusion.result).toBe("APPROVE");
+    expect(validateOracleConclusion(planCapped.conclusion).ok).toBe(true);
+    expect(validateOracleConclusion({ ...planCapped.conclusion, points: ["stray"] }).ok).toBe(false);
   });
 
   it("scans only added diff lines for non-directive comments and ignores docstrings, shebangs, URLs, and context lines", () => {

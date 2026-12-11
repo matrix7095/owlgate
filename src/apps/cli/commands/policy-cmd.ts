@@ -19,21 +19,17 @@ import {
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 const VALID_RUBRIC_STAGES = new Set<RubricStage>(["review", "plan", "decide"]);
 
-export function collectChangedFileStats(repoRoot: string): readonly ChangedFileStat[] {
-  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return collectDirtyFileStats(repoRoot);
-  try {
-    const base = getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD");
-    return parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", base, "HEAD"]));
-  } catch { return []; }
+function withPreviewGitRange<T>(repoRoot: string, onDirty: () => T, onBase: (baseSha: string) => T, empty: T): T {
+  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return onDirty();
+  try { return onBase(getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD")); }
+  catch { return empty; }
 }
 
-function collectPreviewSurvivingPaths(repoRoot: string): readonly string[] {
-  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return collectDirtySurvivingPaths(repoRoot);
-  try {
-    const base = getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD");
-    return collectRangeSurvivingPaths(repoRoot, base, "HEAD");
-  } catch { return []; }
-}
+export const collectChangedFileStats = (repoRoot: string): readonly ChangedFileStat[] =>
+  withPreviewGitRange(repoRoot, () => collectDirtyFileStats(repoRoot), (b) => parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", b, "HEAD"])), []);
+
+const collectPreviewSurvivingPaths = (repoRoot: string): readonly string[] =>
+  withPreviewGitRange(repoRoot, () => collectDirtySurvivingPaths(repoRoot), (b) => collectRangeSurvivingPaths(repoRoot, b, "HEAD"), []);
 
 function decisionFields(d: PolicyDecision): Record<string, unknown> {
   if (d.action === "review" || d.action === "arbitrate") {

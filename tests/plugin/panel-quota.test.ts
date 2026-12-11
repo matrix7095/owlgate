@@ -150,7 +150,7 @@ describe("panel quota helpers & remote quota transport", () => {
     expect(diffQuotaPatch(base, base)).toBeUndefined();
   });
 
-  it("handles older remote CLIs returning UNKNOWN_COMMAND gracefully in loadRemoteQuotas", async () => {
+  it("surfaces an upgrade hint when an outdated remote CLI returns UNKNOWN_COMMAND in loadRemoteQuotas", async () => {
     const oldRes = await loadRemoteQuotas("Gcp", {
       runRemote: async () => ({
         ok: false,
@@ -158,7 +158,9 @@ describe("panel quota helpers & remote quota transport", () => {
         error: '未知命令 "quotas"。',
       }),
     });
-    expect(oldRes).toEqual({ ok: false, agents: [], unsupported: true });
+    expect(oldRes.ok).toBe(false);
+    expect(oldRes.agents).toEqual([]);
+    expect(oldRes.error).toContain("upgrade remote owlgate CLI");
 
     const okRes = await loadRemoteQuotas("Gcp", {
       runRemote: async () => ({

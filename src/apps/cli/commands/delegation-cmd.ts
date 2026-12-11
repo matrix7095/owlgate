@@ -5,7 +5,7 @@ import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { resolveDelegationConfig } from "../../../kernel/delegation.js";
 import {
-  grantBoundedDelegationLease, revokeBoundedDelegationLeases, syncAndResolveDelegation,
+  DEFAULT_EMPTY_POLICY, grantBoundedDelegationLease, revokeBoundedDelegationLeases, syncAndResolveDelegation,
 } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -20,20 +20,14 @@ function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): { readonly policy
   const loaded = repoRoot
     ? loadPolicy(repoRoot, env ? { env } : undefined)
     : loadPolicy(cwd, { ...(env ? { env } : {}), repoPolicyOverride: null });
-  const fallback: OwlGatePolicy = {
-    version: 1,
-    roles: { oracle: [], reviewer: [] },
-    rules: [{ default: true, then: { action: "review" } }],
-  };
-  return { policy: loaded.ok ? loaded.policy : fallback, repo, repoRoot };
+  return { policy: loaded.ok ? loaded.policy : DEFAULT_EMPTY_POLICY, repo, repoRoot };
 }
 
 export async function handleV1Presence(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
-  const rawSub = args.positionals[1] === "set" ? args.positionals[2] : args.positionals[1];
-  const sub = rawSub?.trim().toLowerCase() || "status";
+  const sub = args.positionals[1]?.trim().toLowerCase() || "status";
   const repoRootFlag = stringFlag(args.flags, "repo-root");
   const { policy, repo } = loadPolicySafe(repoRootFlag ?? ctx.cwd, ctx.env);
 

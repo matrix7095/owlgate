@@ -79,33 +79,38 @@ function sumPiUsageObj(u: unknown): number {
   return parts > 0 ? Math.round(parts) : 0;
 }
 
-function parsePiUsageTokens(filePath: string): number | null {
+function sumJsonlUsageById(
+  filePath: string,
+  extract: (parsed: Record<string, unknown>) => { readonly id: string | null; readonly tokens: number } | null,
+): number | null {
   try {
-    const byEntryId = new Map<string, number>();
+    const byId = new Map<string, number>();
     let total = 0;
     for (const line of readFileSync(filePath, "utf8").split("\n")) {
       if (!line.includes('"usage"')) continue;
-      let parsed: {
-        readonly type?: unknown;
-        readonly id?: unknown;
-        readonly usage?: unknown;
-        readonly message?: { readonly role?: unknown; readonly usage?: unknown };
-      };
-      try { parsed = JSON.parse(line) as typeof parsed; } catch { continue; }
-      let tokens = 0;
-      if (parsed.type === "message") {
-        if (parsed.message?.role === "assistant") tokens = sumPiUsageObj(parsed.message.usage);
-      } else if (parsed.type === "usage" || parsed.type === "compaction" || parsed.type === "branch_summary") {
-        tokens = sumPiUsageObj(parsed.usage);
-      }
-      if (tokens <= 0) continue;
-      const entryId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : null;
-      if (entryId) byEntryId.set(entryId, Math.max(byEntryId.get(entryId) ?? 0, tokens));
-      else total += tokens;
+      let parsed: Record<string, unknown>;
+      try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+      const entry = extract(parsed);
+      if (!entry || entry.tokens <= 0) continue;
+      if (entry.id) byId.set(entry.id, Math.max(byId.get(entry.id) ?? 0, entry.tokens));
+      else total += entry.tokens;
     }
-    for (const v of byEntryId.values()) total += v;
+    for (const v of byId.values()) total += v;
     return total > 0 ? total : null;
   } catch { return null; }
+}
+
+function parsePiUsageTokens(filePath: string): number | null {
+  return sumJsonlUsageById(filePath, (p) => {
+    const msg = p["message"] as { readonly role?: unknown; readonly usage?: unknown } | undefined;
+    const tokens = p["type"] === "message"
+      ? (msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0)
+      : p["type"] === "usage" || p["type"] === "compaction" || p["type"] === "branch_summary"
+        ? sumPiUsageObj(p["usage"])
+        : 0;
+    const id = typeof p["id"] === "string" && p["id"].trim() ? p["id"].trim() : null;
+    return tokens > 0 ? { id, tokens } : null;
+  });
 }
 
 function collectRoundNeedles(r: TranscriptRoundInput): readonly string[] {
@@ -141,23 +146,15 @@ function pickClosest<T extends { readonly startMs: number }>(items: readonly T[]
 }
 
 function parseClaudeUsageTokens(filePath: string): number | null {
-  try {
-    const byMsgId = new Map<string, number>();
-    let total = 0;
-    for (const line of readFileSync(filePath, "utf8").split("\n")) {
-      if (!line.includes('"usage"')) continue;
-      let parsed: { readonly message?: { readonly id?: string; readonly usage?: Record<string, unknown> } };
-      try { parsed = JSON.parse(line) as typeof parsed; } catch { continue; }
-      const u = parsed.message?.usage;
-      if (!u) continue;
-      const tot = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
-      if (tot <= 0) continue;
-      const msgId = typeof parsed.message?.id === "string" && parsed.message.id ? parsed.message.id : null;
-      if (msgId) byMsgId.set(msgId, Math.max(byMsgId.get(msgId) ?? 0, tot)); else total += tot;
-    }
-    for (const v of byMsgId.values()) total += v;
-    return total > 0 ? total : null;
-  } catch { return null; }
+  return sumJsonlUsageById(filePath, (p) => {
+    const msg = p["message"] as { readonly id?: string; readonly usage?: Record<string, unknown> } | undefined;
+    const u = msg?.usage;
+    if (!u) return null;
+    const tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+      .reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
+    const id = typeof msg?.id === "string" && msg.id ? msg.id : null;
+    return tokens > 0 ? { id, tokens } : null;
+  });
 }
 
 function parseCodexUsageTokens(filePath: string, size: number): number | null {
@@ -389,24 +386,22 @@ export class LocalTranscriptTokenResolver {
       const ag = r.agent?.trim().toLowerCase(), startMs = Date.parse(r.startedAt);
       const endMs = r.endedAt ? Date.parse(r.endedAt) : Number.NaN;
       const handle = r.terminalHandle?.trim() || "";
-      if (!Number.isFinite(startMs)) { roundTokens.push(null); roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null); continue; }
-      if (ag === "antigravity") {
+      const inheritedSid = handle ? (sessionByTerminal.get(handle) ?? null) : null;
+      if (!Number.isFinite(startMs) || inheritedSid) {
         roundTokens.push(null);
-        const inherited = handle ? (sessionByTerminal.get(handle) ?? null) : null;
-        const agyId = inherited ?? this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r));
+        roundSessionIds.push(inheritedSid);
+        continue;
+      }
+      if (ag === "antigravity") {
+        const agyId = this.matchAgySessionId(r, startMs, endMs, collectRoundNeedles(r));
         if (agyId && handle) sessionByTerminal.set(handle, agyId);
+        roundTokens.push(null);
         roundSessionIds.push(agyId);
         continue;
       }
       if (ag !== "claude" && ag !== "codex" && ag !== "pi") {
         roundTokens.push(null);
-        roundSessionIds.push(handle ? (sessionByTerminal.get(handle) ?? null) : null);
-        continue;
-      }
-      const inheritedSid = handle ? (sessionByTerminal.get(handle) ?? null) : null;
-      if (inheritedSid) {
-        roundSessionIds.push(inheritedSid);
-        roundTokens.push(null);
+        roundSessionIds.push(null);
         continue;
       }
       const files = ag === "claude"
@@ -430,13 +425,5 @@ export class LocalTranscriptTokenResolver {
       if (tok !== null) { total += tok; found = true; }
     }
     return { caseTokens: found ? total : null, roundTokens, roundSessionIds };
-  }
-
-  resolveCaseRoundTokens(
-    worktreePath: string,
-    rounds: readonly TranscriptRoundInput[],
-  ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[] } {
-    const { caseTokens, roundTokens } = this.resolveCaseRoundTranscripts(worktreePath, rounds);
-    return { caseTokens, roundTokens };
   }
 }

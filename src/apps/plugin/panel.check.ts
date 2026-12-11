@@ -69,33 +69,71 @@ const mkPipe = (
   totals: WorktreePipelineView["totals"], steps: readonly PipelineStepView[], findings: readonly FindingView[] = [],
 ): WorktreePipelineView => ({ worktreePath, repo, branch, updatedAt, state, totals, steps, findings });
 
-const SAMPLE_PIPELINES: readonly WorktreePipelineView[] = [
-  mkPipe("/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
+const mkSamplePipelines = (en: boolean): readonly WorktreePipelineView[] => [
+  mkPipe(
+    "/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
     { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
     [
-      mkStep("rev-001#3", "审查 R3", 3, "running", "RUNNING", "核对剩余 2 项问题", "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
-        mkTrig("src/** 有改动", "9f3e2a1000000"), { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true }),
-      mkStep("rev-001#2", "审查 R2", 2, "block", "BLOCK", "修 1 剩 2", "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
-        mkTrig("src/** 有改动", "7a1b2c3000000"), { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
-      mkStep("rev-001#1", "审查 R1", 1, "block", "BLOCK", "发现 3 项问题", "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
-        mkTrig("src/** 有改动", "614a79b000000"), { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
-      mkStep("plan-001#1", "方案", 1, "approve", "APPROVE", "附 1 条观察项", "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
-        mkTrig("plan-panel-cache.md", null, null, "manual"), { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" }),
+      mkStep(
+        "rev-001#3", en ? "Review R3" : "审查 R3", 3, "running", "RUNNING",
+        en ? "Checking 2 remaining items" : "核对剩余 2 项问题",
+        "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
+        mkTrig(en ? "src/** changed" : "src/** 有改动", "9f3e2a1000000"),
+        { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true },
+      ),
+      mkStep(
+        "rev-001#2", en ? "Review R2" : "审查 R2", 2, "block", "BLOCK",
+        en ? "1 fixed, 2 left" : "修 1 剩 2",
+        "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
+        mkTrig(en ? "src/** changed" : "src/** 有改动", "7a1b2c3000000"),
+        { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
+      ),
+      mkStep(
+        "rev-001#1", en ? "Review R1" : "审查 R1", 1, "block", "BLOCK",
+        en ? "3 issues found" : "发现 3 项问题",
+        "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
+        mkTrig(en ? "src/** changed" : "src/** 有改动", "614a79b000000"),
+        { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
+      ),
+      mkStep(
+        "plan-001#1", en ? "Plan" : "方案", 1, "approve", "APPROVE",
+        en ? "1 advisory watchpoint" : "附 1 条观察项",
+        "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
+        mkTrig("plan-panel-cache.md", null, null, "manual"),
+        { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" },
+      ),
     ],
     [
-      mkFinding("F1", "blocker", "缓存键缺少 hostId", "panel.tsx", 3790, "resolved", "按 hostId 分离缓存键"),
-      mkFinding("F2", "blocker", "selector 读旧路径", "panel.tsx", 3821, "open", "改为读取当前工作区路径"),
-      mkFinding("F3", "blocker", "离线主机未覆盖", "v1-panel-service.ts", 412, "open", "补充离线主机回退测试"),
-    ]),
-  mkPipe("/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
+      mkFinding("F1", "blocker", en ? "Cache key missing hostId" : "缓存键缺少 hostId", "panel.tsx", 3790, "resolved", en ? "Scope cache key by hostId" : "按 hostId 分离缓存键"),
+      mkFinding("F2", "blocker", en ? "Selector reads stale path" : "selector 读旧路径", "panel.tsx", 3821, "open", en ? "Read active workspace path" : "改为读取当前工作区路径"),
+      mkFinding("F3", "blocker", en ? "Offline host not covered" : "离线主机未覆盖", "v1-panel-service.ts", 412, "open", en ? "Add offline fallback test" : "补充离线主机回退测试"),
+    ],
+  ),
+  mkPipe(
+    "/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
     { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
-    [mkStep("rev-002#3", "审查 R3", 3, "pass", "PASS", "全部问题确认修复", "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
-      mkTrig("默认审查", "abc1234000000"), { resolved: ["G1", "G2"], sessionId: "sess-amp-3" })]),
-  mkPipe("/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
+    [mkStep(
+      "rev-002#3", en ? "Review R3" : "审查 R3", 3, "pass", "PASS",
+      en ? "All issues verified fixed" : "全部问题确认修复",
+      "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
+      mkTrig(en ? "Default review" : "默认审查", "abc1234000000"),
+      { resolved: ["G1", "G2"], sessionId: "sess-amp-3" },
+    )],
+  ),
+  mkPipe(
+    "/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
     { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
-    [mkStep("rev-003#3", "审查 R3", 3, "human", "ESCALATE_HUMAN", "3 轮未达成一致", "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
-      mkTrig("L2 高风险改动", "deadbee000000", 0), { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" })]),
+    [mkStep(
+      "rev-003#3", en ? "Review R3" : "审查 R3", 3, "human", "ESCALATE_HUMAN",
+      en ? "No agreement after 3 rounds" : "3 轮未达成一致",
+      "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
+      mkTrig(en ? "High-risk L2 change" : "L2 高风险改动", "deadbee000000", 0),
+      { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" },
+    )],
+  ),
 ];
+
+const SAMPLE_PIPELINES = mkSamplePipelines(false);
 
 const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   hostId: "local", hosts: SAMPLE_HOSTS,
@@ -106,9 +144,8 @@ const POPULATED_SNAPSHOT: V1PanelSnapshot = {
   repoRoot: "/repo", pluginVersion: "1.10.5", cliVersion: "1.10.5", cliMissing: false, cliUpdateAvailable: false,
   localCliPath: "/home/dev/.local/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
   delegation: {
-    supported: true,
     presence: "online",
-    route: "ask_human",
+    route: "default_online",
     reason: "当前处于在线工作时段",
     enabled: true,
     activeLease: null,
@@ -177,7 +214,6 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
     "v1.config.unset": act("已恢复继承全局设置", true),
     "v1.config.promote": act("已设为全局默认并清理仓库覆盖", true),
     "v1.ping": { ok: true, roundTripMs: 42 },
-    "v1.presence.set": act("已切换托管模式"),
     "v1.delegation.grantLease": act("已签发托管租约"),
     "v1.delegation.revokeLease": act("已撤销托管租约，切回在线模式"),
     "v1.delegation.testScript": { ok: true, script: "~/.config/owlgate/probes/holiday-cn.mjs", state: "default", reason: "normal workday", durationMs: 28 },
@@ -209,43 +245,54 @@ const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}
 const mkScenario = (storage: Record<string, unknown>, snap: V1PanelSnapshot, extra?: Record<string, unknown>) =>
   ({ storage, requests: baseRequests(snap, extra) });
 
-const SAMPLE_PIPELINES_EN: readonly WorktreePipelineView[] = [
-  mkPipe("/repo/ratfish", "/repo", "fix/panel-host-cache", "2026-12-08T02:29:30.000Z", "running",
-    { durationMs: 829_000, tokens: 7_600_000, findings: 3, resolved: 1, open: 2, blockers: 3, blockersResolved: 1, blockersOpen: 2, advisories: 0 },
-    [
-      mkStep("rev-001#3", "Review R3", 3, "running", "RUNNING", "Checking 2 remaining items", "2026-12-08T02:28:18.000Z", null, 72_000, 300_000,
-        mkTrig("src/** changed", "9f3e2a1000000"), { sessionId: "sess-rev-3", terminalHandle: "term-rev-3", sessionAlive: true }),
-      mkStep("rev-001#2", "Review R2", 2, "block", "BLOCK", "1 fixed, 2 left", "2026-12-08T02:20:00.000Z", "2026-12-08T02:23:12.000Z", 192_000, null,
-        mkTrig("src/** changed", "7a1b2c3000000"), { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
-      mkStep("rev-001#1", "Review R1", 1, "block", "BLOCK", "3 issues found", "2026-12-08T02:14:00.000Z", "2026-12-08T02:18:49.000Z", 289_000, 5_100_000,
-        mkTrig("src/** changed", "614a79b000000"), { raised: ["F1", "F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" }),
-      mkStep("plan-001#1", "Plan", 1, "approve", "APPROVE", "1 advisory watchpoint", "2026-12-08T02:08:00.000Z", "2026-12-08T02:12:36.000Z", 276_000, 2_200_000,
-        mkTrig("plan-panel-cache.md", null, null, "manual"), { role: "oracle", kind: "plan", agent: "claude", model: "claude-opus-5-5", effort: "xhigh", family: "claude", sessionId: "sess-plan-1" }),
-    ],
-    [
-      mkFinding("F1", "blocker", "Cache key missing hostId", "panel.tsx", 3790, "resolved", "Scope cache key by hostId"),
-      mkFinding("F2", "blocker", "Selector reads stale path", "panel.tsx", 3821, "open", "Read active workspace path"),
-      mkFinding("F3", "blocker", "Offline host not covered", "v1-panel-service.ts", 412, "open", "Add offline fallback test"),
-    ]),
-  mkPipe("/repo/amphipod", "/repo", "feat/opencode-guidance", "2026-12-08T02:22:00.000Z", "pass",
-    { durationMs: 849_000, tokens: 7_400_000, findings: 2, resolved: 2, open: 0, blockers: 2, blockersResolved: 2, blockersOpen: 0, advisories: 0 },
-    [mkStep("rev-002#3", "Review R3", 3, "pass", "PASS", "All issues verified fixed", "2026-12-08T02:18:00.000Z", "2026-12-08T02:22:00.000Z", 240_000, 2_400_000,
-      mkTrig("Default review", "abc1234000000"), { resolved: ["G1", "G2"], sessionId: "sess-amp-3" })]),
-  mkPipe("/other/krill", "/other", "fix/sync-race", "2026-12-08T01:50:00.000Z", "human",
-    { durationMs: 540_000, tokens: 3_100_000, findings: 1, resolved: 0, open: 1, blockers: 1, blockersResolved: 0, blockersOpen: 1, advisories: 0 },
-    [mkStep("rev-003#3", "Review R3", 3, "human", "ESCALATE_HUMAN", "No agreement after 3 rounds", "2026-12-08T01:41:00.000Z", "2026-12-08T01:50:00.000Z", 540_000, 3_100_000,
-      mkTrig("High-risk L2 change", "deadbee000000", 0), { agent: "claude", model: "claude-opus-5-5", family: "claude", sessionId: "sess-krill" })]),
-];
-
 const POPULATED_SNAPSHOT_EN: V1PanelSnapshot = {
   ...POPULATED_SNAPSHOT,
   connection: "Local CLI",
-  delegation: {
-    ...POPULATED_SNAPSHOT.delegation!,
-    reason: "Within online working hours",
-  },
-  pipelines: SAMPLE_PIPELINES_EN,
+  delegation: { ...POPULATED_SNAPSHOT.delegation!, reason: "Within online working hours" },
+  pipelines: mkSamplePipelines(true),
 };
+
+const mkDelegationActiveScenario = (en: boolean) => mkScenario(
+  { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
+  {
+    ...(en ? POPULATED_SNAPSHOT_EN : POPULATED_SNAPSHOT),
+    presence: "resting",
+    delegation: {
+      presence: "resting",
+      route: "lease",
+      reason: en ? "Active delegation lease" : "托管租约生效中",
+      enabled: true,
+      activeLease: {
+        leaseId: "lease-demo-1",
+        scopeType: "repo",
+        repo: "matrix7095/owlgate",
+        maxDecisions: 5,
+        usedDecisions: 1,
+        grantedAt: "2026-12-08T01:00:00.000Z",
+        expiresAt: "2026-12-08T05:00:00.000Z",
+      },
+      remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
+      remainingBudget: 4,
+      scriptProbe: { ok: true, state: "resting", reason: "night window" },
+      pendingDecisions: [
+        {
+          caseId: "dec-001",
+          leaseId: "lease-demo-1",
+          route: "auto_decide",
+          optionId: "opt-a",
+          confidence: "high",
+          rationale: en
+            ? "Reuse existing cache key structure; minimal and reversible"
+            : "沿用现有缓存键结构，改动最小且完全可逆",
+          compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
+          reviewStatus: "pending",
+          reviewedAt: null,
+          createdAt: "2026-12-08T02:10:00.000Z",
+        },
+      ],
+    },
+  },
+);
 
 export default defineCheck({
   timeline_worktree: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, POPULATED_SNAPSHOT),
@@ -263,84 +310,6 @@ export default defineCheck({
   settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, POPULATED_SNAPSHOT_EN),
   cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, CLI_MISSING_SNAPSHOT),
   offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, OFFLINE_SNAPSHOT),
-  delegation_active: mkScenario(
-    { "panel.locale": "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
-    {
-      ...POPULATED_SNAPSHOT,
-      presence: "resting",
-      delegation: {
-        supported: true,
-        presence: "resting",
-        route: "auto_decide",
-        reason: "托管租约生效中",
-        enabled: true,
-        activeLease: {
-          leaseId: "lease-demo-1",
-          scopeType: "repo",
-          repo: "matrix7095/owlgate",
-          maxDecisions: 5,
-          usedDecisions: 1,
-          grantedAt: "2026-12-08T01:00:00.000Z",
-          expiresAt: "2026-12-08T05:00:00.000Z",
-        },
-        remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
-        remainingBudget: 4,
-        scriptProbe: { ok: true, state: "resting", reason: "night window" },
-        pendingDecisions: [
-          {
-            caseId: "dec-001",
-            leaseId: "lease-demo-1",
-            route: "auto_decide",
-            optionId: "opt-a",
-            confidence: "high",
-            rationale: "沿用现有缓存键结构，改动最小且完全可逆",
-            compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
-            reviewStatus: "pending",
-            reviewedAt: null,
-            createdAt: "2026-12-08T02:10:00.000Z",
-          },
-        ],
-      },
-    },
-  ),
-  delegation_active_en: mkScenario(
-    { "panel.locale": "en", panelTab: "timeline", listScope: "host", activeHost: "local" },
-    {
-      ...POPULATED_SNAPSHOT_EN,
-      presence: "resting",
-      delegation: {
-        supported: true,
-        presence: "resting",
-        route: "auto_decide",
-        reason: "Active delegation lease",
-        enabled: true,
-        activeLease: {
-          leaseId: "lease-demo-1",
-          scopeType: "repo",
-          repo: "matrix7095/owlgate",
-          maxDecisions: 5,
-          usedDecisions: 1,
-          grantedAt: "2026-12-08T01:00:00.000Z",
-          expiresAt: "2026-12-08T05:00:00.000Z",
-        },
-        remainingLeaseMs: 2 * 3600 * 1000 + 30 * 60 * 1000,
-        remainingBudget: 4,
-        scriptProbe: { ok: true, state: "resting", reason: "night window" },
-        pendingDecisions: [
-          {
-            caseId: "dec-001",
-            leaseId: "lease-demo-1",
-            route: "auto_decide",
-            optionId: "opt-a",
-            confidence: "high",
-            rationale: "Reuse existing cache key structure; minimal and reversible",
-            compensationJson: JSON.stringify({ kind: "git_revert", baseSha: "614a79b000000" }),
-            reviewStatus: "pending",
-            reviewedAt: null,
-            createdAt: "2026-12-08T02:10:00.000Z",
-          },
-        ],
-      },
-    },
-  ),
+  delegation_active: mkDelegationActiveScenario(false),
+  delegation_active_en: mkDelegationActiveScenario(true),
 });

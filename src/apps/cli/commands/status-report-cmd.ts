@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
-import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
+import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
@@ -13,10 +13,10 @@ import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliRuntimeContext } from "../context.js";
-import { hasReconcilableWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges, reconcileWorktreeBadgesSync } from "../worktree-badge-service.js";
+import { hasReconcilableWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges } from "../worktree-badge-service.js";
 import { countFileLines, parseNumstatZ, resolveOrcaPort, withV1Store } from "./review-helpers.js";
 
-const isSameFamily = (reason: string | null | undefined) => Boolean(reason && (reason.includes("同家族") || /same[- ]family/i.test(reason)));
+const isSameFamily = (reason: string | null | undefined) => Boolean(reason && /same[- ]family/i.test(reason));
 const runGitQuiet = (cwd: string, args: readonly string[]): string | null => {
   try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2_000, maxBuffer: 8 * 1024 * 1024 }); }
   catch { return null; }
@@ -65,9 +65,6 @@ export function handleV1Status(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   return withV1Store(ctx, (store) => {
-    if (!ctx.orca && hasReconcilableWorktreeBadgeLeases(store)) {
-      try { reconcileWorktreeBadgesSync(store); } catch {}
-    }
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
     let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
@@ -108,7 +105,7 @@ export function handleV1Status(
       if (c.role === "reviewer") {
         reviewers.push({
           ...common, round: c.round, arbitrated: arbReviewIds.has(c.caseId), lastReviewedSha: c.lastReviewedSha,
-          userSkipped: isSkippedRev && ((last?.reason ?? "").startsWith("User skipped") || (last?.reason ?? "").startsWith("用户跳过")),
+          userSkipped: isSkippedRev && (last?.reason ?? "").startsWith("User skipped"),
           openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
           summary: extractReviewerSummary(last), reason: last?.reason?.trim() || null,
         });
@@ -140,12 +137,7 @@ export function handleV1Status(
       const gp = resolveGlobalPolicyPath(ctx.env);
       if (gp) globalPolicyPayload = buildGlobalPolicyPayload(gp, targetRootForPolicy);
       const cat = loadRubricCatalog({ repoRoot: targetRootForPolicy, repoMode: targetRootForPolicy ? "worktree" : "none", ...(ctx.env ? { env: ctx.env } : {}) });
-      rubricsCatalogPayload = cat.docs.map((d) => ({
-        id: d.id, namespace: d.namespace, version: d.version, description: d.description,
-        roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
-        estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
-        preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
-      }));
+      rubricsCatalogPayload = formatRubricCatalogViews(cat.docs);
       if (cat.warnings.length > 0) rubricsWarningsPayload = cat.warnings;
     }
 

@@ -35,7 +35,7 @@ export function findEffectiveLatestReviewCase(
   return byWt && isRenamedWorktreeLineage(repoRoot, byWt, q.headSha) ? byWt : null;
 }
 
-const runPinnedDiff = (repoRoot: string, fromRef: string, toRef: string, paths?: readonly string[]): string =>
+export const runPinnedDiff = (repoRoot: string, fromRef: string, toRef: string, paths?: readonly string[]): string =>
   runGitRaw(repoRoot, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
     "--src-prefix=a/", "--dst-prefix=b/", fromRef, toRef, ...(paths?.length ? ["--", ...paths] : [])]);
 

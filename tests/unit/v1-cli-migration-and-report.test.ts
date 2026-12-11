@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
+import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 
@@ -255,7 +257,6 @@ describe("CLI unknown commands, status/report/config", () => {
         forge: {
           kind: "github",
           setCommitStatus: async () => ({ ok: true }),
-          getCommitStatus: async () => null,
           requireStatus: async () => ({ configured: true, manualSteps: [] }),
           getPullRequest: async () => null,
         },
@@ -319,6 +320,63 @@ describe("CLI unknown commands, status/report/config", () => {
       } finally {
         rmSync(nonGit, { recursive: true, force: true });
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("backfills pre-#60 SQLite columns (cli_version, prompt_hash, acceptance_criteria, rubric_id) cleanly for SqliteV1Store and readonly readers", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-sqlite-backfill-"));
+    const dbPath = join(dir, "owlgate.v1.sqlite");
+    try {
+      const legacyDb = new DatabaseSync(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE cases (
+          case_id TEXT PRIMARY KEY, role TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL,
+          branch TEXT, worktree_path TEXT NOT NULL, status TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
+          base_sha TEXT, last_reviewed_sha TEXT, plan_path TEXT, plan_hash TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE rounds (
+          case_id TEXT NOT NULL, round INTEGER NOT NULL, head_sha TEXT, trigger TEXT NOT NULL,
+          rule_index INTEGER, reason TEXT NOT NULL, agent TEXT, model TEXT, effort TEXT, family TEXT,
+          orca_run_id TEXT, orca_task_id TEXT, orca_dispatch_id TEXT, terminal_handle TEXT,
+          session_id TEXT, result TEXT, started_at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (case_id, round)
+        );
+        CREATE TABLE findings (
+          case_id TEXT NOT NULL, finding_id TEXT NOT NULL, first_round INTEGER NOT NULL, last_round INTEGER NOT NULL,
+          severity TEXT NOT NULL, file TEXT, line INTEGER, claim TEXT NOT NULL,
+          status TEXT NOT NULL, dispute TEXT, ruling_reason TEXT, PRIMARY KEY (case_id, finding_id)
+        );
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      `);
+      legacyDb.close();
+
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "rev-legacy-db", role: "reviewer", kind: "review", repo: "local/repo", branch: "main",
+          worktreePath: dir, status: "block", round: 1, baseSha: "a".repeat(40), lastReviewedSha: "b".repeat(40),
+          planPath: null, planHash: null, createdAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:01:00Z",
+        });
+        store.upsertRound({
+          caseId: "rev-legacy-db", round: 1, headSha: "b".repeat(40), trigger: "manual", ruleIndex: 0,
+          reason: "check", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+          cliVersion: "4.0.0", promptHash: "p-hash", orcaRunId: null, orcaTaskId: null, orcaDispatchId: null,
+          terminalHandle: null, sessionId: null, result: "{}", startedAt: "2026-12-08T00:00:00Z", endedAt: "2026-12-08T00:01:00Z",
+        });
+        store.upsertFinding({
+          caseId: "rev-legacy-db", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker",
+          file: "src/a.ts", line: 10, claim: "Fix bug", acceptanceCriteria: "Add test",
+          rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+        });
+        expect(store.listRounds("rev-legacy-db")[0]?.cliVersion).toBe("4.0.0");
+        expect(store.listFindings("rev-legacy-db")[0]?.rubricId).toBe("owlgate/reviewer-lean-diff");
+      } finally {
+        store.close();
+      }
+
+      const roState = readRemindDbState(dbPath, { repo: "local/repo", branch: "main", worktreePath: dir });
+      expect(roState).not.toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

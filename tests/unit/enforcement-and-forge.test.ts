@@ -130,29 +130,6 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
       expect(afterChange?.deny).toContain(newHead.slice(0, 7));
 
       mkdirSync(join(dir, ".owlgate"), { recursive: true });
-      for (const retiredEnforceVal of ["false", "true"]) {
-        writeFileSync(
-          join(dir, ".owlgate", "policy.yaml"),
-          [
-            "version: 1",
-            `enforce: ${retiredEnforceVal}`,
-            "roles:",
-            "  oracle: [{ agent: claude, model: claude-opus-5-5 }]",
-            "  reviewer: [{ agent: codex, model: gpt-6.2-astra }]",
-            "rules:",
-            "  - default:",
-            "    then: { action: review }",
-          ].join("\n"),
-          "utf8",
-        );
-        notifications.length = 0;
-        const retiredRes = evaluateToolBeforeHook({ tool: "Bash", input: { command: "git push" } }, hookOpts);
-        expect(retiredRes?.deny).toContain("`enforce`");
-        expect(retiredRes?.deny).toContain("Remove that line");
-        expect(notifications).toHaveLength(1);
-        expect(notifications[0]?.title).toContain("retired key");
-      }
-
       writeFileSync(join(dir, ".owlgate", "policy.yaml"), "version: 999\n", "utf8");
       notifications.length = 0;
       expect(
@@ -212,9 +189,6 @@ describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)
       description: "All good (rev-1)",
     });
 
-    const got = await gh.getCommitStatus(SHA_A, OWLGATE_REVIEW_CONTEXT);
-    expect(got?.state).toBe("success");
-
     const req = await gh.requireStatus("main", OWLGATE_REVIEW_CONTEXT);
     expect(req.configured).toBe(false);
     expect(req.manualSteps.length).toBeGreaterThan(0);
@@ -255,9 +229,6 @@ describe("Phase 4: ForgePort commit status APIs (GitHub, GitLab, Gitea, Generic)
       name: "owlgate/review",
       description: "BLOCK (rev-2)",
     });
-
-    const got = await gl.getCommitStatus(SHA_A, OWLGATE_REVIEW_CONTEXT);
-    expect(got?.state).toBe("failure");
   });
 
   it("Gitea uses POST /repos/{owner}/{repo}/statuses/{sha} and GenericGit reports soft-only", async () => {
@@ -317,7 +288,6 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         writtenStatuses.push(input);
         return { ok: true };
       },
-      getCommitStatus: async () => null,
       requireStatus: async () => ({
         configured: false,
         manualSteps: ["Manually require owlgate/review on main"],

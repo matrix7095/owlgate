@@ -12,9 +12,10 @@ import { runDelegationScriptProbe } from "../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
-import { resolveDelegationConfig } from "../../kernel/delegation.js";
+import { isValidDelegationRouteState, resolveDelegationConfig } from "../../kernel/delegation.js";
 import { parseCodexTrustReceipt, type CodexTrustReceipt } from "../../kernel/guidance.js";
 import { isWorktreeBadgeStyle, stripManagedWorktreeBadgePrefix, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
+import { isPlainObject as isObj } from "../../kernel/utils.js";
 import { parseCliArgs } from "../cli/args.js";
 import { handleDecideReview } from "../cli/commands/delegation-cmd.js";
 import { buildGuidanceStatus, checkGateInitiationWithDb, handleGuidance } from "../cli/commands/guidance-cmd.js";
@@ -32,7 +33,8 @@ import {
   normalizeVersion, normRepoPathKey, PLUGIN_VERSION, repairStaleManagedLocalCliShim, resolveLocalCliPath,
   type ModelOptionView, type OrcaCliHostEntry, type PairedEnvWorktreeEntry,
 } from "./orca-env.js";
-import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, sanitizePolicySummaryView, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
+import { loadLocalScopedPolicy, parsePolicyObject, promoteLocalPolicyKeys, saveLocalScopedPolicyPatch, unsetLocalPolicyKeys, type PolicyScope } from "./policy-scope-store.js";
+import { AGENT_LABELS as LOCAL_AGENT_NAMES, flipGuidanceStatusEnabled, isValidCachedSnap, isValidPolicySummary, mergePolicySavePatch, patchedPolicyKeys } from "./policy-utils.js";
 import {
   buildPairedEnvSnapshot, defaultRunRemote, formatDecisionReviewOutcome, grantRemoteDelegationLease, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, loadRemoteScopedPolicy,
   promoteRemotePolicyKeys, reviewRemoteDelegationDecision, revokeRemoteDelegationLease, runRemoteGuidanceAction, runRemotePolicyTest, saveRemotePolicyPatch, setRemotePaused,
@@ -40,7 +42,7 @@ import {
 } from "./remote-host-service.js";
 import {
   buildV1PanelSnapshot, emptyPolicySummary, jumpToV1Session, policyHasRepoOverride, runV1PolicyTest,
-  type GuidanceStatusPayload, type HostOptionView, type PolicyAgentQuotaRuleView, type PolicyFieldSource, type PolicySavePatch, type PolicySummaryView,
+  type GuidanceStatusPayload, type HostOptionView, type PolicyAgentQuotaRuleView, type PolicyFieldSource, type PolicyRubricItemView, type PolicySavePatch, type PolicySummaryView,
   type PolicyTestView, type V1ActionResult, type V1CheckUpdateResponse, type V1ConfigShowResponse, type V1DelegationLeaseActionResult, type V1DelegationTestScriptResponse,
   type V1DiagnosticsExportResponse, type V1DiagnosticsListResponse, type V1GuidanceActionResponse,
   type V1GuidanceStatusResponse, type V1JumpRequest, type V1JumpResult, type V1ModelsListResponse,
@@ -58,7 +60,6 @@ const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000,
 const MAX_LIVE_TERMINAL_ENTRIES = 200;
 const FAIL_COOLDOWN_MS = 10_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
-const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi" };
 const activeWorkerCleanups = new Set<() => Promise<void> | void>();
 
 type CachedModelEntry = { readonly atMs: number; readonly ttlMs: number; readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string };
@@ -74,7 +75,7 @@ type SwitchWriteLane<T> = { inFlight: boolean; pending?: { value: T; repoRoot?: 
 type ConfigMutation = { readonly kind: "save"; readonly patch: PolicySavePatch } | { readonly kind: "unset" | "promote"; readonly keys: readonly string[] };
 type ModelsFetchRes = { readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string };
 
-const CLI_MISSING_WARN_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
+import { CATALOG_CLI_MISSING_RE as CLI_MISSING_WARN_RE } from "./panel/quota.js";
 
 export function mergeModelCatalogWithCache(
   prevModels: readonly ModelOptionView[],
@@ -133,16 +134,6 @@ export interface PluginWorkerDeps {
   readonly existsSync?: (path: string) => boolean;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const isValidPolicySummary = (v: unknown): v is PolicySummaryView =>
-  isObj(v) && typeof v["source"] === "string" && isObj(v["crossFamily"])
-  && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string"
-  && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
-const isValidCachedSnap = (s: Partial<V1PanelSnapshot>): s is V1PanelSnapshot =>
-  typeof s.hostId === "string" && typeof s.refreshedAt === "string"
-  && isValidPolicySummary(s.policy)
-  && (s.globalPolicy === undefined || isValidPolicySummary(s.globalPolicy))
-  && [s.pipelines, s.hosts, s.repos].every(Array.isArray);
 const eachObj = (v: unknown, fn: (k: string, val: Record<string, unknown>) => void): void => {
   if (isObj(v)) for (const [k, x] of Object.entries(v)) if (isObj(x)) fn(k, x);
 };
@@ -154,20 +145,6 @@ const withLocalStore = <T>(v1DbPath: string | undefined, fn: (store: SqliteV1Sto
   const store = new SqliteV1Store(v1DbPath ?? defaultV1DbPath());
   try { return fn(store); } finally { store.close(); }
 };
-
-function flipGuidanceStatusEnabled(prev: GuidanceStatusPayload, enabled: boolean, locale: SupportedLocale = "en"): GuidanceStatusPayload {
-  const o = { locale };
-  return {
-    enabled,
-    agents: prev.agents.map((a) =>
-      a.state === "active" && !enabled
-        ? { ...a, state: "paused_by_switch", reason: m.guidance_reason_paused({}, o), reasonCode: "paused_by_switch", actionHint: m.guidance_action_hint_paused({}, o), actionHintCode: "paused_by_switch" }
-        : a.state === "paused_by_switch" && enabled
-          ? { ...a, state: "active", reason: m.guidance_reason_active({}, o), reasonCode: "active", actionHint: null, actionHintCode: null }
-          : a,
-    ),
-  };
-}
 
 function formatLocalizedCodexTrustReceipt(r: CodexTrustReceipt, locale: SupportedLocale): string[] {
   const o = { locale };
@@ -203,30 +180,6 @@ function formatLocalizedGuidanceActionMessage(
   return locale === "zh-CN" ? `${label}（${detail}）` : `${label} (${detail})`;
 }
 
-function mergePolicySavePatch(base: PolicySavePatch, next: PolicySavePatch): PolicySavePatch {
-  const mergedQuotaAgents = base.quota?.agents || next.quota?.agents
-    ? { ...(base.quota?.agents ?? {}), ...(next.quota?.agents ?? {}) }
-    : undefined;
-  return {
-    ...base,
-    ...(next.review ? { review: { ...(base.review ?? {}), ...next.review } } : {}),
-    ...(next.cross_family ? { cross_family: { ...(base.cross_family ?? {}), ...next.cross_family } } : {}),
-    ...(next.roles ? { roles: { ...(base.roles ?? {}), ...next.roles } } : {}),
-    ...(mergedQuotaAgents ? { quota: { agents: mergedQuotaAgents } } : {}),
-  } as PolicySavePatch;
-}
-
-function patchedPolicyKeys(patch: PolicySavePatch): string[] {
-  const keys: string[] = [];
-  if (patch.cross_family?.reviewer !== undefined) keys.push("cross_family.reviewer");
-  if (patch.cross_family?.oracle !== undefined) keys.push("cross_family.oracle");
-  if (patch.roles?.reviewer !== undefined) keys.push("roles.reviewer");
-  if (patch.roles?.oracle !== undefined) keys.push("roles.oracle");
-  if (patch.review) for (const k of Object.keys(patch.review)) keys.push(`review.${k}`);
-  if (patch.quota?.agents) for (const ag of Object.keys(patch.quota.agents)) keys.push(`quota.agents.${ag}`);
-  return keys;
-}
-
 function buildHostOptions(entries: readonly OrcaCliHostEntry[], activeHostId: string, locale: SupportedLocale = "en"): HostOptionView[] {
   const out: HostOptionView[] = [], seen = new Set<string>();
   const add = (hostId: string, label: string, kind: "local" | "environment", platform?: string) => {
@@ -256,24 +209,43 @@ function canonicalizeWorkspaceHost(rawHostId: string | null | undefined, entries
     ?? entries.find((e) => e.kind === "environment" && e.envName?.toLowerCase() === idToken.toLowerCase())?.hostId ?? null;
 }
 
-function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: PolicySummaryView): PolicySummaryView | null {
+export function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: PolicySummaryView): PolicySummaryView | null {
   const prev = repoPol.fieldSources;
   if (!prev || !isValidPolicySummary(repoPol) || !isValidPolicySummary(globalPol)) return null;
   const pick = <T>(k: string, rv: T, gv: T): T => (prev[k] === "repo" ? rv : gv);
   const hasGlobal = Boolean(globalPol.hashes?.global);
-  const fieldSources: Record<string, PolicyFieldSource> = {};
-  for (const [k, v] of Object.entries(globalPol.fieldSources ?? {})) if (k !== "enforce") fieldSources[k] = v;
+  const fieldSources: Record<string, PolicyFieldSource> = { ...(globalPol.fieldSources ?? {}) };
   for (const [k, src] of Object.entries(prev)) {
-    if (k === "enforce") continue;
     fieldSources[k] = src === "repo" ? "repo" : (globalPol.fieldSources?.[k] ?? (hasGlobal ? "global" : "default"));
   }
   const quotaAgents: Record<string, PolicyAgentQuotaRuleView> = {};
-  const allQuotaAgentKeys = new Set([...Object.keys(globalPol.quota?.agents ?? {}), ...Object.keys(repoPol.quota?.agents ?? {})]);
-  for (const ag of allQuotaAgentKeys) {
-    const key = `quota.agents.${ag}`;
-    const chosen = prev[key] === "repo" ? repoPol.quota?.agents?.[ag] : globalPol.quota?.agents?.[ag];
+  for (const ag of new Set([...Object.keys(globalPol.quota?.agents ?? {}), ...Object.keys(repoPol.quota?.agents ?? {})])) {
+    const chosen = pick(`quota.agents.${ag}`, repoPol.quota?.agents?.[ag], globalPol.quota?.agents?.[ag]);
     if (chosen) quotaAgents[ag] = chosen;
   }
+  const mergedDelegation = repoPol.delegation || globalPol.delegation
+    ? {
+        enabled: pick("delegation.enabled", repoPol.delegation?.enabled, globalPol.delegation?.enabled) ?? true,
+        quiet_window: pick("delegation.quiet_window", repoPol.delegation?.quiet_window, globalPol.delegation?.quiet_window) ?? null,
+        script: pick("delegation.script", repoPol.delegation?.script, globalPol.delegation?.script) ?? null,
+        default_lease_ttl: pick("delegation.default_lease_ttl", repoPol.delegation?.default_lease_ttl, globalPol.delegation?.default_lease_ttl) ?? "8h",
+        max_decisions_per_lease: pick("delegation.max_decisions_per_lease", repoPol.delegation?.max_decisions_per_lease, globalPol.delegation?.max_decisions_per_lease) ?? 5,
+        allowed_paths: pick("delegation.allowed_paths", repoPol.delegation?.allowed_paths, globalPol.delegation?.allowed_paths) ?? null,
+      }
+    : undefined;
+  const mergedRubrics = repoPol.rubrics || globalPol.rubrics
+    ? (() => {
+        const items: Record<string, PolicyRubricItemView> = {};
+        for (const id of new Set([...Object.keys(globalPol.rubrics?.items ?? {}), ...Object.keys(repoPol.rubrics?.items ?? {})])) {
+          const chosen = pick(`rubrics.items.${id}`, repoPol.rubrics?.items?.[id], globalPol.rubrics?.items?.[id]);
+          if (chosen) items[id] = chosen;
+        }
+        return {
+          max_tokens_per_stage: pick("rubrics.max_tokens_per_stage", repoPol.rubrics?.max_tokens_per_stage, globalPol.rubrics?.max_tokens_per_stage) ?? 800,
+          items,
+        };
+      })()
+    : undefined;
   return {
     ...repoPol,
     layers: { global: globalPol.layers?.global ?? null, repo: repoPol.layers?.repo ?? repoPol.path },
@@ -285,6 +257,8 @@ function mergeGlobalIntoRepoPolicy(repoPol: PolicySummaryView, globalPol: Policy
     },
     review: Object.fromEntries(REVIEW_FIELDS.map((k) => [k, pick(`review.${k}`, repoPol.review[k], globalPol.review[k])])) as unknown as PolicySummaryView["review"],
     quota: { agents: quotaAgents },
+    ...(mergedDelegation ? { delegation: mergedDelegation } : {}),
+    ...(mergedRubrics ? { rubrics: mergedRubrics } : {}),
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules),
@@ -524,8 +498,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             if (!isValidCachedSnap(s)) return;
             const typed: V1PanelSnapshot = {
               ...s,
-              policy: sanitizePolicySummaryView(s.policy),
-              ...(s.globalPolicy ? { globalPolicy: sanitizePolicySummaryView(s.globalPolicy) } : {}),
               pluginVersion: PLUGIN_VERSION,
               cliUpdateAvailable: Boolean(!s.cliMissing && s.cliVersion && compareSemver(PLUGIN_VERSION, s.cliVersion) > 0),
             };
@@ -546,12 +518,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           eachObj(storedScoped, (hostId, rawHost) => {
             const h = rawHost as Partial<PersistedHostPolicies>, gKey = `${hostId}\0${GLOBAL_SCOPE_KEY}`;
             if (isValidScoped(h.global) && !lastScopedPolicyByHostRepo.has(gKey)) {
-              lastScopedPolicyByHostRepo.set(gKey, { ...h.global, policy: sanitizePolicySummaryView(h.global.policy) });
+              lastScopedPolicyByHostRepo.set(gKey, h.global);
             }
             if (isObj(h.repos)) for (const [rr, e] of Object.entries(h.repos)) {
               const rKey = `${hostId}\0${rr}`;
               if (rr && isValidScoped(e) && !lastScopedPolicyByHostRepo.has(rKey)) {
-                lastScopedPolicyByHostRepo.set(rKey, { ...e, policy: sanitizePolicySummaryView(e.policy) });
+                lastScopedPolicyByHostRepo.set(rKey, e);
               }
             }
           });
@@ -740,7 +712,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         ...snap,
         pluginVersion: PLUGIN_VERSION,
         repos: ovMap ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r)) : snap.repos,
-        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing),
+        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing)
+          || Boolean(!snap.cliMissing && !snap.dataStale && snap.hostError && snap.cliUpdateAvailable),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
         connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
@@ -752,7 +725,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (!decorated.dataStale && !hostEntry?.stale && !decorated.cliMissing) {
           const okAt = nowFn();
           goodHostSnap.set(decorated.hostId, { snap: decorated, liveAt: okAt });
-          if (decorated.repoRoot) goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
+          if (decorated.hostError) {
+            for (const k of goodRepoSnap.keys()) if (k.startsWith(`${decorated.hostId}\0`)) goodRepoSnap.delete(k);
+          } else if (decorated.repoRoot) {
+            goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
+          }
           let scopedUpdated = false;
           if (decorated.globalPolicy && decorated.globalPolicy.source !== "error") { storeScopedPolicyCache(decorated.hostId, "global", null, decorated.globalPolicy, false); scopedUpdated = true; }
           if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !isRepoFamilyWriteInFlight(decorated.hostId, decorated.repoRoot, decorated.repos)) {
@@ -1725,28 +1702,19 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       for (const [k, e] of goodRepoSnap) if (k.startsWith(prefix)) goodRepoSnap.set(k, { ...e, snap: { ...e.snap, ...patch, refreshedAt: atIso, lastSuccessAt: atIso } });
     };
 
-    const handleSwitchLane = async <T extends "online" | "resting" | boolean>(
-      req: { readonly hostId?: string; readonly repoRoot?: string | null } | undefined, value: T, lanes: Map<string, SwitchWriteLane<T>>,
-      settingKey: "presence" | "paused", toLocalValue: (v: T) => string, toPatch: (v: T) => { readonly presence?: "online" | "resting"; readonly paused?: boolean },
+    const runCoalescedRemoteSwitch = async <T>(
+      targetHost: string, parsed: ReturnType<typeof parseHostKey> & { readonly kind: "paired" }, value: T, repoRoot: string | null | undefined,
+      lanes: Map<string, SwitchWriteLane<T>>, isSame: (a: T, b: T) => boolean,
+      toPatch: (v: T) => { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig },
       runRemoteToggle: (envName: string, v: T) => Promise<{ readonly ok: boolean; readonly error?: string }>, failMsg: string, okMsg: (v: T) => string,
     ): Promise<V1ActionResult> => {
-      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
-      if (parsed.kind === "local") {
-        withLocalStore(deps.v1DbPath, (store) => store.setSetting(settingKey, toLocalValue(value)));
-        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
-        syncHostSwitchInRepoCaches(targetHost, toPatch(value), snapshot.refreshedAt);
-        orca.panels.post("v1.snapshot.updated", snapshot);
-        return { ok: true, message: okMsg(value), snapshot };
-      }
-
       const lane = lanes.get(targetHost) ?? (lanes.set(targetHost, { inFlight: false }), lanes.get(targetHost)!);
       if (lane.inFlight) {
         return new Promise<V1ActionResult>((resolve) => {
-          if (lane.pending) { lane.pending.value = value; if (req?.repoRoot !== undefined) lane.pending.repoRoot = req.repoRoot; lane.pending.resolves.push(resolve); }
-          else lane.pending = { value, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), resolves: [resolve] };
+          if (lane.pending) { lane.pending.value = value; if (repoRoot !== undefined) lane.pending.repoRoot = repoRoot; lane.pending.resolves.push(resolve); }
+          else lane.pending = { value, ...(repoRoot !== undefined ? { repoRoot } : {}), resolves: [resolve] };
         });
       }
-
       const executeRemote = async (targetValue: T): Promise<V1ActionResult> => {
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
@@ -1769,7 +1737,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         let lastApplied: T | null = firstResult.ok ? value : null, lastResult = firstResult;
         while (lane.pending) {
           const pending = lane.pending; lane.pending = undefined;
-          if (lastApplied === pending.value) { for (const r of pending.resolves) r(lastResult); continue; }
+          if (lastApplied !== null && isSame(lastApplied, pending.value)) { for (const r of pending.resolves) r(lastResult); continue; }
           const nextRes = await executeRemote(pending.value);
           if (nextRes.ok) lastApplied = pending.value;
           lastResult = nextRes;
@@ -1779,41 +1747,57 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return firstResult;
     };
 
-    const resolveVerifiedLocalOriginSlug = (repoRoot: string | null | undefined): string | null => {
+    const resolveLocalRepoSlug = (repoRoot: string | null | undefined, verifiedOnly = false): string | null => {
       if (!repoRoot) return null;
       try {
         const root = resolveRepoRoot(repoRoot);
         const originUrl = resolveOriginUrl(root);
-        if (!originUrl) return null;
+        if (verifiedOnly && !originUrl) return null;
         const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
-        return /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug) ? slug : null;
+        return !verifiedOnly || (/^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) ? slug : null;
       } catch {
         return null;
       }
     };
-
-    const resolveLocalRepoSlug = (repoRoot: string | null | undefined): string | null => {
-      if (!repoRoot) return null;
-      try {
-        const root = resolveRepoRoot(repoRoot);
-        return parseRepoSlugFromUrl(resolveOriginUrl(root), resolvePrimaryRepoName(root));
-      } catch {
-        return null;
+    const refreshAndBroadcastHost = async (
+      hk: string, repoRootArg: string | null | undefined,
+      patchFn?: (snap: V1PanelSnapshot) => { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig },
+      swallowError = false,
+    ): Promise<V1PanelSnapshot | undefined> => {
+      const p = buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true });
+      const snapshot = swallowError ? await p.catch(() => undefined) : await p;
+      if (snapshot) {
+        if (patchFn) syncHostSwitchInRepoCaches(hk, patchFn(snapshot), snapshot.refreshedAt);
+        orca.panels.post("v1.snapshot.updated", snapshot);
       }
+      return snapshot;
     };
 
-    const ensureRemoteDelegationCapable = async (targetHost: string, envName: string): Promise<{ readonly supported: boolean; readonly label: string; readonly cliVersion: string | null }> => {
-      const existing = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap ?? null;
-      const label = knownHostEntryByKey.get(targetHost)?.label ?? envName;
-      if (existing && !existing.cliMissing && existing.delegation !== undefined) {
-        return { supported: existing.delegation.supported === true, label, cliVersion: existing.cliVersion };
-      }
-      const fresh = await buildSnapshotForHost({ hostId: targetHost, force: true }).catch(() => null);
-      return {
-        supported: Boolean(fresh && !fresh.cliMissing && fresh.delegation?.supported === true),
-        label,
-        cliVersion: fresh?.cliVersion ?? existing?.cliVersion ?? null,
-      };
+    const isDelegationCapableSnapshot = (snap: V1PanelSnapshot | null | undefined): boolean =>
+      Boolean(
+        snap
+        && !snap.cliMissing
+        && !snap.dataStale
+        && !snap.hostError
+        && snap.cliVersion
+        && snap.delegation
+        && isValidDelegationRouteState(snap.delegation.presence, snap.delegation.route, Boolean(snap.delegation.activeLease)),
+      );
+
+    const ensureRemoteDelegationCapable = async (
+      hk: string,
+      envName: string,
+    ): Promise<{ readonly supported: true; readonly label: string } | { readonly supported: false; readonly label: string; readonly error: string }> => {
+      const label = knownHostEntryByKey.get(hk)?.label ?? envName;
+      const liveEntry = goodHostSnap.get(hk);
+      const liveSnap = typeof liveEntry?.liveAt === "number" && lastSnapshotByHost.get(hk) === liveEntry.snap ? liveEntry.snap : null;
+      if (isDelegationCapableSnapshot(liveSnap)) return { supported: true, label };
+      const fresh = await buildSnapshotForHost({ hostId: hk, force: true }).catch(() => null);
+      if (isDelegationCapableSnapshot(fresh)) return { supported: true, label };
+      const ver = fresh?.cliVersion ?? liveSnap?.cliVersion ?? null;
+      const error = fresh?.hostError
+        ?? `Remote host ${label} CLI is outdated${ver ? ` (v${ver})` : ""} and does not support bounded delegation leases; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`;
+      return { supported: false, label, error };
     };
 
     const handleGrantDelegationLease = async (req: {
@@ -1848,20 +1832,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             nowMs: nowFn(),
           }));
           if (!res.ok) return { ok: false as const, error: res.error };
-          const snapshot = await buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true });
-          syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
-          orca.panels.post("v1.snapshot.updated", snapshot);
-          return { ok: true as const, lease: res.lease, snapshot };
+          const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }));
+          return { ok: true as const, lease: res.lease, snapshot: snapshot! };
         }
-        // Strict P2 capability guard: NEVER send bare `presence resting` to an older remote CLI lacking bounded lease support.
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(p);
         const cap = await ensureRemoteDelegationCapable(hk, p.envName);
-        if (!cap.supported) {
-          const reason = m.worker_lease_remote_unsupported({ label: cap.label, version: cap.cliVersion ? ` (v${cap.cliVersion})` : "" }, lo(locale));
-          skippedHosts.push({ hostId: hk, label: cap.label, reason });
-          return { ok: false as const, unsupported: true as const, error: reason };
-        }
+        if (!cap.supported) return { ok: false as const, error: cap.error };
         const remoteRes = await grantRemoteDelegationLease(p.envName, {
           scopeType: sType,
           repoRoot: repoRootArg ?? null,
@@ -1869,13 +1846,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           untilClock: req?.untilClock ?? null,
           maxDecisions: req?.maxDecisions ?? null,
         }, remoteOpsFor(locale));
-        if (!remoteRes.ok) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo(locale)) };
-        const snapshot = await buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true }).catch(() => undefined);
-        if (snapshot) {
-          syncHostSwitchInRepoCaches(hk, { presence: snapshot.presence }, snapshot.refreshedAt);
-          orca.panels.post("v1.snapshot.updated", snapshot);
-        }
-        return { ok: true as const, lease: remoteRes.lease ?? null, ...(snapshot ? { snapshot } : {}) };
+        if (!remoteRes.ok || !remoteRes.lease) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo(locale)) };
+        const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), true);
+        return { ok: true as const, lease: remoteRes.lease, ...(snapshot ? { snapshot } : {}) };
       };
 
       const primary = await grantOneHost(targetHost, scopeType, req?.repoRoot);
@@ -1901,7 +1874,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           if (scopeType !== "repo") return null;
           const parsedPrimary = parseHostKey(targetHost);
           if (parsedPrimary.kind === "local") {
-            return resolveVerifiedLocalOriginSlug(req.repoRoot);
+            return resolveLocalRepoSlug(req.repoRoot, true);
           }
           if (req.repoRoot) {
             const liveSlug = await resolveRemoteOriginSlug(parsedPrimary.envName, req.repoRoot);
@@ -1931,6 +1904,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, lo(locale)) });
               continue;
             }
+            if (parsedRemote.kind === "paired") {
+              if (!cacheHydrated) await ensureCacheHydrated();
+              await ensurePairedHostIdentity(parsedRemote);
+              const cap = await ensureRemoteDelegationCapable(remoteHk, parsedRemote.envName);
+              if (!cap.supported) {
+                skippedHosts.push({ hostId: remoteHk, label: lbl, reason: cap.error });
+                continue;
+              }
+            }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
             let remoteRepos = existingSnap?.repos ?? [];
             if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
@@ -1955,7 +1937,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             remoteRepoRoot = matches[0]!;
           }
           const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
-          if (!synced.ok && !("unsupported" in synced && synced.unsupported)) {
+          if (!synced.ok) {
             skippedHosts.push({ hostId: remoteHk, label: lbl, reason: synced.error });
           }
         }
@@ -1979,20 +1961,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (parsed.kind === "local") {
         const repoSlug = req?.repoOnly ? resolveLocalRepoSlug(req?.repoRoot) : null;
         withLocalStore(deps.v1DbPath, (store) => revokeBoundedDelegationLeases(store, repoSlug, nowFn()));
-        const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
-        syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
-        orca.panels.post("v1.snapshot.updated", snapshot);
-        return { ok: true, message: m.delegation_revoked({}, lo(locale)), snapshot };
+        const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }));
+        return { ok: true, message: m.delegation_revoked({}, lo(locale)), snapshot: snapshot! };
       }
       if (!cacheHydrated) await ensureCacheHydrated();
       await ensurePairedHostIdentity(parsed);
       const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? (req?.repoRoot ?? null) : null, remoteOpsFor(locale));
       if (!res.ok) return { ok: false, error: res.error ?? m.delegation_revoke_failed({}, lo(locale)) };
-      const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true }).catch(() => undefined);
-      if (snapshot) {
-        syncHostSwitchInRepoCaches(targetHost, { presence: snapshot.presence }, snapshot.refreshedAt);
-        orca.panels.post("v1.snapshot.updated", snapshot);
-      }
+      const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }), true);
       return { ok: true, message: m.delegation_revoked({}, lo(locale)), ...(snapshot ? { snapshot } : {}) };
     };
 
@@ -2050,15 +2026,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       },
     );
 
-    // Hardened legacy v1.presence.set (Oracle P2): routes resting through bounded lease + remote capability guard; never calls bare `presence resting`.
-    on<{ readonly hostId?: string; readonly mode: "online" | "resting"; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.presence.set", (req) =>
-      req?.mode === "resting"
-        ? handleGrantDelegationLease({ ...(req.hostId ? { hostId: req.hostId } : {}), repoRoot: req.repoRoot ?? null, scopeType: "global", ...(req.locale ? { locale: req.locale } : {}) })
-        : handleRevokeDelegationLease({ ...(req?.hostId ? { hostId: req.hostId } : {}), repoRoot: req?.repoRoot ?? null, ...(req?.locale ? { locale: req.locale } : {}) }),
-    );
-    on<{ readonly hostId?: string; readonly paused: boolean; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.pause.set", (req) => {
-      const locale = reqLocale(req);
-      return handleSwitchLane(req, Boolean(req?.paused), pauseWriteLanes, "paused", (p) => (p ? "1" : "0"), (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, remoteOpsFor(locale)), m.notice_pause_failed({}, lo(locale)), (p) => (p ? m.worker_pause_on({}, lo(locale)) : m.worker_pause_off({}, lo(locale))));
+    on<{ readonly hostId?: string; readonly paused: boolean; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.pause.set", async (req) => {
+      const locale = reqLocale(req), paused = Boolean(req?.paused);
+      const targetHost = resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
+      const okMsg = (p: boolean) => (p ? m.worker_pause_on({}, lo(locale)) : m.worker_pause_off({}, lo(locale)));
+      if (parsed.kind === "local") {
+        withLocalStore(deps.v1DbPath, (store) => store.setSetting("paused", paused ? "1" : "0"));
+        const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, () => ({ paused }));
+        return { ok: true, message: okMsg(paused), ...(snapshot ? { snapshot } : {}) };
+      }
+      return runCoalescedRemoteSwitch(
+        targetHost, parsed, paused, req?.repoRoot, pauseWriteLanes, (a, b) => a === b,
+        (p) => ({ paused: p }), (env, p) => setRemotePaused(env, p, remoteOpsFor(locale)),
+        m.notice_pause_failed({}, lo(locale)), okMsg,
+      );
     });
     on<{ readonly hostId?: string; readonly enabled?: boolean; readonly style?: WorktreeBadgeStyle; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.worktreeBadge.set", async (req) => {
       const locale = reqLocale(req);
@@ -2090,46 +2071,13 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         orca.panels.post("v1.snapshot.updated", snapshot);
         return { ok: true, message: okMsg(saved), snapshot };
       }
-      const lane = badgeWriteLanes.get(targetHost) ?? badgeWriteLanes.set(targetHost, { inFlight: false }).get(targetHost)!;
-      if (lane.inFlight) {
-        return new Promise<V1ActionResult>((resolve) => {
-          if (lane.pending) { lane.pending.value = nextCfg; if (req?.repoRoot !== undefined) lane.pending.repoRoot = req.repoRoot; lane.pending.resolves.push(resolve); }
-          else lane.pending = { value: nextCfg, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), resolves: [resolve] };
-        });
-      }
-      const executeRemote = async (cfg: WorktreeBadgeConfig): Promise<V1ActionResult> => {
-        if (!cacheHydrated) await ensureCacheHydrated();
-        await ensurePairedHostIdentity(parsed);
-        const res = await setRemoteWorktreeBadge(parsed.envName, cfg, effectiveRemoteOps);
-        if (!res.ok) return { ok: false, error: res.error ?? m.notice_badge_failed({}, lo()) };
-        const baseSnap = lastSnapshotByHost.get(targetHost) ?? goodHostSnap.get(targetHost)?.snap;
-        let updatedSnap: V1PanelSnapshot | null = null;
-        if (baseSnap && !baseSnap.cliMissing) {
-          const nowIso = new Date(nowFn()).toISOString();
-          updatedSnap = decorateSnapshot({ ...baseSnap, worktreeBadge: cfg, ...freshMeta(nowIso) }, true);
-          syncHostSwitchInRepoCaches(targetHost, { worktreeBadge: cfg }, nowIso);
-          orca.panels.post("v1.snapshot.updated", updatedSnap);
-        }
-        return { ok: true, message: okMsg(cfg), ...(updatedSnap ? { snapshot: updatedSnap } : {}) };
-      };
-      lane.inFlight = true;
-      let firstResult: V1ActionResult;
-      try {
-        firstResult = await executeRemote(nextCfg);
-        let lastApplied: WorktreeBadgeConfig | null = firstResult.ok ? nextCfg : null, lastResult = firstResult;
-        while (lane.pending) {
-          const pending = lane.pending; lane.pending = undefined;
-          if (lastApplied && lastApplied.enabled === pending.value.enabled && lastApplied.style === pending.value.style) {
-            for (const r of pending.resolves) r(lastResult);
-            continue;
-          }
-          const nextRes = await executeRemote(pending.value);
-          if (nextRes.ok) lastApplied = pending.value;
-          lastResult = nextRes;
-          for (const r of pending.resolves) r(nextRes);
-        }
-      } finally { lane.inFlight = false; }
-      return firstResult;
+      return runCoalescedRemoteSwitch(
+        targetHost, parsed, nextCfg, req?.repoRoot, badgeWriteLanes,
+        (a, b) => a.enabled === b.enabled && a.style === b.style,
+        (cfg) => ({ worktreeBadge: cfg }),
+        (env, cfg) => setRemoteWorktreeBadge(env, cfg, effectiveRemoteOps),
+        m.notice_badge_failed({}, lo(locale)), okMsg,
+      );
     });
 
     const setGuidanceCache = (hostId: string, status: GuidanceStatusPayload | null): void => {
@@ -2181,7 +2129,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           ok: r.ok, hostId: targetHost, agents: r.agents,
           ...(r.installedAgents ? { installedAgents: r.installedAgents } : {}),
           ...(r.fetchedAt ? { fetchedAt: r.fetchedAt } : {}),
-          ...(r.unsupported ? { unsupported: true } : {}),
           ...(r.error ? { error: r.error } : {}),
         };
       });
@@ -2484,17 +2431,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       }
     };
 
-    const resolveKnownHostToken = (rawHostId: string): string | null => {
-      const raw = rawHostId.trim();
-      if (!raw || raw === "local") return "local";
-      if (raw.startsWith("env:")) return canonicalizeWorkspaceHost(raw, cachedHostEntries);
-      if (raw.startsWith("ssh:")) {
-        const sshName = raw.slice(4).toLowerCase();
-        return cachedHostEntries.find((e) => e.kind === "environment" && !e.runtimeId && !e.envId && e.envName?.toLowerCase() === sshName)?.hostId ?? null;
-      }
-      const idToken = raw.startsWith("runtime:") ? raw.slice(8) : raw;
-      return cachedHostEntries.find((e) => e.kind === "environment" && (e.runtimeId === idToken || e.envId === idToken || e.envName?.toLowerCase() === idToken.toLowerCase()))?.hostId ?? null;
-    };
+    const resolveKnownHostToken = (rawHostId: string): string | null => canonicalizeWorkspaceHost(rawHostId, cachedHostEntries);
 
     const resolveKnownEventHost = (wsListId: string | null, wsId: string | null): string | null => {
       for (const id of [wsListId, wsId]) {

@@ -21,7 +21,7 @@ import {
 import type { CaseRecord } from "../../../ports/store.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
+import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
@@ -38,8 +38,6 @@ const OVERRULED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 const normPath = (p: string | null): string | null => (p ? p.replace(/^\/+/, "").replace(/\\/g, "/") : null);
 const failReview = (code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = []): ReviewCommandResult =>
   ({ ...errorOutput("review", code, message, exitCode, SKIP_ESCAPE_COMMAND, details), plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines]) });
-const runPinnedDiff = (repoRoot: string, a: string, b: string): string =>
-  runGitRaw(repoRoot, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", a, b]);
 
 function collectOverruledContext(
   store: SqliteV1Store, repoRoot: string, repo: string, branch: string, worktreePath: string,

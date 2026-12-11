@@ -1,12 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
-import { resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent, formatDecoratedWorktreeDisplay,
   parseWorktreeBadgeConfig, parseWorktreeBadgeLease, WORKTREE_BADGE_LEASE_PREFIX, WORKTREE_BADGE_SETTING_KEY,
   type WorktreeBadgeConfig, type WorktreeBadgeLease, type WorktreeBadgeStage, type WorktreeBadgeStyle,
 } from "../../kernel/worktree-badge.js";
-import type { OrcaPort, OrcaWorktreeDisplayInfo } from "../../ports/orca.js";
+import type { OrcaPort } from "../../ports/orca.js";
 import type { StorePort } from "../../ports/store.js";
 
 const ACTIVE_LEASE_BUFFER_MS = 5 * 60_000;
@@ -151,76 +149,6 @@ export async function reconcileWorktreeBadges(
     if (store.getSetting(row.key) !== row.value) continue;
     const restored = await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => false);
     // Retain recovery lease if reading or restoring the worktree title failed.
-    if (restored && store.getSetting(row.key) === row.value) {
-      store.deleteSetting(row.key);
-      cleared += 1;
-    }
-  }
-  return cleared;
-}
-
-function readWorktreeInfoSync(selector: string, cwd?: string): OrcaWorktreeDisplayInfo | null {
-  const res = spawnSync(resolveOrcaCliBin(), ["worktree", "show", "--worktree", selector, "--json"], {
-    encoding: "utf8",
-    timeout: 5_000,
-    ...(cwd ? { cwd } : {}),
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (res.status !== 0 || !res.stdout?.trim()) return null;
-  try {
-    const parsed = JSON.parse(res.stdout.trim()) as { ok?: boolean; result?: { worktree?: Record<string, unknown> } & Record<string, unknown> };
-    const raw = parsed.ok && parsed.result ? (parsed.result.worktree ?? parsed.result) : null;
-    if (!raw || typeof raw !== "object") return null;
-    const id = typeof raw["id"] === "string" ? raw["id"].trim() : "";
-    const path = typeof raw["path"] === "string" ? raw["path"].trim() : "";
-    const displayName = typeof raw["displayName"] === "string" ? raw["displayName"] : "";
-    const displayNameMode: "auto" | "fixed" = raw["displayNameMode"] === "auto" ? "auto" : "fixed";
-    if (!id && !path) return null;
-    return { id: id || `path:${path}`, path, displayName, displayNameMode };
-  } catch { return null; }
-}
-
-function setWorktreeDisplaySync(selector: string, displayName: string | undefined, unread: boolean | undefined, cwd?: string): boolean {
-  const args = ["worktree", "set", "--worktree", selector];
-  if (displayName !== undefined) args.push("--display-name", displayName);
-  if (unread === true) args.push("--unread");
-  else if (unread === false) args.push("--read");
-  args.push("--json");
-  const res = spawnSync(resolveOrcaCliBin(), args, {
-    encoding: "utf8",
-    timeout: 5_000,
-    ...(cwd ? { cwd } : {}),
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (res.status !== 0) return false;
-  try { return Boolean((JSON.parse(res.stdout.trim()) as { ok?: boolean }).ok); } catch { return res.status === 0; }
-}
-
-export function reconcileWorktreeBadgesSync(
-  store: StorePort,
-  opts: { readonly forceClearAll?: boolean; readonly nowMs?: number } = {},
-): number {
-  const allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
-  if (allRows.length === 0) return 0;
-  const nowMs = opts.nowMs ?? Date.now();
-  const forceClearAll = opts.forceClearAll === true;
-  let cleared = 0;
-  for (const row of allRows) {
-    const lease = parseWorktreeBadgeLease(row.value);
-    if (!lease) {
-      if (store.getSetting(row.key) === row.value) store.deleteSetting(row.key);
-      continue;
-    }
-    if (!shouldReconcileLease(store, lease, nowMs, forceClearAll)) continue;
-    if (store.getSetting(row.key) !== row.value) continue;
-    const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
-    const info = readWorktreeInfoSync(selector, lease.worktreePath) ?? readWorktreeInfoSync(`path:${lease.worktreePath}`, lease.worktreePath);
-    if (!info) continue;
-    const restore = computeRestoredWorktreeDisplay(info.displayName, lease);
-    const targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
-    const restored = (restore.action === "noop" && !lease.markedUnread)
-      ? true
-      : setWorktreeDisplaySync(targetSelector, restore.action !== "noop" ? restore.displayName : undefined, lease.markedUnread ? false : undefined, lease.worktreePath);
     if (restored && store.getSetting(row.key) === row.value) {
       store.deleteSetting(row.key);
       cleared += 1;

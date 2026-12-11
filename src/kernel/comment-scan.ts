@@ -33,7 +33,7 @@ function getFileSyntax(filePath: string): CommentSyntax | null {
   return EXT_SYNTAX[lower.slice(dot)] ?? null;
 }
 
-function extractDiffPath(section: string): string | null {
+export function extractDiffPath(section: string): string | null {
   const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
   for (const line of lines) {
     if (line.startsWith("+++ b/")) return line.slice(6).trim();
