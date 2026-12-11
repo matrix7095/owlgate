@@ -6,7 +6,7 @@
 
 OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR merger. Instead, it delegates execution to **Orca** (`>= 1.4.292`) and delegates merge blocking to your **Git forge** via the `owlgate/review` commit status, focusing solely on three decisions:
 
-1. **When to review** (declarative rules in `.owlgate/policy.yaml`, deterministic L2 guardrails in `policy/l2-rules.yaml`, and composable role-scoped rubrics across `owlgate/*`, `user/*`, and `repo/*`).
+1. **When to review** (declarative rules in `.owlgate/policy.yaml` and deterministic L2 guardrails in `policy/l2-rules.yaml`, plus composable role-scoped rubrics attached to dispatched runs across `owlgate/*`, `user/*`, and `repo/*`).
 2. **Which role to dispatch** (**Oracle** vs **Reviewer**).
 3. **Which agent and model to use** (ordered candidate chains with `prefer_cross` / `require_cross` / `any` family control and per-agent quota floors).
 
@@ -24,7 +24,7 @@ Attach role-scoped review and planning rubrics without modifying core prompt tem
 - **Three namespaced tiers**: built-in `owlgate/*` (`policy/rubrics/*.md`), personal global `user/*` (`~/.config/owlgate/rubrics/*.md` or `%APPDATA%\owlgate\rubrics\*.md`), and repository custom `repo/*` (`.owlgate/rubrics/*.md`).
 - **Four built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, and `owlgate/oracle-decide-premortem`.
 - **Zero-token prechecks & stage budget**: pure declarative diff prechecks (`diff_new_comments`, `missing_companion_path`, `min_added_lines`) skip irrelevant rubrics before dispatch, and `rubrics.max_tokens_per_stage` (default `800`) deterministically trims overflow `advisory` rubrics while preserving `blocking` ones.
-- **Anti-tamper guardrails (`INV-18`)**: `repo/*` rubrics load strictly from the trusted `base_sha` git ref, and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
+- **Anti-tamper guardrails (`INV-18`)**: during `review` and `oracle` runs, `repo/*` rubrics load strictly from the trusted `base_sha` git ref (`owlgate policy test` previews working-tree rubrics locally), and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
 
 ## Quick Start
 

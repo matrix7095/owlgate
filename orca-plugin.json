@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate cover showcasing Oracle + Reviewer policy layer and Worktree, Project, and Host timeline inspector."
+    "alt": "OwlGate cover showcasing Oracle + Reviewer policy layer, composable rubrics, and Worktree, Project, and Host timeline inspector."
   },
   "engines": {
     "orca": ">=1.4.292"

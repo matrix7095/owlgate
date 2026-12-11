@@ -6,7 +6,7 @@
 
 OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签或 PR 合并器；它把执行、会话历史与 token 统计完全交给 **Orca**，把合入拦截交给代码平台的 **`owlgate/review` 提交状态检查**，自身只负责三件事：
 
-1. **什么时候审**：由 `.owlgate/policy.yaml` 声明式规则、`policy/l2-rules.yaml` 确定性 L2 红线，以及按角色组合的准则（`owlgate/*`、`user/*`、`repo/*`）决定。
+1. **什么时候审**：由 `.owlgate/policy.yaml` 声明式规则与 `policy/l2-rules.yaml` 确定性 L2 红线决定，并在派发审查或 Oracle 时按角色挂载可组合准则（`owlgate/*`、`user/*`、`repo/*`）。
 2. **派给哪个角色**：**Oracle**（方案评审 / L1 代理决策 / 争议仲裁）或 **Reviewer**（提交 diff 审查）。
 3. **选哪个模型**：按候选表顺序挑选当前可用模型，支持 `prefer_cross`（默认跨家族优先，不可用时降级同家族并标明）、`require_cross`、`any`，并结合各 Agent 订阅配额下限自动避让。
 
@@ -24,7 +24,7 @@ OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签�
 - **三层命名空间**：官方内置 `owlgate/*`（`policy/rubrics/*.md`）、个人全局 `user/*`（`~/.config/owlgate/rubrics/*.md` 或 `%APPDATA%\owlgate\rubrics\*.md`）、仓库自定义 `repo/*`（`.owlgate/rubrics/*.md`）。
 - **四条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen` 与 `owlgate/oracle-decide-premortem`。
 - **零 token 前置扫描与单阶段预算**：声明式前置扫描（`diff_new_comments`、`missing_companion_path`、`min_added_lines`）在派发前跳过无关准则；超出 `rubrics.max_tokens_per_stage`（默认 `800`）时确定性裁剪 `advisory` 准则，始终保留 `blocking` 准则。
-- **防自审绕过（`INV-18`）**：`repo/*` 准则严格从受信任的 `base_sha` git 引用读取，任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
+- **防自审绕过（`INV-18`）**：执行 `review` 与 `oracle` 时，`repo/*` 准则严格从受信任的 `base_sha` git 引用读取（`owlgate policy test` 试跑时读取本地工作区准则供预览），任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
 
 ## 快速开始
 
