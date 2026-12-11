@@ -319,6 +319,7 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Quota_Short_5hInputs */
 /** @typedef {{}} Quota_Short_WeeklyInputs */
 /** @typedef {{ agent: NonNullable<unknown> }} Quota_Skeleton_LabelInputs */
+/** @typedef {{}} Quota_Stale_TokenInputs */
 /** @typedef {{ count: NonNullable<unknown> }} Quota_Summary_ManyInputs */
 /** @typedef {{}} Quota_Summary_UnlimitedInputs */
 /** @typedef {{ pct: NonNullable<unknown> }} Quota_Summary_Weekly_ShortInputs */
@@ -377,6 +378,7 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Settings_Badge_Desc_TextInputs */
 /** @typedef {{}} Settings_Badge_Info_LabelInputs */
 /** @typedef {{}} Settings_Badge_TitleInputs */
+/** @typedef {{}} Settings_Cand_Cached_CatalogInputs */
 /** @typedef {{}} Settings_Cand_Current_CfgInputs */
 /** @typedef {{ role: NonNullable<unknown>, index: NonNullable<unknown> }} Settings_Cand_Delete_AriaInputs */
 /** @typedef {{}} Settings_Cand_Delete_TipInputs */
@@ -402,6 +404,8 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Settings_Cand_SubtitleInputs */
 /** @typedef {{}} Settings_Cand_Unavail_CatalogInputs */
 /** @typedef {{}} Settings_Cand_Unavail_HostInputs */
+/** @typedef {{}} Settings_Cand_Unavail_RenewalInputs */
+/** @typedef {{}} Settings_Cand_Unavail_Signed_OutInputs */
 /** @typedef {{}} Settings_Clear_OverridesInputs */
 /** @typedef {{}} Settings_Discard_BtnInputs */
 /** @typedef {{}} Settings_Discard_PromptInputs */
@@ -423,6 +427,10 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Settings_Oracle_DescInputs */
 /** @typedef {{ count: NonNullable<unknown> }} Settings_Override_CountInputs */
 /** @typedef {{}} Settings_Override_RepoInputs */
+/** @typedef {{}} Settings_Picker_Cached_HintInputs */
+/** @typedef {{ agent: NonNullable<unknown> }} Settings_Picker_Signed_OutInputs */
+/** @typedef {{ agent: NonNullable<unknown>, cmd: NonNullable<unknown> }} Settings_Picker_Stale_TokenInputs */
+/** @typedef {{}} Settings_Picker_Unavail_HintInputs */
 /** @typedef {{}} Settings_Promoted_OkInputs */
 /** @typedef {{}} Settings_Repo_LabelInputs */
 /** @typedef {{ name: NonNullable<unknown> }} Settings_Repo_NamedInputs */
@@ -5167,6 +5175,20 @@ export const quota_skeleton_label = /** @type {((inputs: Quota_Skeleton_LabelInp
 /**
 * | output |
 * | --- |
+* | "Login token expired — run once to refresh" |
+*
+* @param {Quota_Stale_TokenInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const quota_stale_token = /** @type {((inputs?: Quota_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.quota_stale_token(inputs)
+	return __en.quota_stale_token(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "{count} agents configured" |
 *
 * @param {Quota_Summary_ManyInputs} inputs
@@ -5979,6 +6001,20 @@ export const settings_badge_title = /** @type {((inputs?: Settings_Badge_TitleIn
 /**
 * | output |
 * | --- |
+* | "Cached catalog" |
+*
+* @param {Settings_Cand_Cached_CatalogInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_cand_cached_catalog = /** @type {((inputs?: Settings_Cand_Cached_CatalogInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Cached_CatalogInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_cand_cached_catalog(inputs)
+	return __en.settings_cand_cached_catalog(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Current setting" |
 *
 * @param {Settings_Cand_Current_CfgInputs} inputs
@@ -6329,6 +6365,34 @@ export const settings_cand_unavail_host = /** @type {((inputs?: Settings_Cand_Un
 /**
 * | output |
 * | --- |
+* | "Login renewal due" |
+*
+* @param {Settings_Cand_Unavail_RenewalInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_cand_unavail_renewal = /** @type {((inputs?: Settings_Cand_Unavail_RenewalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_RenewalInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_cand_unavail_renewal(inputs)
+	return __en.settings_cand_unavail_renewal(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Not signed in" |
+*
+* @param {Settings_Cand_Unavail_Signed_OutInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_cand_unavail_signed_out = /** @type {((inputs?: Settings_Cand_Unavail_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_cand_unavail_signed_out(inputs)
+	return __en.settings_cand_unavail_signed_out(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Clear overrides" |
 *
 * @param {Settings_Clear_OverridesInputs} inputs
@@ -6619,6 +6683,62 @@ export const settings_override_repo = /** @type {((inputs?: Settings_Override_Re
 	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
 	if (locale === "zh-CN") return __zh_cn2.settings_override_repo(inputs)
 	return __en.settings_override_repo(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Showing cached models; refresh to retry." |
+*
+* @param {Settings_Picker_Cached_HintInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_picker_cached_hint = /** @type {((inputs?: Settings_Picker_Cached_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Cached_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_picker_cached_hint(inputs)
+	return __en.settings_picker_cached_hint(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "{agent} is signed out. Sign in, then refresh." |
+*
+* @param {Settings_Picker_Signed_OutInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_picker_signed_out = /** @type {((inputs: Settings_Picker_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_picker_signed_out(inputs)
+	return __en.settings_picker_signed_out(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "{agent} login token expired. Run {cmd} once in a terminal, then refresh." |
+*
+* @param {Settings_Picker_Stale_TokenInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_picker_stale_token = /** @type {((inputs: Settings_Picker_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_picker_stale_token(inputs)
+	return __en.settings_picker_stale_token(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Catalog unavailable; refresh to retry." |
+*
+* @param {Settings_Picker_Unavail_HintInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const settings_picker_unavail_hint = /** @type {((inputs?: Settings_Picker_Unavail_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Unavail_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.settings_picker_unavail_hint(inputs)
+	return __en.settings_picker_unavail_hint(inputs)
 });
 /**
 * | output |

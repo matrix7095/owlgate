@@ -93,6 +93,41 @@ describe("parseOrcaRateLimits & resolveModelQuotaFromSnapshots", () => {
     expect(byAgent.get("codex")?.weekly?.remainingPct).toBe(100);
     expect(byAgent.get("opencode")?.status).toBe("unavailable");
     expect(byAgent.get("kimi")?.session?.remainingPct).toBe(75);
+    expect(byAgent.get("claude")?.failureKind).toBeUndefined();
+
+    const staleRaw = JSON.stringify({
+      ok: true,
+      result: {
+        rateLimits: {
+          claude: {
+            provider: "claude",
+            status: "error",
+            session: null,
+            weekly: null,
+            usageMetadata: { failureKind: "stale-token" },
+          },
+          opencodeGo: {
+            provider: "opencode-go",
+            status: "unavailable",
+            session: null,
+            weekly: null,
+            usageMetadata: { failureKind: "missing-credentials" },
+          },
+          codex: {
+            provider: "codex",
+            status: "error",
+            session: null,
+            weekly: null,
+            usageMetadata: { failureKind: "   " },
+          },
+        },
+      },
+    });
+    const staleByAgent = new Map(parseOrcaRateLimits(staleRaw).map((p) => [p.agent, p]));
+    expect(staleByAgent.get("claude")?.status).toBe("error");
+    expect(staleByAgent.get("claude")?.failureKind).toBe("stale-token");
+    expect(staleByAgent.get("opencode")?.failureKind).toBe("missing-credentials");
+    expect(staleByAgent.get("codex")?.failureKind).toBeUndefined();
 
     const nowMs = 1_900_000_000_000;
     const agyGemini = resolveModelQuotaFromSnapshots("antigravity", "gemini-4-carbon", "gemini", parsed, nowMs);

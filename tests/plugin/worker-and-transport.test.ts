@@ -73,7 +73,7 @@ import {
   type V1GuidanceStatusResponse,
   type V1PanelSnapshot,
 } from "../../src/apps/plugin/v1-panel-service.js";
-import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
+import { createPluginWorker, deactivate, mergeModelCatalogWithCache } from "../../src/apps/plugin/worker.js";
 
 function createFakeOrca(opts: {
   readonly workspaces?: readonly { readonly id: string; readonly path: string; readonly hostId?: string }[];
@@ -9207,6 +9207,158 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(rRetryAfterFail.ok).toBe(true);
       expect(rRetryAfterFail.reason).toBe("call-13");
       expect(policyTestCalls).toBe(13);
+    } finally {
+      await deactivate();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves cached per-agent models on transient/partial catalog warnings while dropping uninstalled or CLI-missing agents and keeping policyTest on fresh probes", async () => {
+    const claudeOpus = { id: "claude/opus", agent: "claude", model: "opus", family: "claude", label: "Opus", efforts: ["high" as const] };
+    const codexAstra = { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["high" as const] };
+
+    // 1. Direct unit tests for mergeModelCatalogWithCache
+    const partial = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
+      models: [codexAstra],
+      warnings: ["claude: The provider did not return a model listing for this host and workspace."],
+      error: "claude: The provider did not return a model listing for this host and workspace.",
+    });
+    expect(partial.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+    expect(partial.warnings).toEqual(["claude: The provider did not return a model listing for this host and workspace."]);
+
+    // Bare "not found" in error detail must NOT be misclassified as CLI missing
+    const modelNotFound = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
+      models: [codexAstra],
+      warnings: ["claude: model not found"],
+      error: "claude: model not found",
+    });
+    expect(modelNotFound.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+
+    // Explicit CLI missing drops stale models for that agent
+    const cliMissing = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
+      models: [codexAstra],
+      warnings: ["claude: The agent CLI is missing."],
+      error: "claude: The agent CLI is missing.",
+    });
+    expect(cliMissing.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+
+    // Clean fetch without warnings drops uninstalled agent cleanly
+    const uninstalled = mergeModelCatalogWithCache([claudeOpus, codexAstra], { models: [codexAstra] });
+    expect(uninstalled.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+
+    // Top-level orca: failure carries forward all previously cached agents
+    const orcaFail = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
+      models: [],
+      warnings: ["orca: agent_installed_failed"],
+      error: "orca: agent_installed_failed",
+    });
+    expect(orcaFail.models.map((m) => m.id)).toEqual(["claude/opus", "codex/gpt-6.2-astra"]);
+
+    // 2. End-to-end worker test: partial failure carry-forward, persistence, all-agents-failed 60s TTL, and policyTest freshness
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-model-cache-merge-"));
+    const repoDir = join(tmpDir, "repo");
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+    writeFileSync(join(repoDir, "a.ts"), "export const x = 1;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+    mkdirSync(join(repoDir, ".owlgate"), { recursive: true });
+    writeFileSync(
+      join(repoDir, ".owlgate", "policy.yaml"),
+      [
+        "version: 1",
+        "roles:",
+        "  reviewer:",
+        "    - agent: claude",
+        "      model: opus",
+        "      effort: high",
+        "    - agent: codex",
+        "      model: gpt-6.2-astra",
+        "      effort: high",
+      ].join("\n"),
+      "utf8",
+    );
+
+    try {
+      const storage = new Map<string, unknown>();
+      let nowMs = 1_000_000;
+      let listCalls = 0;
+      let nextModelsRes: { readonly models: readonly (typeof claudeOpus)[]; readonly warnings?: readonly string[]; readonly error?: string } = {
+        models: [claudeOpus, codexAstra],
+      };
+
+      const startWorker = () => {
+        const fake = createFakeOrca({ workspaces: [{ id: "ws1", path: repoDir, hostId: "local" }] });
+        const orcaWithStorage: OrcaWorkerApi = {
+          ...fake.api,
+          storage: {
+            get: async <T = unknown>(key: string) => storage.get(key) as T | undefined,
+            set: async (key: string, val: unknown) => { storage.set(key, val); },
+            delete: async (key: string) => { storage.delete(key); },
+          },
+        };
+        createPluginWorker({
+          v1DbPath: join(tmpDir, "state.sqlite"),
+          now: () => nowMs,
+          discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "本地", kind: "local" }] }),
+          listModels: async () => { listCalls += 1; return nextModelsRes; },
+          listRateLimits: async () => [],
+          listInstalledAgents: async () => [{ id: "claude", name: "Claude" }, { id: "codex", name: "Codex" }],
+        })(orcaWithStorage);
+        return fake.handlers;
+      };
+
+      const h1 = startWorker();
+      const mWarm = (await h1.get("v1.models.list")!({ hostId: "local" })) as { ok: boolean; models: readonly { id: string }[]; warnings?: readonly string[] };
+      expect(mWarm.models.map((m) => m.id)).toEqual(["claude/opus", "codex/gpt-6.2-astra"]);
+      expect(listCalls).toBe(1);
+
+      // Partial failure: claude warns, codex succeeds -> claude/opus is carried forward while warning is preserved
+      nextModelsRes = {
+        models: [codexAstra],
+        warnings: ["claude: The provider did not return a model listing for this host and workspace."],
+        error: "claude: The provider did not return a model listing for this host and workspace.",
+      };
+      const mPartial = (await h1.get("v1.models.list")!({ hostId: "local", force: true })) as { ok: boolean; models: readonly { id: string }[]; warnings?: readonly string[]; error?: string };
+      expect(mPartial.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+      expect(mPartial.warnings).toEqual(["claude: The provider did not return a model listing for this host and workspace."]);
+      expect(mPartial.error).toContain("claude:");
+      expect(listCalls).toBe(2);
+
+      // policyTest must NOT reuse a warned cached catalog as freshly verified models
+      const ptRes = (await h1.get("v1.policyTest")!({ hostId: "local", repoRoot: repoDir })) as { ok: boolean; agent?: string };
+      expect(ptRes.ok).toBe(true);
+      expect(ptRes.agent).toBe("codex");
+      expect(listCalls).toBe(3);
+
+      // All-agents-failed fetch (models empty, orca: warning) carries forward prior models and sets 60s TTL
+      nextModelsRes = {
+        models: [],
+        warnings: ["orca: agent_installed_failed"],
+        error: "orca: agent_installed_failed",
+      };
+      const mAllFail = (await h1.get("v1.models.list")!({ hostId: "local", force: true })) as { models: readonly { id: string }[]; warnings?: readonly string[] };
+      expect(mAllFail.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+      expect(listCalls).toBe(4);
+      // Within 60s TTL, non-forced read hits cache (no extra probe)
+      nowMs += 30_000;
+      const mAllFailCached = (await h1.get("v1.models.list")!({ hostId: "local" })) as { cached?: boolean; models: readonly { id: string }[] };
+      expect(mAllFailCached.cached).toBe(true);
+      expect(mAllFailCached.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+      expect(listCalls).toBe(4);
+      // After 60s TTL expires, next non-forced read retries
+      nowMs += 31_000;
+      await h1.get("v1.models.list")!({ hostId: "local" });
+      expect(listCalls).toBe(5);
+      await deactivate();
+
+      // Restart worker and verify persisted cache still contains carried-forward claude/opus
+      const h2 = startWorker();
+      const hydrated = (await h2.get("v1.models.list")!({ hostId: "local", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
+      expect(hydrated.cached).toBe(true);
+      expect(hydrated.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
     } finally {
       await deactivate();
       rmSync(tmpDir, { recursive: true, force: true });

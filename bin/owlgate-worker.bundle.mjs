@@ -16095,6 +16095,9 @@ function parseOrcaRateLimits(jsonRaw) {
       seen.add(agent);
       const rawStatus = entry["status"];
       const status = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
+      const usageMeta = entry["usageMetadata"];
+      const rawFailureKind = usageMeta && typeof usageMeta === "object" && !Array.isArray(usageMeta) ? usageMeta["failureKind"] : void 0;
+      const failureKind = typeof rawFailureKind === "string" && rawFailureKind.trim() ? rawFailureKind.trim() : void 0;
       const session = parseQuotaWindow(entry["session"]);
       const weekly = parseQuotaWindow(entry["weekly"]);
       const fableWeekly = agent === "claude" ? parseQuotaWindow(entry["fableWeekly"]) : null;
@@ -16108,6 +16111,7 @@ function parseOrcaRateLimits(jsonRaw) {
       out.push({
         agent,
         status,
+        ...failureKind ? { failureKind } : {},
         session,
         weekly,
         ...fableWeekly ? { fableWeekly } : {},
@@ -19895,6 +19899,7 @@ __export(index_exports, {
   quota_short_5h: () => quota_short_5h3,
   quota_short_weekly: () => quota_short_weekly3,
   quota_skeleton_label: () => quota_skeleton_label3,
+  quota_stale_token: () => quota_stale_token3,
   quota_summary_many: () => quota_summary_many3,
   quota_summary_unlimited: () => quota_summary_unlimited3,
   quota_summary_weekly_short: () => quota_summary_weekly_short3,
@@ -19953,6 +19958,7 @@ __export(index_exports, {
   settings_badge_desc_text: () => settings_badge_desc_text3,
   settings_badge_info_label: () => settings_badge_info_label3,
   settings_badge_title: () => settings_badge_title3,
+  settings_cand_cached_catalog: () => settings_cand_cached_catalog3,
   settings_cand_current_cfg: () => settings_cand_current_cfg3,
   settings_cand_delete_aria: () => settings_cand_delete_aria3,
   settings_cand_delete_tip: () => settings_cand_delete_tip3,
@@ -19978,6 +19984,8 @@ __export(index_exports, {
   settings_cand_subtitle: () => settings_cand_subtitle3,
   settings_cand_unavail_catalog: () => settings_cand_unavail_catalog3,
   settings_cand_unavail_host: () => settings_cand_unavail_host3,
+  settings_cand_unavail_renewal: () => settings_cand_unavail_renewal3,
+  settings_cand_unavail_signed_out: () => settings_cand_unavail_signed_out3,
   settings_clear_overrides: () => settings_clear_overrides3,
   settings_discard_btn: () => settings_discard_btn3,
   settings_discard_prompt: () => settings_discard_prompt3,
@@ -19999,6 +20007,10 @@ __export(index_exports, {
   settings_oracle_desc: () => settings_oracle_desc3,
   settings_override_count: () => settings_override_count3,
   settings_override_repo: () => settings_override_repo3,
+  settings_picker_cached_hint: () => settings_picker_cached_hint3,
+  settings_picker_signed_out: () => settings_picker_signed_out3,
+  settings_picker_stale_token: () => settings_picker_stale_token3,
+  settings_picker_unavail_hint: () => settings_picker_unavail_hint3,
   settings_promoted_ok: () => settings_promoted_ok3,
   settings_repo_label: () => settings_repo_label3,
   settings_repo_named: () => settings_repo_named3,
@@ -23930,6 +23942,15 @@ var quota_skeleton_label = (
     );
   }
 );
+var quota_stale_token = (
+  /** @type {(inputs: Quota_Stale_TokenInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Login token expired \u2014 run once to refresh`
+    );
+  }
+);
 var quota_summary_many = (
   /** @type {(inputs: Quota_Summary_ManyInputs) => LocalizedString} */
   (i) => {
@@ -24452,6 +24473,15 @@ var settings_badge_title = (
     );
   }
 );
+var settings_cand_cached_catalog = (
+  /** @type {(inputs: Settings_Cand_Cached_CatalogInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Cached catalog`
+    );
+  }
+);
 var settings_cand_current_cfg = (
   /** @type {(inputs: Settings_Cand_Current_CfgInputs) => LocalizedString} */
   () => {
@@ -24677,6 +24707,24 @@ var settings_cand_unavail_host = (
     );
   }
 );
+var settings_cand_unavail_renewal = (
+  /** @type {(inputs: Settings_Cand_Unavail_RenewalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Login renewal due`
+    );
+  }
+);
+var settings_cand_unavail_signed_out = (
+  /** @type {(inputs: Settings_Cand_Unavail_Signed_OutInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Not signed in`
+    );
+  }
+);
 var settings_clear_overrides = (
   /** @type {(inputs: Settings_Clear_OverridesInputs) => LocalizedString} */
   () => {
@@ -24863,6 +24911,42 @@ var settings_override_repo = (
     return (
       /** @type {LocalizedString} */
       `Repo override`
+    );
+  }
+);
+var settings_picker_cached_hint = (
+  /** @type {(inputs: Settings_Picker_Cached_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Showing cached models; refresh to retry.`
+    );
+  }
+);
+var settings_picker_signed_out = (
+  /** @type {(inputs: Settings_Picker_Signed_OutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} is signed out. Sign in, then refresh.`
+    );
+  }
+);
+var settings_picker_stale_token = (
+  /** @type {(inputs: Settings_Picker_Stale_TokenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} login token expired. Run ${i?.cmd} once in a terminal, then refresh.`
+    );
+  }
+);
+var settings_picker_unavail_hint = (
+  /** @type {(inputs: Settings_Picker_Unavail_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Catalog unavailable; refresh to retry.`
     );
   }
 );
@@ -30431,6 +30515,15 @@ var quota_skeleton_label2 = (
     );
   }
 );
+var quota_stale_token2 = (
+  /** @type {(inputs: Quota_Stale_TokenInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u77ED\u671F\u767B\u5F55\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u8FD0\u884C\u4E00\u6B21\u540E\u6062\u590D`
+    );
+  }
+);
 var quota_summary_many2 = (
   /** @type {(inputs: Quota_Summary_ManyInputs) => LocalizedString} */
   (i) => {
@@ -30953,6 +31046,15 @@ var settings_badge_title2 = (
     );
   }
 );
+var settings_cand_cached_catalog2 = (
+  /** @type {(inputs: Settings_Cand_Cached_CatalogInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u7528\u7F13\u5B58\u76EE\u5F55`
+    );
+  }
+);
 var settings_cand_current_cfg2 = (
   /** @type {(inputs: Settings_Cand_Current_CfgInputs) => LocalizedString} */
   () => {
@@ -31178,6 +31280,24 @@ var settings_cand_unavail_host2 = (
     );
   }
 );
+var settings_cand_unavail_renewal2 = (
+  /** @type {(inputs: Settings_Cand_Unavail_RenewalInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u767B\u5F55\u51ED\u8BC1\u9700\u5237\u65B0`
+    );
+  }
+);
+var settings_cand_unavail_signed_out2 = (
+  /** @type {(inputs: Settings_Cand_Unavail_Signed_OutInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u767B\u5F55`
+    );
+  }
+);
 var settings_clear_overrides2 = (
   /** @type {(inputs: Settings_Clear_OverridesInputs) => LocalizedString} */
   () => {
@@ -31364,6 +31484,42 @@ var settings_override_repo2 = (
     return (
       /** @type {LocalizedString} */
       `\u4ED3\u5E93\u8986\u76D6`
+    );
+  }
+);
+var settings_picker_cached_hint2 = (
+  /** @type {(inputs: Settings_Picker_Cached_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6CBF\u7528\u4E0A\u6B21\u7F13\u5B58\u7684\u6A21\u578B\uFF1B\u70B9\u5237\u65B0\u91CD\u8BD5`
+    );
+  }
+);
+var settings_picker_signed_out2 = (
+  /** @type {(inputs: Settings_Picker_Signed_OutInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} \u672A\u767B\u5F55\uFF0C\u767B\u5F55\u540E\u70B9\u5237\u65B0\u5373\u53EF\u8BFB\u53D6\u6A21\u578B`
+    );
+  }
+);
+var settings_picker_stale_token2 = (
+  /** @type {(inputs: Settings_Picker_Stale_TokenInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.agent} \u77ED\u671F\u767B\u5F55\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u5728\u7EC8\u7AEF\u8FD0\u884C\u4E00\u6B21 ${i?.cmd} \u540E\u70B9\u5237\u65B0\u5373\u53EF\u6062\u590D`
+    );
+  }
+);
+var settings_picker_unavail_hint2 = (
+  /** @type {(inputs: Settings_Picker_Unavail_HintInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6A21\u578B\u76EE\u5F55\u6682\u4E0D\u53EF\u7528\uFF1B\u70B9\u5237\u65B0\u91CD\u8BD5`
     );
   }
 );
@@ -36614,6 +36770,14 @@ var quota_skeleton_label3 = (
     return quota_skeleton_label(inputs);
   })
 );
+var quota_stale_token3 = (
+  /** @type {((inputs?: Quota_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return quota_stale_token2(inputs);
+    return quota_stale_token(inputs);
+  })
+);
 var quota_summary_many3 = (
   /** @type {((inputs: Quota_Summary_ManyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Quota_Summary_ManyInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs, options = {}) => {
@@ -37078,6 +37242,14 @@ var settings_badge_title3 = (
     return settings_badge_title(inputs);
   })
 );
+var settings_cand_cached_catalog3 = (
+  /** @type {((inputs?: Settings_Cand_Cached_CatalogInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Cached_CatalogInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_cached_catalog2(inputs);
+    return settings_cand_cached_catalog(inputs);
+  })
+);
 var settings_cand_current_cfg3 = (
   /** @type {((inputs?: Settings_Cand_Current_CfgInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Current_CfgInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs = {}, options = {}) => {
@@ -37278,6 +37450,22 @@ var settings_cand_unavail_host3 = (
     return settings_cand_unavail_host(inputs);
   })
 );
+var settings_cand_unavail_renewal3 = (
+  /** @type {((inputs?: Settings_Cand_Unavail_RenewalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_RenewalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_unavail_renewal2(inputs);
+    return settings_cand_unavail_renewal(inputs);
+  })
+);
+var settings_cand_unavail_signed_out3 = (
+  /** @type {((inputs?: Settings_Cand_Unavail_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Cand_Unavail_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_cand_unavail_signed_out2(inputs);
+    return settings_cand_unavail_signed_out(inputs);
+  })
+);
 var settings_clear_overrides3 = (
   /** @type {((inputs?: Settings_Clear_OverridesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Clear_OverridesInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs = {}, options = {}) => {
@@ -37444,6 +37632,38 @@ var settings_override_repo3 = (
     const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
     if (locale === "zh-CN") return settings_override_repo2(inputs);
     return settings_override_repo(inputs);
+  })
+);
+var settings_picker_cached_hint3 = (
+  /** @type {((inputs?: Settings_Picker_Cached_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Cached_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_picker_cached_hint2(inputs);
+    return settings_picker_cached_hint(inputs);
+  })
+);
+var settings_picker_signed_out3 = (
+  /** @type {((inputs: Settings_Picker_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_picker_signed_out2(inputs);
+    return settings_picker_signed_out(inputs);
+  })
+);
+var settings_picker_stale_token3 = (
+  /** @type {((inputs: Settings_Picker_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_picker_stale_token2(inputs);
+    return settings_picker_stale_token(inputs);
+  })
+);
+var settings_picker_unavail_hint3 = (
+  /** @type {((inputs?: Settings_Picker_Unavail_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Settings_Picker_Unavail_HintInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return settings_picker_unavail_hint2(inputs);
+    return settings_picker_unavail_hint(inputs);
   })
 );
 var settings_promoted_ok3 = (
@@ -45018,6 +45238,36 @@ var MAX_FAIL_BACKOFF_MS = 3e5;
 var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
 var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 var activeWorkerCleanups = /* @__PURE__ */ new Set();
+var CLI_MISSING_WARN_RE = /\bcliMissing\b|agent cli is missing|\bcli is missing\b/i;
+function mergeModelCatalogWithCache(prevModels, nextRes) {
+  if (prevModels.length === 0) return nextRes;
+  const rawWarnings = nextRes.warnings?.length ? nextRes.warnings : nextRes.error ? nextRes.error.split(";") : [];
+  if (rawWarnings.length === 0) return nextRes;
+  let orcaWarned = false;
+  const missingCliAgents = /* @__PURE__ */ new Set();
+  const retryableWarnedAgents = /* @__PURE__ */ new Set();
+  for (const raw of rawWarnings) {
+    const match = /^([a-z0-9_-]+)\s*[:：]\s*(.+)$/i.exec(raw.trim());
+    if (!match) continue;
+    const prefix = match[1].toLowerCase();
+    const detail = match[2].trim();
+    if (prefix === "orca") {
+      orcaWarned = true;
+    } else if (CLI_MISSING_WARN_RE.test(detail)) {
+      missingCliAgents.add(prefix);
+    } else {
+      retryableWarnedAgents.add(prefix);
+    }
+  }
+  if (!orcaWarned && retryableWarnedAgents.size === 0) return nextRes;
+  const freshAgents = new Set(nextRes.models.map((m) => m.agent.trim().toLowerCase()).filter(Boolean));
+  const carried = prevModels.filter((m) => {
+    const agent = m.agent.trim().toLowerCase();
+    return Boolean(agent) && !freshAgents.has(agent) && !missingCliAgents.has(agent) && (orcaWarned || retryableWarnedAgents.has(agent));
+  });
+  if (carried.length === 0) return nextRes;
+  return { ...nextRes, models: [...nextRes.models, ...carried] };
+}
 var isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 var isValidPolicySummary = (v) => isObj(v) && typeof v["source"] === "string" && isObj(v["crossFamily"]) && typeof v["crossFamily"]["reviewer"] === "string" && typeof v["crossFamily"]["oracle"] === "string" && Array.isArray(v["oracleCandidates"]) && Array.isArray(v["reviewerCandidates"]);
 var isValidCachedSnap = (s) => typeof s.hostId === "string" && typeof s.refreshedAt === "string" && isValidPolicySummary(s.policy) && (s.globalPolicy === void 0 || isValidPolicySummary(s.globalPolicy)) && [s.pipelines, s.hosts, s.repos].every(Array.isArray);
@@ -45456,10 +45706,19 @@ function createPluginWorker(deps = {}) {
       }
     })();
     const storeModelCache = (targetHost, res) => {
-      const hasWarn = Boolean(res.error || res.warnings?.length);
-      const ttlMs = res.models.length === 0 ? hasWarn ? 0 : 15e3 : hasWarn ? 6e4 : MODEL_TTL_MS;
-      modelCacheByHost.set(targetHost, { atMs: nowFn(), ttlMs, models: res.models, ...res.warnings?.length ? { warnings: res.warnings } : {}, ...res.error ? { error: res.error } : {} });
-      if (res.models.length > 0 || !hasWarn) persistModelCache();
+      const merged = mergeModelCatalogWithCache(modelCacheByHost.get(targetHost)?.models ?? [], res);
+      const hasWarn = Boolean(merged.error || merged.warnings?.length);
+      const ttlMs = merged.models.length === 0 ? hasWarn ? 0 : 15e3 : hasWarn ? 6e4 : MODEL_TTL_MS;
+      const entry = {
+        atMs: nowFn(),
+        ttlMs,
+        models: merged.models,
+        ...merged.warnings?.length ? { warnings: merged.warnings } : {},
+        ...merged.error ? { error: merged.error } : {}
+      };
+      modelCacheByHost.set(targetHost, entry);
+      if (merged.models.length > 0 || !hasWarn) persistModelCache();
+      return entry;
     };
     const formatModelsRes = (hostId, res, cached) => ({
       ok: res.models.length > 0 || !res.error,
@@ -46191,9 +46450,9 @@ function createPluginWorker(deps = {}) {
         const parsed = parseHostKey(targetHost);
         await ensurePairedHostIdentity(parsed);
         const startedAt = nowFn(), res = await listModelsFn(parsed.kind === "paired" ? parsed.envName : null);
-        storeModelCache(targetHost, res);
-        logDiag({ level: res.warnings?.length ? "warn" : "info", event: "v1.models.list", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `models=${res.models.length}${res.error ? ` warnings=${res.error}` : ""}` });
-        return formatModelsRes(targetHost, res);
+        const stored = storeModelCache(targetHost, res);
+        logDiag({ level: stored.warnings?.length ? "warn" : "info", event: "v1.models.list", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `models=${stored.models.length}${stored.error ? ` warnings=${stored.error}` : ""}` });
+        return formatModelsRes(targetHost, stored);
       });
     });
     const resolveCurrentRepoRoot = async () => {
@@ -47312,7 +47571,7 @@ function createPluginWorker(deps = {}) {
           res = await runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
         } else {
           const cached = modelCacheByHost.get("local");
-          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : void 0;
+          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs && !cached.error && !cached.warnings?.length ? cached.models : void 0;
           res = await runV1PolicyTest(repoRoot, {
             ...freshModels ? { availableModels: freshModels } : {},
             listModels: async () => {
@@ -47487,5 +47746,6 @@ var worker_default = createPluginWorker({ autoRepairLocalCliShim: true });
 export {
   createPluginWorker,
   deactivate,
-  worker_default as default
+  worker_default as default,
+  mergeModelCatalogWithCache
 };

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
 import {
-  buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
+  buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
   formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap,
 } from "../../src/apps/plugin/panel/quota.js";
 import { loadRemoteQuotas } from "../../src/apps/plugin/remote-host-service.js";
@@ -109,6 +109,32 @@ describe("panel quota helpers & remote quota transport", () => {
     expect(formatAgentQuotaLines("claude", SAMPLE_QUOTAS, { session: 20, weekly: 20 }, now, "zh-CN")).toEqual([
       { text: "5 小时剩 96% · 周剩 13%（低于阈值）", warning: true },
     ]);
+
+    const staleQuotas: readonly OrcaAgentQuotaSnapshot[] = [
+      { agent: "claude", status: "error", failureKind: "stale-token" },
+      { agent: "codex", status: "error", failureKind: "unknown" },
+    ];
+    expect(formatAgentQuotaLines("claude", staleQuotas, { session: 0, weekly: 0 }, now)).toEqual([
+      { text: "Login token expired — run once to refresh", warning: true },
+    ]);
+    expect(formatAgentQuotaLines("claude", staleQuotas, { session: 0, weekly: 0 }, now, "zh-CN")).toEqual([
+      { text: "短期登录凭证已过期，运行一次后恢复", warning: true },
+    ]);
+    expect(formatAgentQuotaLines("codex", staleQuotas, { session: 0, weekly: 0 }, now)).toEqual([
+      { text: "No quota data (pass by default)", warning: false },
+    ]);
+  });
+
+  it("classifies agent catalog issues strictly when catalog warnings exist and distinguishes stale-token, signed-out, cli-missing, and generic errors", () => {
+    const staleSnap: readonly OrcaAgentQuotaSnapshot[] = [{ agent: "claude", status: "error", failureKind: "stale-token" }];
+    expect(classifyAgentCatalogIssue("claude", [], staleSnap)).toBeNull();
+    expect(classifyAgentCatalogIssue("claude", ["codex: timeout"], staleSnap)).toBeNull();
+    expect(classifyAgentCatalogIssue("claude", ["claude: The provider did not return a model listing for this host and workspace."], staleSnap)).toBe("stale_token");
+    expect(classifyAgentCatalogIssue("claude", ["orca: agent_installed_failed"], staleSnap)).toBe("stale_token");
+    expect(classifyAgentCatalogIssue("claude", ["claude: The provider account is signed out."], staleSnap)).toBe("not_signed_in");
+    expect(classifyAgentCatalogIssue("claude", ["claude: The agent CLI is missing."], staleSnap)).toBe("cli_missing");
+    expect(classifyAgentCatalogIssue("claude", ["claude: model not found"], [])).toBe("catalog_unavailable");
+    expect(classifyAgentCatalogIssue("claude", ["claude: timeout"], [])).toBe("catalog_unavailable");
   });
 
   it("diffs only changed agents in PolicySavePatch", () => {
