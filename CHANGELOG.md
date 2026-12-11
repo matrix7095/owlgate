@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.0
+
+### Major Changes
+
+- d539409: Drop legacy compatibility shims (`oracle-conclusion.schema.json#points`, `cli-output.schema.json#next_cursor`, retired policy-key migration shims, `v1.presence.set`, and pre-v3 remote CLI fallbacks) and simplify plugin, CLI, adapter, and kernel architecture (ADR-0012).
+
+### Patch Changes
+
+- 443bc18: Fix panel active segmented-tab and light-mode neutral badge contrast, verify model icon assets, and harden WinNAS desktop screenshot validation and retries.
+- 77a9a67: Fix interactive contrast and locale-switch bugs in the Orca panel (active delegation lease TTL preset button tone inside muted drawer, open candidate Primary badge tone on current surface, and clearing stale notice text on language switch).
+
 ## 3.5.0
 
 ### Minor Changes
