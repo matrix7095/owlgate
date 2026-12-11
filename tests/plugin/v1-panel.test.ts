@@ -1765,45 +1765,38 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
 
-        // Run both Windows scenarios inside a single PowerShell process (isolated child scopes) to avoid 4x cold startup overhead
-        const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-        const winBatchPs1 = join(f7WinDir, "run-upgrade-checks.ps1");
-        writeFileSync(
-          winBatchPs1,
-          [
-            "$ErrorActionPreference = 'Stop'",
-            `$env:LOCALAPPDATA = ${psQuote(depAppData)}`,
-            `& { ${winUpgradeCmd} }`,
-            "Write-Output '@@SPLIT-BEFORE@@'",
-            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
-            `& { ${winProbeCmd} }`,
-            "Write-Output '@@SPLIT-UPGRADE@@'",
-            `& { ${winUpgradeCmd} }`,
-            "Write-Output '@@SPLIT-AFTER@@'",
-            `& { ${winProbeCmd} }`,
-          ].join("\r\n"),
-          "utf8",
-        );
-        const winRun = spawnSync(
-          "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-File", winBatchPs1],
-          { env: { ...process.env, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` }, encoding: "utf8", timeout: 25_000 },
-        );
-        expect(winRun.status, winRun.stderr).toBe(0);
-        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
-        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
+        const runWinPs = (cmd: string, localAppData: string) => {
+          const mergedPath = `${fakeTools};${process.env["PATH"] ?? process.env["Path"] ?? ""}`;
+          return spawnSync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", cmd],
+            {
+              env: { ...process.env, LOCALAPPDATA: localAppData, PATH: mergedPath, Path: mergedPath },
+              encoding: "utf8",
+              timeout: 20_000,
+            },
+          );
+        };
+        const runWinProbe = (localAppData: string): string => {
+          const res = runWinPs(winProbeCmd, localAppData);
+          expect(res.status, res.stderr).toBe(0);
+          const extracted = extractMarkedCliJson(res.stdout.split(/\r?\n/));
+          expect(extracted.ok, res.stdout).toBe(true);
+          if (!extracted.ok) return "";
+          const parsed = JSON.parse(extracted.jsonText) as { ok?: boolean; data?: { version?: string } };
+          expect(parsed.ok).toBe(true);
+          return parsed.data?.version ?? "";
+        };
 
-        const sections = winRun.stdout.split(/@@SPLIT-(?:BEFORE|UPGRADE|AFTER)@@/);
-        const beforeExt = extractMarkedCliJson((sections[1] ?? "").split(/\r?\n/));
-        expect(beforeExt.ok, sections[1]).toBe(true);
-        if (beforeExt.ok) {
-          expect((JSON.parse(beforeExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.0.0");
-        }
-        const afterExt = extractMarkedCliJson((sections[3] ?? "").split(/\r?\n/));
-        expect(afterExt.ok, sections[3]).toBe(true);
-        if (afterExt.ok) {
-          expect((JSON.parse(afterExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.1.3");
-        }
+        const depRun = runWinPs(winUpgradeCmd, depAppData);
+        expect(depRun.status, depRun.stderr).toBe(0);
+        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
+
+        expect(runWinProbe(fwdAppData)).toBe("1.0.0");
+        const fwdRun = runWinPs(winUpgradeCmd, fwdAppData);
+        expect(fwdRun.status, fwdRun.stderr).toBe(0);
+        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(runWinProbe(fwdAppData)).toBe("1.1.3");
       } finally {
         rmSync(f7WinDir, { recursive: true, force: true });
       }
