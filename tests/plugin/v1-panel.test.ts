@@ -1765,38 +1765,66 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
 
-        const runWinPs = (cmd: string, localAppData: string) => {
-          const mergedPath = `${fakeTools};${process.env["PATH"] ?? process.env["Path"] ?? ""}`;
+        // Run all four Windows operations (F3 upgrade, F7 before-probe, F7 upgrade, F7 after-probe)
+        // inside a single PowerShell launch with clean per-step PATH/_ogP isolation.
+        const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+        const winBatchPs1 = join(f7WinDir, "run-upgrade-checks.ps1");
+        writeFileSync(
+          winBatchPs1,
+          [
+            "$ErrorActionPreference = 'Continue'",
+            "$basePath = $env:PATH",
+            `$env:LOCALAPPDATA = ${psQuote(depAppData)}`,
+            "$env:PATH = $basePath; $global:LASTEXITCODE = 0",
+            `& { ${winUpgradeCmd} }`,
+            "Write-Output '@@SPLIT-BEFORE@@'",
+            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+            "$env:PATH = $basePath; $script:_ogP = $null; $global:LASTEXITCODE = 0",
+            `& { ${winProbeCmd} }`,
+            "Write-Output '@@SPLIT-UPGRADE@@'",
+            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+            "$env:PATH = $basePath; $global:LASTEXITCODE = 0",
+            `& { ${winUpgradeCmd} }`,
+            "Write-Output '@@SPLIT-AFTER@@'",
+            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+            "$env:PATH = $basePath; $script:_ogP = $null; $global:LASTEXITCODE = 0",
+            `& { ${winProbeCmd} }`,
+            "exit 0",
+          ].join("\r\n"),
+          "utf8",
+        );
+        const existingPath = Object.entries(process.env).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+        const mergedPath = `${fakeTools};${existingPath}`;
+        const cleanEnv: NodeJS.ProcessEnv = {
+          ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== "path")),
+          PATH: mergedPath,
+        };
+        let psLaunchCount = 0;
+        const launchPowerShellOnce = (scriptFile: string) => {
+          psLaunchCount += 1;
           return spawnSync(
             "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-Command", cmd],
-            {
-              env: { ...process.env, LOCALAPPDATA: localAppData, PATH: mergedPath, Path: mergedPath },
-              encoding: "utf8",
-              timeout: 20_000,
-            },
+            ["-NoProfile", "-NonInteractive", "-File", scriptFile],
+            { env: cleanEnv, encoding: "utf8", timeout: 25_000 },
           );
         };
-        const runWinProbe = (localAppData: string): string => {
-          const res = runWinPs(winProbeCmd, localAppData);
-          expect(res.status, res.stderr).toBe(0);
-          const extracted = extractMarkedCliJson(res.stdout.split(/\r?\n/));
-          expect(extracted.ok, res.stdout).toBe(true);
-          if (!extracted.ok) return "";
-          const parsed = JSON.parse(extracted.jsonText) as { ok?: boolean; data?: { version?: string } };
-          expect(parsed.ok).toBe(true);
-          return parsed.data?.version ?? "";
-        };
-
-        const depRun = runWinPs(winUpgradeCmd, depAppData);
-        expect(depRun.status, depRun.stderr).toBe(0);
+        const winRun = launchPowerShellOnce(winBatchPs1);
+        expect(psLaunchCount).toBe(1);
+        expect(winRun.status, `${winRun.stderr}\n${winRun.stdout}`).toBe(0);
         expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
-
-        expect(runWinProbe(fwdAppData)).toBe("1.0.0");
-        const fwdRun = runWinPs(winUpgradeCmd, fwdAppData);
-        expect(fwdRun.status, fwdRun.stderr).toBe(0);
         expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
-        expect(runWinProbe(fwdAppData)).toBe("1.1.3");
+
+        const sections = winRun.stdout.split(/@@SPLIT-(?:BEFORE|UPGRADE|AFTER)@@/);
+        const beforeExt = extractMarkedCliJson((sections[1] ?? "").split(/\r?\n/));
+        expect(beforeExt.ok, sections[1]).toBe(true);
+        if (beforeExt.ok) {
+          expect((JSON.parse(beforeExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.0.0");
+        }
+        const afterExt = extractMarkedCliJson((sections[3] ?? "").split(/\r?\n/));
+        expect(afterExt.ok, sections[3]).toBe(true);
+        if (afterExt.ok) {
+          expect((JSON.parse(afterExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.1.3");
+        }
       } finally {
         rmSync(f7WinDir, { recursive: true, force: true });
       }
