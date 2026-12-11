@@ -1766,33 +1766,33 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
 
         // Run all four Windows operations (F3 upgrade, F7 before-probe, F7 upgrade, F7 after-probe)
-        // inside a single PowerShell launch with clean per-step PATH/_ogP isolation.
+        // inside a single PowerShell launch via -EncodedCommand so winUpgradeCmd executes in global
+        // scope (matching interactive PowerShell; -File or & { ... } causes `$LASTEXITCODE = 1` in
+        // winUpgradeCmd to shadow `$global:LASTEXITCODE` and mask external .cmd exit codes).
         const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-        const winBatchPs1 = join(f7WinDir, "run-upgrade-checks.ps1");
-        writeFileSync(
-          winBatchPs1,
-          [
-            "$ErrorActionPreference = 'Continue'",
-            "$basePath = $env:PATH",
-            `$env:LOCALAPPDATA = ${psQuote(depAppData)}`,
-            "$env:PATH = $basePath; $global:LASTEXITCODE = 0",
-            `& { ${winUpgradeCmd} }`,
-            "Write-Output '@@SPLIT-BEFORE@@'",
-            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
-            "$env:PATH = $basePath; $script:_ogP = $null; $global:LASTEXITCODE = 0",
-            `& { ${winProbeCmd} }`,
-            "Write-Output '@@SPLIT-UPGRADE@@'",
-            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
-            "$env:PATH = $basePath; $global:LASTEXITCODE = 0",
-            `& { ${winUpgradeCmd} }`,
-            "Write-Output '@@SPLIT-AFTER@@'",
-            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
-            "$env:PATH = $basePath; $script:_ogP = $null; $global:LASTEXITCODE = 0",
-            `& { ${winProbeCmd} }`,
-            "exit 0",
-          ].join("\r\n"),
-          "utf8",
-        );
+        const resetStepState =
+          "$env:PATH = $basePath; $LASTEXITCODE = 0; $script:_ogP = $null; $script:_ogN = $null; " +
+          "Remove-Variable p,g,n,nd,s,b,i,owned,t,ok,sp,bk -ErrorAction SilentlyContinue";
+        const winBatchScript = [
+          "$ErrorActionPreference = 'Continue'",
+          "$basePath = $env:PATH",
+          `$env:LOCALAPPDATA = ${psQuote(depAppData)}`,
+          resetStepState,
+          winUpgradeCmd,
+          "Write-Output '@@SPLIT-BEFORE@@'",
+          `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+          resetStepState,
+          `& { ${winProbeCmd} }`,
+          "Write-Output '@@SPLIT-UPGRADE@@'",
+          `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+          resetStepState,
+          winUpgradeCmd,
+          "Write-Output '@@SPLIT-AFTER@@'",
+          `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
+          resetStepState,
+          `& { ${winProbeCmd} }`,
+          "exit 0",
+        ].join("\r\n");
         const existingPath = Object.entries(process.env).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
         const mergedPath = `${fakeTools};${existingPath}`;
         const cleanEnv: NodeJS.ProcessEnv = {
@@ -1800,19 +1800,20 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           PATH: mergedPath,
         };
         let psLaunchCount = 0;
-        const launchPowerShellOnce = (scriptFile: string) => {
+        const launchPowerShellOnce = (scriptText: string) => {
           psLaunchCount += 1;
+          const encoded = Buffer.from(scriptText, "utf16le").toString("base64");
           return spawnSync(
             "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-File", scriptFile],
+            ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             { env: cleanEnv, encoding: "utf8", timeout: 25_000 },
           );
         };
-        const winRun = launchPowerShellOnce(winBatchPs1);
+        const winRun = launchPowerShellOnce(winBatchScript);
         expect(psLaunchCount).toBe(1);
         expect(winRun.status, `${winRun.stderr}\n${winRun.stdout}`).toBe(0);
-        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
-        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
+        expect(existsSync(join(depBin, "owlgate.bundle.mjs")), `${winRun.stderr}\n${winRun.stdout}`).toBe(true);
+        expect(existsSync(join(fwdBin, "owlgate.bundle.mjs")), `${winRun.stderr}\n${winRun.stdout}`).toBe(false);
 
         const sections = winRun.stdout.split(/@@SPLIT-(?:BEFORE|UPGRADE|AFTER)@@/);
         const beforeExt = extractMarkedCliJson((sections[1] ?? "").split(/\r?\n/));
