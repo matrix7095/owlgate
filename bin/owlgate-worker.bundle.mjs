@@ -15744,7 +15744,7 @@ var OrcaCliPort = class {
     }
   }
   runWithStdin(args, stdinBody, timeoutMs = 15e3) {
-    return new Promise((resolve7) => {
+    return new Promise((resolve8) => {
       const child = spawn(this.cliBin, [...args], { shell: false, windowsHide: true, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "", stderr = "", timedOut = false;
       const timer = setTimeout(() => {
@@ -15761,11 +15761,11 @@ var OrcaCliPort = class {
       });
       child.on("close", (code, signal) => {
         clearTimeout(timer);
-        resolve7({ stdout, stderr, exitCode: code, signal, timedOut });
+        resolve8({ stdout, stderr, exitCode: code, signal, timedOut });
       });
       child.on("error", (err) => {
         clearTimeout(timer);
-        resolve7({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut });
+        resolve8({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut });
       });
       child.stdin.end(stdinBody, "utf8");
     });
@@ -18433,17 +18433,18 @@ import { existsSync as existsSync13 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync3, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
-import { dirname as dirname8, join as join12, resolve as resolve5 } from "node:path";
+import { dirname as dirname8, join as join12, resolve as resolve6 } from "node:path";
 
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync10, readFileSync as readFileSync9, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
-import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join11 } from "node:path";
+import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
+import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join11, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
+var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"];
 var hashCodexHookIdentity = (identity) => `sha256:${createHash5("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
@@ -18460,9 +18461,38 @@ function realFile(p) {
     return null;
   }
 }
-function findGitRoot(start) {
-  for (let dir = start; ; ) {
-    if (existsSync10(join11(dir, ".git"))) return dir;
+function expandCanonicalRoots(roots) {
+  const out = /* @__PURE__ */ new Set();
+  for (const r of roots) {
+    if (!r || !isAbsolute2(r)) continue;
+    const norm = resolve5(r);
+    out.add(norm);
+    try {
+      out.add(realpathSync5(norm));
+    } catch {
+    }
+  }
+  return out;
+}
+function defaultTrustedGitRoots(homeDir, extraRoots = []) {
+  return expandCanonicalRoots([
+    ...HOMEBREW_GIT_ROOTS,
+    join11(homeDir, ".nvm"),
+    join11(homeDir, ".asdf"),
+    join11(homeDir, ".linuxbrew", "Homebrew"),
+    ...extraRoots
+  ]);
+}
+function findUntrustedGitRoot(start, trustedRoots) {
+  for (let dir = resolve5(start); ; ) {
+    if (existsSync10(join11(dir, ".git"))) {
+      let realDir = dir;
+      try {
+        realDir = realpathSync5(dir);
+      } catch {
+      }
+      if (!trustedRoots?.has(dir) && !trustedRoots?.has(realDir)) return dir;
+    }
     const parent = dirname7(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -18471,9 +18501,10 @@ function findGitRoot(start) {
 function resolveGuidanceLauncher(input) {
   const no = (reason) => ({ ok: false, reason });
   if (input.platform === "win32") return no("Auto-trust is not supported on Windows yet");
+  const trustedRoots = defaultTrustedGitRoots(input.homeDir, input.trustedGitRoots);
   const interp = realFile(input.execPath);
   if (!interp || !isPosixSafeLauncherPath(interp)) return no("Cannot verify node interpreter path");
-  if (findGitRoot(dirname7(interp))) return no("node interpreter resides inside a git repository");
+  if (findUntrustedGitRoot(dirname7(interp), trustedRoots)) return no("node interpreter resides inside a git repository");
   const moduleFile = realFile(input.moduleFile);
   if (!moduleFile) return no("Cannot resolve current owlgate entrypoint");
   const modDir = dirname7(moduleFile), modBase = basename3(moduleFile);
@@ -18484,7 +18515,7 @@ function resolveGuidanceLauncher(input) {
   const entryDirName = basename3(dirname7(entry));
   if (entryDirName !== "bin" && entryDirName !== "dist") return no("Cannot resolve current owlgate entrypoint");
   const root = dirname7(dirname7(entry));
-  if (findGitRoot(root)) return no("owlgate entrypoint resides inside a git repository (dev build)");
+  if (findUntrustedGitRoot(root, trustedRoots)) return no("owlgate entrypoint resides inside a git repository (dev build)");
   const sameDir = (a, b) => {
     try {
       return realpathSync5(a) === realpathSync5(b);
@@ -18496,14 +18527,26 @@ function resolveGuidanceLauncher(input) {
   const isOrcaPlugin = basename3(entry) === "owlgate.bundle.mjs" && (sameDir(dirname7(root), pluginsDir) || sameDir(dirname7(dirname7(root)), pluginsDir));
   const isManagedInstall = sameDir(root, join11(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
-  if (basename3(root) === "owlgate" && basename3(dirname7(root)) === "node_modules" && sameDir(dirname7(root), join11(dirname7(dirname7(interp)), "lib", "node_modules"))) {
-    try {
-      isGlobalNpm = JSON.parse(readFileSync9(join11(root, "package.json"), "utf8")).name === "owlgate";
-    } catch {
+  if (basename3(root) === "owlgate" && basename3(dirname7(root)) === "node_modules") {
+    const matchesInterpPrefix = sameDir(dirname7(root), join11(dirname7(dirname7(interp)), "lib", "node_modules"));
+    const matchesHomebrewPrefix = [...HOMEBREW_GIT_ROOTS, ...input.trustedGitRoots ?? []].some((hb) => {
+      let hbReal;
+      try {
+        hbReal = realpathSync5(hb);
+      } catch {
+        return false;
+      }
+      return interp.startsWith(`${hbReal}/`) && sameDir(dirname7(root), join11(hbReal, "lib", "node_modules"));
+    });
+    if (matchesInterpPrefix || matchesHomebrewPrefix) {
+      try {
+        isGlobalNpm = JSON.parse(readFileSync9(join11(root, "package.json"), "utf8")).name === "owlgate";
+      } catch {
+      }
     }
   }
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
-  const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
+  const git = resolveExecutable(filterTrustedPath(input.pathEnv, trustedRoots), "git", { trustedRoots });
   if (!git) return no("No git executable found outside git repositories");
   const path = [.../* @__PURE__ */ new Set([dirname7(git), "/usr/bin", "/bin"])].join(":");
   if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git path cannot be safely quoted");
@@ -18518,9 +18561,9 @@ var defaultLauncherInput = (homeDir, orcaUserDataDir, platform) => ({
   orcaUserDataDir,
   pathEnv: process.env["PATH"]
 });
-function filterTrustedPath(pathValue) {
+function filterTrustedDirs(dirs, trustedRoots) {
   const out = [], seen = /* @__PURE__ */ new Set();
-  for (const entry of (pathValue ?? "").split(delimiter)) {
+  for (const entry of dirs) {
     if (!entry || !isAbsolute2(entry)) continue;
     let real;
     try {
@@ -18528,23 +18571,129 @@ function filterTrustedPath(pathValue) {
     } catch {
       continue;
     }
-    if (findGitRoot(entry) || findGitRoot(real) || seen.has(real)) continue;
+    if (findUntrustedGitRoot(entry, trustedRoots) || findUntrustedGitRoot(real, trustedRoots) || seen.has(real)) continue;
     seen.add(real);
     out.push(entry);
   }
   return out;
 }
-var resolveCodexExecutable = (trustedPath) => resolveExecutable(trustedPath, "codex");
-function resolveExecutable(trustedPath, name) {
+var filterTrustedPath = (pathValue, trustedRoots) => filterTrustedDirs((pathValue ?? "").split(delimiter), trustedRoots);
+var resolveCodexExecutable = (trustedPath, trustedRoots) => resolveExecutable(trustedPath, "codex", { ...trustedRoots ? { trustedRoots } : {}, preserveInvocationPath: true });
+function resolveExecutable(trustedPath, name, opts) {
+  const trustedRoots = opts?.trustedRoots;
   for (const dir of trustedPath) {
-    const real = realFile(join11(dir, name));
-    if (!real || findGitRoot(dirname7(real))) continue;
+    const candidate = join11(dir, name);
+    const real = realFile(candidate);
+    if (!real || findUntrustedGitRoot(dir, trustedRoots) || findUntrustedGitRoot(dirname7(real), trustedRoots)) continue;
     try {
-      if ((statSync5(real).mode & 73) !== 0) return real;
+      if ((statSync5(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
     } catch {
     }
   }
   return null;
+}
+function parseSemverTuple(name) {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(name);
+  return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : null;
+}
+function listNvmNodeBins(homeDir) {
+  const versionsDir = join11(homeDir, ".nvm", "versions", "node");
+  let entries;
+  try {
+    entries = readdirSync3(versionsDir);
+  } catch {
+    return [];
+  }
+  return entries.map((name) => ({ name, ver: parseSemverTuple(name) })).sort((a, b) => {
+    if (a.ver && b.ver) {
+      for (let i = 0; i < 3; i += 1) if (a.ver[i] !== b.ver[i]) return b.ver[i] - a.ver[i];
+    } else if (a.ver || b.ver) return a.ver ? -1 : 1;
+    return b.name.localeCompare(a.name);
+  }).map((e) => join11(versionsDir, e.name, "bin"));
+}
+function defaultCodexFallbackDirs(platform, homeDir) {
+  if (platform === "win32") return [];
+  const userDirs = [
+    join11(homeDir, ".local", "bin"),
+    join11(homeDir, ".local", "share", "mise", "shims"),
+    join11(homeDir, ".volta", "bin"),
+    join11(homeDir, ".npm-global", "bin"),
+    join11(homeDir, ".bun", "bin"),
+    join11(homeDir, ".asdf", "shims"),
+    ...listNvmNodeBins(homeDir)
+  ];
+  if (platform === "darwin") {
+    return [
+      "/Applications/Codex.app/Contents/Resources",
+      join11(homeDir, "Applications", "Codex.app", "Contents", "Resources"),
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      ...userDirs
+    ];
+  }
+  return ["/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", ...userDirs];
+}
+function findSkippedCodexGitRoot(pathValue, trustedRoots) {
+  for (const entry of (pathValue ?? "").split(delimiter)) {
+    if (!entry || !isAbsolute2(entry)) continue;
+    const real = realFile(join11(entry, "codex"));
+    if (!real) continue;
+    try {
+      if ((statSync5(real).mode & 73) === 0) continue;
+    } catch {
+      continue;
+    }
+    const gitRoot = findUntrustedGitRoot(entry, trustedRoots) ?? findUntrustedGitRoot(dirname7(real), trustedRoots);
+    if (gitRoot) return gitRoot;
+  }
+  return null;
+}
+var ENV_NODE_SHEBANG_RE = /^#!\s*\/(?:usr\/)?bin\/env\b(?:\s+-\S+)*\s+node(?:\s|$)/;
+function isEnvNodeScript(filePath) {
+  try {
+    const fd = openSync3(filePath, "r");
+    try {
+      const buf = Buffer.alloc(256);
+      const n = readSync2(fd, buf, 0, 256, 0);
+      const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+      return ENV_NODE_SHEBANG_RE.test(firstLine);
+    } finally {
+      closeSync3(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+function hasUntrustedBinary(dir, name, trustedRoots) {
+  const real = realFile(join11(dir, name));
+  if (!real) return false;
+  try {
+    if ((statSync5(real).mode & 73) === 0) return false;
+  } catch {
+    return false;
+  }
+  return findUntrustedGitRoot(dirname7(real), trustedRoots) !== null;
+}
+function resolveCodexLaunchSpec(input) {
+  const trustedRoots = defaultTrustedGitRoots(input.homeDir, input.trustedGitRoots);
+  const trustedPath = filterTrustedPath(input.pathEnv, trustedRoots);
+  const fallbackCandidates = input.fallbackDirs ?? defaultCodexFallbackDirs(input.platform, input.homeDir);
+  const trustedFallback = filterTrustedDirs(fallbackCandidates, trustedRoots);
+  const searchDirs = filterTrustedDirs([...trustedPath, ...trustedFallback], trustedRoots);
+  const codexPath = resolveCodexExecutable(searchDirs, trustedRoots);
+  if (!codexPath) {
+    const skippedRoot = findSkippedCodexGitRoot(input.pathEnv, trustedRoots);
+    return {
+      ok: false,
+      reason: skippedRoot ? `codex executable not found (skipped candidate inside git repository: ${skippedRoot})` : "codex executable not found"
+    };
+  }
+  const sessionPath = filterTrustedDirs([dirname7(codexPath), ...trustedPath, ...trustedFallback], trustedRoots).filter((dir) => !hasUntrustedBinary(dir, "node", trustedRoots));
+  const realCodex = realFile(codexPath);
+  if (realCodex && isEnvNodeScript(realCodex) && !resolveExecutable(sessionPath, "node", { trustedRoots })) {
+    return { ok: false, reason: "trusted node executable not found for Codex launcher" };
+  }
+  return { ok: true, spec: { codexPath, trustedPath: sessionPath } };
 }
 async function openCodexAppServerSession(opts) {
   const child = spawn2(opts.codexPath, ["app-server"], {
@@ -18598,8 +18747,8 @@ async function openCodexAppServerSession(opts) {
     request(method, params) {
       if (dead) return Promise.reject(dead);
       const id = ++nextId;
-      return new Promise((resolve7, reject) => {
-        pending.set(id, { resolve: resolve7, reject });
+      return new Promise((resolve8, reject) => {
+        pending.set(id, { resolve: resolve8, reject });
         send({ id, method, params });
       });
     },
@@ -18710,7 +18859,7 @@ function resolveOrcaUserDataDir(opts) {
 function dedupePaths(paths) {
   const seen = /* @__PURE__ */ new Set(), out = [];
   for (const p of paths) {
-    let key = resolve5(p);
+    let key = resolve6(p);
     try {
       if (existsSync11(p)) key = realpathSync6(p);
     } catch {
@@ -18734,7 +18883,7 @@ function discoverClaudeSettingsPaths(opts) {
   const profilesRoot = join12(resolveOrcaUserDataDir(opts), "claude-profiles");
   if (existsSync11(profilesRoot)) {
     try {
-      for (const e of readdirSync3(profilesRoot, { withFileTypes: true })) {
+      for (const e of readdirSync4(profilesRoot, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
         const sf = join12(profilesRoot, e.name, "home", "settings.json");
         if (existsSync11(sf)) candidates.push(sf);
@@ -18745,7 +18894,7 @@ function discoverClaudeSettingsPaths(opts) {
   return dedupePaths(candidates);
 }
 function discoverCodexHookLocations(opts) {
-  const codexHome = resolve5(resolveEnv(opts)["CODEX_HOME"]?.trim() || join12(resolveHome(opts), ".codex"));
+  const codexHome = resolve6(resolveEnv(opts)["CODEX_HOME"]?.trim() || join12(resolveHome(opts), ".codex"));
   return { hooksJsonPath: join12(codexHome, "hooks.json"), configTomlPath: join12(codexHome, "config.toml"), present: existsSync11(codexHome) || Boolean(opts?.agentInstalled) };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
@@ -18916,9 +19065,15 @@ function installClientGuidanceHooks(agentId, opts) {
 async function trustInstalledCodexHooks(pending, opts) {
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome) => {
-    const env = resolveEnv(opts), trustedPath = filterTrustedPath(env["PATH"]), codexPath = resolveCodexExecutable(trustedPath);
-    if (!codexPath) throw new Error("codex executable not found");
-    return openCodexAppServerSession({ codexPath, codexHome, env: { ...env, PATH: trustedPath.join(":") }, timeoutMs: 2e4 });
+    const env = resolveEnv(opts);
+    const launch = resolveCodexLaunchSpec({
+      pathEnv: env["PATH"],
+      platform: resolvePlatform(opts),
+      homeDir: resolveHome(opts),
+      ...opts?.codexFallbackDirs !== void 0 ? { fallbackDirs: opts.codexFallbackDirs } : {}
+    });
+    if (!launch.ok) throw new Error(launch.reason);
+    return openCodexAppServerSession({ codexPath: launch.spec.codexPath, codexHome, env: { ...env, PATH: launch.spec.trustedPath.join(":") }, timeoutMs: 2e4 });
   });
   return grantCodexHookTrust({ hooksJsonPath: pending.hooksJsonPath, codexHome: pending.codexHome, slots: pending.slots, openSession: () => openSession(pending.codexHome) });
 }
@@ -40378,7 +40533,7 @@ import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes3 } from "node:crypto";
 import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
-import { dirname as dirname9, join as join13, resolve as resolve6 } from "node:path";
+import { dirname as dirname9, join as join13, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 var DEFAULT_RELEASE_TAG = "v3.3.0";
@@ -40495,7 +40650,7 @@ function compareSemver(a, b) {
 }
 var resolvePluginRoot = () => {
   const c = fileURLToPath3(import.meta.url);
-  return c.endsWith(".ts") ? resolve6(dirname9(c), "..", "..", "..") : resolve6(dirname9(c), "..");
+  return c.endsWith(".ts") ? resolve7(dirname9(c), "..", "..", "..") : resolve7(dirname9(c), "..");
 };
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   const entry = join13(pluginRoot, "bin", "owlgate.mjs");
@@ -40910,9 +41065,9 @@ function enqueueEnvCommand(envName, fn, priority = "high") {
     q.running = true;
     nextJob();
   };
-  return new Promise((resolve7, reject) => {
+  return new Promise((resolve8, reject) => {
     const runJob = () => {
-      Promise.resolve().then(fn).then(resolve7, reject).finally(() => {
+      Promise.resolve().then(fn).then(resolve8, reject).finally(() => {
         q.running = false;
         pump();
       });
@@ -46069,20 +46224,20 @@ function createPluginWorker(deps = {}) {
       if (ctx.scope === "global") invalidateHostRepoPolicyCaches(ctx.targetHost);
       else if (ctx.repoRoot) invalidateRelatedRepoPolicyCaches(ctx.targetHost, ctx.repoRoot, true);
       if (lane.inFlight) {
-        return new Promise((resolve7) => {
+        return new Promise((resolve8) => {
           const tail = lane.pendingSaves[lane.pendingSaves.length - 1];
           if (tail && tail.reqScope === req.scope && tail.expectHash === req.expectHash && sameExpectPath(tail.expectPath, reqExpectPath)) {
             tail.patch = mergePolicySavePatch(tail.patch, req.patch);
-            tail.resolveList.push(resolve7);
+            tail.resolveList.push(resolve8);
           } else {
-            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, locale, resolveList: [resolve7] });
+            lane.pendingSaves.push({ patch: req.patch, reqScope: req.scope, expectHash: req.expectHash, expectPath: reqExpectPath, locale, resolveList: [resolve8] });
           }
         });
       }
       lane.inFlight = true;
       lane.inFlightBaseHash = req.expectHash;
-      lane.idlePromise = new Promise((resolve7) => {
-        lane.resolveIdle = resolve7;
+      lane.idlePromise = new Promise((resolve8) => {
+        lane.resolveIdle = resolve8;
       });
       let firstResult;
       try {
@@ -46221,12 +46376,12 @@ function createPluginWorker(deps = {}) {
       }
       const lane = lanes.get(targetHost) ?? (lanes.set(targetHost, { inFlight: false }), lanes.get(targetHost));
       if (lane.inFlight) {
-        return new Promise((resolve7) => {
+        return new Promise((resolve8) => {
           if (lane.pending) {
             lane.pending.value = value;
             if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
-            lane.pending.resolves.push(resolve7);
-          } else lane.pending = { value, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve7] };
+            lane.pending.resolves.push(resolve8);
+          } else lane.pending = { value, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve8] };
         });
       }
       const executeRemote = async (targetValue) => {
@@ -46554,12 +46709,12 @@ function createPluginWorker(deps = {}) {
       }
       const lane = badgeWriteLanes.get(targetHost) ?? badgeWriteLanes.set(targetHost, { inFlight: false }).get(targetHost);
       if (lane.inFlight) {
-        return new Promise((resolve7) => {
+        return new Promise((resolve8) => {
           if (lane.pending) {
             lane.pending.value = nextCfg;
             if (req?.repoRoot !== void 0) lane.pending.repoRoot = req.repoRoot;
-            lane.pending.resolves.push(resolve7);
-          } else lane.pending = { value: nextCfg, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve7] };
+            lane.pending.resolves.push(resolve8);
+          } else lane.pending = { value: nextCfg, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, resolves: [resolve8] };
         });
       }
       const executeRemote = async (cfg) => {

@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPosixSafeLauncherPath, parseCodexHookTrustState, type CodexHookSlot, type CodexTrustReceipt, type GuidanceHookLauncher } from "../../kernel/guidance.js";
+
+const HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"] as const;
 
 export const hashCodexHookIdentity = (identity: string): string => `sha256:${createHash("sha256").update(identity).digest("hex")}`;
 
@@ -15,27 +17,56 @@ function realFile(p: string): string | null {
   try { const r = realpathSync(p); return statSync(r).isFile() ? r : null; } catch { return null; }
 }
 
-export function findGitRoot(start: string): string | null {
-  for (let dir = start; ; ) {
-    if (existsSync(join(dir, ".git"))) return dir;
+function expandCanonicalRoots(roots: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of roots) {
+    if (!r || !isAbsolute(r)) continue;
+    const norm = resolve(r);
+    out.add(norm);
+    try { out.add(realpathSync(norm)); } catch {}
+  }
+  return out;
+}
+
+export function defaultTrustedGitRoots(homeDir: string, extraRoots: readonly string[] = []): ReadonlySet<string> {
+  return expandCanonicalRoots([
+    ...HOMEBREW_GIT_ROOTS,
+    join(homeDir, ".nvm"),
+    join(homeDir, ".asdf"),
+    join(homeDir, ".linuxbrew", "Homebrew"),
+    ...extraRoots,
+  ]);
+}
+
+export function findUntrustedGitRoot(start: string, trustedRoots?: ReadonlySet<string>): string | null {
+  for (let dir = resolve(start); ; ) {
+    if (existsSync(join(dir, ".git"))) {
+      let realDir = dir;
+      try { realDir = realpathSync(dir); } catch {}
+      if (!trustedRoots?.has(dir) && !trustedRoots?.has(realDir)) return dir;
+    }
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
   }
 }
 
+export const findGitRoot = (start: string): string | null => findUntrustedGitRoot(start);
+
 export interface LauncherResolveInput {
   readonly platform: NodeJS.Platform; readonly execPath: string; readonly electron: boolean;
   readonly moduleFile: string; readonly homeDir: string; readonly orcaUserDataDir: string; readonly pathEnv: string | undefined;
+  readonly trustedGitRoots?: readonly string[];
 }
 export type LauncherResolveResult = { readonly ok: true; readonly launcher: GuidanceHookLauncher } | { readonly ok: false; readonly reason: string };
 
 export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherResolveResult {
   const no = (reason: string): LauncherResolveResult => ({ ok: false, reason });
   if (input.platform === "win32") return no("Auto-trust is not supported on Windows yet");
+  const trustedRoots = defaultTrustedGitRoots(input.homeDir, input.trustedGitRoots);
   const interp = realFile(input.execPath);
   if (!interp || !isPosixSafeLauncherPath(interp)) return no("Cannot verify node interpreter path");
-  if (findGitRoot(dirname(interp))) return no("node interpreter resides inside a git repository");
+  if (findUntrustedGitRoot(dirname(interp), trustedRoots)) return no("node interpreter resides inside a git repository");
   const moduleFile = realFile(input.moduleFile);
   if (!moduleFile) return no("Cannot resolve current owlgate entrypoint");
   const modDir = dirname(moduleFile), modBase = basename(moduleFile);
@@ -47,17 +78,25 @@ export function resolveGuidanceLauncher(input: LauncherResolveInput): LauncherRe
   const entryDirName = basename(dirname(entry));
   if (entryDirName !== "bin" && entryDirName !== "dist") return no("Cannot resolve current owlgate entrypoint");
   const root = dirname(dirname(entry));
-  if (findGitRoot(root)) return no("owlgate entrypoint resides inside a git repository (dev build)");
+  if (findUntrustedGitRoot(root, trustedRoots)) return no("owlgate entrypoint resides inside a git repository (dev build)");
   const sameDir = (a: string, b: string): boolean => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
   const pluginsDir = join(input.orcaUserDataDir, "plugins");
   const isOrcaPlugin = basename(entry) === "owlgate.bundle.mjs" && (sameDir(dirname(root), pluginsDir) || sameDir(dirname(dirname(root)), pluginsDir));
   const isManagedInstall = sameDir(root, join(input.homeDir, ".local", "share", "owlgate"));
   let isGlobalNpm = false;
-  if (basename(root) === "owlgate" && basename(dirname(root)) === "node_modules" && sameDir(dirname(root), join(dirname(dirname(interp)), "lib", "node_modules"))) {
-    try { isGlobalNpm = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name === "owlgate"; } catch {}
+  if (basename(root) === "owlgate" && basename(dirname(root)) === "node_modules") {
+    const matchesInterpPrefix = sameDir(dirname(root), join(dirname(dirname(interp)), "lib", "node_modules"));
+    const matchesHomebrewPrefix = [...HOMEBREW_GIT_ROOTS, ...(input.trustedGitRoots ?? [])].some((hb) => {
+      let hbReal: string;
+      try { hbReal = realpathSync(hb); } catch { return false; }
+      return interp.startsWith(`${hbReal}/`) && sameDir(dirname(root), join(hbReal, "lib", "node_modules"));
+    });
+    if (matchesInterpPrefix || matchesHomebrewPrefix) {
+      try { isGlobalNpm = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown }).name === "owlgate"; } catch {}
+    }
   }
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
-  const git = resolveExecutable(filterTrustedPath(input.pathEnv), "git");
+  const git = resolveExecutable(filterTrustedPath(input.pathEnv, trustedRoots), "git", { trustedRoots });
   if (!git) return no("No git executable found outside git repositories");
   const path = [...new Set([dirname(git), "/usr/bin", "/bin"])].join(":");
   if (!path.split(":").every(isPosixSafeLauncherPath)) return no("git path cannot be safely quoted");
@@ -69,27 +108,150 @@ export const defaultLauncherInput = (homeDir: string, orcaUserDataDir: string, p
   moduleFile: fileURLToPath(import.meta.url), homeDir, orcaUserDataDir, pathEnv: process.env["PATH"],
 });
 
-export function filterTrustedPath(pathValue: string | undefined): string[] {
+export function filterTrustedDirs(dirs: readonly string[], trustedRoots?: ReadonlySet<string>): string[] {
   const out: string[] = [], seen = new Set<string>();
-  for (const entry of (pathValue ?? "").split(delimiter)) {
+  for (const entry of dirs) {
     if (!entry || !isAbsolute(entry)) continue;
     let real: string;
     try { real = realpathSync(entry); } catch { continue; }
-    if (findGitRoot(entry) || findGitRoot(real) || seen.has(real)) continue;
+    if (findUntrustedGitRoot(entry, trustedRoots) || findUntrustedGitRoot(real, trustedRoots) || seen.has(real)) continue;
     seen.add(real); out.push(entry);
   }
   return out;
 }
 
-export const resolveCodexExecutable = (trustedPath: readonly string[]): string | null => resolveExecutable(trustedPath, "codex");
+export const filterTrustedPath = (pathValue: string | undefined, trustedRoots?: ReadonlySet<string>): string[] =>
+  filterTrustedDirs((pathValue ?? "").split(delimiter), trustedRoots);
 
-function resolveExecutable(trustedPath: readonly string[], name: string): string | null {
+// Return the validated invocation path rather than realpathSync() so multi-call shims
+// (mise, volta) keep argv[0] = "codex". Target file, executable bit, and untrusted
+// git-root checks still run on the realpath immediately before returning.
+export const resolveCodexExecutable = (trustedPath: readonly string[], trustedRoots?: ReadonlySet<string>): string | null =>
+  resolveExecutable(trustedPath, "codex", { ...(trustedRoots ? { trustedRoots } : {}), preserveInvocationPath: true });
+
+function resolveExecutable(
+  trustedPath: readonly string[],
+  name: string,
+  opts?: { readonly trustedRoots?: ReadonlySet<string>; readonly preserveInvocationPath?: boolean },
+): string | null {
+  const trustedRoots = opts?.trustedRoots;
   for (const dir of trustedPath) {
-    const real = realFile(join(dir, name));
-    if (!real || findGitRoot(dirname(real))) continue;
-    try { if ((statSync(real).mode & 0o111) !== 0) return real; } catch {}
+    const candidate = join(dir, name);
+    const real = realFile(candidate);
+    if (!real || findUntrustedGitRoot(dir, trustedRoots) || findUntrustedGitRoot(dirname(real), trustedRoots)) continue;
+    try { if ((statSync(real).mode & 0o111) !== 0) return opts?.preserveInvocationPath ? candidate : real; } catch {}
   }
   return null;
+}
+
+function parseSemverTuple(name: string): readonly [number, number, number] | null {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(name);
+  return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : null;
+}
+
+function listNvmNodeBins(homeDir: string): string[] {
+  const versionsDir = join(homeDir, ".nvm", "versions", "node");
+  let entries: string[];
+  try { entries = readdirSync(versionsDir); } catch { return []; }
+  return entries
+    .map((name) => ({ name, ver: parseSemverTuple(name) }))
+    .sort((a, b) => {
+      if (a.ver && b.ver) {
+        for (let i = 0; i < 3; i += 1) if (a.ver[i] !== b.ver[i]) return b.ver[i]! - a.ver[i]!;
+      } else if (a.ver || b.ver) return a.ver ? -1 : 1;
+      return b.name.localeCompare(a.name);
+    })
+    .map((e) => join(versionsDir, e.name, "bin"));
+}
+
+export function defaultCodexFallbackDirs(platform: NodeJS.Platform, homeDir: string): string[] {
+  if (platform === "win32") return [];
+  const userDirs = [
+    join(homeDir, ".local", "bin"),
+    join(homeDir, ".local", "share", "mise", "shims"),
+    join(homeDir, ".volta", "bin"),
+    join(homeDir, ".npm-global", "bin"),
+    join(homeDir, ".bun", "bin"),
+    join(homeDir, ".asdf", "shims"),
+    ...listNvmNodeBins(homeDir),
+  ];
+  if (platform === "darwin") {
+    return [
+      "/Applications/Codex.app/Contents/Resources",
+      join(homeDir, "Applications", "Codex.app", "Contents", "Resources"),
+      "/opt/homebrew/bin",
+      "/usr/local/bin",
+      ...userDirs,
+    ];
+  }
+  return ["/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", ...userDirs];
+}
+
+function findSkippedCodexGitRoot(pathValue: string | undefined, trustedRoots: ReadonlySet<string>): string | null {
+  for (const entry of (pathValue ?? "").split(delimiter)) {
+    if (!entry || !isAbsolute(entry)) continue;
+    const real = realFile(join(entry, "codex"));
+    if (!real) continue;
+    try { if ((statSync(real).mode & 0o111) === 0) continue; } catch { continue; }
+    const gitRoot = findUntrustedGitRoot(entry, trustedRoots) ?? findUntrustedGitRoot(dirname(real), trustedRoots);
+    if (gitRoot) return gitRoot;
+  }
+  return null;
+}
+
+const ENV_NODE_SHEBANG_RE = /^#!\s*\/(?:usr\/)?bin\/env\b(?:\s+-\S+)*\s+node(?:\s|$)/;
+
+function isEnvNodeScript(filePath: string): boolean {
+  try {
+    const fd = openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(256);
+      const n = readSync(fd, buf, 0, 256, 0);
+      const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+      return ENV_NODE_SHEBANG_RE.test(firstLine);
+    } finally { closeSync(fd); }
+  } catch { return false; }
+}
+
+function hasUntrustedBinary(dir: string, name: string, trustedRoots: ReadonlySet<string>): boolean {
+  const real = realFile(join(dir, name));
+  if (!real) return false;
+  try { if ((statSync(real).mode & 0o111) === 0) return false; } catch { return false; }
+  return findUntrustedGitRoot(dirname(real), trustedRoots) !== null;
+}
+
+export interface CodexLaunchSpec {
+  readonly codexPath: string;
+  readonly trustedPath: readonly string[];
+}
+
+export function resolveCodexLaunchSpec(input: {
+  readonly pathEnv: string | undefined;
+  readonly platform: NodeJS.Platform;
+  readonly homeDir: string;
+  readonly trustedGitRoots?: readonly string[];
+  readonly fallbackDirs?: readonly string[];
+}): { readonly ok: true; readonly spec: CodexLaunchSpec } | { readonly ok: false; readonly reason: string } {
+  const trustedRoots = defaultTrustedGitRoots(input.homeDir, input.trustedGitRoots);
+  const trustedPath = filterTrustedPath(input.pathEnv, trustedRoots);
+  const fallbackCandidates = input.fallbackDirs ?? defaultCodexFallbackDirs(input.platform, input.homeDir);
+  const trustedFallback = filterTrustedDirs(fallbackCandidates, trustedRoots);
+  const searchDirs = filterTrustedDirs([...trustedPath, ...trustedFallback], trustedRoots);
+  const codexPath = resolveCodexExecutable(searchDirs, trustedRoots);
+  if (!codexPath) {
+    const skippedRoot = findSkippedCodexGitRoot(input.pathEnv, trustedRoots);
+    return {
+      ok: false,
+      reason: skippedRoot ? `codex executable not found (skipped candidate inside git repository: ${skippedRoot})` : "codex executable not found",
+    };
+  }
+  const sessionPath = filterTrustedDirs([dirname(codexPath), ...trustedPath, ...trustedFallback], trustedRoots)
+    .filter((dir) => !hasUntrustedBinary(dir, "node", trustedRoots));
+  const realCodex = realFile(codexPath);
+  if (realCodex && isEnvNodeScript(realCodex) && !resolveExecutable(sessionPath, "node", { trustedRoots })) {
+    return { ok: false, reason: "trusted node executable not found for Codex launcher" };
+  }
+  return { ok: true, spec: { codexPath, trustedPath: sessionPath } };
 }
 
 export interface CodexRpcSession { request(method: string, params: unknown): Promise<unknown>; close(): void; }

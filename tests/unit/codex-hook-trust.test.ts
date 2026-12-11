@@ -1,17 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   canonicalCodexHooksJsonPath,
+  defaultCodexFallbackDirs,
+  defaultTrustedGitRoots,
   filterTrustedPath,
   grantCodexHookTrust,
   hashCodexHookIdentity,
+  resolveCodexExecutable,
+  resolveCodexLaunchSpec,
   resolveGuidanceLauncher,
   type CodexRpcSession,
   type LauncherResolveInput,
 } from "../../src/adapters/fs/codex-hook-trust.js";
+import { trustInstalledCodexHooks } from "../../src/adapters/fs/client-hooks.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runRemoteGuidanceAction } from "../../src/apps/plugin/remote-host-service.js";
 import {
@@ -145,6 +150,255 @@ describe.skipIf(!posix)("resolveGuidanceLauncher", () => {
     const r = resolveGuidanceLauncher({ ...base, moduleFile: managed, pathEnv: `${join(root, "other-checkout", "tools")}:${gitDir(root)}` });
     expect(r.ok && r.launcher.path.startsWith(realpathSync(join(root, "sys")))).toBe(true);
   });
+
+  it("allows Homebrew Cellar layout and nvm/asdf roots even when the package manager has a .git directory", () => {
+    const root = tmp();
+    const home = join(root, "home");
+    const hb = join(root, "homebrew");
+    mkdirSync(join(hb, ".git"), { recursive: true });
+    const cellarNode = file(join(hb, "Cellar", "node", "24.0.0", "bin", "node"), "", 0o755);
+    const cellarGit = file(join(hb, "Cellar", "git", "2.48.0", "bin", "git"), "#!/bin/sh\n", 0o755);
+    mkdirSync(join(hb, "bin"), { recursive: true });
+    symlinkSync(cellarNode, join(hb, "bin", "node"));
+    symlinkSync(cellarGit, join(hb, "bin", "git"));
+    const hbPkg = join(hb, "lib", "node_modules", "owlgate");
+    file(join(hbPkg, "package.json"), JSON.stringify({ name: "owlgate" }));
+    const hbEntry = file(join(hbPkg, "dist", "owlgate.mjs"));
+
+    const hbLauncher = resolveGuidanceLauncher({
+      platform: "darwin",
+      execPath: join(hb, "bin", "node"),
+      electron: false,
+      moduleFile: hbEntry,
+      homeDir: home,
+      orcaUserDataDir: join(root, "orca"),
+      pathEnv: join(hb, "bin"),
+      trustedGitRoots: [hb],
+    });
+    expect(hbLauncher.ok).toBe(true);
+
+    // Nested repo inside Homebrew must still be rejected.
+    mkdirSync(join(hb, "evil-repo", ".git"), { recursive: true });
+    const evilEntry = file(join(hb, "evil-repo", "bin", "owlgate.bundle.mjs"));
+    expect(
+      resolveGuidanceLauncher({
+        platform: "darwin",
+        execPath: join(hb, "bin", "node"),
+        electron: false,
+        moduleFile: evilEntry,
+        homeDir: home,
+        orcaUserDataDir: join(root, "orca"),
+        pathEnv: join(hb, "bin"),
+        trustedGitRoots: [hb],
+      }).ok,
+    ).toBe(false);
+
+    // nvm install (~/.nvm/.git) with per-version global npm prefix works.
+    mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
+    const nvmPrefix = join(home, ".nvm", "versions", "node", "v24.1.0");
+    const nvmNode = file(join(nvmPrefix, "bin", "node"), "", 0o755);
+    const nvmPkg = join(nvmPrefix, "lib", "node_modules", "owlgate");
+    file(join(nvmPkg, "package.json"), JSON.stringify({ name: "owlgate" }));
+    const nvmEntry = file(join(nvmPkg, "dist", "owlgate.mjs"));
+    const nvmLauncher = resolveGuidanceLauncher({
+      platform: "darwin",
+      execPath: nvmNode,
+      electron: false,
+      moduleFile: nvmEntry,
+      homeDir: home,
+      orcaUserDataDir: join(root, "orca"),
+      pathEnv: gitDir(root),
+    });
+    expect(nvmLauncher.ok).toBe(true);
+  });
+});
+
+describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () => {
+  it("finds Codex under Homebrew/nvm/asdf .git roots while rejecting nested, spoofed, symlinked, and parent repos", () => {
+    const root = tmp();
+    const home = join(root, "home");
+    const hb = join(root, "homebrew");
+    mkdirSync(join(hb, ".git"), { recursive: true });
+    const caskCodex = file(join(hb, "Caskroom", "codex", "0.1.0", "codex"), "#!/bin/sh\n", 0o755);
+    mkdirSync(join(hb, "bin"), { recursive: true });
+    symlinkSync(caskCodex, join(hb, "bin", "codex"));
+
+    const hbRes = resolveCodexLaunchSpec({
+      pathEnv: `${join(hb, "bin")}:${join(hb, "bin")}`,
+      platform: "darwin",
+      homeDir: home,
+      trustedGitRoots: [hb],
+      fallbackDirs: [],
+    });
+    expect(hbRes).toEqual({
+      ok: true,
+      spec: { codexPath: join(hb, "bin", "codex"), trustedPath: [join(hb, "bin")] },
+    });
+
+    // Nested repo inside Homebrew is rejected.
+    mkdirSync(join(hb, "nested-repo", ".git"), { recursive: true });
+    file(join(hb, "nested-repo", "bin", "codex"), "#!/bin/sh\n", 0o755);
+    const nestedRes = resolveCodexLaunchSpec({
+      pathEnv: join(hb, "nested-repo", "bin"),
+      platform: "darwin",
+      homeDir: home,
+      trustedGitRoots: [hb],
+      fallbackDirs: [],
+    });
+    expect(nestedRes.ok).toBe(false);
+    if (!nestedRes.ok) {
+      expect(nestedRes.reason).toContain("codex executable not found");
+      expect(nestedRes.reason).toContain("skipped candidate inside git repository");
+    }
+
+    // Fake .nvm/.git inside an untrusted repo is rejected.
+    mkdirSync(join(root, "evil", ".git"), { recursive: true });
+    mkdirSync(join(root, "evil", ".nvm", ".git"), { recursive: true });
+    file(join(root, "evil", ".nvm", "versions", "node", "v24.0.0", "bin", "codex"), "#!/bin/sh\n", 0o755);
+    const spoofedRes = resolveCodexLaunchSpec({
+      pathEnv: join(root, "evil", ".nvm", "versions", "node", "v24.0.0", "bin"),
+      platform: "darwin",
+      homeDir: home,
+      fallbackDirs: [],
+    });
+    expect(spoofedRes.ok).toBe(false);
+
+    // Symlink inside a trusted dir pointing into an untrusted git repo is rejected.
+    const safeBin = join(root, "safe-bin");
+    mkdirSync(safeBin, { recursive: true });
+    const evilBin = file(join(root, "evil", "bin", "codex"), "#!/bin/sh\n", 0o755);
+    symlinkSync(evilBin, join(safeBin, "codex"));
+    expect(resolveCodexExecutable([safeBin], defaultTrustedGitRoots(home))).toBeNull();
+
+    // Untrusted parent .git above a trusted ~/.nvm/.git root is rejected.
+    const parentRepo = join(root, "parent-repo");
+    mkdirSync(join(parentRepo, ".git"), { recursive: true });
+    const wrappedHome = join(parentRepo, "home");
+    mkdirSync(join(wrappedHome, ".nvm", ".git"), { recursive: true });
+    const wrappedBin = join(wrappedHome, ".nvm", "versions", "node", "v24.0.0", "bin");
+    file(join(wrappedBin, "codex"), "#!/bin/sh\n", 0o755);
+    expect(filterTrustedPath(wrappedBin, defaultTrustedGitRoots(wrappedHome))).toEqual([]);
+  });
+
+  it("preserves the invocation path for mise/volta multi-call symlink shims so argv[0] stays codex", () => {
+    const root = tmp();
+    const multiTool = file(join(root, "bin", "mise"), "#!/bin/sh\nprintf '%s' \"$0\"\n", 0o755);
+    const shimDir = join(root, "shims");
+    mkdirSync(shimDir, { recursive: true });
+    const shimPath = join(shimDir, "codex");
+    symlinkSync(multiTool, shimPath);
+
+    const found = resolveCodexExecutable([shimDir]);
+    expect(found).toBe(shimPath);
+    const argv0 = execFileSync(found!, [], { encoding: "utf8" });
+    expect(basename(argv0)).toBe("codex");
+  });
+
+  it("uses hermetic fallback dirs with numeric semver sorting for nvm and deduplicated trusted PATH", () => {
+    const root = tmp();
+    const home = join(root, "home");
+    mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
+    mkdirSync(join(home, ".asdf", ".git"), { recursive: true });
+    const nvm9 = join(home, ".nvm", "versions", "node", "v9.11.2", "bin");
+    const nvm22 = join(home, ".nvm", "versions", "node", "v22.4.0", "bin");
+    file(join(nvm9, "codex"), "#!/bin/sh\n", 0o755);
+    file(join(nvm22, "codex"), "#!/bin/sh\n", 0o755);
+    file(join(home, ".asdf", "shims", "codex"), "#!/bin/sh\n", 0o755);
+
+    const darwinFallbacks = defaultCodexFallbackDirs("darwin", home);
+    expect(darwinFallbacks).toContain("/Applications/Codex.app/Contents/Resources");
+    expect(darwinFallbacks).toContain(join(home, "Applications", "Codex.app", "Contents", "Resources"));
+    expect(darwinFallbacks).toContain("/opt/homebrew/bin");
+    expect(darwinFallbacks.indexOf(nvm22)).toBeGreaterThan(-1);
+    expect(darwinFallbacks.indexOf(nvm22)).toBeLessThan(darwinFallbacks.indexOf(nvm9));
+
+    const linuxFallbacks = defaultCodexFallbackDirs("linux", home);
+    expect(linuxFallbacks.indexOf(nvm22)).toBeGreaterThan(-1);
+    expect(linuxFallbacks.indexOf(nvm22)).toBeLessThan(linuxFallbacks.indexOf(nvm9));
+    expect(defaultCodexFallbackDirs("win32", home)).toEqual([]);
+
+    const evilDir = join(root, "repo", "tools");
+    mkdirSync(join(root, "repo", ".git"), { recursive: true });
+    file(join(evilDir, "codex"), "#!/bin/sh\n", 0o755);
+    const appDir = join(home, "Applications", "Codex.app", "Contents", "Resources");
+    file(join(appDir, "codex"), "#!/bin/sh\n", 0o755);
+
+    const res = resolveCodexLaunchSpec({
+      pathEnv: evilDir,
+      platform: "darwin",
+      homeDir: home,
+      fallbackDirs: [evilDir, appDir, appDir, nvm22],
+    });
+    expect(res).toEqual({
+      ok: true,
+      spec: {
+        codexPath: join(appDir, "codex"),
+        trustedPath: [appDir, nvm22],
+      },
+    });
+  });
+
+  it("never runs a checkout-linked node for fallback npm-style Codex and succeeds with a trusted node", async () => {
+    const root = tmp();
+    const home = join(root, "home");
+    const codexHome = join(home, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    const w = writtenSlots(codexHome);
+    const pending = { trustable: true as const, hooksJsonPath: w.hooksJsonPath, codexHome, slots: w.slots };
+
+    // Earlier user bin (~/.local/bin) has a node symlink pointing into a Git checkout.
+    const evilMarker = join(root, "evil-node-ran");
+    const evilNodeRepo = join(root, "node-checkout");
+    mkdirSync(join(evilNodeRepo, ".git"), { recursive: true });
+    const evilNodeBin = file(join(evilNodeRepo, "out", "node"), `#!/bin/sh\ntouch '${evilMarker}'\nexit 1\n`, 0o755);
+    const localBin = join(home, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    symlinkSync(evilNodeBin, join(localBin, "node"));
+
+    // npm-style Codex available only via nvm fallback.
+    mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
+    const nvmBin = join(home, ".nvm", "versions", "node", "v22.4.0", "bin");
+    const fakeServerJs = [
+      "#!/usr/bin/env node",
+      'const readline = require("node:readline");',
+      `const keys = ${JSON.stringify(w.keys)};`,
+      `const hashes = ${JSON.stringify(w.hashes)};`,
+      "let trusted = false;",
+      "const rl = readline.createInterface({ input: process.stdin });",
+      "rl.on('line', (line) => {",
+      "  const msg = JSON.parse(line);",
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');",
+      "  else if (msg.method === 'hooks/list') process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [{ hooks: keys.map((key, i) => ({ key, currentHash: hashes[i], trustStatus: trusted ? 'trusted' : 'untrusted', enabled: true })) }] } }) + '\\n');",
+      "  else if (msg.method === 'config/batchWrite') { trusted = true; process.stdout.write(JSON.stringify({ id: msg.id, result: { status: 'ok', filePath: '/x/config.toml' } }) + '\\n'); }",
+      "});",
+    ].join("\n");
+    file(join(nvmBin, "codex"), fakeServerJs, 0o755);
+
+    // Without any trusted node available, trustInstalledCodexHooks must decline before spawning.
+    const declined = await trustInstalledCodexHooks(pending, {
+      homeDir: home,
+      platform: "linux",
+      env: { HOME: home, PATH: "" },
+      codexFallbackDirs: [localBin, nvmBin],
+    });
+    expect(declined.state).toBe("skipped");
+    expect(declined.reason).toContain("trusted node executable not found");
+    expect(existsSync(evilMarker)).toBe(false);
+
+    // Positive case: add a trusted node wrapper in nvmBin while keeping the checkout-linked node in earlier localBin.
+    const trustedMarker = join(root, "trusted-node-ran");
+    file(join(nvmBin, "node"), `#!/bin/sh\ntouch '${trustedMarker}'\nexec '${process.execPath}' "$@"\n`, 0o755);
+    const granted = await trustInstalledCodexHooks(pending, {
+      homeDir: home,
+      platform: "linux",
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      codexFallbackDirs: [localBin, nvmBin],
+    });
+    expect(granted.state).toBe("granted");
+    expect(granted.confirmed).toEqual(w.keys);
+    expect(existsSync(evilMarker)).toBe(false);
+    expect(existsSync(trustedMarker)).toBe(true);
+  });
 });
 
 describe.skipIf(!posix)("pinned Codex hook command", () => {
@@ -185,8 +439,8 @@ describe.skipIf(!posix)("pinned Codex hook command", () => {
 
 const repoRoot = join(__dirname, "..", "..");
 const realBundle = join(repoRoot, "bin", "owlgate.bundle.mjs");
-function systemGit(): string | null {
-  for (const d of filterTrustedPath(process.env["PATH"])) {
+function systemGit(homeDir = tmpdir()): string | null {
+  for (const d of filterTrustedPath(process.env["PATH"], defaultTrustedGitRoots(homeDir))) {
     try {
       const g = realpathSync(join(d, "git"));
       return g;
@@ -218,7 +472,7 @@ describe.skipIf(!posix || !systemGit())("real reminder under a pinned hook", () 
     });
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) return;
-    expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit()!, ".."));
+    expect(resolved.launcher.path.split(":")[0]).toBe(join(systemGit(join(root, "home"))!, ".."));
 
     const cmd = buildGuidanceHookCommand("codex", "session_start", "linux", { ...resolved.launcher, entry: realBundle });
     const out = execFileSync("/bin/sh", ["-c", cmd], {
