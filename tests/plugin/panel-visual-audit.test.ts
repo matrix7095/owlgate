@@ -5,6 +5,7 @@ import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { resolvePrimaryRepoName } from "../../src/adapters/git/index.js";
+import { assertCleanMountedPanel } from "../../tools/orca-smoke-assert.mjs";
 
 const REQUIRE_ORCA_CHECK = process.env["OWLGATE_REQUIRE_ORCA_CHECK"] === "1";
 
@@ -165,6 +166,36 @@ describe("Orca plugin visual & UX contracts", () => {
     }
   }, 45_000);
 
+  it("rejects non-empty mounted.refusals even when errors and warnings are empty", () => {
+    expect(() =>
+      assertCleanMountedPanel(
+        {
+          errors: [],
+          warnings: [],
+          refusals: [
+            {
+              method: "shell.openExternal",
+              code: "not_permitted",
+              message: "requires user gesture",
+            },
+          ],
+        },
+        "settings policy",
+      ),
+    ).toThrow(/expected zero host refusals/);
+
+    expect(() =>
+      assertCleanMountedPanel(
+        {
+          errors: [],
+          warnings: [],
+          refusals: [],
+        },
+        "settings policy",
+      ),
+    ).not.toThrow();
+  });
+
   it("renders Timeline scopes and Settings views via `orca plugin test` with zero refusals or warnings", () => {
     if (!checkOrcaCliAvailable()) return;
 
@@ -186,6 +217,7 @@ describe("Orca plugin visual & UX contracts", () => {
       cpSync(join(process.cwd(), "src/apps/shared/pipeline-view.ts"), join(sharedDir, "pipeline-view.ts"));
       cpSync(join(process.cwd(), "src/kernel/case-summary.ts"), join(kernelDir, "case-summary.ts"));
       cpSync(join(process.cwd(), "tools/orca-panel-smoke.mjs"), join(base, "panel-smoke.test.mjs"));
+      cpSync(join(process.cwd(), "tools/orca-smoke-assert.mjs"), join(base, "orca-smoke-assert.mjs"));
 
       try {
         execFileSync("orca", ["plugin", "test", base], { encoding: "utf8", stdio: "pipe" });

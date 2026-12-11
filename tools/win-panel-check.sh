@@ -83,8 +83,16 @@ if [[ "$DO_SHOTS" -eq 1 && -z "$VIEWS" && "$LOCALE" == "en" ]]; then
   VIEWS="timeline_worktree_en,timeline_project_en,timeline_host_en,settings_policy_en,settings_system_en"
 fi
 
-if [[ "$DO_SHOTS" -eq 1 && -z "$OUT_DIR" ]]; then
-  OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/owlgate-win-shots-XXXXXX")"
+if [[ "$DO_SHOTS" -eq 1 ]]; then
+  if [[ -z "$OUT_DIR" ]]; then
+    OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/owlgate-win-shots-XXXXXX")"
+  elif [[ -e "$OUT_DIR" && ! -d "$OUT_DIR" ]]; then
+    echo "ERROR: --out path exists and is not a directory: ${OUT_DIR}" >&2
+    exit 2
+  elif [[ -d "$OUT_DIR" && -n "$(find "$OUT_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+    echo "ERROR: --out directory is not empty: ${OUT_DIR}. Pass a new or empty directory to preserve existing artifacts." >&2
+    exit 2
+  fi
 fi
 
 REQUIRED_PATHS=(
@@ -97,6 +105,7 @@ REQUIRED_PATHS=(
   "src/kernel"
   "src/ports"
   "tools/orca-panel-smoke.mjs"
+  "tools/orca-smoke-assert.mjs"
 )
 if [[ "$DO_SHOTS" -eq 1 ]]; then
   REQUIRED_PATHS+=("tools/panel-shots.ps1")
@@ -130,23 +139,30 @@ done
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
 
+encode_pwsh_b64() {
+  node -e 'process.stdout.write(Buffer.from(process.argv[1], "utf16le").toString("base64"))' "$1"
+}
+
+ps_quote() {
+  printf "'%s'" "${1//\'/\'\'}"
+}
+
 LOCAL_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.tar.gz")"
 LOCAL_PS1="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.ps1")"
+LOCAL_SHOTS_TAR="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-shots-XXXXXX.tar.gz")"
+LOCAL_REMOTE_LOG="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-remote-XXXXXX.log")"
 REMOTE_STAGE=""
 REMOTE_ARCHIVE=""
 REMOTE_SCRIPT=""
 
 cleanup() {
   local rc=$?
-  rm -f "$LOCAL_ARCHIVE" "$LOCAL_PS1" 2>/dev/null || true
+  rm -f "$LOCAL_ARCHIVE" "$LOCAL_PS1" "$LOCAL_SHOTS_TAR" "$LOCAL_REMOTE_LOG" 2>/dev/null || true
   if [[ -n "$REMOTE_STAGE" ]]; then
-    ssh "${SSH_OPTS[@]}" "$WIN_HOST" 'pwsh -NoLogo -NoProfile -NonInteractive -Command -' <<CLEANUP_EOF >/dev/null 2>&1 || true
-foreach (\$p in @('${REMOTE_STAGE}', '${REMOTE_ARCHIVE}', '${REMOTE_SCRIPT}')) {
-  if (\$p -and (Test-Path -LiteralPath \$p)) {
-    Remove-Item -LiteralPath \$p -Recurse -Force -ErrorAction SilentlyContinue
-  }
-}
-CLEANUP_EOF
+    local cleanup_ps cleanup_enc
+    cleanup_ps="foreach (\$p in @($(ps_quote "$REMOTE_STAGE"), $(ps_quote "$REMOTE_ARCHIVE"), $(ps_quote "$REMOTE_SCRIPT"))) { if (\$p -and (Test-Path -LiteralPath \$p)) { Remove-Item -LiteralPath \$p -Recurse -Force -ErrorAction SilentlyContinue } }"
+    cleanup_enc="$(encode_pwsh_b64 "$cleanup_ps")"
+    ssh "${SSH_OPTS[@]}" "$WIN_HOST" "pwsh -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${cleanup_enc}" >/dev/null 2>&1 || true
   fi
   exit "$rc"
 }
@@ -161,7 +177,8 @@ tar -czf "$LOCAL_ARCHIVE" \
   "${PACKAGE_PATHS[@]}"
 
 echo "[win-panel-check] Probing %TEMP% on ${WIN_HOST}..."
-REMOTE_TEMP="$(ssh "${SSH_OPTS[@]}" "$WIN_HOST" 'pwsh -NoLogo -NoProfile -NonInteractive -Command "[System.IO.Path]::GetTempPath().TrimEnd([char]92)"' | tr -d '\r\n')"
+PROBE_ENC="$(encode_pwsh_b64 '[System.IO.Path]::GetTempPath().TrimEnd([char]92)')"
+REMOTE_TEMP="$(ssh "${SSH_OPTS[@]}" "$WIN_HOST" "pwsh -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${PROBE_ENC}" | tr -d '\r\n')"
 if [[ -z "$REMOTE_TEMP" || ! "$REMOTE_TEMP" =~ ^[A-Za-z]:\\ ]]; then
   echo "ERROR: Could not resolve Windows %TEMP% directory on ${WIN_HOST} (got '${REMOTE_TEMP}')" >&2
   exit 1
@@ -412,6 +429,7 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
     Copy-Item -LiteralPath (Join-Path $pluginDir 'package.json') -Destination (Join-Path $smokeDir 'package.json')
     Copy-Item -LiteralPath (Join-Path $pluginDir 'src') -Destination (Join-Path $smokeDir 'src') -Recurse
     Copy-Item -LiteralPath (Join-Path $pluginDir 'tools\orca-panel-smoke.mjs') -Destination (Join-Path $smokeDir 'panel-smoke.test.mjs')
+    Copy-Item -LiteralPath (Join-Path $pluginDir 'tools\orca-smoke-assert.mjs') -Destination (Join-Path $smokeDir 'orca-smoke-assert.mjs')
     & orca plugin test $smokeDir
     if ($LASTEXITCODE -ne 0) {
       throw "orca plugin test failed (exit $LASTEXITCODE)"
@@ -419,14 +437,93 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
 
     if ($DoShots) {
       Write-Host "[WinNAS] 4/4 tools/panel-shots.ps1 -Mode scenario -Locale $Locale"
-      $shotArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', (Join-Path $pluginDir 'tools\panel-shots.ps1'), '-Mode', 'scenario', '-Locale', $Locale, '-Out', $shotsDir)
-      if ($Views) {
-        $shotArgs += @('-Views', $Views)
+      $panelShotsScript = Join-Path $pluginDir 'tools\panel-shots.ps1'
+      $mySession = (Get-Process -Id $PID).SessionId
+      $orcaSessions = @(Get-Process -Name Orca -ErrorAction SilentlyContinue | Select-Object -ExpandProperty SessionId -Unique)
+
+      if ($orcaSessions.Count -gt 0 -and -not ($orcaSessions -contains $mySession)) {
+        Write-Host "[WinNAS] Dispatching panel-shots.ps1 into Orca desktop session (session $($orcaSessions[0]) from session $mySession)..."
+        $escapePs = { param([string]$s) "'" + ($s -replace "'", "''") + "'" }
+        $sessionShotScript = Join-Path $StageDir 'run-shots-session.ps1'
+        $sessionShotLog = Join-Path $StageDir 'shots-session.log'
+        $sessionExitFile = Join-Path $StageDir 'shots.exit'
+
+        $innerArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $panelShotsScript, '-Mode', 'scenario', '-Locale', $Locale, '-Out', $shotsDir)
+        if ($Views) {
+          $innerArgs += @('-Views', $Views)
+        }
+        $innerArgsLiteral = ($innerArgs | ForEach-Object { & $escapePs $_ }) -join ', '
+        $sessionScriptBody = @(
+          "Set-Location -LiteralPath $(& $escapePs $pluginDir)"
+          "`$argsList = @($innerArgsLiteral)"
+          "& pwsh @argsList *>&1 | Out-File -LiteralPath $(& $escapePs $sessionShotLog) -Encoding utf8"
+          "`$rc = if (`$null -eq `$LASTEXITCODE) { 0 } else { [int]`$LASTEXITCODE }"
+          "Set-Content -LiteralPath $(& $escapePs $sessionExitFile) -Value `"`$rc`" -NoNewline"
+          "exit `$rc"
+        ) -join "`r`n"
+        [System.IO.File]::WriteAllText($sessionShotScript, $sessionScriptBody, [System.Text.UTF8Encoding]::new($false))
+
+        $wtSelector = 'active'
+        $wtRaw = (& orca worktree list --json 2>$null | Out-String)
+        if ($wtRaw) {
+          try {
+            $wtParsed = $wtRaw | ConvertFrom-Json
+            if ($wtParsed.ok -and $wtParsed.result.worktrees -and $wtParsed.result.worktrees.Count -gt 0 -and $wtParsed.result.worktrees[0].id) {
+              $wtSelector = "id:$($wtParsed.result.worktrees[0].id)"
+            }
+          } catch {
+            $wtSelector = 'active'
+          }
+        }
+
+        $termCmd = "pwsh -NoLogo -NoProfile -NonInteractive -File $(& $escapePs $sessionShotScript); exit `$LASTEXITCODE"
+        $createdRaw = (& orca terminal create --worktree $wtSelector --shell pwsh.exe --title 'owlgate-panel-shots' --command $termCmd --json | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+          throw "orca terminal create failed (exit $LASTEXITCODE): $createdRaw"
+        }
+        $created = $createdRaw | ConvertFrom-Json
+        $termHandle = if ($created.result.terminal -and $created.result.terminal.handle) {
+          $created.result.terminal.handle
+        } elseif ($created.result.handle) {
+          $created.result.handle
+        } else {
+          $null
+        }
+        if (-not $termHandle) {
+          throw "orca terminal create did not return a terminal handle: $createdRaw"
+        }
+
+        try {
+          $waitRaw = (& orca terminal wait --terminal $termHandle --for exit --timeout-ms 180000 --json | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            throw "orca terminal wait failed (exit $LASTEXITCODE): $waitRaw"
+          }
+        } finally {
+          & orca terminal close --terminal $termHandle --tab --json *> $null
+        }
+
+        if (Test-Path -LiteralPath $sessionShotLog) {
+          $sessionOut = (Get-Content -LiteralPath $sessionShotLog -Raw -ErrorAction SilentlyContinue)
+          if ($sessionOut) { Write-Host $sessionOut.TrimEnd() }
+        }
+        if (-not (Test-Path -LiteralPath $sessionExitFile)) {
+          throw "panel-shots.ps1 did not write exit status from Orca desktop session"
+        }
+        $sessionRc = [int]((Get-Content -LiteralPath $sessionExitFile -Raw).Trim())
+        if ($sessionRc -ne 0) {
+          throw "panel-shots.ps1 failed in Orca desktop session (exit $sessionRc)"
+        }
+      } else {
+        $shotArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $panelShotsScript, '-Mode', 'scenario', '-Locale', $Locale, '-Out', $shotsDir)
+        if ($Views) {
+          $shotArgs += @('-Views', $Views)
+        }
+        & pwsh @shotArgs
+        if ($LASTEXITCODE -ne 0) {
+          throw "panel-shots.ps1 failed (exit $LASTEXITCODE)"
+        }
       }
-      & pwsh @shotArgs
-      if ($LASTEXITCODE -ne 0) {
-        throw "panel-shots.ps1 failed (exit $LASTEXITCODE)"
-      }
+
       $pngs = @(Get-ChildItem -LiteralPath $shotsDir -Filter '*.png' -ErrorAction SilentlyContinue)
       $runLog = Join-Path $shotsDir 'run.log'
       if (-not (Test-Path -LiteralPath $runLog)) {
@@ -444,6 +541,11 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
         throw "tar.exe failed bundling shots archive (exit $LASTEXITCODE)"
       }
       $keepStageForPull = $true
+      if ($shotsHadMissing) {
+        Write-Host "[win-panel-check] SHOTS_STATUS=partial"
+      } else {
+        Write-Host "[win-panel-check] SHOTS_STATUS=ok"
+      }
     }
   } finally {
     Pop-Location
@@ -469,27 +571,32 @@ echo "[win-panel-check] Uploading staging archive to ${WIN_HOST}:${REMOTE_STAGE}
 scp "${SSH_OPTS[@]}" "$LOCAL_ARCHIVE" "${WIN_HOST}:${REMOTE_ARCHIVE_SCP}" >/dev/null
 scp "${SSH_OPTS[@]}" "$LOCAL_PS1" "${WIN_HOST}:${REMOTE_SCRIPT_SCP}" >/dev/null
 
-REMOTE_ARGS="-StageDir '${REMOTE_STAGE}' -ArchivePath '${REMOTE_ARCHIVE}' -Locale '${LOCALE}'"
+LAUNCH_PS="& $(ps_quote "$REMOTE_SCRIPT") -StageDir $(ps_quote "$REMOTE_STAGE") -ArchivePath $(ps_quote "$REMOTE_ARCHIVE") -Locale $(ps_quote "$LOCALE")"
 if [[ "$DO_SHOTS" -eq 1 ]]; then
-  REMOTE_ARGS+=" -DoShots"
+  LAUNCH_PS+=" -DoShots"
 fi
 if [[ -n "$VIEWS" ]]; then
-  REMOTE_ARGS+=" -Views '${VIEWS}'"
+  LAUNCH_PS+=" -Views $(ps_quote "$VIEWS")"
 fi
+LAUNCH_ENC="$(encode_pwsh_b64 "$LAUNCH_PS")"
 
 REMOTE_RC=0
-ssh "${SSH_OPTS[@]}" "$WIN_HOST" "pwsh -NoLogo -NoProfile -NonInteractive -File '${REMOTE_SCRIPT}' ${REMOTE_ARGS}" || REMOTE_RC=$?
+set +e
+ssh "${SSH_OPTS[@]}" "$WIN_HOST" "pwsh -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ${LAUNCH_ENC}" 2>&1 | tee "$LOCAL_REMOTE_LOG"
+REMOTE_RC="${PIPESTATUS[0]}"
+set -e
 
-if [[ "$DO_SHOTS" -eq 1 && ( "$REMOTE_RC" -eq 0 || "$REMOTE_RC" -eq 42 ) ]]; then
+SHOTS_STATUS="$(tr -d '\r' < "$LOCAL_REMOTE_LOG" | grep -E '^\[win-panel-check\] SHOTS_STATUS=(ok|partial)$' | tail -n 1 | cut -d= -f2 || true)"
+
+if [[ "$DO_SHOTS" -eq 1 && ( "$SHOTS_STATUS" == "ok" || "$SHOTS_STATUS" == "partial" || "$REMOTE_RC" -eq 0 || "$REMOTE_RC" -eq 42 ) ]]; then
   mkdir -p "$OUT_DIR"
-  LOCAL_SHOTS_TAR="${OUT_DIR}/shots.tar.gz"
   echo "[win-panel-check] Copying shots + run.log back to ${OUT_DIR}..."
   scp "${SSH_OPTS[@]}" "${WIN_HOST}:${REMOTE_SHOTS_TAR_SCP}" "$LOCAL_SHOTS_TAR" >/dev/null
   tar -xzf "$LOCAL_SHOTS_TAR" -C "$OUT_DIR"
   rm -f "$LOCAL_SHOTS_TAR"
   PNG_COUNT="$(find "$OUT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l | tr -d ' ')"
   echo "[win-panel-check] Local artifacts in ${OUT_DIR}: ${PNG_COUNT} PNG(s), run.log=$(test -f "${OUT_DIR}/run.log" && echo yes || echo no)"
-  if [[ "$REMOTE_RC" -eq 42 || "$PNG_COUNT" -eq 0 ]]; then
+  if [[ "$SHOTS_STATUS" == "partial" || "$REMOTE_RC" -eq 42 || "$PNG_COUNT" -eq 0 ]]; then
     echo "ERROR: Scenario shot capture had missing PNGs. Inspect ${OUT_DIR}/run.log:" >&2
     cat "${OUT_DIR}/run.log" >&2 || true
     exit 1

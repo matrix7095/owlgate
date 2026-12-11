@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mount, mockHost } from "orca/testing";
 import * as panel from "./src/apps/plugin/panel.tsx";
+import { assertCleanMountedPanel } from "./orca-smoke-assert.mjs";
 
 const snap = {
   hostId: "local",
@@ -166,8 +167,7 @@ const settle = async (p) => {
 };
 
 const assertClean = (p, stage) => {
-  assert.deepEqual(p.errors, [], `${stage}: expected zero panel errors`);
-  assert.deepEqual(p.warnings, [], `${stage}: expected zero panel warnings`);
+  assertCleanMountedPanel(p, stage);
 };
 
 test("timeline scopes, settings policy (with rubrics expand), and host/system pass Orca runtime layout validation", async () => {
