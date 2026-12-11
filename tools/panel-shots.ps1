@@ -15,6 +15,7 @@ $retryDelaysMs = @(1200, 1800, 2400, 3000)
 $hadFailure = $false
 if ((Test-Path $Out) -and (Get-ChildItem -Force $Out | Select-Object -First 1)) { Write-Error "$Out is not empty; pass a new -Out folder"; exit 2 }
 New-Item -ItemType Directory -Force $Out | Out-Null
+if (-not ('PngShotValidator' -as [type])) {
 Add-Type @'
 using System; using System.Collections.Generic; using System.IO; using System.IO.Compression; using System.Runtime.InteropServices; using System.Security.Cryptography;
 public struct WP { public int length, flags, showCmd; public int minX, minY, maxX, maxY; public int l, t, r, b; }
@@ -121,6 +122,7 @@ public static class PngShotValidator {
   }
 }
 '@
+}
 # PowerShell 5.1 drops bare quotes from native arguments and reads a BOM-less script as ANSI;
 # PowerShell 7+ passes quotes natively, so only escape quotes on PS < 7 while keeping \uXXXX ASCII-safe.
 $rawActs = if ($Locale -eq 'en') {

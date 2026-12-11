@@ -10312,6 +10312,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { basename, dirname, join, resolve } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
 var INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
+var HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 var runGit = (cwd, args, input) => runGitRaw(cwd, args, input).trim();
 var runGitRaw = (cwd, args, input) => execFileSync("git", [...args], { cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"] });
 var tryRunGit = (cwd, args) => {
@@ -10345,8 +10346,93 @@ function parseNumstatZ(raw) {
   }
   return out;
 }
-var resolveCurrentBranch = (cwd) => runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-var hasGitConfigEnv = (includeWorkTree = false) => Boolean(process.env["GIT_DIR"] || includeWorkTree && process.env["GIT_WORK_TREE"] || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_PARAMETERS"]);
+var hasGitConfigEnv = (includeWorkTree = false) => {
+  if (process.env["GIT_DIR"] || process.env["GIT_COMMON_DIR"] || includeWorkTree && process.env["GIT_WORK_TREE"] || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_SYSTEM"] || process.env["GIT_CONFIG_NOSYSTEM"] || process.env["GIT_CONFIG_PARAMETERS"] || process.env["GIT_CONFIG_COUNT"]) {
+    return true;
+  }
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("GIT_CONFIG_KEY_")) return true;
+  }
+  return false;
+};
+function packedRefsHas(commonDir, fullRef) {
+  const packedPath = join(commonDir, "packed-refs");
+  if (!existsSync(packedPath)) return false;
+  try {
+    const raw = readFileSync(packedPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+      const space = line.indexOf(" ");
+      if (space !== -1 && line.slice(space + 1).trim() === fullRef) return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function resolveGitDirsFast(cwd) {
+  try {
+    for (let cur = resolve(cwd); ; ) {
+      if (basename(cur) === ".git") return null;
+      const dotGit = join(cur, ".git");
+      if (existsSync(dotGit)) {
+        const st = statSync(dotGit);
+        if (st.isDirectory()) {
+          if (!isNonBarePrimaryGitDir(dotGit, cur)) return null;
+          return { gitDir: dotGit, commonDir: dotGit };
+        }
+        if (st.isFile()) return readLinkedGitDirs(cur);
+        return null;
+      }
+      if (existsSync(join(cur, "HEAD")) && existsSync(join(cur, "objects"))) {
+        return { gitDir: cur, commonDir: cur };
+      }
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+function readHeadInfoFast(cwd) {
+  if (hasGitConfigEnv(true)) return null;
+  const dirs = resolveGitDirsFast(cwd);
+  if (!dirs) return null;
+  try {
+    const headPath = join(dirs.gitDir, "HEAD");
+    if (!existsSync(headPath)) return null;
+    const headRaw = readFileSync(headPath, "utf8").trim();
+    if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
+    if (headRaw.startsWith("ref: refs/heads/")) {
+      const branch = headRaw.slice("ref: refs/heads/".length).trim();
+      if (!branch || branch.includes("..") || branch.includes("\\")) return null;
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      if (!existsSync(refPath) || !statSync(refPath).isFile()) return null;
+      const sha = readFileSync(refPath, "utf8").trim();
+      if (!HEX_SHA_RE.test(sha)) return null;
+      const tagPath = join(dirs.commonDir, "refs", "tags", ...branch.split("/"));
+      const hasTagCollision = existsSync(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
+      return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
+    }
+  } catch {
+  }
+  return null;
+}
+function refDefinitelyAbsentFast(repoRoot, fullRef) {
+  if (hasGitConfigEnv(true) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return false;
+  const dirs = resolveGitDirsFast(repoRoot);
+  if (!dirs) return false;
+  if (existsSync(join(dirs.commonDir, "reftable")) || !existsSync(join(dirs.commonDir, "refs"))) return false;
+  if (existsSync(join(dirs.commonDir, ...fullRef.split("/")))) return false;
+  if (packedRefsHas(dirs.commonDir, fullRef)) return false;
+  return true;
+}
+function resolveCurrentBranch(cwd) {
+  const info = readHeadInfoFast(cwd);
+  if (info?.kind === "detached") return "HEAD";
+  if (info?.kind === "branch" && !info.hasTagCollision) return info.branch;
+  return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
 function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = false) {
   const raw = readFileSync(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
@@ -10431,6 +10517,61 @@ function resolveDefaultBranch(cwd, fallbackBranch) {
   }
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
+function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
+  const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
+  if (raw !== null) {
+    const symrefs = /* @__PURE__ */ new Map();
+    const oids = /* @__PURE__ */ new Map();
+    for (const line of raw.split(/\r?\n/)) {
+      const [refname, symref = "", oid = ""] = line.split("	");
+      if (refname) {
+        symrefs.set(refname, symref);
+        if (oid) oids.set(refname, oid);
+      }
+    }
+    let defaultBranch2 = null;
+    const originHead = symrefs.get("refs/remotes/origin/HEAD");
+    if (originHead?.startsWith("refs/remotes/origin/")) {
+      const name = originHead.slice("refs/remotes/origin/".length);
+      if (name) defaultBranch2 = name;
+    }
+    if (!defaultBranch2) {
+      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
+        for (const cand of ["main", "master"]) {
+          if (symrefs.has(`${prefix}${cand}`)) {
+            defaultBranch2 = cand;
+            break;
+          }
+        }
+        if (defaultBranch2) break;
+      }
+    }
+    if (!defaultBranch2) defaultBranch2 = fallbackBranch || (() => {
+      try {
+        return resolveCurrentBranch(cwd);
+      } catch {
+        return null;
+      }
+    })() || "main";
+    if (defaultBranch2 === "main" || defaultBranch2 === "master") {
+      const localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null;
+      const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
+      if (localSha && remoteSha) {
+        return { defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
+      }
+      return { defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
+    }
+    return { defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
+  }
+  const defaultBranch = fallbackBranch || (() => {
+    try {
+      return resolveCurrentBranch(cwd);
+    } catch {
+      return null;
+    }
+  })() || "main";
+  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+}
 function readLinkedGitDirs(repoRoot) {
   try {
     const dotGit = join(repoRoot, ".git");
@@ -10481,9 +10622,16 @@ function resolvePrimaryRepoName(repoRoot) {
 function resolveOriginUrl(cwd) {
   if (!hasGitConfigEnv()) {
     try {
-      const cfg = resolveGitConfigPath(cwd);
-      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)?.get("url") : void 0;
-      if (url !== void 0) return url;
+      const dirs = resolveGitDirsFast(cwd);
+      const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
+      const section = cfg && existsSync(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true) : null;
+      if (section !== null) {
+        const url = section.get("url");
+        if (url !== void 0) return url;
+        if (dirs && !existsSync(join(dirs.commonDir, "remotes", "origin")) && !existsSync(join(dirs.commonDir, "branches", "origin"))) {
+          return null;
+        }
+      }
     } catch {
     }
   }
@@ -10503,6 +10651,21 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
 function localBranchExists(repoRoot, branch) {
   if (!branch || branch === "HEAD") return false;
+  if (!hasGitConfigEnv(true) && !branch.includes("..") && !branch.includes("\\")) {
+    const dirs = resolveGitDirsFast(repoRoot);
+    if (dirs) {
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      try {
+        if (existsSync(refPath) && statSync(refPath).isFile() && HEX_SHA_RE.test(readFileSync(refPath, "utf8").trim())) {
+          return true;
+        }
+      } catch {
+      }
+      if (!existsSync(join(dirs.commonDir, "reftable")) && existsSync(join(dirs.commonDir, "refs"))) {
+        return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
+      }
+    }
+  }
   const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot, stdio: "ignore" });
   return !res.error && res.status === 0;
 }
@@ -10534,7 +10697,9 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
     if (mb) return mb;
     throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
   }
-  const remoteRef = `refs/remotes/origin/${targetRef}`, localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]);
+  const remoteMb = refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
   if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
   if (remoteMb || localMb) return remoteMb ?? localMb;
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
@@ -14554,8 +14719,7 @@ function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) 
   };
   if (explicitBase) return { baseSha: tryBase(explicitBase), usedRollingParentFallback: false };
   const currentBranch = knownBranch || resolveCurrentBranch(repoRoot);
-  const defaultBranch = resolveDefaultBranch(repoRoot, currentBranch);
-  const targetRef = resolveDefaultTargetRef(repoRoot, defaultBranch);
+  const { defaultBranch, targetRef } = resolveDefaultBranchAndTarget(repoRoot, currentBranch);
   if (targetRef !== currentBranch) {
     const mb = tryBase(targetRef);
     if (mb && mb !== headSha) return { baseSha: mb, usedRollingParentFallback: false };
@@ -14637,15 +14801,57 @@ function isOwlgateDevCheckoutAtRef(repoRoot, ref) {
     return false;
   }
 }
+function readBatchedGitFileAtRef(repoRoot, ref, relPath, entries) {
+  if (entries) {
+    const firstSeg = relPath.split("/")[0];
+    const dirE = relPath.includes("/") ? entries.get(firstSeg) : void 0;
+    const e = entries.get(relPath);
+    if (dirE?.mode !== "120000") {
+      if (!e) return { status: "absent" };
+      if (e.mode !== "120000") {
+        if (e.kind !== "blob") return { status: "absent" };
+        try {
+          return { status: "found", raw: runGitRaw(repoRoot, ["cat-file", "blob", e.sha]), blobSha: e.sha };
+        } catch {
+          return { status: "broken", reason: `Unable to read blob ${e.sha}` };
+        }
+      }
+    }
+  }
+  return readGitFileAtRef(repoRoot, ref, relPath);
+}
+function parseLsTreeEntries(repoRoot, ref, paths) {
+  try {
+    const out = runGitRaw(repoRoot, ["ls-tree", ref, "--", ...paths]).trim();
+    const entries = /* @__PURE__ */ new Map();
+    for (const line of out.split(/\r?\n/)) {
+      const m2 = /^(\d{6})\s+(\S+)\s+([0-9a-f]{40,})\t(.+)$/.exec(line);
+      if (m2) entries.set(m2[4], { mode: m2[1], kind: m2[2], sha: m2[3] });
+    }
+    return entries;
+  } catch {
+    return null;
+  }
+}
 function resolveRefPolicyOverrides(repoRoot, ref) {
   let repoPolicyOverride = null, defaultPolicyOverride;
   if (ref) {
     const short = ref.slice(0, 7);
-    const repoEntry = readGitFileAtRef(repoRoot, ref, POLICY_REL_PATH);
+    const entries = parseLsTreeEntries(repoRoot, ref, [".owlgate", POLICY_REL_PATH, "policy", "policy/default.yaml", "package.json"]);
+    const repoEntry = readBatchedGitFileAtRef(repoRoot, ref, POLICY_REL_PATH, entries);
     if (repoEntry.status === "broken") return { ok: false, path: `${short}:${POLICY_REL_PATH}`, error: `Invalid policy at ${short}: ${repoEntry.reason}` };
     if (repoEntry.status === "found") repoPolicyOverride = { raw: repoEntry.raw, path: `${short}:${POLICY_REL_PATH}` };
-    const defEntry = readGitFileAtRef(repoRoot, ref, "policy/default.yaml");
-    if (defEntry.status !== "absent" && isOwlgateDevCheckoutAtRef(repoRoot, ref)) {
+    const defEntry = readBatchedGitFileAtRef(repoRoot, ref, "policy/default.yaml", entries);
+    const isDevCheckout = defEntry.status !== "absent" && (() => {
+      const pkg = readBatchedGitFileAtRef(repoRoot, ref, "package.json", entries);
+      if (pkg.status !== "found") return false;
+      try {
+        return JSON.parse(pkg.raw).name === "owlgate";
+      } catch {
+        return false;
+      }
+    })();
+    if (isDevCheckout) {
       if (defEntry.status === "broken") return { ok: false, path: `${short}:policy/default.yaml`, error: `Invalid policy at ${short}: ${defEntry.reason}` };
       defaultPolicyOverride = { raw: defEntry.raw, path: `${short}:policy/default.yaml` };
     } else {
@@ -24197,7 +24403,7 @@ function createPluginWorker(deps = {}) {
             schedulePairedBackgroundStatusRefresh(activeHostId);
           }
         }
-      }, AGENT_DEBOUNCE_MS);
+      }, deps.agentDebounceMs ?? AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
     });
     orca.events?.on("workspace.created", (raw) => {

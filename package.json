@@ -56,7 +56,7 @@
     "docs:check": "node tools/showcase-sync.ts --check",
     "docs:brief": "node tools/showcase-sync.ts --brief --json",
     "docs:precheck": "node tools/showcase-sync.ts --precheck",
-    "verify": "npm run contracts:check && npm run i18n:check && npm run check:deps && npm run check:workflows && npm run typecheck && npm run check:invariants && npm run check:rules && npm run check:exceptions && npm run check:schema-compat && npm run docs:check && npm run build && npm run check:plugin-deps && npm run test",
+    "verify": "node tools/verify.ts",
     "mutation": "stryker run",
     "changeset": "changeset",
     "version:sync": "node --import tsx tools/sync-version.ts",

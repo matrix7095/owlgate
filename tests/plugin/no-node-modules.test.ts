@@ -6,7 +6,18 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
 
-function copyTrackedRepoFilesWithoutNodeModules(repoRoot: string, destDir: string): void {
+const PLUGIN_RUNTIME_PREFIXES = [
+  "orca-plugin.json",
+  "package.json",
+  "bin/",
+  "policy/",
+  "prompts/",
+  "messages/",
+  "assets/",
+  "src/",
+];
+
+function copyPluginRuntimeFilesWithoutNodeModules(repoRoot: string, destDir: string): void {
   const tracked = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -20,6 +31,7 @@ function copyTrackedRepoFilesWithoutNodeModules(repoRoot: string, destDir: strin
 
   for (const rel of relFiles) {
     if (rel === "node_modules" || rel.startsWith("node_modules/")) continue;
+    if (!PLUGIN_RUNTIME_PREFIXES.some((p) => (p.endsWith("/") ? rel.startsWith(p) : rel === p))) continue;
     const src = join(repoRoot, rel);
     if (!existsSync(src)) continue;
     const dst = join(destDir, rel);
@@ -50,14 +62,14 @@ describe("Orca plugin zero-node_modules install guard", () => {
     const isolatedPluginDir = mkdtempSync(join(tmpdir(), "owlgate-isolated-plugin-"));
     const sampleRepoDir = mkdtempSync(join(tmpdir(), "owlgate-isolated-repo-"));
     try {
-      copyTrackedRepoFilesWithoutNodeModules(process.cwd(), isolatedPluginDir);
+      copyPluginRuntimeFilesWithoutNodeModules(process.cwd(), isolatedPluginDir);
 
       expect(existsSync(join(isolatedPluginDir, "node_modules"))).toBe(false);
 
       const staticRes = checkPluginZeroNodeModulesDeps(isolatedPluginDir);
       expect(staticRes.ok).toBe(true);
 
-      execFileSync("git", ["init", "-b", "main"], { cwd: sampleRepoDir, stdio: "ignore" });
+      execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: sampleRepoDir, stdio: "ignore" });
       execFileSync("git", ["config", "user.name", "OwlGate Test"], { cwd: sampleRepoDir, stdio: "ignore" });
       execFileSync("git", ["config", "user.email", "test@owlgate.local"], { cwd: sampleRepoDir, stdio: "ignore" });
       writeFileSync(join(sampleRepoDir, "app.ts"), "export const ok = true;\n", "utf8");

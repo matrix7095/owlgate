@@ -7105,6 +7105,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       mkdirSync(homeFake, { recursive: true });
       const worker = createPluginWorker({
         v1DbPath: dbPath,
+        agentDebounceMs: 10,
         now: () => nowMs,
         remoteOps,
         discoverHosts: async () => ({
@@ -7197,7 +7198,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       events.get("agent.status.changed")!();
       events.get("agent.status.changed")!();
       expect(posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(0);
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 40));
       expect(posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
 
       const diagSetsBefore = storageSetCounts.get("diagnosticLogs") ?? 0;
@@ -7705,6 +7706,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       let remoteCalls = 0;
       createPluginWorker({
         v1DbPath: dbPath,
+        agentDebounceMs: 10,
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
@@ -7728,7 +7730,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       fake.events.get("agent.status.changed")!();
       expect(fake.posted).toHaveLength(0);
 
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 40));
       expect(remoteCalls).toBe(0);
       expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(0);
       expect(fake.posted.filter((p) => p.event === "v1.agentStatus.changed")).toEqual([
@@ -7738,7 +7740,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       await fake.handlers.get("v1.activeHost.set")!({ hostId: "local" });
       fake.posted.length = 0;
       fake.events.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((r) => setTimeout(r, 40));
       expect(fake.posted.filter((p) => p.event === "v1.agentStatus.changed")).toHaveLength(0);
       expect(fake.posted.filter((p) => p.event === "v1.snapshot.updated")).toHaveLength(1);
     } finally {

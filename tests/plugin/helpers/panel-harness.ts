@@ -53,6 +53,11 @@ export interface MountedPanel {
 const FRAGMENT_SYMBOL = Symbol.for("orca.declarative.fragment");
 
 let cachedPanelCode: string | null = null;
+let cachedPanelFactory: ((
+  req: (id: string) => unknown,
+  m: { exports: Record<string, unknown> },
+  e: Record<string, unknown>,
+) => void) | null = null;
 let cachedCheckScenarios: Record<string, PanelCheckScenario> | null = null;
 
 export function getPanelCode(): string {
@@ -68,6 +73,20 @@ export function getPanelCode(): string {
   });
   cachedPanelCode = out.outputFiles[0]!.text;
   return cachedPanelCode;
+}
+
+function getPanelFactory(): (
+  req: (id: string) => unknown,
+  m: { exports: Record<string, unknown> },
+  e: Record<string, unknown>,
+) => void {
+  if (cachedPanelFactory !== null) return cachedPanelFactory;
+  cachedPanelFactory = new Function("require", "module", "exports", getPanelCode()) as (
+    req: (id: string) => unknown,
+    m: { exports: Record<string, unknown> },
+    e: Record<string, unknown>,
+  ) => void;
+  return cachedPanelFactory;
 }
 
 export function loadPanelCheckScenarios(): Record<string, PanelCheckScenario> {
@@ -301,12 +320,7 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
   };
 
   const mod = { exports: {} as Record<string, unknown> };
-  const fn = new Function("require", "module", "exports", getPanelCode()) as (
-    req: (id: string) => unknown,
-    m: { exports: Record<string, unknown> },
-    e: Record<string, unknown>,
-  ) => void;
-  fn(
+  getPanelFactory()(
     (id: string) => {
       if (id === "orca") return fakeOrca;
       if (id === "react/jsx-runtime") return jsxRuntime;

@@ -5,7 +5,7 @@ import { formatReviewStatusDescription } from "../../../adapters/forge/status-po
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { isCommitAncestor, runGit, runGitRaw } from "../../../adapters/git/index.js";
+import { isCommitAncestor, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
@@ -116,7 +116,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     if (boolFlag(args.flags, "skip")) {
       const reason = stringFlag(args.flags, "reason")?.trim();
       if (!reason) return failReview("SKIP_REASON_REQUIRED", "`owlgate review --skip` requires non-empty `--reason <text>`.", 2);
-      const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]), existing = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
+      const headSha = resolveHeadSha(repoRoot), existing = store.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
       const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`, skipDesc = `User skipped: ${reason}`;
       recordInstant(caseId, "skipped", (existing?.round ?? 0) + 1, headSha, skipDesc, { from: existing, result: JSON.stringify({ skipped: true, reason }) });
       if (existing) await closeCaseLastTerminal(store, orca, existing.caseId);
@@ -126,7 +126,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     if (store.getSetting("paused") === "1") return failReview("PAUSED", "owlgate dispatches are paused; run `owlgate resume` or use `--skip`.", 2);
     if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return failReview("DIRTY_WORKTREE", "Working tree is not clean. Commit or stash changes before running `owlgate review`.", 2);
-    const headSha = runGit(repoRoot, ["rev-parse", "HEAD"]);
+    const headSha = resolveHeadSha(repoRoot);
     let explicitBase = stringFlag(args.flags, "base");
     const prRef = stringFlag(args.flags, "pr");
     if (!explicitBase && prRef) explicitBase = (await forge.getPullRequest(prRef).catch(() => null))?.baseBranch ?? explicitBase;

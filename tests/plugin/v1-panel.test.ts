@@ -179,6 +179,13 @@ function findNodes(node: unknown, predicate: (n: RenderedNode) => boolean): Rend
 }
 
 let cachedPanelBundleCode: string | null = null;
+let cachedPanelBundleFactory: ((
+  req: (id: string) => unknown,
+  mod: { exports: Record<string, unknown> },
+  exportsObj: Record<string, unknown>,
+  h: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => unknown,
+  Fragment: symbol,
+) => void) | null = null;
 function getPanelBundleCode(): string {
   if (cachedPanelBundleCode) return cachedPanelBundleCode;
   const built = buildSync({
@@ -193,6 +200,11 @@ function getPanelBundleCode(): string {
   });
   cachedPanelBundleCode = built.outputFiles[0]!.text;
   return cachedPanelBundleCode;
+}
+function getPanelBundleFactory() {
+  if (cachedPanelBundleFactory) return cachedPanelBundleFactory;
+  cachedPanelBundleFactory = new Function("require", "module", "exports", "h", "Fragment", getPanelBundleCode()) as NonNullable<typeof cachedPanelBundleFactory>;
+  return cachedPanelBundleFactory;
 }
 
 function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" | "settings"): void {
@@ -238,7 +250,7 @@ function loadV1PanelHarness(
     readonly storageStore?: Map<string, unknown>;
   } = {},
 ) {
-  const code = getPanelBundleCode();
+  const panelFactory = getPanelBundleFactory();
   const atoms = new Map<string, { value: unknown; persist?: string }>();
   const pluginStore = opts.pluginStore ?? new Map<string, unknown>();
   const storageStore = opts.storageStore ?? new Map<string, unknown>();
@@ -329,8 +341,7 @@ function loadV1PanelHarness(
   };
 
   const mod = { exports: {} as Record<string, unknown> };
-  const fn = new Function("require", "module", "exports", "h", "Fragment", code);
-  fn(
+  panelFactory(
     (id: string) => {
       if (id === "orca") return fakeOrca;
       throw new Error(`Unexpected runtime import in panel.tsx: ${id}`);
@@ -1588,12 +1599,56 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     // rev-9d6941dc F3/F7: Windows upgrade command moves bundle aside before probing an existing launcher, deletes it only if independent, and restores it if launcher depends on it
     expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $b -Destination $bk');
     expect(winCopied[0]).toContain('Move-Item -Force -LiteralPath $bk -Destination $b');
+  });
 
-    const runPairedVersionProbe = (isWin: boolean, env: NodeJS.ProcessEnv): string => {
-      const probeCmd = buildPairedEnvCommand(["version"], isWin);
-      const res = isWin
-        ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probeCmd], { env, encoding: "utf8", timeout: 20_000 })
-        : spawnSync("/bin/sh", ["-c", probeCmd], { env, encoding: "utf8", timeout: 20_000 });
+  it("executes System tab upgrade command preserving bundle-dependent shims (F3) and removing stale bundles for independent launchers (F7)", async () => {
+    const okAt = Date.parse("2026-12-08T05:00:00.000Z");
+    const remoteSnap: V1PanelSnapshot = {
+      hostId: "env:Gcp",
+      hosts: [
+        { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false, platform: "darwin" },
+        { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false, platform: "linux" },
+      ],
+      repos: [{ path: "/home/alice/work/owlgate", name: "owlgate" }],
+      repoRoot: "/home/alice/work/owlgate",
+      pluginVersion: "1.1.3", cliVersion: "1.0.0", cliMissing: false, cliUpdateAvailable: true,
+      presence: "online", paused: false, pipelines: [],
+      policy: {
+        source: "repo", path: "/home/alice/work/owlgate/.owlgate/policy.yaml",
+        layers: { global: "/home/alice/.config/owlgate/policy.yaml", repo: "/home/alice/work/owlgate/.owlgate/policy.yaml" },
+        crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+        review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+        oracleCandidates: [], reviewerCandidates: [], rules: [],
+      },
+      connectionStats: { lastRoundTripMs: 1_800, medianRoundTripMs: 2_100, lastOkAt: okAt, lastError: null, spawnsPerCall: 2, platform: "linux", transport: "orca_subprocess" },
+      modelCatalog: { count: 4, fetchedAt: okAt, warningCount: 1 },
+      lastSuccessAt: "2026-12-08T05:00:00.000Z", refreshedAt: "2026-12-08T05:00:00.000Z",
+    };
+    const grabUpgradeCmd = async (platform: "linux" | "win32"): Promise<string> => {
+      const copied: string[] = [];
+      const h = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => ({ hostId: remoteSnap.hostId, workspaceId: "ws", repoRoot: remoteSnap.repoRoot }),
+          "v1.snapshot": () => ({ ...remoteSnap, connectionStats: { ...remoteSnap.connectionStats!, platform } }),
+          "diagnostics.list": () => ({ entries: [], reportText: "" }),
+          "diagnostics.copy": (p) => { copied.push(String((p as { text?: string })?.text ?? "")); return { ok: true }; },
+        },
+        { initialStorage: { activeHost: remoteSnap.hostId } },
+      );
+      h.setup({ subscriptions: [] });
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      selectMainTab(h.Panel(), "settings");
+      await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
+      await Promise.resolve(); await Promise.resolve();
+      (findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "复制升级命令")[0]!.props["onPress"] as () => void)();
+      await Promise.resolve();
+      return copied[0] ?? "";
+    };
+
+    const runPairedVersionProbe = (env: NodeJS.ProcessEnv): string => {
+      const probeCmd = buildPairedEnvCommand(["version"], false);
+      const res = spawnSync("/bin/sh", ["-c", probeCmd], { env, encoding: "utf8", timeout: 20_000 });
       expect(res.status, res.stderr).toBe(0);
       const extracted = extractMarkedCliJson(res.stdout.split(/\r?\n/));
       expect(extracted.ok, res.stdout).toBe(true);
@@ -1604,6 +1659,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
 
     if (process.platform !== "win32") {
+      const posixUpgradeCmd = await grabUpgradeCmd("linux");
       const f3Dir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-posix-"));
       try {
         const fakeNpmPrefix = join(f3Dir, "npm-global");
@@ -1640,7 +1696,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(unmarkedShim, `#!/bin/sh\nexec "${process.execPath}" "$HOME/.local/share/owlgate/bin/owlgate.mjs" "$@"\n`, "utf8");
         chmodSync(unmarkedShim, 0o755);
 
-        execFileSync("/bin/sh", ["-c", copied[0]!], {
+        execFileSync("/bin/sh", ["-c", posixUpgradeCmd], {
           env: { ...process.env, HOME: depHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` },
           encoding: "utf8",
         });
@@ -1657,16 +1713,18 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         symlinkSync(fakeGlobalCli, join(linkBin, "owlgate"));
 
         const linkEnv = { ...process.env, HOME: linkHome, PATH: `${fakeTools}:${process.env["PATH"] ?? ""}` };
-        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.0.0");
+        expect(runPairedVersionProbe(linkEnv)).toBe("1.0.0");
 
-        execFileSync("/bin/sh", ["-c", copied[0]!], { env: linkEnv, encoding: "utf8" });
+        execFileSync("/bin/sh", ["-c", posixUpgradeCmd], { env: linkEnv, encoding: "utf8" });
         expect(existsSync(join(linkShareBin, "owlgate.bundle.mjs"))).toBe(false);
         expect(lstatSync(join(linkBin, "owlgate")).isSymbolicLink()).toBe(true);
-        expect(runPairedVersionProbe(false, linkEnv)).toBe("1.1.3");
+        expect(runPairedVersionProbe(linkEnv)).toBe("1.1.3");
       } finally {
         rmSync(f3Dir, { recursive: true, force: true });
       }
     } else {
+      const winUpgradeCmd = await grabUpgradeCmd("win32");
+      const winProbeCmd = buildPairedEnvCommand(["version"], true);
       const f7WinDir = mkdtempSync(join(tmpdir(), "owlgate-f3-f7-win-"));
       try {
         const fakeNpmPrefix = join(f7WinDir, "npm-global");
@@ -1698,10 +1756,6 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         );
         const depLauncher = join(depOg, "owlgate.cmd");
         writeFileSync(depLauncher, `@echo off\r\n"${process.execPath}" "${join(depBin, "owlgate.mjs")}" %*\r\n`, "utf8");
-        const depEnv = { ...process.env, LOCALAPPDATA: depAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
-        const depRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: depEnv, encoding: "utf8", timeout: 20_000 });
-        expect(depRun.status, depRun.stderr).toBe(0);
-        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
 
         // 2) F7 Windows: Independent npm-forwarding launcher alongside older installed bundle (1.0.0) -> removes stale bundle so buildPairedEnvCommand reports 1.1.3
         const fwdAppData = join(f7WinDir, "appdata-fwd");
@@ -1710,18 +1764,50 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         mkdirSync(fwdBin, { recursive: true });
         writeFileSync(join(fwdBin, "owlgate.bundle.mjs"), `console.log(JSON.stringify({ ok: true, data: { version: "1.0.0" } }));\n`, "utf8");
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
-        const fwdEnv = { ...process.env, LOCALAPPDATA: fwdAppData, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` };
-        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.0.0");
 
-        const fwdRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winCopied[0]!], { env: fwdEnv, encoding: "utf8", timeout: 20_000 });
-        expect(fwdRun.status, fwdRun.stderr).toBe(0);
+        // Run both Windows scenarios inside a single PowerShell process (isolated child scopes) to avoid 4x cold startup overhead
+        const winBatchPs1 = join(f7WinDir, "run-upgrade-checks.ps1");
+        writeFileSync(
+          winBatchPs1,
+          [
+            "$ErrorActionPreference = 'Stop'",
+            `$env:LOCALAPPDATA = ${JSON.stringify(depAppData)}`,
+            `& { ${winUpgradeCmd} }`,
+            "Write-Output '@@SPLIT-BEFORE@@'",
+            `$env:LOCALAPPDATA = ${JSON.stringify(fwdAppData)}`,
+            `& { ${winProbeCmd} }`,
+            "Write-Output '@@SPLIT-UPGRADE@@'",
+            `& { ${winUpgradeCmd} }`,
+            "Write-Output '@@SPLIT-AFTER@@'",
+            `& { ${winProbeCmd} }`,
+          ].join("\r\n"),
+          "utf8",
+        );
+        const winRun = spawnSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-File", winBatchPs1],
+          { env: { ...process.env, PATH: `${fakeTools};${process.env["PATH"] ?? ""}` }, encoding: "utf8", timeout: 25_000 },
+        );
+        expect(winRun.status, winRun.stderr).toBe(0);
+        expect(existsSync(join(depBin, "owlgate.bundle.mjs"))).toBe(true);
         expect(existsSync(join(fwdBin, "owlgate.bundle.mjs"))).toBe(false);
-        expect(runPairedVersionProbe(true, fwdEnv)).toBe("1.1.3");
+
+        const sections = winRun.stdout.split(/@@SPLIT-(?:BEFORE|UPGRADE|AFTER)@@/);
+        const beforeExt = extractMarkedCliJson((sections[1] ?? "").split(/\r?\n/));
+        expect(beforeExt.ok, sections[1]).toBe(true);
+        if (beforeExt.ok) {
+          expect((JSON.parse(beforeExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.0.0");
+        }
+        const afterExt = extractMarkedCliJson((sections[3] ?? "").split(/\r?\n/));
+        expect(afterExt.ok, sections[3]).toBe(true);
+        if (afterExt.ok) {
+          expect((JSON.parse(afterExt.jsonText) as { data?: { version?: string } }).data?.version).toBe("1.1.3");
+        }
       } finally {
         rmSync(f7WinDir, { recursive: true, force: true });
       }
     }
-  });
+  }, 30_000);
 
   it("supports Settings scope grouping, dirty guard, candidate cards, inheritance actions, and POLICY_CONFLICT reload", async () => {
     const unsetCalls: unknown[] = [];
@@ -4772,6 +4858,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       createPluginWorker({
         v1DbPath: dbPath,
+        agentDebounceMs: 10,
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
@@ -4890,7 +4977,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       const pushesBeforeStartupCheck = panelPushCount;
       await workerEvents.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 550));
+      await new Promise((r) => setTimeout(r, 40));
       await flush();
       expect(panelPushCount).toBeGreaterThan(pushesBeforeStartupCheck);
 
@@ -4928,7 +5015,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         updatedAt: nowIso,
       });
       await workerEvents.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 550));
+      await new Promise((r) => setTimeout(r, 40));
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-cached-local");
 
@@ -4970,7 +5057,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         updatedAt: nowIso,
       });
       await workerEvents.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 550));
+      await new Promise((r) => setTimeout(r, 40));
       await flush();
       expect(collectText(h.Panel())).toContain("feat/live-after-autofollow-local");
 
@@ -8044,6 +8131,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       let remoteStatusCount = 0;
       createPluginWorker({
         v1DbPath: dbPath,
+        agentDebounceMs: 10,
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local", platform: "linux" },
@@ -8108,7 +8196,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         updatedAt: nowIso,
       });
       await workerEvents.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 560));
+      await new Promise((r) => setTimeout(r, 40));
       await flush(16);
       expect(collectText(hReopenLocal.Panel())).toContain("审查 R1 · 进行中");
       selectTimelineScope(hReopenLocal.Panel(), "worktree");
@@ -8173,7 +8261,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(workerStorage.get("activeHost")).toBe("env:Gcp");
       const pushesBeforeSuppressed = localPushCount;
       await workerEvents.get("agent.status.changed")!();
-      await new Promise((r) => setTimeout(r, 560));
+      await new Promise((r) => setTimeout(r, 40));
       await flush(16);
       expect(localPushCount).toBe(pushesBeforeSuppressed);
 

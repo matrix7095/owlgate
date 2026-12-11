@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import YAML from "yaml";
 import { syncVersionFiles } from "../../tools/sync-version.js";
 import {
   classifyGithubReleaseState,
@@ -267,14 +268,13 @@ describe("release workflow wiring", () => {
     expect(autoMergeYml).toContain("changeset-release/main");
     expect(autoMergeYml).toContain("wait-quiet-window:");
 
-    const osRaw = ciYml.match(/os:\s*\[([^\]]+)\]/)?.[1];
-    const nodeRaw = ciYml.match(/node:\s*\[([^\]]+)\]/)?.[1];
-    expect(osRaw).toBeDefined();
-    expect(nodeRaw).toBeDefined();
-    const osList = (osRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
-    const nodeList = (nodeRaw ?? "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, ""));
+    const ciDoc = YAML.parse(ciYml) as {
+      jobs?: { verify?: { strategy?: { matrix?: { include?: Array<{ os?: string; node?: string }> } } } };
+    };
+    const includeList = ciDoc.jobs?.verify?.strategy?.matrix?.include ?? [];
+    expect(includeList.length).toBeGreaterThan(0);
     const expectedCiChecks = [
-      ...osList.flatMap((os) => nodeList.map((node) => `Verify (${os} · Node ${node})`)),
+      ...includeList.map((entry) => `Verify (${entry.os} · Node ${entry.node})`),
       "PR Governance (ADR & Changeset)",
     ];
     expect(DEFAULT_REQUIRED_CHECKS).toEqual(expectedCiChecks);

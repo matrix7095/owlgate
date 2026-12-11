@@ -2,7 +2,7 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { getMergeBase, resolveDefaultBranch, resolveDefaultTargetRef, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
+import { getMergeBase, resolveDefaultBranchAndTarget, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
 import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
@@ -21,7 +21,7 @@ const VALID_RUBRIC_STAGES = new Set<RubricStage>(["review", "plan", "decide"]);
 
 function withPreviewGitRange<T>(repoRoot: string, onDirty: () => T, onBase: (baseSha: string) => T, empty: T): T {
   if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return onDirty();
-  try { return onBase(getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD")); }
+  try { return onBase(getMergeBase(repoRoot, resolveDefaultBranchAndTarget(repoRoot).targetRef, "HEAD")); }
   catch { return empty; }
 }
 

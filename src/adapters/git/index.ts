@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-const GIT_MAX_BUFFER = 64 * 1024 * 1024, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im;
+const GIT_MAX_BUFFER = 64 * 1024 * 1024, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 export const runGit = (cwd: string, args: readonly string[], input?: string): string => runGitRaw(cwd, args, input).trim();
 export const runGitRaw = (cwd: string, args: readonly string[], input?: string): string =>
@@ -31,9 +31,114 @@ export function parseNumstatZ(raw: string): Array<{ readonly path: string; reado
 }
 
 export const resolveGitDir = (cwd: string): string => runGit(cwd, ["rev-parse", "--absolute-git-dir"]);
-export const resolveCurrentBranch = (cwd: string): string => runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-const hasGitConfigEnv = (includeWorkTree = false): boolean =>
-  Boolean(process.env["GIT_DIR"] || (includeWorkTree && process.env["GIT_WORK_TREE"]) || process.env["GIT_CONFIG_GLOBAL"] || process.env["GIT_CONFIG_PARAMETERS"]);
+
+const hasGitConfigEnv = (includeWorkTree = false): boolean => {
+  if (
+    process.env["GIT_DIR"] ||
+    process.env["GIT_COMMON_DIR"] ||
+    (includeWorkTree && process.env["GIT_WORK_TREE"]) ||
+    process.env["GIT_CONFIG_GLOBAL"] ||
+    process.env["GIT_CONFIG_SYSTEM"] ||
+    process.env["GIT_CONFIG_NOSYSTEM"] ||
+    process.env["GIT_CONFIG_PARAMETERS"] ||
+    process.env["GIT_CONFIG_COUNT"]
+  ) {
+    return true;
+  }
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("GIT_CONFIG_KEY_")) return true;
+  }
+  return false;
+};
+
+function packedRefsHas(commonDir: string, fullRef: string): boolean {
+  const packedPath = join(commonDir, "packed-refs");
+  if (!existsSync(packedPath)) return false;
+  try {
+    const raw = readFileSync(packedPath, "utf8");
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+      const space = line.indexOf(" ");
+      if (space !== -1 && line.slice(space + 1).trim() === fullRef) return true;
+    }
+  } catch {}
+  return false;
+}
+
+function resolveGitDirsFast(cwd: string): { readonly gitDir: string; readonly commonDir: string } | null {
+  try {
+    for (let cur = resolve(cwd); ; ) {
+      if (basename(cur) === ".git") return null;
+      const dotGit = join(cur, ".git");
+      if (existsSync(dotGit)) {
+        const st = statSync(dotGit);
+        if (st.isDirectory()) {
+          if (!isNonBarePrimaryGitDir(dotGit, cur)) return null;
+          return { gitDir: dotGit, commonDir: dotGit };
+        }
+        if (st.isFile()) return readLinkedGitDirs(cur);
+        return null;
+      }
+      if (existsSync(join(cur, "HEAD")) && existsSync(join(cur, "objects"))) {
+        return { gitDir: cur, commonDir: cur };
+      }
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+
+type FastHeadInfo =
+  | { readonly kind: "detached"; readonly sha: string }
+  | { readonly kind: "branch"; readonly branch: string; readonly sha: string; readonly hasTagCollision: boolean };
+
+function readHeadInfoFast(cwd: string): FastHeadInfo | null {
+  if (hasGitConfigEnv(true)) return null;
+  const dirs = resolveGitDirsFast(cwd);
+  if (!dirs) return null;
+  try {
+    const headPath = join(dirs.gitDir, "HEAD");
+    if (!existsSync(headPath)) return null;
+    const headRaw = readFileSync(headPath, "utf8").trim();
+    if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
+    if (headRaw.startsWith("ref: refs/heads/")) {
+      const branch = headRaw.slice("ref: refs/heads/".length).trim();
+      if (!branch || branch.includes("..") || branch.includes("\\")) return null;
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      if (!existsSync(refPath) || !statSync(refPath).isFile()) return null;
+      const sha = readFileSync(refPath, "utf8").trim();
+      if (!HEX_SHA_RE.test(sha)) return null;
+      const tagPath = join(dirs.commonDir, "refs", "tags", ...branch.split("/"));
+      const hasTagCollision = existsSync(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
+      return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
+    }
+  } catch {}
+  return null;
+}
+
+function refDefinitelyAbsentFast(repoRoot: string, fullRef: string): boolean {
+  if (hasGitConfigEnv(true) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return false;
+  const dirs = resolveGitDirsFast(repoRoot);
+  if (!dirs) return false;
+  if (existsSync(join(dirs.commonDir, "reftable")) || !existsSync(join(dirs.commonDir, "refs"))) return false;
+  if (existsSync(join(dirs.commonDir, ...fullRef.split("/")))) return false;
+  if (packedRefsHas(dirs.commonDir, fullRef)) return false;
+  return true;
+}
+
+export function resolveHeadSha(cwd: string): string {
+  return readHeadInfoFast(cwd)?.sha ?? runGit(cwd, ["rev-parse", "HEAD"]);
+}
+
+export function resolveCurrentBranch(cwd: string): string {
+  const info = readHeadInfoFast(cwd);
+  if (info?.kind === "detached") return "HEAD";
+  if (info?.kind === "branch" && !info.hasTagCollision) return info.branch;
+  return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
 
 function readGitConfigSection(configPath: string, sectionRe: RegExp, abortRe?: RegExp, firstWins = false): ReadonlyMap<string, string> | null {
   const raw = readFileSync(configPath, "utf8");
@@ -100,6 +205,44 @@ export function resolveDefaultBranch(cwd: string, fallbackBranch?: string): stri
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
 
+export function resolveDefaultBranchAndTarget(cwd: string, fallbackBranch?: string): { readonly defaultBranch: string; readonly targetRef: string } {
+  const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
+  if (raw !== null) {
+    const symrefs = new Map<string, string>();
+    const oids = new Map<string, string>();
+    for (const line of raw.split(/\r?\n/)) {
+      const [refname, symref = "", oid = ""] = line.split("\t");
+      if (refname) { symrefs.set(refname, symref); if (oid) oids.set(refname, oid); }
+    }
+    let defaultBranch: string | null = null;
+    const originHead = symrefs.get("refs/remotes/origin/HEAD");
+    if (originHead?.startsWith("refs/remotes/origin/")) {
+      const name = originHead.slice("refs/remotes/origin/".length);
+      if (name) defaultBranch = name;
+    }
+    if (!defaultBranch) {
+      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
+        for (const cand of ["main", "master"]) {
+          if (symrefs.has(`${prefix}${cand}`)) { defaultBranch = cand; break; }
+        }
+        if (defaultBranch) break;
+      }
+    }
+    if (!defaultBranch) defaultBranch = fallbackBranch || (() => { try { return resolveCurrentBranch(cwd); } catch { return null; } })() || "main";
+    if (defaultBranch === "main" || defaultBranch === "master") {
+      const localSha = oids.get(`refs/heads/${defaultBranch}`) ?? null;
+      const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch}`) ?? null;
+      if (localSha && remoteSha) {
+        return { defaultBranch, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch, `origin/${defaultBranch}`) };
+      }
+      return { defaultBranch, targetRef: remoteSha ? `origin/${defaultBranch}` : defaultBranch };
+    }
+    return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+  }
+  const defaultBranch = fallbackBranch || (() => { try { return resolveCurrentBranch(cwd); } catch { return null; } })() || "main";
+  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+}
+
 function readLinkedGitDirs(repoRoot: string): { readonly gitDir: string; readonly commonDir: string } | null {
   try {
     const dotGit = join(repoRoot, ".git");
@@ -148,9 +291,18 @@ export function resolvePrimaryRepoName(repoRoot: string): string {
 export function resolveOriginUrl(cwd: string): string | null {
   if (!hasGitConfigEnv()) {
     try {
-      const cfg = resolveGitConfigPath(cwd);
-      const url = cfg ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)?.get("url") : undefined;
-      if (url !== undefined) return url;
+      const dirs = resolveGitDirsFast(cwd);
+      const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
+      const section = cfg && existsSync(cfg)
+        ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf)\b/i, true)
+        : null;
+      if (section !== null) {
+        const url = section.get("url");
+        if (url !== undefined) return url;
+        if (dirs && !existsSync(join(dirs.commonDir, "remotes", "origin")) && !existsSync(join(dirs.commonDir, "branches", "origin"))) {
+          return null;
+        }
+      }
     } catch {}
   }
   return tryRunGit(cwd, ["remote", "get-url", "origin"]);
@@ -168,6 +320,20 @@ export const isCommitAncestor = (repoRoot: string, ancestorRef: string, descenda
   tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
 export function localBranchExists(repoRoot: string, branch: string): boolean {
   if (!branch || branch === "HEAD") return false;
+  if (!hasGitConfigEnv(true) && !branch.includes("..") && !branch.includes("\\")) {
+    const dirs = resolveGitDirsFast(repoRoot);
+    if (dirs) {
+      const refPath = join(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      try {
+        if (existsSync(refPath) && statSync(refPath).isFile() && HEX_SHA_RE.test(readFileSync(refPath, "utf8").trim())) {
+          return true;
+        }
+      } catch {}
+      if (!existsSync(join(dirs.commonDir, "reftable")) && existsSync(join(dirs.commonDir, "refs"))) {
+        return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
+      }
+    }
+  }
   const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoRoot, stdio: "ignore" });
   return !res.error && res.status === 0;
 }
@@ -201,7 +367,9 @@ export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEA
     if (mb) return mb;
     throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
   }
-  const remoteRef = `refs/remotes/origin/${targetRef}`, localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  const remoteRef = `refs/remotes/origin/${targetRef}`;
+  const localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]);
+  const remoteMb = refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
   if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
   if (remoteMb || localMb) return (remoteMb ?? localMb)!;
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
