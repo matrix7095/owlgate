@@ -1499,6 +1499,7 @@ const IconTitleRow = (p: {
   readonly titleSize?: "xs" | "sm";
   readonly titleWeight?: "regular" | "medium" | "semibold";
   readonly badge?: string;
+  readonly badgeTone?: Tone;
   readonly meta?: string | null;
   readonly warnMeta?: string | null;
   readonly right?: OrcaNode;
@@ -1511,7 +1512,7 @@ const IconTitleRow = (p: {
           <Stack gap="none">
             <HRow>
               <Text size={p.titleSize ?? "sm"} weight={p.titleWeight ?? "semibold"} truncate>{p.title}</Text>
-              {p.badge ? <Badge tone="neutral">{p.badge}</Badge> : null}
+              {p.badge ? <Badge tone={p.badgeTone ?? "neutral"}>{p.badge}</Badge> : null}
             </HRow>
             {p.meta || p.warnMeta ? (
               p.warnMeta ? (
@@ -2196,7 +2197,7 @@ export default function Panel() {
                 <Box grow minWidth={0} {...(isOpen ? { border: "accent", radius: "md" } : {})}>
                   <List label={m.settings_cand_list_aria({ role: title, index: idxStr }, lo)}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
-                      <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: m.settings_cand_primary({}, lo) } : {})} meta={candMeta}
+                      <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: m.settings_cand_primary({}, lo), badgeTone: isOpen ? "accent" : "neutral" } : {})} meta={candMeta}
                         {...(warnMeta ? { warnMeta } : {})}
                         right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null} />
                     </ListItem>
@@ -2501,6 +2502,7 @@ export default function Panel() {
     const nextPref: LocalePreference = isLocalePreference(raw) ? raw : "auto";
     const nextLocale = resolveLocale(nextPref, env?.locale);
     set(localePrefAtom, nextPref);
+    set(noticeAtom, null);
     void syncWorkerLocale(nextPref, nextLocale).then(() => {
       if (curHost() === "local") void refreshSnapshot(undefined, false, { silent: true });
     });
@@ -3328,7 +3330,7 @@ export default function Panel() {
               </SplitRow>
               <HRow wrap>
                 {leasePresets.map((p) => (
-                  <Btn key={p.id} v={leasePreset === p.id ? "solid" : "outline"} tone="neutral" disabled={isBusy} onPress={() => set(leaseTtlPresetAtom, p.id)}>
+                  <Btn key={p.id} v={leasePreset === p.id ? "solid" : "outline"} tone={leasePreset === p.id ? "accent" : "neutral"} disabled={isBusy} onPress={() => set(leaseTtlPresetAtom, p.id)}>
                     {p.label}
                   </Btn>
                 ))}

@@ -7,6 +7,7 @@ const ALL_BASE_VIEWS = [
   "timeline_worktree_empty",
   "timeline_project",
   "timeline_host",
+  "delegation_active",
   "settings_policy",
   "settings_system",
 ];
@@ -86,6 +87,7 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       locales.add("en");
       baseViews.add("timeline_worktree");
       baseViews.add("timeline_host");
+      baseViews.add("delegation_active");
       baseViews.add("settings_policy");
       reasons.push(`${file} -> delegation views`);
       continue;
@@ -139,28 +141,61 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
   };
 }
 
-function collectChangedFiles(baseRef, cwd) {
+function runGitStrict(args, cwd) {
+  try {
+    return {
+      ok: true,
+      stdout: execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
+      error: null,
+    };
+  } catch (err) {
+    const stderr = typeof err?.stderr === "string" ? err.stderr.trim() : "";
+    const msg = stderr || (err instanceof Error ? err.message : String(err));
+    return { ok: false, stdout: "", error: `git ${args.join(" ")} failed: ${msg}` };
+  }
+}
+
+export function collectChangedFiles(baseRef, cwd) {
+  const mergeBase = runGitStrict(["merge-base", baseRef, "HEAD"], cwd);
+  if (!mergeBase.ok || !mergeBase.stdout.trim()) {
+    return {
+      ok: false,
+      files: [],
+      error: mergeBase.error || `git merge-base ${baseRef} HEAD returned empty output`,
+    };
+  }
+
+  const queries = [
+    ["diff", "--name-only", `${baseRef}...HEAD`],
+    ["diff", "--name-only", "--cached"],
+    ["diff", "--name-only"],
+    ["ls-files", "--others", "--exclude-standard"],
+  ];
+
   const files = new Set();
-  const runGit = (args) => {
-    try {
-      return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    } catch {
-      return "";
+  for (const args of queries) {
+    const res = runGitStrict(args, cwd);
+    if (!res.ok) {
+      return { ok: false, files: [], error: res.error };
     }
+    for (const line of res.stdout.split(/\r?\n/)) {
+      if (line.trim()) files.add(line.trim());
+    }
+  }
+  return { ok: true, files: [...files], error: null };
+}
+
+function buildFullCoverageFallback(locale, error) {
+  const effectiveLocales = locale === "all" ? ["zh-CN", "en"] : [locale];
+  return {
+    skip: false,
+    fullRebuild: true,
+    discoveryFailed: true,
+    discoveryError: error,
+    locales: effectiveLocales,
+    views: toScenarioNames(ALL_BASE_VIEWS, effectiveLocales),
+    reasons: [`git change discovery failed (${error}); falling back to full coverage`],
   };
-  for (const line of runGit(["diff", "--name-only", `${baseRef}...HEAD`]).split(/\r?\n/)) {
-    if (line.trim()) files.add(line.trim());
-  }
-  for (const line of runGit(["diff", "--name-only", "--cached"]).split(/\r?\n/)) {
-    if (line.trim()) files.add(line.trim());
-  }
-  for (const line of runGit(["diff", "--name-only"]).split(/\r?\n/)) {
-    if (line.trim()) files.add(line.trim());
-  }
-  for (const line of runGit(["ls-files", "--others", "--exclude-standard"]).split(/\r?\n/)) {
-    if (line.trim()) files.add(line.trim());
-  }
-  return [...files];
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -173,7 +208,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     else if (args[i] === "--locale" && args[i + 1]) { locale = args[++i]; }
     else if (args[i] === "--cwd" && args[i + 1]) { cwd = args[++i]; }
   }
-  const changed = collectChangedFiles(baseRef, cwd);
-  const result = resolveChangedPanelTargets(changed, { locale });
-  process.stdout.write(`${JSON.stringify({ baseRef, changedCount: changed.length, ...result })}\n`);
+  const collected = collectChangedFiles(baseRef, cwd);
+  if (!collected.ok) {
+    process.stderr.write(`[resolve-changed-panel-views] WARNING: ${collected.error}; falling back to full coverage.\n`);
+    const fallback = buildFullCoverageFallback(locale, collected.error);
+    process.stdout.write(`${JSON.stringify({ baseRef, changedCount: 0, ...fallback })}\n`);
+  } else {
+    const result = resolveChangedPanelTargets(collected.files, { locale });
+    process.stdout.write(`${JSON.stringify({ baseRef, changedCount: collected.files.length, ...result })}\n`);
+  }
 }

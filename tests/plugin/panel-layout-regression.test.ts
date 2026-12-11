@@ -96,158 +96,169 @@ describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenario
 });
 
 describe("Orca 1.4.304 declarative layout regression — interactive click-through (R-21)", () => {
-  it("validates Timeline scopes (worktree -> step expand -> project -> worktree select -> host -> empty -> delegation_active)", async () => {
-    const lo = { locale: "zh-CN" as const };
-    const h = mountScenario(scenarios["timeline_worktree"]!);
-    try {
-      h.setup();
-      await h.flush();
-      let tree = h.render("timeline:worktree:initial");
+  for (const locale of ["zh-CN", "en"] as const) {
+    for (const colorScheme of ["dark", "light"] as const) {
+      it(`validates Timeline scopes & step details (${locale}, ${colorScheme})`, async () => {
+        const lo = { locale };
+        const wtScenarioName = locale === "zh-CN" ? "timeline_worktree" : "timeline_worktree_en";
+        const emptyScenarioName = locale === "zh-CN" ? "timeline_worktree_empty" : "timeline_worktree_empty_en";
+        const delScenarioName = locale === "zh-CN" ? "delegation_active" : "delegation_active_en";
+        const stepLabels = locale === "zh-CN" ? ["审查 R3", "审查 R1", "方案"] : ["Review R3", "Review R1", "Plan"];
+        const h = mountScenario(scenarios[wtScenarioName]!, { colorScheme });
+        try {
+          h.setup();
+          await h.flush();
+          let tree = h.render(`timeline:${locale}:${colorScheme}:worktree:initial`);
 
-      // Expand steps rev-001#3, rev-001#1, and plan-001#1
-      for (const labelPart of ["审查 R3", "审查 R1", "方案"]) {
-        const stepRow = mustFind(
-          tree,
-          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes(labelPart),
-          `step ListItem containing "${labelPart}"`,
-        );
-        h.press(stepRow);
-        await h.flush();
-        tree = h.render(`timeline:worktree:expand:${labelPart}`);
-      }
-      expect(collectText(tree)).toContain("plan-panel-cache.md");
+          // Expand steps rev-001#3, rev-001#1, and plan-001#1 (R-22 runs on every post-interaction render)
+          for (const labelPart of stepLabels) {
+            const stepRow = mustFind(
+              tree,
+              (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes(labelPart),
+              `step ListItem containing "${labelPart}"`,
+            );
+            h.press(stepRow);
+            await h.flush();
+            tree = h.render(`timeline:${locale}:${colorScheme}:worktree:expand:${labelPart}`);
+          }
+          expect(collectText(tree)).toContain("plan-panel-cache.md");
 
-      // Switch to Project scope and select a different worktree (amphipod)
-      const projectBtn = mustFind(
-        tree,
-        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_project({}, lo),
-        "Project scope tab",
-      );
-      h.press(projectBtn);
-      await h.flush();
-      tree = h.render("timeline:project");
-      expect(collectText(tree)).toContain("amphipod");
+          // Switch to Project scope and select a different worktree (amphipod)
+          const projectBtn = mustFind(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_project({}, lo),
+            "Project scope tab",
+          );
+          h.press(projectBtn);
+          await h.flush();
+          tree = h.render(`timeline:${locale}:${colorScheme}:project`);
+          expect(collectText(tree)).toContain("amphipod");
 
-      const amphipodRow = mustFind(
-        tree,
-        (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("amphipod"),
-        "amphipod worktree ListItem",
-      );
-      h.press(amphipodRow);
-      await h.flush();
-      tree = h.render("timeline:worktree:selected-amphipod");
-      expect(collectText(tree)).toContain("feat/opencode-guidance");
+          const amphipodRow = mustFind(
+            tree,
+            (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("amphipod"),
+            "amphipod worktree ListItem",
+          );
+          h.press(amphipodRow);
+          await h.flush();
+          tree = h.render(`timeline:${locale}:${colorScheme}:worktree:selected-amphipod`);
+          expect(collectText(tree)).toContain("feat/opencode-guidance");
 
-      // Switch to Host scope
-      const hostBtn = mustFind(
-        tree,
-        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_host({}, lo),
-        "Host scope tab",
-      );
-      h.press(hostBtn);
-      await h.flush();
-      tree = h.render("timeline:host");
-      expect(collectText(tree)).toContain("matrix-memory");
-    } finally {
-      h.dispose();
+          // Switch to Host scope
+          const hostBtn = mustFind(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.scope_host({}, lo),
+            "Host scope tab",
+          );
+          h.press(hostBtn);
+          await h.flush();
+          tree = h.render(`timeline:${locale}:${colorScheme}:host`);
+          expect(collectText(tree)).toContain("matrix-memory");
+        } finally {
+          h.dispose();
+        }
+
+        // Empty worktree state
+        const hEmpty = mountScenario(scenarios[emptyScenarioName]!, { colorScheme });
+        try {
+          hEmpty.setup();
+          await hEmpty.flush();
+          const emptyTree = hEmpty.render(`timeline:${locale}:${colorScheme}:worktree:empty`);
+          expect(collectText(emptyTree)).toContain("rorqual");
+        } finally {
+          hEmpty.dispose();
+        }
+
+        // Active delegation with pending decisions accept & rollback controls
+        const reviewCalls: unknown[] = [];
+        const hDel = mountScenario(scenarios[delScenarioName]!, {
+          colorScheme,
+          requests: {
+            "v1.delegation.reviewDecision": (p: unknown) => {
+              reviewCalls.push(p);
+              return { ok: true, message: "OK", snapshot: scenarios[delScenarioName]!.requests!["v1.snapshot"] };
+            },
+          },
+        });
+        try {
+          hDel.setup();
+          await hDel.flush();
+          let tree = hDel.render(`timeline:${locale}:${colorScheme}:delegation_active:initial`);
+          const acceptBtn = mustFind(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_accept({}, lo),
+            "Accept decision button",
+          );
+          const rollbackBtn = mustFind(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_rollback({}, lo),
+            "Rollback decision button",
+          );
+          hDel.press(acceptBtn);
+          await hDel.flush();
+          tree = hDel.render(`timeline:${locale}:${colorScheme}:delegation_active:after-accept`);
+          hDel.press(rollbackBtn);
+          await hDel.flush();
+          hDel.render(`timeline:${locale}:${colorScheme}:delegation_active:after-rollback`);
+          expect(reviewCalls).toHaveLength(2);
+        } finally {
+          hDel.dispose();
+        }
+      });
     }
-
-    // Empty worktree state
-    const hEmpty = mountScenario(scenarios["timeline_worktree_empty"]!);
-    try {
-      hEmpty.setup();
-      await hEmpty.flush();
-      const emptyTree = hEmpty.render("timeline:worktree:empty");
-      expect(collectText(emptyTree)).toContain("rorqual");
-    } finally {
-      hEmpty.dispose();
-    }
-
-    // Active delegation with pending decisions accept & rollback controls
-    const reviewCalls: unknown[] = [];
-    const hDel = mountScenario(scenarios["delegation_active"]!, {
-      requests: {
-        "v1.delegation.reviewDecision": (p: unknown) => {
-          reviewCalls.push(p);
-          return { ok: true, message: "OK", snapshot: scenarios["delegation_active"]!.requests!["v1.snapshot"] };
-        },
-      },
-    });
-    try {
-      hDel.setup();
-      await hDel.flush();
-      let tree = hDel.render("timeline:delegation_active:initial");
-      const acceptBtn = mustFind(
-        tree,
-        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_accept({}, lo),
-        "Accept decision button",
-      );
-      const rollbackBtn = mustFind(
-        tree,
-        (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_rollback({}, lo),
-        "Rollback decision button",
-      );
-      hDel.press(acceptBtn);
-      await hDel.flush();
-      tree = hDel.render("timeline:delegation_active:after-accept");
-      hDel.press(rollbackBtn);
-      await hDel.flush();
-      hDel.render("timeline:delegation_active:after-rollback");
-      expect(reviewCalls).toHaveLength(2);
-    } finally {
-      hDel.dispose();
-    }
-  });
+  }
 
   for (const locale of ["zh-CN", "en"] as const) {
-    it(`validates Settings Review / Policy click-through (${locale}, repo & global scopes)`, async () => {
-      const lo = { locale };
-      const baseScenarioName = locale === "zh-CN" ? "settings_policy" : "settings_policy_en";
-      const baseScenario = scenarios[baseScenarioName]!;
-      const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
-      const activeLeaseSnap: V1PanelSnapshot = {
-        ...baseSnap,
-        presence: "resting",
-        delegation: {
+    for (const colorScheme of ["dark", "light"] as const) {
+      it(`validates Settings Review / Policy click-through (${locale}, ${colorScheme}, repo & global scopes)`, async () => {
+        const lo = { locale };
+        const baseScenarioName = locale === "zh-CN" ? "settings_policy" : "settings_policy_en";
+        const baseScenario = scenarios[baseScenarioName]!;
+        const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+        const activeLeaseSnap: V1PanelSnapshot = {
+          ...baseSnap,
           presence: "resting",
-          route: "lease",
-          enabled: true,
-          activeLease: {
-            leaseId: "lease-reg-1",
-            scopeType: "global",
-            repo: null,
-            maxDecisions: 5,
-            usedDecisions: 0,
-            grantedAt: "2026-12-10T01:00:00.000Z",
-            expiresAt: "2026-12-10T05:00:00.000Z",
+          delegation: {
+            presence: "resting",
+            route: "lease",
+            enabled: true,
+            activeLease: {
+              leaseId: "lease-reg-1",
+              scopeType: "global",
+              repo: null,
+              maxDecisions: 5,
+              usedDecisions: 0,
+              grantedAt: "2026-12-10T01:00:00.000Z",
+              expiresAt: "2026-12-10T05:00:00.000Z",
+            },
+            remainingLeaseMs: 4 * 3_600_000,
+            remainingBudget: 5,
+            scriptProbe: null,
+            pendingDecisions: [],
           },
-          remainingLeaseMs: 4 * 3_600_000,
-          remainingBudget: 5,
-          scriptProbe: null,
-          pendingDecisions: [],
-        },
-      };
-      let currentSnap: V1PanelSnapshot = baseSnap;
+        };
+        let currentSnap: V1PanelSnapshot = baseSnap;
 
-      const h = mountScenario(baseScenario, {
-        requests: {
-          "v1.snapshot": () => currentSnap,
-          "v1.config.show": (p: unknown) => ({
-            ok: true,
-            scope: (p as { scope?: string })?.scope ?? "repo",
-            policy: currentSnap.policy,
-            rubricsCatalog: currentSnap.rubricsCatalog,
-          }),
-          "v1.delegation.grantLease": () => {
-            currentSnap = activeLeaseSnap;
-            return { ok: true, message: "Granted", snapshot: activeLeaseSnap };
+        const h = mountScenario(baseScenario, {
+          colorScheme,
+          requests: {
+            "v1.snapshot": () => currentSnap,
+            "v1.config.show": (p: unknown) => ({
+              ok: true,
+              scope: (p as { scope?: string })?.scope ?? "repo",
+              policy: currentSnap.policy,
+              rubricsCatalog: currentSnap.rubricsCatalog,
+            }),
+            "v1.delegation.grantLease": () => {
+              currentSnap = activeLeaseSnap;
+              return { ok: true, message: "Granted", snapshot: activeLeaseSnap };
+            },
+            "v1.delegation.revokeLease": () => {
+              currentSnap = baseSnap;
+              return { ok: true, message: "Revoked", snapshot: baseSnap };
+            },
           },
-          "v1.delegation.revokeLease": () => {
-            currentSnap = baseSnap;
-            return { ok: true, message: "Revoked", snapshot: baseSnap };
-          },
-        },
-      });
+        });
       try {
         h.setup();
         await h.flush();
@@ -378,13 +389,25 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         h.press(cancelBtn);
         tree = h.render(`policy:${locale}:rubrics:new-cancelled`);
 
-        // 3. Quota floor dual selects & Loop inputs
+        // 3. Quota floor refresh + dual selects (triggers warning tone when weekly threshold > 13%) & Loop inputs
         const quotaTitle = m.quota_section_title({}, lo);
-        const quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
+        let quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
+        const quotaRefresh = mustFind(
+          quotaCol,
+          (n) => n.type === "IconButton" && n.props["icon"] === "refresh" && typeof n.props["onPress"] === "function",
+          "Quota refresh IconButton",
+        );
+        h.press(quotaRefresh);
+        await h.flush();
+        tree = h.render(`policy:${locale}:${colorScheme}:quota:refreshed`);
+        quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
         const quotaSelects = findNodes(quotaCol, (n) => n.type === "Select");
         expect(quotaSelects.length).toBeGreaterThanOrEqual(2);
         h.change(quotaSelects[0]!, "10");
-        tree = h.render(`policy:${locale}:quota:changed`);
+        tree = h.render(`policy:${locale}:${colorScheme}:quota:5h-changed`);
+        quotaCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === quotaTitle, "Quota Collapsible");
+        h.change(findNodes(quotaCol, (n) => n.type === "Select")[1]!, "20");
+        tree = h.render(`policy:${locale}:${colorScheme}:quota:weekly-changed`);
 
         const loopTitle = m.settings_loop_title({}, lo);
         const loopCol = mustFind(tree, (n) => n.type === "Collapsible" && n.props["title"] === loopTitle, "Loop Collapsible");
@@ -507,44 +530,48 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         hostId: "env:Gcp",
         connection: "Paired Gcp",
       };
-      const hRemote = mountScenario(baseScenario, {
-        storage: { activeHost: "env:Gcp" },
-        requests: {
-          "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-remote", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
-          "v1.snapshot": remoteSnap,
-          "v1.config.show": { ok: true, scope: "repo", policy: remoteSnap.policy, rubricsCatalog: remoteSnap.rubricsCatalog },
-        },
+        const hRemote = mountScenario(baseScenario, {
+          colorScheme,
+          storage: { activeHost: "env:Gcp" },
+          requests: {
+            "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-remote", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
+            "v1.snapshot": remoteSnap,
+            "v1.config.show": { ok: true, scope: "repo", policy: remoteSnap.policy, rubricsCatalog: remoteSnap.rubricsCatalog },
+          },
+        });
+        try {
+          hRemote.setup();
+          await hRemote.flush();
+          const remoteTree = hRemote.render(`policy:${locale}:${colorScheme}:remote-rubrics`);
+          expect(collectText(remoteTree)).toContain(m.rubrics_remote_local_only({}, lo));
+        } finally {
+          hRemote.dispose();
+        }
       });
-      try {
-        hRemote.setup();
-        await hRemote.flush();
-        const remoteTree = hRemote.render(`policy:${locale}:remote-rubrics`);
-        expect(collectText(remoteTree)).toContain(m.rubrics_remote_local_only({}, lo));
-      } finally {
-        hRemote.dispose();
-      }
-    });
+    }
   }
 
   for (const locale of ["zh-CN", "en"] as const) {
-    it(`validates Settings Host & System click-through (${locale}: ping, follow, locale, badge+info, guidance, diagnostics)`, async () => {
-      const lo = { locale };
-      const scenarioName = locale === "zh-CN" ? "settings_system" : "settings_system_en";
-      const baseScenario = scenarios[scenarioName]!;
-      const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
-      const remoteSnap: V1PanelSnapshot = {
-        ...baseSnap,
-        hostId: "env:Gcp",
-        connection: "Paired Gcp",
-      };
+    for (const colorScheme of ["dark", "light"] as const) {
+      it(`validates Settings Host & System click-through (${locale}, ${colorScheme}: ping, follow, locale, badge+info, guidance, diagnostics)`, async () => {
+        const lo = { locale };
+        const scenarioName = locale === "zh-CN" ? "settings_system" : "settings_system_en";
+        const baseScenario = scenarios[scenarioName]!;
+        const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+        const remoteSnap: V1PanelSnapshot = {
+          ...baseSnap,
+          hostId: "env:Gcp",
+          connection: "Paired Gcp",
+        };
 
-      const h = mountScenario(baseScenario, {
-        storage: { activeHost: "env:Gcp" },
-        requests: {
-          "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
-          "v1.snapshot": remoteSnap,
-        },
-      });
+        const h = mountScenario(baseScenario, {
+          colorScheme,
+          storage: { activeHost: "env:Gcp" },
+          requests: {
+            "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-1", repoRoot: "/repo", worktreePath: "/repo", displayName: "owlgate", branch: "main" },
+            "v1.snapshot": remoteSnap,
+          },
+        });
       try {
         h.setup();
         await h.flush();
@@ -651,12 +678,52 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         );
         h.change(langSelect, locale === "zh-CN" ? "en" : "zh-CN");
         await h.flush();
-        h.render(`system:${locale}:locale-switched`);
+        h.render(`system:${locale}:${colorScheme}:locale-switched`);
       } finally {
         h.dispose();
       }
-    });
+      });
+    }
   }
+
+  it("rejects an R-22 violation revealed only after opening an initially hidden interactive control (F4 negative integration)", async () => {
+    const baseScenario = scenarios["timeline_worktree_en"]!;
+    const baseSnap = baseScenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+    const mutatedSnap: V1PanelSnapshot = {
+      ...baseSnap,
+      pipelines: (baseSnap.pipelines ?? []).map((p, pIdx) =>
+        pIdx !== 0
+          ? p
+          : {
+              ...p,
+              findings: p.findings.map((f, fIdx) =>
+                fIdx === 1 ? { ...f, claim: "未翻译的中文阻断说明" } : f,
+              ),
+            },
+      ),
+    };
+    const h = mountScenario(baseScenario, {
+      colorScheme: "light",
+      requests: { "v1.snapshot": () => mutatedSnap },
+    });
+    try {
+      h.setup();
+      await h.flush();
+      // Collapsed state hides the finding claim, so initial render passes R-22
+      const initialTree = h.render("f4:negative:initial-collapsed");
+      const reviewR1Row = mustFind(
+        initialTree,
+        (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("Review R1"),
+        "collapsed Review R1 step row",
+      );
+      h.press(reviewR1Row);
+      await h.flush();
+      // Expanding step detail exposes the CJK leak inside the English view; post-interaction render must fail R-22
+      expect(() => h.render("f4:negative:expanded-step")).toThrow(/locale-en-cjk-leak/);
+    } finally {
+      h.dispose();
+    }
+  });
 
   it("validates initial loading (Skeleton before snapshot resolves), cli_missing, and offline degraded states", async () => {
     // 1. Initial loading Skeleton before snapshot resolves (after LOADING_INDICATOR_DELAY_MS = 150ms)
@@ -788,6 +855,25 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     }
   });
 
+  const SNAPSHOT_CLOCK_MS = new Date(2026, 11, 11, 12, 0, 0).getTime();
+
+  async function renderPinnedSnapshotScenario(name: string): Promise<{ readonly tree: unknown; readonly serialized: string }> {
+    vi.setSystemTime(SNAPSHOT_CLOCK_MS);
+    const pinnedScenarios = loadPanelCheckScenarios({ nowMs: SNAPSHOT_CLOCK_MS });
+    const scenario = pinnedScenarios[name]!;
+    const locale = scenario.storage?.["panel.locale"] === "en" ? "en" : "zh-CN";
+    const h = mountScenario(scenario, { colorScheme: "light" });
+    try {
+      h.setup();
+      await h.flush();
+      const tree = h.render(`snapshot:${name}`);
+      assertDesignSystemInvariants(tree, `snapshot:${name}`, { locale });
+      return { tree, serialized: serializePanelStructure(tree) };
+    } finally {
+      h.dispose();
+    }
+  }
+
   it("matches deterministic structural tree snapshots and keeps populated today KPIs across core scenarios (R-22)", async () => {
     const coreNames = [
       "timeline_worktree",
@@ -798,25 +884,65 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       "settings_system_en",
     ] as const;
 
-    for (const name of coreNames) {
-      const scenario = scenarios[name]!;
-      const locale = scenario.storage?.["panel.locale"] === "en" ? "en" : "zh-CN";
-      const h = mountScenario(scenario, { colorScheme: "light" });
-      try {
-        h.setup();
-        await h.flush();
-        const tree = h.render(`snapshot:${name}`);
-        assertDesignSystemInvariants(tree, `snapshot:${name}`, { locale });
-        const serialized = serializePanelStructure(tree);
+    vi.useFakeTimers();
+    try {
+      for (const name of coreNames) {
+        const { tree, serialized } = await renderPinnedSnapshotScenario(name);
         expect(serialized).toMatchSnapshot(name);
         if (name === "timeline_project" || name === "timeline_host_en") {
           // Non-drifting today timestamps must populate real KPI totals instead of "—"
           expect(collectText(tree)).toMatch(/\d+m\d+s/);
           expect(collectText(tree)).toMatch(/\d+\.\d+M tok/);
         }
-      } finally {
-        h.dispose();
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes worktree, project, and host snapshots and keeps populated daily totals when external clock is 00:05 and midday (F2)", async () => {
+    const clocks = [
+      { label: "00:05", ms: new Date(2026, 11, 11, 0, 5, 0).getTime() },
+      { label: "12:00", ms: new Date(2026, 11, 11, 12, 0, 0).getTime() },
+    ] as const;
+    const snapshotsByClock: Record<string, Record<string, string>> = {};
+
+    vi.useFakeTimers();
+    try {
+      for (const clock of clocks) {
+        vi.setSystemTime(clock.ms);
+        // First exercise unpinned loader at the external clock and verify project & host daily totals stay populated
+        const liveScenarios = loadPanelCheckScenarios();
+        for (const kpiScenario of ["timeline_project", "timeline_host_en"] as const) {
+          const hLive = mountScenario(liveScenarios[kpiScenario]!, { colorScheme: "light" });
+          try {
+            hLive.setup();
+            await hLive.flush();
+            const liveTree = hLive.render(`f2:${clock.label}:${kpiScenario}`);
+            expect(collectText(liveTree), `${clock.label} ${kpiScenario} duration`).toMatch(/\d+m\d+s/);
+            expect(collectText(liveTree), `${clock.label} ${kpiScenario} tokens`).toMatch(/\d+\.\d+M tok/);
+          } finally {
+            hLive.dispose();
+          }
+        }
+
+        // Next verify pinned structural snapshots for worktree, project, and host are identical regardless of external clock
+        snapshotsByClock[clock.label] = {};
+        for (const name of ["timeline_worktree", "timeline_project", "timeline_host_en"] as const) {
+          const { tree, serialized } = await renderPinnedSnapshotScenario(name);
+          snapshotsByClock[clock.label]![name] = serialized;
+          if (name === "timeline_project" || name === "timeline_host_en") {
+            expect(collectText(tree)).toMatch(/\d+m\d+s/);
+            expect(collectText(tree)).toMatch(/\d+\.\d+M tok/);
+          }
+        }
+      }
+      expect(snapshotsByClock["00:05"]).toEqual(snapshotsByClock["12:00"]);
+      expect(snapshotsByClock["00:05"]!["timeline_worktree"]).toContain('"17分钟前"');
+      expect(snapshotsByClock["00:05"]!["timeline_project"]).toContain('"8分钟前"');
+      expect(snapshotsByClock["00:05"]!["timeline_host_en"]).toContain('"40m ago"');
+    } finally {
+      vi.useRealTimers();
     }
   });
 

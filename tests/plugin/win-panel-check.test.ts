@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -15,10 +15,11 @@ function makeFakeSshBin(opts: {
   readonly mode: "forbid" | "ok" | "partial";
   readonly fixtureTar?: string;
   readonly raceCreateFiles?: { readonly dir: string; readonly files: Record<string, string> };
-}): { readonly binDir: string; readonly callLog: string; readonly downloadDestLog: string } {
+}): { readonly binDir: string; readonly callLog: string; readonly downloadDestLog: string; readonly launchLog: string } {
   const binDir = mkdtempSync(join(tmpdir(), "owlgate-fake-ssh-"));
   const callLog = join(binDir, "calls.log");
   const downloadDestLog = join(binDir, "download-dest.log");
+  const launchLog = join(binDir, "launch.log");
   const raceScript = opts.raceCreateFiles
     ? `node -e '
   const fs = require("node:fs");
@@ -67,6 +68,7 @@ fi
 if [[ "$decoded" == *"Remove-Item"* ]]; then
   exit 0
 fi
+printf '%s\\n' "$decoded" >> "${launchLog}"
 ${raceScript}
 if [[ "${opts.mode}" == "ok" ]]; then
   echo "[win-panel-check] SHOTS_STATUS=ok"
@@ -102,7 +104,7 @@ exit 0
   writeFileSync(scpPath, scpScript, "utf8");
   chmodSync(sshPath, 0o755);
   chmodSync(scpPath, 0o755);
-  return { binDir, callLog, downloadDestLog };
+  return { binDir, callLog, downloadDestLog, launchLog };
 }
 
 function makeFixtureTarball(files: Record<string, string>): { readonly dir: string; readonly tarPath: string } {
@@ -588,12 +590,36 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     const rubricsEn = resolveChangedPanelTargets(["src/apps/plugin/panel/rubrics.ts"], { locale: "en" });
     expect(rubricsEn.views).toEqual(["settings_policy_en"]);
 
+    const delegationExpectedAll = [
+      "timeline_worktree",
+      "timeline_worktree_en",
+      "timeline_host",
+      "timeline_host_en",
+      "delegation_active",
+      "delegation_active_en",
+      "settings_policy",
+      "settings_policy_en",
+    ];
+    for (const delFile of ["src/apps/plugin/panel/delegation.ts", "src/apps/plugin/delegation-demos.ts"]) {
+      const both = resolveChangedPanelTargets([delFile]);
+      expect(both.skip, delFile).toBe(false);
+      expect(both.fullRebuild, delFile).toBe(false);
+      expect(both.views, delFile).toEqual(delegationExpectedAll);
+
+      const zhOnly = resolveChangedPanelTargets([delFile], { locale: "zh-CN" });
+      expect(zhOnly.views, `${delFile} zh-CN`).toEqual(["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"]);
+
+      const enOnly = resolveChangedPanelTargets([delFile], { locale: "en" });
+      expect(enOnly.views, `${delFile} en`).toEqual(["timeline_worktree_en", "timeline_host_en", "delegation_active_en", "settings_policy_en"]);
+    }
+
     const enCatalogOnly = resolveChangedPanelTargets(["messages/en.json"]);
     expect(enCatalogOnly.locales).toEqual(["en"]);
     expect(enCatalogOnly.views.every((v) => v.endsWith("_en"))).toBe(true);
+    expect(enCatalogOnly.views).toContain("delegation_active_en");
     expect(resolveChangedPanelTargets(["messages/en.json"], { locale: "zh-CN" }).skip).toBe(true);
 
-    // Fail-closed: any unmapped plugin/shared file triggers full visual rebuild
+    // Fail-closed: any unmapped plugin/shared file triggers full visual rebuild (7 base views x 2 locales = 14)
     for (const unmapped of [
       "src/apps/plugin/policy-format.ts",
       "src/apps/plugin/worker.ts",
@@ -605,7 +631,186 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       const res = resolveChangedPanelTargets([unmapped]);
       expect(res.skip, unmapped).toBe(false);
       expect(res.fullRebuild, unmapped).toBe(true);
-      expect(res.views.length, unmapped).toBe(12);
+      expect(res.views.length, unmapped).toBe(14);
+      expect(res.views, unmapped).toContain("delegation_active");
+      expect(res.views, unmapped).toContain("delegation_active_en");
+    }
+  });
+
+  function makeTempGitPluginRepo(): { readonly dir: string; readonly scriptPath: string } {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-changed-repo-"));
+    const dirs = [
+      "assets",
+      "bin",
+      "src/apps/plugin/panel",
+      "src/apps/shared",
+      "src/kernel",
+      "src/ports",
+      "tools",
+    ];
+    for (const rel of dirs) mkdirSync(join(dir, rel), { recursive: true });
+    writeFileSync(join(dir, "orca-plugin.json"), "{}\n", "utf8");
+    writeFileSync(join(dir, "package.json"), "{}\n", "utf8");
+    writeFileSync(join(dir, "bin/owlgate-worker.bundle.mjs"), "// bundle\n", "utf8");
+    writeFileSync(join(dir, "src/apps/plugin/panel/delegation.ts"), "export const v = 1;\n", "utf8");
+    writeFileSync(join(dir, "src/apps/plugin/delegation-demos.ts"), "export const d = 1;\n", "utf8");
+    writeFileSync(join(dir, "tools/orca-panel-smoke.mjs"), "// smoke\n", "utf8");
+    writeFileSync(join(dir, "tools/orca-smoke-assert.mjs"), "// assert\n", "utf8");
+    writeFileSync(join(dir, "tools/panel-shots.ps1"), "# shots\n", "utf8");
+    copyFileSync(join(REPO_ROOT, "tools/win-panel-check.sh"), join(dir, "tools/win-panel-check.sh"));
+    copyFileSync(join(REPO_ROOT, "tools/resolve-changed-panel-views.mjs"), join(dir, "tools/resolve-changed-panel-views.mjs"));
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "OwlGate Test",
+      GIT_AUTHOR_EMAIL: "test@owlgate.local",
+      GIT_COMMITTER_NAME: "OwlGate Test",
+      GIT_COMMITTER_EMAIL: "test@owlgate.local",
+    };
+    execFileSync("git", ["init", "-q"], { cwd: dir, env: gitEnv });
+    execFileSync("git", ["add", "."], { cwd: dir, env: gitEnv });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir, env: gitEnv });
+    execFileSync("git", ["branch", "-f", "base-ref", "HEAD"], { cwd: dir, env: gitEnv });
+    return { dir, scriptPath: join(dir, "tools/win-panel-check.sh") };
+  }
+
+  function extractViewsFromLaunchLog(launchLogPath: string): string[] {
+    const raw = readFileSync(launchLogPath, "utf8");
+    const m = raw.match(/-Views '([^']+)'/);
+    return m ? m[1]!.split(",").filter(Boolean) : [];
+  }
+
+  it("fails closed to full coverage when git base ref is unavailable or has no merge-base, while skipping clean empty diffs (F1)", () => {
+    const repo = makeTempGitPluginRepo();
+    const resolverPath = join(REPO_ROOT, "tools/resolve-changed-panel-views.mjs");
+    try {
+      // 1. Clean empty diff against valid base skips cleanly
+      const cleanRes = spawnSync(
+        process.execPath,
+        [resolverPath, "--base", "base-ref", "--cwd", repo.dir],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(cleanRes.status, cleanRes.stderr).toBe(0);
+      expect(JSON.parse(cleanRes.stdout)).toMatchObject({ skip: true, fullRebuild: false, changedCount: 0, views: [] });
+
+      // 2. Unavailable base ref fails closed to full coverage (14 views including delegation_active/_en)
+      const missingRes = spawnSync(
+        process.execPath,
+        [resolverPath, "--base", "missing-review-ref", "--cwd", repo.dir],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(missingRes.status).toBe(0);
+      expect(missingRes.stderr).toContain("falling back to full coverage");
+      const missingJson = JSON.parse(missingRes.stdout) as { skip: boolean; fullRebuild: boolean; discoveryFailed: boolean; views: string[] };
+      expect(missingJson.skip).toBe(false);
+      expect(missingJson.fullRebuild).toBe(true);
+      expect(missingJson.discoveryFailed).toBe(true);
+      expect(missingJson.views).toHaveLength(14);
+      expect(missingJson.views).toContain("delegation_active");
+      expect(missingJson.views).toContain("delegation_active_en");
+
+      // 3. Checkout with no merge base (orphan branch) fails closed to full coverage
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: "OwlGate Test",
+        GIT_AUTHOR_EMAIL: "test@owlgate.local",
+        GIT_COMMITTER_NAME: "OwlGate Test",
+        GIT_COMMITTER_EMAIL: "test@owlgate.local",
+      };
+      execFileSync("git", ["checkout", "--orphan", "orphan-no-base"], { cwd: repo.dir, env: gitEnv, stdio: "ignore" });
+      execFileSync("git", ["add", "."], { cwd: repo.dir, env: gitEnv });
+      execFileSync("git", ["commit", "-q", "-m", "orphan"], { cwd: repo.dir, env: gitEnv });
+
+      const noMergeBaseRes = spawnSync(
+        process.execPath,
+        [resolverPath, "--base", "base-ref", "--cwd", repo.dir],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(noMergeBaseRes.status).toBe(0);
+      expect(noMergeBaseRes.stderr).toContain("falling back to full coverage");
+      const orphanJson = JSON.parse(noMergeBaseRes.stdout) as { skip: boolean; fullRebuild: boolean; discoveryFailed: boolean; views: string[] };
+      expect(orphanJson.skip).toBe(false);
+      expect(orphanJson.fullRebuild).toBe(true);
+      expect(orphanJson.discoveryFailed).toBe(true);
+      expect(orphanJson.views).toHaveLength(14);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!CAN_RUN_BASH)("passes resolved delegation_active/_en views and full-coverage fallback into win-panel-check.sh --shots --changed (F1/F3)", () => {
+    const repo = makeTempGitPluginRepo();
+    const fixture = makeFixtureTarball({
+      "delegation_active-dark-360.png": "FAKE-PNG",
+      "run.log": "mode: scenario\ndelegation_active dark 360 -> ok\n",
+    });
+    const outRoot = mkdtempSync(join(tmpdir(), "owlgate-changed-out-"));
+    try {
+      const runCheck = (args: readonly string[], tag: string) => {
+        const fake = makeFakeSshBin({ mode: "ok", fixtureTar: fixture.tarPath });
+        const outDir = join(outRoot, tag);
+        const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+        try {
+          const res = spawnSync("bash", [repo.scriptPath, "--shots", "--changed", ...args, "--out", outDir], {
+            cwd: repo.dir,
+            env,
+            encoding: "utf8",
+          });
+          const launchText = existsSync(fake.launchLog) ? readFileSync(fake.launchLog, "utf8") : "";
+          const views = existsSync(fake.launchLog) ? extractViewsFromLaunchLog(fake.launchLog) : [];
+          return { res, launchText, views };
+        } finally {
+          rmSync(fake.binDir, { recursive: true, force: true });
+        }
+      };
+
+      // 1. Clean empty diff skips --shots
+      const clean = runCheck(["--base", "base-ref"], "clean");
+      expect(clean.res.status, clean.res.stderr).toBe(0);
+      expect(clean.res.stdout).toContain("SHOTS_STATUS=skipped");
+      expect(clean.launchText).not.toContain("-DoShots");
+
+      // 2. Unavailable base ref falls back to full coverage (all 14 views including delegation_active/_en)
+      const missing = runCheck(["--base", "missing-review-ref"], "missing");
+      expect(missing.res.status, missing.res.stderr).toBe(0);
+      expect(missing.launchText).toContain("-DoShots");
+      expect(missing.views).toHaveLength(14);
+      expect(missing.views).toContain("delegation_active");
+      expect(missing.views).toContain("delegation_active_en");
+
+      // 3. Changing src/apps/plugin/panel/delegation.ts passes delegation_active & delegation_active_en to the capture runner
+      writeFileSync(join(repo.dir, "src/apps/plugin/panel/delegation.ts"), "export const v = 2;\n", "utf8");
+      const delAll = runCheck(["--base", "base-ref"], "del-all");
+      expect(delAll.res.status, delAll.res.stderr).toBe(0);
+      expect(delAll.views).toEqual([
+        "timeline_worktree",
+        "timeline_worktree_en",
+        "timeline_host",
+        "timeline_host_en",
+        "delegation_active",
+        "delegation_active_en",
+        "settings_policy",
+        "settings_policy_en",
+      ]);
+
+      const delEn = runCheck(["--base", "base-ref", "--locale", "en"], "del-en");
+      expect(delEn.res.status, delEn.res.stderr).toBe(0);
+      expect(delEn.views).toEqual(["timeline_worktree_en", "timeline_host_en", "delegation_active_en", "settings_policy_en"]);
+
+      const delZh = runCheck(["--base", "base-ref", "--locale", "zh-CN"], "del-zh");
+      expect(delZh.res.status, delZh.res.stderr).toBe(0);
+      expect(delZh.views).toEqual(["timeline_worktree", "timeline_host", "delegation_active", "settings_policy"]);
+
+      // 4. Changing src/apps/plugin/delegation-demos.ts also selects delegation_active/_en
+      execFileSync("git", ["checkout", "--", "src/apps/plugin/panel/delegation.ts"], { cwd: repo.dir });
+      writeFileSync(join(repo.dir, "src/apps/plugin/delegation-demos.ts"), "export const d = 2;\n", "utf8");
+      const demosAll = runCheck(["--base", "base-ref"], "demos-all");
+      expect(demosAll.res.status, demosAll.res.stderr).toBe(0);
+      expect(demosAll.views).toContain("delegation_active");
+      expect(demosAll.views).toContain("delegation_active_en");
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+      rmSync(fixture.dir, { recursive: true, force: true });
+      rmSync(outRoot, { recursive: true, force: true });
     }
   });
 
