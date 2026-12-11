@@ -53,7 +53,7 @@ owlgate why HEAD
 | `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
 | `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE`、可用模型、候选表、平台权限与钩子 |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
-| `owlgate review --skip --reason <text>` | 显式放行当前 HEAD（写 `success` 且描述含「用户跳过」，决策表记 `skipped`） |
+| `owlgate review --skip --reason <text>` | 显式放行当前 HEAD（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
 | `owlgate oracle plan <file>` | 编码前方案评审（`APPROVE` / `REVISE`），记录方案哈希并在审查时附给 Reviewer |
 | `owlgate oracle decide <file>` | `resting` 状态下对可逆 L1 选项做代理决策（`DECIDE` 附非空 `rollback_plan` / `ESCALATE_HUMAN`） |
 | `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
@@ -62,10 +62,16 @@ owlgate why HEAD
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
 | `owlgate status [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
 | `owlgate report [--since <iso>] [--json]` | 周期/晨间简报，供 Orca automation 定时调用 |
-| `owlgate presence online\|resting` | 切换在线/休息状态（影响 `oracle decide`） |
+| `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
+| `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
 | `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
-| `owlgate config show\|set\|path` | 查看或修改 `.owlgate/policy.yaml` |
+| `owlgate config show\|set\|unset\|promote\|path` | 查看或修改全局与仓库两层策略配置 |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子 |
+| `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
+| `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
+| `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
+| `owlgate upgrade [--check] [--version]` | 检查最新 OwlGate CLI 版本并输出手动升级指引 |
 | `owlgate version` | 输出版本与协议范围 |
 
 ### 统一退出码
@@ -74,16 +80,15 @@ owlgate why HEAD
 
 ## Orca 插件面板
 
-侧栏面板（`src/apps/plugin/panel.tsx`）采用两栏主视图加底部设置入口，不重复渲染对话内容：
+侧栏面板（`src/apps/plugin/panel.tsx`）采用跟随 Orca 当前 worktree 的时间线检查器设计，不重复渲染对话内容，并内置编译期中英文双语界面（自动跟随 Orca 语言或手动切换）：
 
-- **主视图（2 个页签）**：
-  - **Reviewer**：展示分支、结论、轮数、已仲裁/同家族标记、模型与 `totalTokens`（直接从 Orca `agent.listSessions` 读取），点击行聚焦运行中终端、通过 `agent.resume` 恢复已结束会话，或回退打开工作区。
-  - **Oracle**：展示方案/决策/仲裁记录、结论、模型与 `totalTokens`，支持点击跳转。
-  - **主机与底栏控制**：切换本机与已配对的 Orca 远程环境（`env:<name>`）、切换仓库、刷新状态、暂停/恢复派发、安装或同步插件内置 CLI，以及打开右下角「设置」。
-- **设置视图（3 个子页签）**：
-  - **模型**：读取 Orca 可用模型目录，交互编辑 Oracle 与 Reviewer 候选链及思考强度。
-  - **策略**：查看规则摘要、执行「试跑当前改动」、调整跨家族策略、轮数/token 上限与 `presence`（在线/休息托管），并将配置保存到本机或配对主机的 `.owlgate/policy.yaml`。
-  - **系统**：查看插件与 CLI 版本、在本机或配对主机安装/重装插件内置 CLI、只读检查 GitHub 新版本标签、查看/复制/导出/清空脱敏排查日志，以及查看提示词模板。
+- **时间线主视图（3 个范围：`Worktree` / `项目` / `机器`）**：
+  - **Worktree**：按时间倒序串联 Oracle 方案评审、Reviewer 多轮审查、发现/修复的问题、争议仲裁、模型、耗时与 `totalTokens`。点击步骤原地展开详情，支持直接跳转终端/恢复会话（`agent.resume`）与定位源码文件（`editor.open`）。
+  - **项目 / 机器**：汇总当前仓库下多个 worktree 或当前主机上全部仓库的门禁状态。
+  - **顶栏、状态栏与底栏控制**：切换本机与已配对的 Orca 远程环境（`env:<name>`）、通过 Orca 状态栏或快捷键 `Mod+Alt+G` 开关侧栏、一键授予或撤销带时效的**托管租约**、暂停/恢复派发，以及打开「设置」。
+- **设置视图（2 个子页签）**：
+  - **审查与策略**：编辑全局与仓库两层策略（跨家族规则、Oracle / Reviewer 候选链与思考强度、轮数与 token 上限）、设置各 Agent **配额下限**（`quotas`）、配置**休息托管**静默时段（含 IANA 时区）与自定义探测脚本、执行「试跑当前改动」（`policy test`），并将配置保存到本机或配对主机。
+  - **主机与系统**：管理 **Agent 自动提醒**钩子（`guidance`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
 
 ### 配对主机执行与插件目录外写入说明
 
@@ -195,3 +200,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [架构分层与策略扩展](./docs/guide/extending.md)
 - [协议、Schema 与数据存储](./docs/protocol.md)
 - [ADR-0003：Oracle + Reviewer 策略层重构](./docs/adr/0003-oracle-reviewer-policy-layer.md)
+- [README 与插件展示资源维护手册](./docs/guide/maintaining-showcase.md)
