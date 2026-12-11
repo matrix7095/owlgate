@@ -74,7 +74,7 @@ type SwitchWriteLane<T> = { inFlight: boolean; pending?: { value: T; repoRoot?: 
 type ConfigMutation = { readonly kind: "save"; readonly patch: PolicySavePatch } | { readonly kind: "unset" | "promote"; readonly keys: readonly string[] };
 type ModelsFetchRes = { readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string };
 
-const CLI_MISSING_WARN_RE = /\bcliMissing\b|agent cli is missing|\bcli is missing\b/i;
+const CLI_MISSING_WARN_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
 
 export function mergeModelCatalogWithCache(
   prevModels: readonly ModelOptionView[],

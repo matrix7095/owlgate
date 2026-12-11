@@ -247,7 +247,7 @@ function formatWindowPairLine(
 
 export type AgentCatalogIssue = "stale_token" | "not_signed_in" | "cli_missing" | "catalog_unavailable" | null;
 
-const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|agent cli is missing|\bcli is missing\b/i;
+const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
 const CATALOG_SIGNED_OUT_RE = /account is signed out|not signed in|\bnotSignedIn\b/i;
 
 export function classifyAgentCatalogIssue(

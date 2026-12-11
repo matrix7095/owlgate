@@ -9234,13 +9234,18 @@ if (args[0] === "worktree" && args[1] === "list") {
     });
     expect(modelNotFound.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
 
-    // Explicit CLI missing drops stale models for that agent
-    const cliMissing = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
-      models: [codexAstra],
-      warnings: ["claude: The agent CLI is missing."],
-      error: "claude: The agent CLI is missing.",
-    });
-    expect(cliMissing.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+    for (const cliMsg of [
+      "claude: The agent CLI is missing.",
+      "claude: The agent CLI is not installed.",
+      "claude: Agent CLI not found.",
+    ]) {
+      const cliMissing = mergeModelCatalogWithCache([claudeOpus, codexAstra], {
+        models: [codexAstra],
+        warnings: [cliMsg],
+        error: cliMsg,
+      });
+      expect(cliMissing.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+    }
 
     // Clean fetch without warnings drops uninstalled agent cleanly
     const uninstalled = mergeModelCatalogWithCache([claudeOpus, codexAstra], { models: [codexAstra] });
@@ -9359,6 +9364,25 @@ if (args[0] === "worktree" && args[1] === "list") {
       const hydrated = (await h2.get("v1.models.list")!({ hostId: "local", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
       expect(hydrated.cached).toBe(true);
       expect(hydrated.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra", "claude/opus"]);
+
+      // Regression: warm Claude/Codex cache refreshed with explicit missing-CLI warnings omits Claude in refresh & persisted cache
+      let hCur = h2;
+      for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
+        nextModelsRes = { models: [claudeOpus, codexAstra] };
+        const rewarmed = (await hCur.get("v1.models.list")!({ hostId: "local", force: true })) as { models: readonly { id: string }[] };
+        expect(rewarmed.models.map((m) => m.id)).toEqual(["claude/opus", "codex/gpt-6.2-astra"]);
+
+        nextModelsRes = { models: [codexAstra], warnings: [cliMsg], error: cliMsg };
+        const refreshed = (await hCur.get("v1.models.list")!({ hostId: "local", force: true })) as { models: readonly { id: string }[]; warnings?: readonly string[] };
+        expect(refreshed.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+        expect(refreshed.warnings).toEqual([cliMsg]);
+        await deactivate();
+
+        hCur = startWorker();
+        const persistedAfterMissing = (await hCur.get("v1.models.list")!({ hostId: "local", cachedOnly: true })) as { cached?: boolean; models: readonly { id: string }[] };
+        expect(persistedAfterMissing.cached).toBe(true);
+        expect(persistedAfterMissing.models.map((m) => m.id)).toEqual(["codex/gpt-6.2-astra"]);
+      }
     } finally {
       await deactivate();
       rmSync(tmpDir, { recursive: true, force: true });

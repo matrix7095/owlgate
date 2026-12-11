@@ -11325,5 +11325,23 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     expect(collectText(hHealthyCatalog.Panel())).not.toContain("登录凭证需刷新");
     expect(collectText(hHealthyCatalog.Panel())).toContain("短期登录凭证已过期，运行一次后恢复");
+
+    // Case 5: explicit missing-CLI warnings report the omitted candidate as uninstalled rather than retryable catalog unavailable
+    for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
+      const hCliMissing = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+        "v1.snapshot": () => baseSnap,
+        "v1.models.list": () => ({ ok: true, hostId: "local", models: [codexOpt], warnings: [cliMsg], error: cliMsg }),
+        "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [], installedAgents: ["codex"] }),
+        "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+      });
+      hCliMissing.setup({ subscriptions: [] });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      selectMainTab(hCliMissing.Panel(), "settings");
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const missingText = collectText(hCliMissing.Panel());
+      expect(missingText).toContain("当前主机未安装");
+      expect(missingText).not.toContain("模型目录暂不可用");
+    }
   });
 });

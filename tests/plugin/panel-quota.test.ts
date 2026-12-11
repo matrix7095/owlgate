@@ -132,7 +132,13 @@ describe("panel quota helpers & remote quota transport", () => {
     expect(classifyAgentCatalogIssue("claude", ["claude: The provider did not return a model listing for this host and workspace."], staleSnap)).toBe("stale_token");
     expect(classifyAgentCatalogIssue("claude", ["orca: agent_installed_failed"], staleSnap)).toBe("stale_token");
     expect(classifyAgentCatalogIssue("claude", ["claude: The provider account is signed out."], staleSnap)).toBe("not_signed_in");
-    expect(classifyAgentCatalogIssue("claude", ["claude: The agent CLI is missing."], staleSnap)).toBe("cli_missing");
+    for (const cliMsg of [
+      "claude: The agent CLI is missing.",
+      "claude: The agent CLI is not installed.",
+      "claude: Agent CLI not found.",
+    ]) {
+      expect(classifyAgentCatalogIssue("claude", [cliMsg], staleSnap)).toBe("cli_missing");
+    }
     expect(classifyAgentCatalogIssue("claude", ["claude: model not found"], [])).toBe("catalog_unavailable");
     expect(classifyAgentCatalogIssue("claude", ["claude: timeout"], [])).toBe("catalog_unavailable");
   });

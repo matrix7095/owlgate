@@ -45238,7 +45238,7 @@ var MAX_FAIL_BACKOFF_MS = 3e5;
 var REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"];
 var LOCAL_AGENT_NAMES = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
 var activeWorkerCleanups = /* @__PURE__ */ new Set();
-var CLI_MISSING_WARN_RE = /\bcliMissing\b|agent cli is missing|\bcli is missing\b/i;
+var CLI_MISSING_WARN_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
 function mergeModelCatalogWithCache(prevModels, nextRes) {
   if (prevModels.length === 0) return nextRes;
   const rawWarnings = nextRes.warnings?.length ? nextRes.warnings : nextRes.error ? nextRes.error.split(";") : [];
