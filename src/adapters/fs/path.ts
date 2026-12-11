@@ -1,4 +1,14 @@
 import { realpathSync } from "node:fs";
+import { join } from "node:path";
+
+export function expandLeadingTilde(input: string, homeDir: string, platform: NodeJS.Platform = process.platform): string {
+  const trimmed = input.trim();
+  if (trimmed === "~") return homeDir;
+  if (trimmed.startsWith("~/") || (platform === "win32" && trimmed.startsWith("~\\"))) {
+    return join(homeDir, trimmed.slice(2));
+  }
+  return trimmed;
+}
 
 export function normalizePathFormat(input: string): string {
   if (!input) return "";

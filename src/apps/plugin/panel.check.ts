@@ -16,6 +16,7 @@ const SAMPLE_MODELS: readonly ModelOptionView[] = [
   mkModel("codex", "gpt-6.2-astra", "openai", "GPT-6.2-Astra", ["low", "medium", "high", "xhigh"]),
   mkModel("antigravity", "gemini-3.5-pro", "gemini", "Gemini 3.5 Pro", ["low", "medium", "high"]),
   mkModel("opencode", "deepseek-r1", "deepseek", "DeepSeek R1", ["high"]),
+  mkModel("pi", "magpie/codex/gpt-6.2-astra", "openai", "GPT-6.2 Astra", ["low", "medium", "high", "xhigh"]),
 ];
 const mkRule = (index: number, when: string, then: string, title: string, actionLabel: string, actionTone: PolicyRuleSummaryView["actionTone"], subtitle?: string): PolicyRuleSummaryView =>
   ({ index, when, then, title, ...(subtitle ? { subtitle } : {}), actionLabel, actionTone });
@@ -147,6 +148,7 @@ const SAMPLE_GUIDANCE_AGENTS = [
   mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }, null),
   mkAgent("codex", "Codex", "needs_trust", "钩子已写入，等待 Codex 信任确认", "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", { path: "/home/dev/.codex/hooks.json", trusted: false }, "needs_trust"),
   mkAgent("opencode", "OpenCode", "not_installed", "未安装", null, undefined, "install"),
+  mkAgent("pi", "Pi", "active", "已生效", null, { path: "/home/dev/.pi/agent/extensions/owlgate-guidance.js", trusted: null }, null),
 ];
 
 const baseRequests = (snap: V1PanelSnapshot, extra: Record<string, unknown> = {}) => {

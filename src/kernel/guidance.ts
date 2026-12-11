@@ -1,7 +1,8 @@
 export { buildOpenCodeGuidancePluginSource, inspectOpenCodePluginSource, OWLGATE_OPENCODE_PLUGIN_FILENAME, OWLGATE_OPENCODE_PLUGIN_MARKER } from "./opencode-guidance-plugin.js";
+export { buildPiGuidanceExtensionSource, inspectPiExtensionSource, OWLGATE_PI_EXTENSION_FILENAME, OWLGATE_PI_EXTENSION_MARKER } from "./pi-guidance-extension.js";
 
-export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode";
-export type GuidanceClient = "claude" | "codex" | "agy" | "opencode";
+export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode" | "pi";
+export type GuidanceClient = "claude" | "codex" | "agy" | "opencode" | "pi";
 export type GuidanceEvent = "session_start" | "turn_start";
 export type GuidanceAgentState = "active" | "paused_by_switch" | "not_installed" | "partial" | "needs_trust" | "disabled_by_user" | "unsupported";
 export type GuidanceReasonCode = GuidanceAgentState;
@@ -29,7 +30,7 @@ export interface CodexTrustReceipt {
   readonly confirmed: readonly string[]; readonly disabled: readonly string[]; readonly unresolved: readonly string[]; readonly persistedOnly: readonly string[];
 }
 
-export const SUPPORTED_GUIDANCE_AGENTS: readonly GuidanceAgentId[] = ["claude", "antigravity", "codex", "opencode"];
+export const SUPPORTED_GUIDANCE_AGENTS: readonly GuidanceAgentId[] = ["claude", "antigravity", "codex", "opencode", "pi"];
 export const OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance";
 export const OWLGATE_GUIDANCE_TIMEOUT_SEC = 5;
 export const CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed";
@@ -43,7 +44,7 @@ const HOOK_EVENT_SPECS = [
   { eventKey: "UserPromptSubmit", trustEvent: "user_prompt_submit", event: "turn_start" },
 ] as const;
 
-export const isSupportedGuidanceAgent = (id: string): id is GuidanceAgentId => id === "claude" || id === "antigravity" || id === "codex" || id === "opencode";
+export const isSupportedGuidanceAgent = (id: string): id is GuidanceAgentId => id === "claude" || id === "antigravity" || id === "codex" || id === "opencode" || id === "pi";
 export const normalizeGuidanceAgentId = (raw: string): string => { const l = raw.trim().toLowerCase(); return l === "agy" || l === "antigravity" ? "antigravity" : l; };
 export const isPosixSafeLauncherPath = (p: string): boolean => POSIX_SAFE_QUOTED_PATH_RE.test(p);
 
@@ -362,7 +363,7 @@ export const buildUnreviewedCommitsReminderText = (branch: string | null, headSh
 
 export function formatHookRemindOutput(client: GuidanceClient, event: GuidanceEvent, text: string | null): string {
   if (!text?.trim()) return "{}\n";
-  if (client === "opencode") return `${JSON.stringify({ text })}\n`;
+  if (client === "opencode" || client === "pi") return `${JSON.stringify({ text })}\n`;
   if (client === "agy") return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }], ...(event === "session_start" ? {} : { terminationBehavior: "" }) })}\n`;
   return `${JSON.stringify({ hookSpecificOutput: { hookEventName: event === "session_start" ? "SessionStart" : "UserPromptSubmit", additionalContext: text } })}\n`;
 }
