@@ -112,8 +112,8 @@ const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 
 const DEFAULT_HOSTS: readonly HostOptionView[] = [{ hostId: "local", label: "Local", kind: "local", reachable: true, stale: false }];
-const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
-const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode"] as const;
+const AGENT_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi" };
+const KNOWN_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"] as const;
 const EFFORT_VALUES: readonly Effort[] = ["low", "medium", "high", "xhigh"];
 function getFamilyModeOptions(locale: SupportedLocale): readonly { readonly value: ReviewerFamilyMode; readonly label: string }[] {
   return [
@@ -468,7 +468,8 @@ export function modelIconPath(agent: string, model: string, isDark: boolean): st
   if (a === "codex" || /gpt|codex|(?:^|[/-])o[134](?:$|[.-])/.test(m)) return themed("openai");
   for (const name of ["gemini", "deepseek", "qwen"] as const) if (m.includes(name)) return `assets/icons/${name}.png`;
   if (a === "grok" || m.includes("grok")) return themed("grok");
-  return a === "opencode" ? themed("opencode") : null;
+  if (a === "opencode") return themed("opencode");
+  return a === "pi" ? themed("pi") : null;
 }
 
 function cleanCatalogWarningLine(raw: string): string {

@@ -1066,6 +1066,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ["opencode", "qwen-3"],
       ["opencode", "grok-3"],
       ["opencode", "custom-model"],
+      ["pi", "magpie/codex/gpt-6.2-astra"],
+      ["pi", "custom-model"],
+      ["pi", ""],
     ] as const) {
       for (const isDark of [true, false]) {
         const iconPath = modelIconPath(agent, model, isDark);

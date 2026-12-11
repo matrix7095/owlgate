@@ -58,7 +58,7 @@ const MODEL_TTL_MS = 600_000, GUIDANCE_TTL_MS = 600_000, QUOTA_TTL_MS = 120_000,
 const MAX_LIVE_TERMINAL_ENTRIES = 200;
 const FAIL_COOLDOWN_MS = 10_000, MAX_FAIL_BACKOFF_MS = 300_000;
 const REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
-const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode" };
+const LOCAL_AGENT_NAMES: Readonly<Record<string, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", opencode: "OpenCode", pi: "Pi" };
 const activeWorkerCleanups = new Set<() => Promise<void> | void>();
 
 type CachedModelEntry = { readonly atMs: number; readonly ttlMs: number; readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string };

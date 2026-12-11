@@ -7,9 +7,11 @@ import { describe, expect, it } from "vitest";
 import {
   discoverClaudeSettingsPaths,
   discoverOpenCodePluginPaths,
+  discoverPiExtensionPaths,
   inspectClientGuidanceHooks,
   installClientGuidanceHooks,
   resolveOpenCodeGlobalConfigDir,
+  resolvePiAgentDir,
   uninstallClientGuidanceHooks,
 } from "../../src/adapters/fs/client-hooks.js";
 import { canonicalCodexHooksJsonPath, hashCodexHookIdentity } from "../../src/adapters/fs/codex-hook-trust.js";
@@ -17,6 +19,7 @@ import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands
 import { runCli } from "../../src/apps/cli/index.js";
 import {
   buildOpenCodeGuidancePluginSource,
+  buildPiGuidanceExtensionSource,
   codexHookIdentity,
   codexSlotsTrust,
   buildGuidanceHookCommand,
@@ -26,6 +29,7 @@ import {
   inspectClaudeSettingsHooks,
   inspectCodexHooks,
   inspectOpenCodePluginSource,
+  inspectPiExtensionSource,
   isOwlgateSpecPrompt,
   mergeAntigravityHooks,
   mergeClaudeSettingsHooks,
@@ -33,6 +37,8 @@ import {
   OWLGATE_GUIDANCE_HOOK_KEY,
   OWLGATE_OPENCODE_PLUGIN_FILENAME,
   OWLGATE_OPENCODE_PLUGIN_MARKER,
+  OWLGATE_PI_EXTENSION_FILENAME,
+  OWLGATE_PI_EXTENSION_MARKER,
   parseCodexHookTrustState,
   removeAntigravityHooks,
   removeClaudeSettingsHooks,
@@ -1496,6 +1502,297 @@ describe("OpenCode interim guidance plugin", () => {
     } finally {
       process.argv.length = 0;
       process.argv.push(...prevArgv);
+      for (const k of savedKeys) {
+        if (prevEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = prevEnv[k];
+      }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Pi guidance extension", () => {
+  it("resolves PI_CODING_AGENT_DIR, installs/inspects/repairs/uninstalls idempotently, and refuses non-owned files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-pi-fs-"));
+    try {
+      const homeDir = join(tmp, "home");
+      const customAgentDir = join(tmp, "custom-pi");
+      const distinctCwd = join(tmp, "checkout");
+      mkdirSync(distinctCwd, { recursive: true });
+      expect(resolvePiAgentDir({ homeDir, env: { HOME: homeDir } })).toBe(join(homeDir, ".pi", "agent"));
+      expect(resolvePiAgentDir({ homeDir, env: { HOME: homeDir, PI_CODING_AGENT_DIR: customAgentDir } })).toBe(customAgentDir);
+      expect(resolvePiAgentDir({ homeDir, env: { HOME: homeDir, PI_CODING_AGENT_DIR: "~/pi-profile" } })).toBe(join(homeDir, "pi-profile"));
+      expect(resolvePiAgentDir({ homeDir, env: { HOME: homeDir, PI_CODING_AGENT_DIR: "~" } })).toBe(homeDir);
+      expect(resolvePiAgentDir({ homeDir: "C:\\Users\\dev", platform: "win32", env: { USERPROFILE: "C:\\Users\\dev", PI_CODING_AGENT_DIR: "~\\pi-profile" } })).toBe(join("C:\\Users\\dev", "pi-profile"));
+
+      const prevCwd = process.cwd();
+      try {
+        process.chdir(distinctCwd);
+        const tildeOpts = { homeDir, env: { HOME: homeDir, PI_CODING_AGENT_DIR: "~/pi-profile" } };
+        const tildeExt = join(homeDir, "pi-profile", "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+        const tildeInst = installClientGuidanceHooks("pi", tildeOpts);
+        expect(tildeInst.updatedPaths).toEqual([tildeExt]);
+        expect(existsSync(tildeExt)).toBe(true);
+        expect(existsSync(join(distinctCwd, "~"))).toBe(false);
+        expect(inspectClientGuidanceHooks("pi", tildeOpts)).toEqual([{ path: tildeExt, installed: true }]);
+        const tildeStatus = buildGuidanceStatus({ ...tildeOpts, v1DbPath: join(tmp, "tilde.sqlite"), installedAgents: [{ id: "pi", name: "Pi" }] });
+        expect(tildeStatus.agents.find((a) => a.id === "pi")?.state).toBe("active");
+        writeFileSync(tildeExt, `${OWLGATE_PI_EXTENSION_MARKER}:v0\nexport default () => {};\n`, "utf8");
+        expect(inspectClientGuidanceHooks("pi", tildeOpts)).toEqual([{ path: tildeExt, installed: false }]);
+        expect(installClientGuidanceHooks("pi", tildeOpts).updatedPaths).toEqual([tildeExt]);
+        expect(inspectClientGuidanceHooks("pi", tildeOpts)).toEqual([{ path: tildeExt, installed: true }]);
+        expect(uninstallClientGuidanceHooks("pi", tildeOpts).updatedPaths).toEqual([tildeExt]);
+        expect(existsSync(tildeExt)).toBe(false);
+        expect(existsSync(join(distinctCwd, "~"))).toBe(false);
+      } finally {
+        process.chdir(prevCwd);
+      }
+
+      const opts = { homeDir, env: { HOME: homeDir, PI_CODING_AGENT_DIR: customAgentDir } };
+      const extPath = join(customAgentDir, "extensions", OWLGATE_PI_EXTENSION_FILENAME);
+      expect(discoverPiExtensionPaths(opts)).toEqual([]);
+
+      const inst = installClientGuidanceHooks("pi", opts);
+      expect(inst.updatedPaths).toEqual([extPath]);
+      expect(inst.warnings).toEqual([]);
+      expect(existsSync(extPath)).toBe(true);
+      expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: true }]);
+      expect(inspectPiExtensionSource(readFileSync(extPath, "utf8"))).toEqual({ owned: true, installed: true });
+
+      // Drift detection + repair
+      writeFileSync(extPath, `${OWLGATE_PI_EXTENSION_MARKER}:v0\nexport default () => {};\n`, "utf8");
+      expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: false }]);
+      const repaired = installClientGuidanceHooks("pi", opts);
+      expect(repaired.updatedPaths).toEqual([extPath]);
+      expect(inspectClientGuidanceHooks("pi", opts)).toEqual([{ path: extPath, installed: true }]);
+
+      // Uninstall removes managed file
+      const uninst = uninstallClientGuidanceHooks("pi", opts);
+      expect(uninst.updatedPaths).toEqual([extPath]);
+      expect(existsSync(extPath)).toBe(false);
+
+      // Refuses overwrite & removal of non-owned user file
+      writeFileSync(extPath, "export default function userCustom() {}\n", "utf8");
+      const refusedInstall = installClientGuidanceHooks("pi", opts);
+      expect(refusedInstall.updatedPaths).toEqual([]);
+      expect(refusedInstall.warnings[0]).toContain("not an OwlGate-managed Pi extension");
+      const refusedUninstall = uninstallClientGuidanceHooks("pi", opts);
+      expect(refusedUninstall.updatedPaths).toEqual([]);
+      expect(refusedUninstall.warnings[0]).toContain("not an OwlGate-managed Pi extension");
+      expect(existsSync(extPath)).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("executes generated Pi ESM extension across sections injection, compaction, custom-message skip, OWLGATE_ACTIVE, disabled signal, and legacy fallback", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-pi-runtime-"));
+    const savedKeys = ["PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "OWLGATE_ACTIVE", "STUB_MODE", "STUB_LOG"];
+    const prevEnv: Record<string, string | undefined> = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
+    try {
+      const binDir = join(tmp, "bin");
+      const homeDir = join(tmp, "home");
+      const repoDir = join(tmp, "repo");
+      const logFile = join(tmp, "calls.jsonl");
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(repoDir, { recursive: true });
+
+      const stubScript = join(binDir, "owlgate-stub.mjs");
+      writeFileSync(
+        stubScript,
+        `import { appendFileSync, readFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const evIdx = args.indexOf("--event");
+const event = evIdx >= 0 ? args[evIdx + 1] : "";
+const stdin = readFileSync(0, "utf8").trim();
+appendFileSync(process.env.STUB_LOG, JSON.stringify({ args, stdin: stdin ? JSON.parse(stdin) : null }) + "\\n");
+const mode = process.env.STUB_MODE || "both";
+if (mode === "disabled") { process.stdout.write(JSON.stringify({ disabled: true }) + "\\n"); process.exit(0); }
+if (mode === "suppressed_spec" || mode === "suppressed_worker") { process.stdout.write(JSON.stringify({ suppressed: true }) + "\\n"); process.exit(0); }
+if (event === "session_start") { process.stdout.write(JSON.stringify({ text: "PRIMER:" + mode }) + "\\n"); process.exit(0); }
+if (event === "turn_start") {
+  if (mode === "primer_only") process.stdout.write("{}\\n");
+  else process.stdout.write(JSON.stringify({ text: "TURN:" + mode }) + "\\n");
+  process.exit(0);
+}
+process.stdout.write("{}\\n");
+`,
+        "utf8",
+      );
+      if (process.platform === "win32") {
+        writeFileSync(join(binDir, "owlgate.cmd"), `@echo off\r\n"${process.execPath}" "${stubScript}" %*\r\n`, "utf8");
+      } else {
+        const shim = join(binDir, "owlgate");
+        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, "utf8");
+        chmodSync(shim, 0o755);
+      }
+
+      process.env["PATH"] = `${binDir}${delimiter}${prevEnv["PATH"] ?? ""}`;
+      process.env["HOME"] = homeDir;
+      process.env["USERPROFILE"] = homeDir;
+      process.env["LOCALAPPDATA"] = join(homeDir, "AppData", "Local");
+      process.env["STUB_LOG"] = logFile;
+      process.env["STUB_MODE"] = "both";
+      delete process.env["OWLGATE_ACTIVE"];
+
+      const extPath = join(tmp, OWLGATE_PI_EXTENSION_FILENAME);
+      writeFileSync(extPath, buildPiGuidanceExtensionSource(), "utf8");
+      const mod = (await import(`${pathToFileURL(extPath).href}?t=pi-runtime`)) as {
+        default: (pi: { on: (name: string, fn: (...args: unknown[]) => unknown) => void }) => void;
+      };
+
+      const handlers = new Map<string, (...args: unknown[]) => unknown>();
+      mod.default({ on: (name, fn) => handlers.set(name, fn) });
+
+      const ctx = { cwd: repoDir, sessionManager: { getSessionId: () => "pi-sess-1", getCwd: () => repoDir } };
+      const sections: Record<string, string> = {};
+
+      // 1) First user turn injects both primer and turn sections
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "add feature", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBe("PRIMER:both");
+      expect(sections["owlgate_guidance_turn"]).toBe("TURN:both");
+
+      // 2) Second turn with no turn reminder keeps primer and deletes stale turn section
+      process.env["STUB_MODE"] = "primer_only";
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "follow up", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBe("PRIMER:both");
+      expect(sections["owlgate_guidance_turn"]).toBeUndefined();
+
+      // 2b) Two-turn suppression: reviewer/Oracle spec prompt on a previously primed session strips both sections,
+      //     then a subsequent ordinary empty turn restores the cached primer.
+      process.env["STUB_MODE"] = "suppressed_spec";
+      const freshSpecSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "# OwlGate Reviewer\nInspect diff.", systemPrompt: "BASE", systemPromptOptions: { sections: freshSpecSections } },
+        ctx,
+      );
+      expect(freshSpecSections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(freshSpecSections["owlgate_guidance_turn"]).toBeUndefined();
+      // Also verify carried-over sections are cleared
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "# OwlGate Oracle\nReview plan.", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(sections["owlgate_guidance_turn"]).toBeUndefined();
+
+      // Ordinary empty turn after spec suppression restores primer cleanly
+      process.env["STUB_MODE"] = "primer_only";
+      const resumedSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "normal turn after spec", systemPrompt: "BASE", systemPromptOptions: { sections: resumedSections } },
+        ctx,
+      );
+      expect(resumedSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
+      expect(resumedSections["owlgate_guidance_turn"]).toBeUndefined();
+
+      // 2c) Two-turn suppression: active worker terminal suppresses both sections even after a normal first turn,
+      //     and normal guidance resumes once suppression lifts.
+      process.env["STUB_MODE"] = "suppressed_worker";
+      const workerSections: Record<string, string> = { owlgate_guidance_primer: "PRIMER:both" };
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "worker prompt", systemPrompt: "BASE", systemPromptOptions: { sections: workerSections } },
+        ctx,
+      );
+      expect(workerSections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(workerSections["owlgate_guidance_turn"]).toBeUndefined();
+      process.env["STUB_MODE"] = "both";
+      const postWorkerSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "back to normal", systemPrompt: "BASE", systemPromptOptions: { sections: postWorkerSections } },
+        ctx,
+      );
+      expect(postWorkerSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
+      expect(postWorkerSections["owlgate_guidance_turn"]).toBe("TURN:both");
+
+      // 2d) Startup suppression does not mark session primed; next normal turn primes normally
+      const startupCtx = { cwd: repoDir, sessionManager: { getSessionId: () => "pi-sess-startup-suppressed", getCwd: () => repoDir } };
+      process.env["STUB_MODE"] = "suppressed_spec";
+      const startupSupSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "# OwlGate Reviewer", systemPrompt: "BASE", systemPromptOptions: { sections: startupSupSections } },
+        startupCtx,
+      );
+      expect(startupSupSections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(startupSupSections["owlgate_guidance_turn"]).toBeUndefined();
+      process.env["STUB_MODE"] = "both";
+      const startupNextSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "first normal turn", systemPrompt: "BASE", systemPromptOptions: { sections: startupNextSections } },
+        startupCtx,
+      );
+      expect(startupNextSections["owlgate_guidance_primer"]).toBe("PRIMER:both");
+      expect(startupNextSections["owlgate_guidance_turn"]).toBe("TURN:both");
+
+      // 3) Custom message run is skipped
+      const callCountBeforeCustom = readFileSync(logFile, "utf8").trim().split("\n").length;
+      await handlers.get("before_agent_start")!(
+        { messageType: "custom", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(readFileSync(logFile, "utf8").trim().split("\n").length).toBe(callCountBeforeCustom);
+
+      // 4) Post-compaction suppression keeps compacted pending so next normal turn re-primes with source="compact"
+      handlers.get("session_compact")!({}, ctx);
+      process.env["STUB_MODE"] = "suppressed_worker";
+      const postCompactSupSections: Record<string, string> = {};
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "suppressed right after compact", systemPrompt: "BASE", systemPromptOptions: { sections: postCompactSupSections } },
+        ctx,
+      );
+      expect(postCompactSupSections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(postCompactSupSections["owlgate_guidance_turn"]).toBeUndefined();
+
+      process.env["STUB_MODE"] = "after_compact";
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "after compact", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBe("PRIMER:after_compact");
+      expect(sections["owlgate_guidance_turn"]).toBe("TURN:after_compact");
+      const loggedCalls = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[]; stdin: { source?: string } });
+      expect(loggedCalls.some((c) => c.args.includes("session_start") && c.stdin.source === "compact")).toBe(true);
+
+      // 5) Disabled clears sections and forgets primed state
+      process.env["STUB_MODE"] = "disabled";
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "now disabled", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(sections["owlgate_guidance_turn"]).toBeUndefined();
+
+      // 6) Legacy Pi fallback (no systemPromptOptions) returns { systemPrompt }
+      process.env["STUB_MODE"] = "legacy";
+      const legacyOut = (await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "legacy prompt", systemPrompt: "BASE" },
+        ctx,
+      )) as { systemPrompt?: string } | undefined;
+      expect(legacyOut?.systemPrompt).toContain("BASE");
+      expect(legacyOut?.systemPrompt).toContain("PRIMER:legacy");
+      expect(legacyOut?.systemPrompt).toContain("TURN:legacy");
+
+      // 7) OWLGATE_ACTIVE=1 clears sections and does not invoke CLI
+      sections["owlgate_guidance_primer"] = "STALE";
+      const countBeforeActive = readFileSync(logFile, "utf8").trim().split("\n").length;
+      process.env["OWLGATE_ACTIVE"] = "1";
+      await handlers.get("before_agent_start")!(
+        { messageType: "user", prompt: "inside worker", systemPrompt: "BASE", systemPromptOptions: { sections } },
+        ctx,
+      );
+      expect(sections["owlgate_guidance_primer"]).toBeUndefined();
+      expect(readFileSync(logFile, "utf8").trim().split("\n").length).toBe(countBeforeActive);
+
+      // 8) session_shutdown cleans up safely
+      handlers.get("session_shutdown")!({}, ctx);
+    } finally {
       for (const k of savedKeys) {
         if (prevEnv[k] === undefined) delete process.env[k];
         else process.env[k] = prevEnv[k];

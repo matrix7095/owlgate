@@ -94,28 +94,30 @@ export function handleRemind(
   args: ParsedArgs, ctx: CliRuntimeContext, nowMs = Date.now(),
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText: string } {
   const cRaw = stringFlag(args.flags, "client")?.trim().toLowerCase();
-  const client: GuidanceClient = cRaw === "claude" || cRaw === "codex" || cRaw === "agy" || cRaw === "opencode" ? cRaw : cRaw === "antigravity" ? "agy" : "claude";
+  const client: GuidanceClient = cRaw === "claude" || cRaw === "codex" || cRaw === "agy" || cRaw === "opencode" || cRaw === "pi" ? cRaw : cRaw === "antigravity" ? "agy" : "claude";
   const event: GuidanceEvent = stringFlag(args.flags, "event")?.trim().toLowerCase() === "turn_start" ? "turn_start" : "session_start";
   const empty = (reason: string, plainText = "{}\n") => ({ ...okOutput("remind", { client, event, emitted: false, reason }), plainText });
   const emit = (text: string, extra: Record<string, unknown>) => ({ ...okOutput("remind", { client, event, emitted: true, ...extra }), plainText: formatHookRemindOutput(client, event, text) });
 
+  const suppressedPlain = client === "pi" ? `${JSON.stringify({ suppressed: true })}\n` : "{}\n";
+
   try {
     const env = ctx.env ?? process.env;
-    if (env["OWLGATE_ACTIVE"] === "1") return empty("owlgate_active");
+    if (env["OWLGATE_ACTIVE"] === "1") return empty("owlgate_active", suppressedPlain);
     const stdin = parseHookStdin(ctx.stdinText);
     if (client === "agy" && event === "turn_start" && stdin.invocationNum !== undefined && stdin.invocationNum !== 0) return empty("non_zero_invocation");
-    if (isOwlgateSpecPrompt(stdin.promptText)) return empty("owlgate_spec_prompt");
+    if (isOwlgateSpecPrompt(stdin.promptText)) return empty("owlgate_spec_prompt", suppressedPlain);
 
     let repoCtx: ReturnType<typeof resolveRepoContext>;
     try { repoCtx = resolveRepoContext(stdin.cwd ?? ctx.cwd); } catch { return empty("not_git_repo"); }
     const { repoRoot, worktreePath, repo, branch } = repoCtx;
     const terminalHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || null;
     const dbState = readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { repo, branch, worktreePath, terminalHandle });
-    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
+    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
     if (dbState?.activeWorkerRound && isRunningCaseFresh(
       dbState.activeWorkerRound.updatedAt || dbState.activeWorkerRound.startedAt, nowMs,
       resolveWorkerLivenessMaxAgeMs([dbState.activeWorkerRound.worktreePath, repoRoot], env),
-    )) return empty("active_worker_terminal");
+    )) return empty("active_worker_terminal", suppressedPlain);
 
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? terminalHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(ctx.stateDir ?? defaultV1StateDir(), "remind-state", `${debKey}.json`);

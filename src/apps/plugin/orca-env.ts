@@ -1142,7 +1142,7 @@ function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): strin
       `if(!(gcm orca)){Write-Output("@@OG"+"${errTag} 127");exit 0};`,
       `$r=(& orca agent installed --json|Out-String);$rc=$LASTEXITCODE;$ag=@();$ie=$null;`,
       `try{$j=$r|ConvertFrom-Json;if($rc -eq 0 -and $j.ok -and $null -ne $j.result.agents){`,
-      `$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode')}|select -u)`,
+      `$ag=@($j.result.agents|%{$_.id}|?{$_ -in @('claude','codex','antigravity','opencode','pi')}|select -u)`,
       `}else{$ie=if($j.error.message){"$($j.error.message)"}elseif($j.error){"$($j.error)"}else{'agent_installed_failed'};`,
       `$ag=@('claude','codex')}}catch{$ie='agent_installed_failed';$ag=@('claude','codex')};`,
       `$m=@{};foreach($a in $ag){try{$m[$a]=(& orca agent models --agent $a --json|Out-String|ConvertFrom-Json)}`,
@@ -1155,7 +1155,7 @@ function buildRemoteModelsProbeCommand(isWindows: boolean, nonce: string): strin
     ].join("");
   }
   const qJs = [
-    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode"]),',
+    'const {execFile}=require("child_process"),S=new Set(["claude","codex","antigravity","opencode","pi"]),',
     'run=(a,t)=>new Promise(r=>execFile("orca",[...a,"--json"],{encoding:"utf8",timeout:t,maxBuffer:16*1024*1024},',
     '(e,o)=>{if(e)return r({ok:false,error:String(e.message||e)});',
     'try{r(JSON.parse(o))}catch(p){r({ok:false,error:String(p.message||p)})}}));',
@@ -2316,6 +2316,7 @@ const buildRemoteAgentResumeCommand = (agent: string, sessionId: string): string
   if (a === "codex") return `codex resume ${cleanId}`;
   if (a === "antigravity" || a === "agy") return `agy --resume ${cleanId}`;
   if (a === "opencode") return `opencode --session ${cleanId}`;
+  if (a === "pi") return `pi --session ${cleanId}`;
   return null;
 };
 
