@@ -17,6 +17,8 @@ export const extractReviewerSummary = (lastRound: RoundRecord | null): string | 
 
 export function extractOracleSummary(lastRound: RoundRecord | null, findings: readonly FindingRecord[]): string | null {
   const parsed = parseRoundResultJson(lastRound?.result);
+  const summary = parsed ? nonEmptyString(parsed["summary"]) : null;
+  if (summary) return summary;
   for (const f of findings) {
     if (f.status === "open" || f.status === "upheld") {
       const claim = nonEmptyString(f.claim);

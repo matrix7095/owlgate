@@ -16,6 +16,7 @@ import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../src/
 import { resolvePrimaryRepoRoot, resolveRepoRoot } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { resolvePolicyDiffForRange, resolvePolicyForRef } from "../../src/apps/cli/commands/review-helpers.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
@@ -2092,6 +2093,130 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const resLegacyFam = loadPolicy(repo, { env });
       expect(resLegacyFam.ok).toBe(false);
       if (!resLegacyFam.ok) expect(resLegacyFam.error).toContain("additionalProperty");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F1: enforces local review gate (check-push with/without --stdin and Orca hooks) for retired keys with generic validation errors and restores usual decision on removal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-f1-retired-gate-"));
+    try {
+      const repo = join(dir, "repo");
+      const dbPath = join(dir, "owlgate.v1.sqlite");
+      const env = {
+        OWLGATE_GLOBAL_POLICY_PATH: join(dir, "absent-global.yaml"),
+        OWLGATE_V1_DB_PATH: dbPath,
+      };
+      mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+      writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-b", "feat/retired-gate"], { cwd: repo, stdio: "ignore" });
+      mkdirSync(join(repo, ".owlgate"), { recursive: true });
+      writeFileSync(join(repo, "app.ts"), "export const v = 2;\n", "utf8");
+
+      const prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = env.OWLGATE_GLOBAL_POLICY_PATH;
+      try {
+        for (const [yamlText, expectedProp] of [
+          ["version: 1\nenforce: false\n", '"enforce"'],
+          ["version: 1\nreview:\n  reviewer_family: require_cross\n", '"reviewer_family"'],
+        ] as const) {
+          writeFileSync(join(repo, ".owlgate", "policy.yaml"), yamlText, "utf8");
+          execFileSync("git", ["add", "."], { cwd: repo });
+          execFileSync("git", ["commit", "-m", `add retired key ${expectedProp}`], { cwd: repo, stdio: "ignore" });
+          const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+          const pushNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
+          expect(pushNoStdin.exitCode).toBe(1);
+          expect(pushNoStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+          expect(pushNoStdin.output.error?.message).toContain(`additionalProperty: ${expectedProp}`);
+
+          const pushWithStdin = await runCli(["check-push", "--stdin", "--repo-root", repo, "--json"], {
+            cwd: repo,
+            v1DbPath: dbPath,
+            env,
+            stdinText: `refs/heads/feat/retired-gate ${headSha} refs/heads/feat/retired-gate ${baseSha}\n`,
+          });
+          expect(pushWithStdin.exitCode).toBe(1);
+          expect(pushWithStdin.output.error?.code).toBe("POLICY_CONFIG_ERROR");
+          expect(pushWithStdin.output.error?.message).toContain(`additionalProperty: ${expectedProp}`);
+
+          for (const cmd of ["git push origin feat/retired-gate", "gh pr create --fill", "gh pr merge 12 --squash"]) {
+            const hookDeny = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath });
+            expect(hookDeny?.deny, `expected deny for ${cmd} with ${expectedProp}`).toBeTruthy();
+            expect(hookDeny?.deny).toContain(`additionalProperty: ${expectedProp}`);
+          }
+        }
+
+        // Remove the retired key -> restores normal review decision (deny unreviewed, then allow once reviewed).
+        writeFileSync(join(repo, ".owlgate", "policy.yaml"), "version: 1\n", "utf8");
+        execFileSync("git", ["add", "."], { cwd: repo });
+        execFileSync("git", ["commit", "-m", "remove retired key"], { cwd: repo, stdio: "ignore" });
+        const cleanHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+        const unrevNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
+        expect(unrevNoStdin.exitCode).toBe(1);
+        expect(unrevNoStdin.output.error?.code).toBe("UNREVIEWED_HEAD");
+
+        const unrevWithStdin = await runCli(["check-push", "--stdin", "--repo-root", repo, "--json"], {
+          cwd: repo,
+          v1DbPath: dbPath,
+          env,
+          stdinText: `refs/heads/feat/retired-gate ${cleanHeadSha} refs/heads/feat/retired-gate ${baseSha}\n`,
+        });
+        expect(unrevWithStdin.exitCode).toBe(1);
+        expect(unrevWithStdin.output.error?.code).toBe("UNREVIEWED_HEAD");
+
+        for (const cmd of ["git push origin feat/retired-gate", "gh pr create --fill", "gh pr merge 12 --squash"]) {
+          const hookUnrev = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath });
+          expect(hookUnrev?.deny).toContain(cleanHeadSha.slice(0, 7));
+        }
+
+        const store = new SqliteV1Store(dbPath);
+        store.upsertCase({
+          caseId: "rev-clean-pass",
+          role: "reviewer",
+          kind: "review",
+          repo: "local/repo",
+          branch: "feat/retired-gate",
+          worktreePath: repo,
+          status: "pass",
+          round: 1,
+          baseSha,
+          lastReviewedSha: cleanHeadSha,
+          planPath: null,
+          planHash: null,
+          createdAt: "2026-12-11T00:00:00Z",
+          updatedAt: "2026-12-11T00:01:00Z",
+        });
+        store.close();
+
+        const revNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
+        expect(revNoStdin.exitCode).toBe(0);
+        expect((revNoStdin.output.data as { reason?: string }).reason).toBe("head_reviewed");
+
+        const revWithStdin = await runCli(["check-push", "--stdin", "--repo-root", repo, "--json"], {
+          cwd: repo,
+          v1DbPath: dbPath,
+          env,
+          stdinText: `refs/heads/feat/retired-gate ${cleanHeadSha} refs/heads/feat/retired-gate ${baseSha}\n`,
+        });
+        expect(revWithStdin.exitCode).toBe(0);
+        expect((revWithStdin.output.data as { reason?: string }).reason).toBe("head_reviewed");
+
+        for (const cmd of ["git push origin feat/retired-gate", "gh pr create --fill", "gh pr merge 12 --squash"]) {
+          expect(evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, { repoRoot: repo, v1DbPath: dbPath })).toBeUndefined();
+        }
+      } finally {
+        if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+        else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

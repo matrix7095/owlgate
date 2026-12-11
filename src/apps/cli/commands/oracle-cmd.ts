@@ -442,7 +442,18 @@ export async function handleOracle(
 
       if (store.getSetting("paused") === "1") return errorOutput("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
       if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash) {
-        return { ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, planPath: planAbs, planHash }), plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)\n` };
+        const storedRound = store.getRound(latestPlan.caseId, latestPlan.round);
+        let storedSummary: string | null = null;
+        if (storedRound?.result) {
+          try {
+            const parsed = JSON.parse(storedRound.result) as { summary?: unknown };
+            if (typeof parsed.summary === "string" && parsed.summary.trim()) storedSummary = parsed.summary.trim();
+          } catch {}
+        }
+        return {
+          ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, planPath: planAbs, planHash, summary: storedSummary }),
+          plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)${storedSummary ? `\nSummary: ${storedSummary}` : ""}\n`,
+        };
       }
 
       const prep = await prepareOracleDispatch("oracle plan", store, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal);
@@ -518,14 +529,15 @@ export async function handleOracle(
       store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
 
-      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, notes: rubricDowngradeNotes });
+      const summary = typeof conclusion.summary === "string" && conclusion.summary.trim() ? conclusion.summary.trim() : null;
+      const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
       const nextHint = !approved ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const head = `${effectiveResult} (${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
         exitCode: approved ? 0 : 1,
         output: okOutput("oracle plan", {
           caseId, round, planMaxRounds, result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
-          findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
+          summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
           ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...pickFields(pick),
         }).output,
         plainText: `${head}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,

@@ -9,6 +9,7 @@ import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import {
   computePlanSectionDiff,
   enforcePlanConvergenceFreeze,
+  formatPlanFindingsForDisplay,
   hydratePriorPlanBlockerAcceptanceCriteria,
   parsePlanMarkdownSections,
   validateOracleConclusionSemantics,
@@ -1578,6 +1579,82 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(strayRes.exitCode).toBe(0);
       expect(strayAttempt).toBe(2);
       expect(retrySpecs[1]).toContain("additionalProperty");
+
+      // F4: clean approval with top-level summary and empty findings succeeds on first response and surfaces identically across oracle plan plain/JSON, round, status, and pipeline timeline.
+      const cleanSummaryText = "Plan architecture is cohesive, reversible, and ready to implement.";
+      const cleanPlan = join(stateDir, "clean-summary-plan.md");
+      writeFileSync(cleanPlan, "# Clean Plan\n\n## Design\n- Keep contract simple and well-scoped.\n", "utf8");
+      let cleanAttempt = 0;
+      const cleanSpecs: string[] = [];
+      const cleanCtx = {
+        ...ctx,
+        orca: {
+          ...ctx.orca,
+          workerStart: async (req: OrcaWorkerStartRequest) => {
+            const spec = readFileSync(req.specPath, "utf8");
+            cleanSpecs.push(spec);
+            const conc = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
+            mkdirSync(dirname(conc), { recursive: true });
+            cleanAttempt += 1;
+            writeFileSync(
+              conc,
+              JSON.stringify({
+                kind: "plan",
+                result: "APPROVE",
+                summary: cleanSummaryText,
+                findings: [],
+                resolved_prior_ids: [],
+              }),
+              "utf8",
+            );
+            return {
+              status: "ready" as const, recoverableStartUnknown: false, runId: `run_clean_${cleanAttempt}`,
+              taskId: `task_clean_${cleanAttempt}`, dispatchId: `ctx_clean_${cleanAttempt}`,
+              terminal: `term_clean_${cleanAttempt}`, state: "ready" as const, keptOpen: true, notes: ["ready"],
+            };
+          },
+        },
+      };
+      const cleanRes = await runCli(["oracle", "plan", cleanPlan], cleanCtx);
+      expect(cleanRes.exitCode).toBe(0);
+      expect(cleanAttempt).toBe(1);
+      expect(cleanSpecs[0]).toContain('"summary"');
+      const cleanData = cleanRes.output.data as { caseId: string; result: string; summary: string | null; findings: unknown[] };
+      expect(cleanData.result).toBe("APPROVE");
+      expect(cleanData.findings).toEqual([]);
+      expect(cleanData.summary).toBe(cleanSummaryText);
+      expect(cleanRes.plainText).toContain(cleanSummaryText);
+
+      const cleanJsonRes = await runCli(["oracle", "plan", cleanPlan, "--json"], cleanCtx);
+      expect(cleanJsonRes.exitCode).toBe(0);
+      expect(cleanAttempt).toBe(1);
+      expect((cleanJsonRes.output.data as { summary?: string | null }).summary).toBe(cleanSummaryText);
+      expect(formatCliStdout(cleanJsonRes)).toContain(cleanSummaryText);
+
+      const cleanStore = new SqliteV1Store(dbPath);
+      try {
+        const storedRound = cleanStore.getRound(cleanData.caseId, 1);
+        expect(JSON.parse(storedRound?.result ?? "{}")).toEqual(expect.objectContaining({ summary: cleanSummaryText }));
+      } finally {
+        cleanStore.close();
+      }
+
+      const statusRes = await runCli(["status", "--all", "--json"], cleanCtx);
+      expect(statusRes.exitCode).toBe(0);
+      const statusData = statusRes.output.data as {
+        oracles: Array<{ caseId: string; summary: string | null }>;
+        pipelines: Array<{ steps: Array<{ caseId: string; summary: string | null }> }>;
+      };
+      expect(statusData.oracles.find((o) => o.caseId === cleanData.caseId)?.summary).toBe(cleanSummaryText);
+      const timelineStep = statusData.pipelines.flatMap((p) => p.steps).find((s) => s.caseId === cleanData.caseId);
+      expect(timelineStep?.summary).toBe(cleanSummaryText);
+
+      const formattedWithAdvisory = formatPlanFindingsForDisplay(
+        [{ id: "P1", severity: "minor", section: "Design", claim: "Consider naming", acceptance_criteria: null, prior_id: null, rubric_id: null }],
+        { summary: cleanSummaryText },
+      );
+      expect(formattedWithAdvisory).toContain(`Summary: ${cleanSummaryText}\n\nNon-blocking advisory notes`);
+      expect(formattedWithAdvisory).not.toContain("\n\n\n");
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

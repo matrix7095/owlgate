@@ -25,6 +25,7 @@ export interface CliOutput {
 export interface OracleConclusion {
   kind: "plan" | "decide" | "arbitrate";
   result: "APPROVE" | "REVISE" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  summary?: string | null;
   option_id?: string | null;
   rollback_plan?: string | null;
   confidence?: "high" | "medium" | "low" | null;

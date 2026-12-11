@@ -167,22 +167,44 @@ function parseGlobalPolicyPayload(raw: unknown): PolicySummaryView | null {
 }
 
 function parseRemoteLease(raw: unknown): ActiveDelegationLeaseView | null {
-  if (!isPlainObj(raw) || typeof raw["leaseId"] !== "string" || typeof raw["expiresAt"] !== "string") return null;
+  if (!isPlainObj(raw)) return null;
+  const leaseId = asStr(raw["leaseId"]);
+  const expiresAt = asStr(raw["expiresAt"]);
+  const scopeType = raw["scopeType"] === "repo" || raw["scopeType"] === "global" ? raw["scopeType"] : null;
+  const maxDecisions = typeof raw["maxDecisions"] === "number" && Number.isInteger(raw["maxDecisions"]) && raw["maxDecisions"] >= 1
+    ? raw["maxDecisions"]
+    : null;
+  const usedDecisions = raw["usedDecisions"] === undefined
+    ? 0
+    : (typeof raw["usedDecisions"] === "number" && Number.isInteger(raw["usedDecisions"]) && raw["usedDecisions"] >= 0 ? raw["usedDecisions"] : null);
+  if (!leaseId || !expiresAt || !Number.isFinite(Date.parse(expiresAt)) || !scopeType || maxDecisions === null || usedDecisions === null || usedDecisions > maxDecisions) {
+    return null;
+  }
+  const repo = asStr(raw["repo"]);
+  if (scopeType === "repo" && !repo) return null;
   return {
-    leaseId: raw["leaseId"],
-    scopeType: raw["scopeType"] === "repo" ? "repo" : "global",
-    repo: asStr(raw["repo"]),
-    maxDecisions: asNumOrNull(raw["maxDecisions"]) ?? 5,
-    usedDecisions: asNumOrNull(raw["usedDecisions"]) ?? 0,
+    leaseId,
+    scopeType,
+    repo: scopeType === "repo" ? repo : null,
+    maxDecisions,
+    usedDecisions,
     grantedAt: asStr(raw["grantedAt"]) ?? "",
-    expiresAt: raw["expiresAt"],
+    expiresAt,
   };
 }
 
 function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
-  if (!isPlainObj(raw) || typeof raw["presence"] !== "string") return null;
-  const presence: "online" | "resting" = raw["presence"] === "resting" ? "resting" : "online";
-  const activeLease = parseRemoteLease(raw["activeLease"]);
+  if (!isPlainObj(raw) || raw["supported"] === false) return null;
+  const presence = raw["presence"] === "online" || raw["presence"] === "resting" ? raw["presence"] : null;
+  const route = asStr(raw["route"]);
+  if (!presence || !route || route === "legacy") return null;
+  if (raw["enabled"] !== undefined && typeof raw["enabled"] !== "boolean") return null;
+  if (raw["pendingDecisions"] !== undefined && !Array.isArray(raw["pendingDecisions"])) return null;
+  let activeLease: ActiveDelegationLeaseView | null = null;
+  if (raw["activeLease"] !== undefined && raw["activeLease"] !== null) {
+    activeLease = parseRemoteLease(raw["activeLease"]);
+    if (!activeLease) return null;
+  }
   const rawProbe = isPlainObj(raw["scriptProbe"]) ? raw["scriptProbe"] : null;
   const scriptProbe: DelegationScriptProbeResult | null = rawProbe
     ? {
@@ -212,7 +234,7 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
     : null;
   return {
     presence,
-    route: asStr(raw["route"]) ?? (presence === "resting" ? "lease" : "default_online"),
+    route,
     ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}),
     ...(typeof raw["reasonCode"] === "string" && raw["reasonCode"].trim() ? { reasonCode: raw["reasonCode"].trim() } : {}),
     ...(rawReasonParams && Object.keys(rawReasonParams).length > 0 ? { reasonParams: rawReasonParams } : {}),
@@ -305,10 +327,10 @@ export async function buildPairedEnvSnapshot(
   const data = statusRes.output.data;
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
   const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
-  const cliVersion = normalizeVersion(asStr(data["cliVersion"])) ?? normalizeVersion(options.knownCliVersion);
+  const liveCliVersion = normalizeVersion(asStr(data["cliVersion"]));
+  const cliVersion = liveCliVersion;
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
 
-  const cliUpdateAvailable = Boolean(cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
   const effectiveRepo = targetRepo ?? asStr(data["repoRoot"]) ?? pipelines[0]?.worktreePath ?? null;
   const [activeRepoOverride, activePolicyRepoPath] = [policyHasRepoOverride(policy), policyRepoPathOf(policy)];
   const effectiveHiddenPaths = new Set(hiddenPathsSet);
@@ -382,8 +404,14 @@ export async function buildPairedEnvSnapshot(
   const worktreeDiff = mapRemoteWorktreeDiff(data["worktreeDiff"]);
   const rawPresence: "online" | "resting" = data["presence"] === "resting" ? "resting" : "online";
   const delegation = mapRemoteDelegation(data["delegation"]);
-  const hostError = !hasRemotePipelines
-    ? `Remote host ${envName} CLI is outdated${cliVersion ? ` (v${cliVersion})` : ""} and lacks pipeline data; upgrade to v${PLUGIN_VERSION}.`
+  const missingStatusFields: string[] = [];
+  if (!hasRemotePipelines) missingStatusFields.push("pipelines");
+  if (!liveCliVersion) missingStatusFields.push("cliVersion");
+  if (!delegation) missingStatusFields.push("delegation");
+  const incompatibleStatus = missingStatusFields.length > 0;
+  const cliUpdateAvailable = incompatibleStatus || Boolean(liveCliVersion && compareSemver(PLUGIN_VERSION, liveCliVersion) > 0);
+  const hostError = incompatibleStatus
+    ? `Remote host ${envName} CLI is outdated${liveCliVersion ? ` (v${liveCliVersion})` : ""} and lacks ${missingStatusFields.join(", ")} data; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`
     : null;
 
   const rawBadge = data["worktreeBadge"];
@@ -396,7 +424,7 @@ export async function buildPairedEnvSnapshot(
   const rubricsCatalog = parseRemoteRubricsCatalog(data["rubricsCatalog"]);
   const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w): w is string => typeof w === "string") : undefined;
   return {
-    ...baseSnap({ reachable: true, stale: false, errorMessage: null }),
+    ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
     presence: delegation ? delegation.presence : rawPresence, ...(delegation ? { delegation } : {}), paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
@@ -519,7 +547,14 @@ export async function grantRemoteDelegationLease(
   ];
   const res = await defaultRunRemote(ops)(envName, args);
   if (!res.ok) return { ok: false, error: res.error ?? `Failed to grant delegation lease on remote ${envName}` };
-  return { ok: true, lease: parseRemoteLease(res.output?.data?.["lease"]) };
+  const lease = parseRemoteLease(res.output?.data?.["lease"]);
+  if (!lease || lease.scopeType !== opts.scopeType) {
+    return {
+      ok: false,
+      error: `Remote host ${envName} CLI did not return a valid bounded delegation lease receipt; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`,
+    };
+  }
+  return { ok: true, lease };
 }
 
 export const revokeRemoteDelegationLease = (envName: string, repoRoot?: string | null, ops: RemoteHostOps = {}) =>

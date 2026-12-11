@@ -2500,8 +2500,8 @@ if (args[0] === "worktree" && args[1] === "list") {
               const nonce = /-BEGIN-B64:([0-9a-f]+)/.exec(String(params?.["text"] ?? ""))?.[1] ?? "";
               const isStatus = String(params?.["text"] ?? "").includes("'status'");
               const payload = isStatus
-                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { presence: "resting", route: "auto_decide" }, reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
-                : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } };
+                ? { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.7.0", presence: "resting", paused: false, delegation: { presence: "resting", route: "auto_decide" }, pipelines: [], reviewers: [], oracles: [], policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } } } }
+                : { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { presence: "resting", lease: { leaseId: "lease-cold-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } } };
               const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
               rlLines.set("cold-p-1", [...(rlLines.get("cold-p-1") ?? []), `@@OG-BEGIN-B64:${nonce}`, b64, `@@OG-END:${nonce} 0`]);
               return { accepted: true };
@@ -3253,7 +3253,18 @@ if (args[0] === "worktree" && args[1] === "list") {
             }
             if (args[0] === "presence") {
               presenceCallSeq += 1;
-              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: args[1] === "resting" ? "resting" : "online" } } };
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "presence",
+                  protocol_version: 1,
+                  data: args[1] === "resting"
+                    ? { presence: "resting", lease: { leaseId: "lease-w-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                    : { presence: "online", revoked: 1 },
+                },
+              };
             }
             if (args[0] === "pause" || args[0] === "resume") {
               pauseCallSeq += 1;
@@ -6083,6 +6094,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                     presence: pairedPresence,
                     paused: pairedPaused,
                     delegation: { presence: pairedPresence, route: pairedPresence === "resting" ? "auto_decide" : "ask_human" },
+                    pipelines: [],
                     reviewers: [],
                     oracles: [],
                     policy: buildEffectivePairedPolicy(repoArg),
@@ -6212,7 +6224,18 @@ if (args[0] === "worktree" && args[1] === "list") {
             }
             if (args[0] === "presence") {
               pairedPresence = args[1] === "resting" ? "resting" : "online";
-              return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: pairedPresence } } };
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1,
+                  ok: true,
+                  command: "presence",
+                  protocol_version: 1,
+                  data: pairedPresence === "resting"
+                    ? { presence: "resting", lease: { leaseId: "lease-p-1", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00.000Z", expiresAt: "2026-12-09T08:00:00.000Z" } }
+                    : { presence: "online", revoked: 1 },
+                },
+              };
             }
             return { ok: false, output: null, error: "unexpected" };
           },
@@ -6970,6 +6993,7 @@ if (args[0] === "worktree" && args[1] === "list") {
                   cliVersion: "1.11.0",
                   presence: "online",
                   paused: false,
+                  delegation: { presence: "online", route: "default_online" },
                   pipelines: [
                     {
                       worktreePath: "/gcp/repoA",

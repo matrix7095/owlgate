@@ -3,7 +3,7 @@ import { parseL2RulesYaml, PicomatchGlobMatcher } from "../../adapters/fs/l2-rul
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import {
   isDelegationRelaxationOnlyError, loadBundledL2Rules, loadTrustedBaselineL2Rules,
-  mergeL2RuleSetsMonotonic, resolvePolicyForHook,
+  mergeL2RuleSetsMonotonic, resolvePolicyForHook, type PolicyFieldIssue,
 } from "../../adapters/fs/policy.js";
 import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
@@ -44,6 +44,11 @@ export interface ReviewGateResult {
 
 const denyMsg = (headSha: string) =>
   `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`;
+const hasDeniedRetiredPolicyKeyIssue = (issues: readonly PolicyFieldIssue[]): boolean =>
+  issues.some((i) => i.keyword === "additionalProperties" && (
+    (i.path === "/" && i.message.includes('"enforce"')) ||
+    (i.path === "/review" && i.message.includes('"reviewer_family"'))
+  ));
 
 function buildGlobalNotice(
   p: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>,
@@ -141,6 +146,17 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
     })();
     if (failedPolicy) {
+      if (hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues)) {
+        return {
+          decision: "deny",
+          reason: "policy_config_error",
+          headSha,
+          denyMessage: failedPolicy.errorDetail,
+          notifyTitle: "owlgate: Invalid policy config (blocked)",
+          notifyBody: failedPolicy.notifyBody,
+          elapsedMs: elapsed(),
+        };
+      }
       if (!isDelegationRelaxationOnlyError(failedPolicy.issues)) {
         return {
           decision: "allow",

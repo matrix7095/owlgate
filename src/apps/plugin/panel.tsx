@@ -1595,7 +1595,11 @@ export default function Panel() {
   const draft = read(draftAtom), picker = read(pickerAtom);
   const repoPath = read(selectedRepoAtom) || snap?.repoRoot || "";
   const targetCliVersion = snap?.pluginVersion ?? null;
-  const cliIsOutdated = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemver(targetCliVersion, snap.cliVersion) > 0);
+  const cliIsIncompatible = Boolean(snap && !snap.cliMissing && !snap.dataStale && snap.hostError && snap.cliUpdateAvailable);
+  const cliIsOutdated = Boolean(snap && !snap.cliMissing && (
+    cliIsIncompatible ||
+    Boolean(snap.cliVersion && targetCliVersion && compareSemver(targetCliVersion, snap.cliVersion) > 0)
+  ));
   const cliIsNewer = Boolean(snap && !snap.cliMissing && snap.cliVersion && targetCliVersion && compareSemver(snap.cliVersion, targetCliVersion) > 0);
   const isDarkTheme = env?.theme?.colorScheme !== "light";
   const localePref = curLocalePref();
@@ -1629,7 +1633,7 @@ export default function Panel() {
   const isDirty = draft.dirty && draft.scope === scopeKey;
   const activePol = isDirty && scopedMatches(draft.baseline, hostId, scopeKey) ? draft.baseline.policy : livePol;
   const isStaleSnapshot = Boolean(read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || currentHost?.stale)));
-  const lastFetchErr = read(lastFetchErrorAtom), hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot);
+  const lastFetchErr = read(lastFetchErrorAtom), hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot && !snap.hostError);
   const cliUpgradeReady = Boolean(snap && !isRefreshing && read(liveSnapshotAtom) && (snap.cliMissing || (cliIsOutdated && currentHost?.reachable !== false && !currentHost?.stale)));
   const cliActionLocked = isBusy || (isStaleSnapshot && !cliUpgradeReady);
 
@@ -2370,7 +2374,7 @@ export default function Panel() {
       onJumpStep={handleJumpPipelineStep}
       onOpenFile={(worktreePath, file, line) => void handleOpenFindingFile(worktreePath, file, line)}
       onOpenPolicySettings={() => { set(settingsTabAtom, "review"); handleTabChange("settings"); }}
-      onReviewDecision={(caseId, action) => void handleReviewDecision(caseId, action)}
+      {...(hostReady ? { onReviewDecision: (caseId, action) => void handleReviewDecision(caseId, action) } : {})}
     />
   );
 
@@ -3377,10 +3381,10 @@ export default function Panel() {
                   <Muted truncate>{`v${snap.pluginVersion}`}</Muted><StatusPill tone="danger" label={m.system_footer_cli_missing({}, lo)} />
                   <Btn v="solid" icon="download" tip={m.system_footer_install_tip({ version: targetCliVersion ?? snap.pluginVersion }, lo)} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_installing({}, lo) : m.common_install({}, lo)}</Btn>
                 </HRow>
-              ) : snap?.cliVersion && cliIsOutdated ? (
+              ) : cliIsOutdated ? (
                 <HRow>
-                  <Muted truncate>{`v${snap.pluginVersion} · CLI ${snap.cliVersion}`}</Muted>
-                  <Btn v="solid" tone="accent" icon="upload" tip={m.system_footer_upgrade_tip({ version: targetCliVersion ?? snap.pluginVersion }, lo)} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn>
+                  <Muted truncate>{snap?.cliVersion ? `v${snap.pluginVersion} · CLI ${snap.cliVersion}` : `v${snap?.pluginVersion ?? "—"}`}</Muted>
+                  <Btn v="solid" tone="accent" icon="upload" tip={m.system_footer_upgrade_tip({ version: targetCliVersion ?? snap?.pluginVersion ?? "" }, lo)} disabled={cliActionLocked} onPress={() => handleInstallCli()}>{pending === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}</Btn>
                 </HRow>
               ) : (
                 <Muted truncate>{snap?.cliVersion && snap.cliVersion === snap.pluginVersion ? `v${snap.pluginVersion}` : snap?.cliVersion ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo) : `v${snap?.pluginVersion ?? "—"}`}</Muted>

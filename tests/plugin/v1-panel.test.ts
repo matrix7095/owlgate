@@ -2447,6 +2447,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                     cliVersion: "1.7.1",
                     presence: "online",
                     paused: false,
+                    delegation: { presence: "online", route: "default_online" },
                     pipelines: [],
                     policy: makeRemotePolicy(targetRepo, targetRepo === "/B" ? 9 : 4),
                     globalPolicy: globalPolPayload,
@@ -4786,6 +4787,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                     cliVersion: "1.9.1",
                     presence: "online",
                     paused: false,
+                    delegation: { presence: "online", route: "default_online" },
                     pipelines: [],
                     policy: {
                       ok: true,
@@ -5352,6 +5354,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                       cliVersion: "1.9.1",
                       presence: "online",
                       paused: false,
+                      delegation: { presence: "online", route: "default_online" },
                       pipelines: [],
                       policy: {
                         ok: true,
@@ -8513,6 +8516,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                 cliVersion: "1.10.5",
                 presence: "online",
                 paused: false,
+                delegation: { presence: "online", route: "default_online" },
                 reviewers: cliOut.reviewers,
                 oracles: cliOut.oracles,
                 pipelines: cliOut.pipelines,

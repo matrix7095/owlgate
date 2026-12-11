@@ -712,7 +712,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         ...snap,
         pluginVersion: PLUGIN_VERSION,
         repos: ovMap ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r)) : snap.repos,
-        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing),
+        cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing)
+          || Boolean(!snap.cliMissing && !snap.dataStale && snap.hostError && snap.cliUpdateAvailable),
         localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
         connection: snap.connection ?? describeHostConnection(snap.hostId),
         connectionStats: buildConnectionStats(snap.hostId, snap.hosts, snap),
@@ -724,7 +725,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (!decorated.dataStale && !hostEntry?.stale && !decorated.cliMissing) {
           const okAt = nowFn();
           goodHostSnap.set(decorated.hostId, { snap: decorated, liveAt: okAt });
-          if (decorated.repoRoot) goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
+          if (decorated.hostError) {
+            for (const k of goodRepoSnap.keys()) if (k.startsWith(`${decorated.hostId}\0`)) goodRepoSnap.delete(k);
+          } else if (decorated.repoRoot) {
+            goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
+          }
           let scopedUpdated = false;
           if (decorated.globalPolicy && decorated.globalPolicy.source !== "error") { storeScopedPolicyCache(decorated.hostId, "global", null, decorated.globalPolicy, false); scopedUpdated = true; }
           if (decorated.repoRoot && decorated.policy && decorated.policy.source !== "error" && !isRepoFamilyWriteInFlight(decorated.hostId, decorated.repoRoot, decorated.repos)) {
@@ -1768,6 +1773,25 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return snapshot;
     };
 
+    const isDelegationCapableSnapshot = (snap: V1PanelSnapshot | null | undefined): boolean =>
+      Boolean(snap && !snap.cliMissing && !snap.dataStale && !snap.hostError && snap.cliVersion && snap.delegation && snap.delegation.route !== "legacy");
+
+    const ensureRemoteDelegationCapable = async (
+      hk: string,
+      envName: string,
+    ): Promise<{ readonly supported: true; readonly label: string } | { readonly supported: false; readonly label: string; readonly error: string }> => {
+      const label = knownHostEntryByKey.get(hk)?.label ?? envName;
+      const liveEntry = goodHostSnap.get(hk);
+      const liveSnap = typeof liveEntry?.liveAt === "number" && lastSnapshotByHost.get(hk) === liveEntry.snap ? liveEntry.snap : null;
+      if (isDelegationCapableSnapshot(liveSnap)) return { supported: true, label };
+      const fresh = await buildSnapshotForHost({ hostId: hk, force: true }).catch(() => null);
+      if (isDelegationCapableSnapshot(fresh)) return { supported: true, label };
+      const ver = fresh?.cliVersion ?? liveSnap?.cliVersion ?? null;
+      const error = fresh?.hostError
+        ?? `Remote host ${label} CLI is outdated${ver ? ` (v${ver})` : ""} and does not support bounded delegation leases; upgrade remote owlgate CLI to v${PLUGIN_VERSION}.`;
+      return { supported: false, label, error };
+    };
+
     const handleGrantDelegationLease = async (req: {
       readonly hostId?: string;
       readonly repoRoot?: string | null;
@@ -1805,6 +1829,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         }
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(p);
+        const cap = await ensureRemoteDelegationCapable(hk, p.envName);
+        if (!cap.supported) return { ok: false as const, error: cap.error };
         const remoteRes = await grantRemoteDelegationLease(p.envName, {
           scopeType: sType,
           repoRoot: repoRootArg ?? null,
@@ -1812,9 +1838,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           untilClock: req?.untilClock ?? null,
           maxDecisions: req?.maxDecisions ?? null,
         }, remoteOpsFor(locale));
-        if (!remoteRes.ok) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo(locale)) };
+        if (!remoteRes.ok || !remoteRes.lease) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo(locale)) };
         const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), true);
-        return { ok: true as const, lease: remoteRes.lease ?? null, ...(snapshot ? { snapshot } : {}) };
+        return { ok: true as const, lease: remoteRes.lease, ...(snapshot ? { snapshot } : {}) };
       };
 
       const primary = await grantOneHost(targetHost, scopeType, req?.repoRoot);
@@ -1869,6 +1895,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             if (!primaryRepoSlug) {
               skippedHosts.push({ hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, lo(locale)) });
               continue;
+            }
+            if (parsedRemote.kind === "paired") {
+              if (!cacheHydrated) await ensureCacheHydrated();
+              await ensurePairedHostIdentity(parsedRemote);
+              const cap = await ensureRemoteDelegationCapable(remoteHk, parsedRemote.envName);
+              if (!cap.supported) {
+                skippedHosts.push({ hostId: remoteHk, label: lbl, reason: cap.error });
+                continue;
+              }
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
             let remoteRepos = existingSnap?.repos ?? [];

@@ -130,6 +130,8 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
       schemaFile: "oracle-conclusion.schema.json",
       validate: validateOracleConclusion,
       samples: [
+        { kind: "plan", result: "APPROVE", summary: "Clean plan approval", findings: [], resolved_prior_ids: [] },
+        { kind: "plan", result: "APPROVE", summary: null, findings: [], resolved_prior_ids: [] },
         { kind: "plan", result: "APPROVE", points: ["ok"], findings: [], resolved_prior_ids: [] },
         { kind: "decide", result: "DECIDE", option_id: "opt-a", confidence: "high", compensation: { kind: "git_revert", base_sha: "abc1234", command: null, summary: "revert" } },
         { kind: "decide", result: "DECIDE", compensation: null },

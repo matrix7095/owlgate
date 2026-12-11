@@ -8,7 +8,7 @@ import {
   CUSTOM_TIMEZONE_OPTION,
   DELEGATION_SCRIPT_DEMOS,
 } from "../../src/apps/plugin/panel/delegation.js";
-import { reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
+import { buildPairedEnvSnapshot, reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
 import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";
@@ -653,5 +653,446 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(summerOpts.some((o) => o.value === "Asia/Bangkok")).toBe(false);
     const laSummer = summerOpts.find((o) => o.value === "America/Los_Angeles")!;
     expect(laSummer.label).toContain("UTC-7");
+  });
+
+  it("F2: guards paired grants with positive capability proof and requires valid lease receipts across direct and syncRemoteHosts global/repo flows", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f2-lease-guard-"));
+    const remoteCmds: Array<{ env: string; args: string[] }> = [];
+    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+    try {
+      const basePolicyPayload = {
+        ok: true,
+        source: "default",
+        path: "policy/default.yaml",
+        policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] },
+      };
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "v1.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:LegacyAccept", label: "LegacyAccept", kind: "environment", envName: "LegacyAccept" },
+            { hostId: "env:CapableNoReceipt", label: "CapableNoReceipt", kind: "environment", envName: "CapableNoReceipt" },
+            { hostId: "env:CapableValid", label: "CapableValid", kind: "environment", envName: "CapableValid" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/owlgate", name: "owlgate" }],
+          runRemote: async (envName, args) => {
+            remoteCmds.push({ env: envName, args: [...args] });
+            if (args[0] === "status") {
+              if (envName === "LegacyAccept") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                    data: {
+                      cliVersion: "1.9.0",
+                      repo: "matrix7095/owlgate",
+                      verifiedOriginRepo: "matrix7095/owlgate",
+                      presence: "online",
+                      paused: false,
+                      pipelines: [],
+                      policy: basePolicyPayload,
+                    },
+                  },
+                };
+              }
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                  data: {
+                    cliVersion: "3.5.0",
+                    repo: "matrix7095/owlgate",
+                    verifiedOriginRepo: "matrix7095/owlgate",
+                    presence: "online",
+                    paused: false,
+                    pipelines: [],
+                    delegation: { presence: "online", route: "default_online" },
+                    policy: basePolicyPayload,
+                  },
+                },
+              };
+            }
+            if (args[0] === "presence" && args[1] === "resting") {
+              if (envName === "LegacyAccept") {
+                // Older host would silently accept bare presence resting without creating a bounded lease!
+                return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
+              }
+              if (envName === "CapableNoReceipt") {
+                return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { presence: "resting" } } };
+              }
+              const isRepo = args.includes("--repo");
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "presence", protocol_version: 1,
+                  data: {
+                    presence: "resting",
+                    lease: {
+                      leaseId: isRepo ? "lease-cap-repo" : "lease-cap-global",
+                      scopeType: isRepo ? "repo" : "global",
+                      repo: isRepo ? "matrix7095/owlgate" : null,
+                      maxDecisions: 5,
+                      usedDecisions: 0,
+                      grantedAt: "2026-12-11T00:00:00.000Z",
+                      expiresAt: "2026-12-11T08:00:00.000Z",
+                    },
+                  },
+                },
+              };
+            }
+            return { ok: false, output: null, error: `unexpected ${args.join(" ")}` };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      const grant = handlers.get("v1.delegation.grantLease")!;
+
+      // 1) Incompatible host that would acknowledge presence mutation: direct global & repo grants fail with upgrade guidance and send NO presence command.
+      for (const scopeType of ["global", "repo"] as const) {
+        remoteCmds.length = 0;
+        const res = (await grant({
+          hostId: "env:LegacyAccept",
+          scopeType,
+          ...(scopeType === "repo" ? { repoRoot: "/srv/owlgate" } : {}),
+          forDuration: "2h",
+        })) as V1DelegationLeaseActionResult;
+        expect(res.ok).toBe(false);
+        expect(res.error?.toLowerCase()).toContain("upgrade");
+        expect(remoteCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
+      }
+
+      // 2) Capable host returning missing lease receipt: direct global & repo grants fail.
+      for (const scopeType of ["global", "repo"] as const) {
+        const res = (await grant({
+          hostId: "env:CapableNoReceipt",
+          scopeType,
+          ...(scopeType === "repo" ? { repoRoot: "/srv/owlgate" } : {}),
+          forDuration: "2h",
+        })) as V1DelegationLeaseActionResult;
+        expect(res.ok).toBe(false);
+        expect(res.error?.toLowerCase()).toContain("receipt");
+      }
+
+      // 3) Capable host returning valid lease receipt: direct global & repo grants succeed with receipt.
+      const directGlobalOk = (await grant({ hostId: "env:CapableValid", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+      expect(directGlobalOk.ok).toBe(true);
+      expect(directGlobalOk.lease?.leaseId).toBe("lease-cap-global");
+      expect(directGlobalOk.lease?.scopeType).toBe("global");
+
+      const directRepoOk = (await grant({ hostId: "env:CapableValid", scopeType: "repo", repoRoot: "/srv/owlgate", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+      expect(directRepoOk.ok).toBe(true);
+      expect(directRepoOk.lease?.leaseId).toBe("lease-cap-repo");
+      expect(directRepoOk.lease?.scopeType).toBe("repo");
+
+      // 4) syncRemoteHosts (both global and repo): LegacyAccept receives NO grant and is skipped with upgrade guidance; CapableNoReceipt is skipped; CapableValid succeeds.
+      for (const scopeType of ["global", "repo"] as const) {
+        remoteCmds.length = 0;
+        const syncRes = (await grant({
+          hostId: "local",
+          scopeType,
+          ...(scopeType === "repo" ? { repoRoot: process.cwd() } : {}),
+          forDuration: "2h",
+          syncRemoteHosts: true,
+        })) as V1DelegationLeaseActionResult;
+        expect(syncRes.ok).toBe(true);
+        expect(remoteCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
+        expect(remoteCmds.some((c) => c.env === "CapableValid" && c.args[0] === "presence" && c.args[1] === "resting")).toBe(true);
+        const skippedIds = (syncRes.skippedHosts ?? []).map((s) => s.hostId).sort();
+        expect(skippedIds).toEqual(["env:CapableNoReceipt", "env:LegacyAccept"]);
+        const legacySkip = syncRes.skippedHosts?.find((s) => s.hostId === "env:LegacyAccept");
+        expect(legacySkip?.reason.toLowerCase()).toContain("upgrade");
+      }
+
+      // 5) Cold worker hydrated from persisted snapshotCache:v1 claiming a host was previously capable MUST still probe live before mutating!
+      const cachedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      const cachedCmds: Array<{ env: string; args: readonly string[] }> = [];
+      const persistedGoodSnap: V1PanelSnapshot = {
+        hostId: "env:LegacyAccept",
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
+          { hostId: "env:LegacyAccept", label: "LegacyAccept", kind: "environment", reachable: true, stale: false },
+        ],
+        repos: [{ path: "/srv/owlgate", name: "owlgate" }],
+        repoRoot: "/srv/owlgate",
+        pluginVersion: "3.5.0",
+        cliVersion: "3.5.0",
+        cliMissing: false,
+        cliUpdateAvailable: false,
+        presence: "online",
+        delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, scriptProbe: null, pendingDecisions: [] },
+        paused: false,
+        hostError: null,
+        pipelines: [],
+        policy: {
+          source: "default", path: "policy/default.yaml", crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+          review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400000, timeout_minutes: 30 },
+          oracleCandidates: [], reviewerCandidates: [], rules: [],
+        },
+        refreshedAt: "2026-12-11T00:00:00.000Z",
+        dataStale: false,
+        lastSuccessAt: "2026-12-11T00:00:00.000Z",
+      };
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "f2-hydrated.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:LegacyAccept", label: "LegacyAccept", kind: "environment", envName: "LegacyAccept" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/owlgate", name: "owlgate" }],
+          runRemote: async (envName, args) => {
+            cachedCmds.push({ env: envName, args });
+            if (args[0] === "status") {
+              // Live host is actually incompatible (no delegation)!
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                  data: { cliVersion: "2.0.0", presence: "online", paused: false, pipelines: [] },
+                },
+              };
+            }
+            return { ok: true, output: { schema_version: 1, ok: true, command: "presence", protocol_version: 1, data: { mode: "resting" } } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { cachedHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: {
+          get: async (key) => (key === "snapshotCache:v1" ? { "env:LegacyAccept": persistedGoodSnap } : null),
+          set: async () => {},
+        },
+      });
+      const cachedGrant = cachedHandlers.get("v1.delegation.grantLease")!;
+      const hydratedDirect = (await cachedGrant({ hostId: "env:LegacyAccept", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+      expect(hydratedDirect.ok).toBe(false);
+      expect(hydratedDirect.error?.toLowerCase()).toContain("upgrade");
+      expect(cachedCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
+
+      // 6) Invalid lease receipt where usedDecisions > maxDecisions is rejected.
+      const badReceiptHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "f2-bad-receipt.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:BadReceipt", label: "BadReceipt", kind: "environment", envName: "BadReceipt" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/owlgate", name: "owlgate" }],
+          runRemote: async (_envName, args) => {
+            if (args[0] === "status") {
+              return {
+                ok: true,
+                output: {
+                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                  data: {
+                    cliVersion: "3.5.0", presence: "online", paused: false, pipelines: [],
+                    delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+                  },
+                },
+              };
+            }
+            return {
+              ok: true,
+              output: {
+                schema_version: 1, ok: true, command: "presence", protocol_version: 1,
+                data: {
+                  presence: "resting",
+                  lease: { leaseId: "lease-bad", scopeType: "global", repo: null, maxDecisions: 5, usedDecisions: 6, grantedAt: "2026-12-11T00:00:00.000Z", expiresAt: "2026-12-11T08:00:00.000Z" },
+                },
+              },
+            };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { badReceiptHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+      const badReceiptRes = (await badReceiptHandlers.get("v1.delegation.grantLease")!({ hostId: "env:BadReceipt", scopeType: "global", forDuration: "2h" })) as V1DelegationLeaseActionResult;
+      expect(badReceiptRes.ok).toBe(false);
+      expect(badReceiptRes.error?.toLowerCase()).toContain("receipt");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F3: validates live paired status fields (pipelines, cliVersion, delegation) independently, ignores cached knownCliVersion masking, and disables panel delegation controls until protocol is complete", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-status-compat-"));
+    try {
+      const hostList = [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false }];
+      const completeData = {
+        cliVersion: "3.5.0",
+        presence: "online",
+        paused: false,
+        pipelines: [],
+        delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+        policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
+      };
+      const mkSnapFrom = async (data: Record<string, unknown>, knownCliVersion?: string | null) =>
+        buildPairedEnvSnapshot("Gcp", {
+          hostId: "env:Gcp",
+          hosts: hostList,
+          ...(knownCliVersion !== undefined ? { knownCliVersion } : {}),
+          ops: {
+            listRepos: async () => [{ path: "/srv/owlgate", name: "owlgate" }],
+            runRemote: async () => ({
+              ok: true,
+              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data },
+            }),
+          },
+        });
+
+      // Independent checks: missing pipelines, missing cliVersion (even with cached knownCliVersion), invalid cliVersion, missing delegation, invalid delegation
+      const noPipelines = await mkSnapFrom({ ...completeData, pipelines: undefined });
+      expect(noPipelines.hostError).toContain("pipelines");
+      expect(noPipelines.hostError?.toLowerCase()).toContain("upgrade");
+      expect(noPipelines.cliUpdateAvailable).toBe(true);
+
+      const noVersionWithCache = await mkSnapFrom({ ...completeData, cliVersion: undefined }, "3.5.0");
+      expect(noVersionWithCache.cliVersion).toBeNull();
+      expect(noVersionWithCache.hostError).toContain("cliVersion");
+      expect(noVersionWithCache.hostError?.toLowerCase()).toContain("upgrade");
+      expect(noVersionWithCache.cliUpdateAvailable).toBe(true);
+
+      const invalidVersion = await mkSnapFrom({ ...completeData, cliVersion: "not-semver" }, "3.5.0");
+      expect(invalidVersion.cliVersion).toBeNull();
+      expect(invalidVersion.hostError).toContain("cliVersion");
+      expect(invalidVersion.hostError?.toLowerCase()).toContain("upgrade");
+
+      const noDelegation = await mkSnapFrom({ ...completeData, delegation: undefined });
+      expect(noDelegation.delegation).toBeUndefined();
+      expect(noDelegation.hostError).toContain("delegation");
+      expect(noDelegation.hostError?.toLowerCase()).toContain("upgrade");
+
+      const invalidDelegation = await mkSnapFrom({ ...completeData, delegation: { presence: "away", route: "default_online" } });
+      expect(invalidDelegation.delegation).toBeUndefined();
+      expect(invalidDelegation.hostError).toContain("delegation");
+      expect(invalidDelegation.hostError?.toLowerCase()).toContain("upgrade");
+
+      // Worker path: cached valid cliVersion from first snapshot must NOT conceal missing cliVersion on a subsequent live response
+      let liveStatusSeq = 0;
+      const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+      createPluginWorker({
+        v1DbPath: join(tmpDir, "f3.sqlite"),
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "本地", kind: "local" },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/owlgate", name: "owlgate" }],
+          runRemote: async () => {
+            liveStatusSeq += 1;
+            const data = liveStatusSeq === 1
+              ? completeData
+              : liveStatusSeq === 2
+                ? { ...completeData, cliVersion: undefined }
+                : liveStatusSeq === 3
+                  ? { ...completeData, cliVersion: undefined }
+                  : { ...completeData, delegation: undefined };
+            return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data } };
+          },
+        },
+      })({
+        log: () => {},
+        host: { call: async () => null },
+        panels: { handle: (m, fn) => { workerHandlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+        hooks: { on: () => {} },
+        storage: { get: async () => null, set: async () => {} },
+      });
+
+      const firstLive = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
+      expect(firstLive.cliVersion).toBe("3.5.0");
+      expect(firstLive.hostError).toBeNull();
+      const secondLiveMissingVer = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
+      expect(secondLiveMissingVer.cliVersion).toBeNull();
+      expect(secondLiveMissingVer.cliUpdateAvailable).toBe(true);
+      expect(secondLiveMissingVer.hostError).toContain("cliVersion");
+      expect(secondLiveMissingVer.hostError?.toLowerCase()).toContain("upgrade");
+      // Non-forced snapshot with maxAgeMs must NOT resurrect firstLive from goodHostSnap after host became incompatible!
+      const afterIncompatibleNonForced = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", maxAgeMs: 60_000 })) as V1PanelSnapshot;
+      expect(afterIncompatibleNonForced.cliVersion).toBeNull();
+      expect(afterIncompatibleNonForced.cliUpdateAvailable).toBe(true);
+      expect(afterIncompatibleNonForced.hostError).toContain("cliVersion");
+      // Same-version CLI missing delegation must also preserve cliUpdateAvailable through worker decorateSnapshot!
+      const fourthLiveNoDelegation = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", force: true })) as V1PanelSnapshot;
+      expect(fourthLiveNoDelegation.cliVersion).toBe("3.5.0");
+      expect(fourthLiveNoDelegation.cliUpdateAvailable).toBe(true);
+      expect(fourthLiveNoDelegation.hostError).toContain("delegation");
+
+      // Panel rendering: incomplete snapshots (including real worker-decorated snapshots and pending decisions) surface CLI-outdated upgrade notice + Upgrade button and keep delegation controls unavailable
+      const noPipelinesWithPending = await mkSnapFrom({
+        ...completeData,
+        pipelines: undefined,
+        delegation: {
+          ...completeData.delegation,
+          pendingDecisions: [{
+            caseId: "dec-incompat-1", leaseId: "lease-1", route: "lease", optionId: "opt_a",
+            confidence: "high", rationale: "test", compensationJson: null, reviewStatus: "pending",
+            reviewedAt: null, createdAt: "2026-12-11T00:00:00.000Z",
+          }],
+        },
+      });
+      for (const badSnap of [noPipelinesWithPending, secondLiveMissingVer, fourthLiveNoDelegation]) {
+        const hBad = mountPanel(
+          {
+            "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/srv/owlgate", worktreePath: "/srv/owlgate", displayName: "owlgate" }),
+            "v1.snapshot": () => badSnap,
+            "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+          },
+          { panelTab: "timeline", listScope: "host", activeHost: "env:Gcp" },
+        );
+        hBad.setup({ subscriptions: [] });
+        await flush();
+        const tree = hBad.Panel();
+        const txt = collectText(tree);
+        expect(txt).toContain(badSnap.hostError!);
+        expect(txt).toContain("CLI 需要升级");
+        expect(txt).not.toContain("连接异常");
+        expect(findNodes(tree, (n) => n.type === "Button" && collectText(n).includes("升级")).length).toBeGreaterThanOrEqual(2);
+        expect(findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")).toHaveLength(0);
+        expect(findNodes(tree, (n) => n.type === "Button" && (collectText(n) === "接受" || collectText(n) === "回滚"))).toHaveLength(0);
+        expect(txt).not.toContain("签发托管租约");
+      }
+
+      // Complete current-protocol snapshot stays usable in panel (delegation button opens drawer)
+      const completeSnap = await mkSnapFrom(completeData);
+      expect(completeSnap.hostError).toBeNull();
+      const hGood = mountPanel(
+        {
+          "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/srv/owlgate", worktreePath: "/srv/owlgate", displayName: "owlgate" }),
+          "v1.snapshot": () => completeSnap,
+          "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        },
+        { panelTab: "timeline", listScope: "host", activeHost: "env:Gcp" },
+      );
+      hGood.setup({ subscriptions: [] });
+      await flush();
+      const delegateBtn = findNodes(hGood.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0];
+      expect(delegateBtn).toBeDefined();
+      (delegateBtn!.props["onPress"] as () => void)();
+      expect(collectText(hGood.Panel())).toContain("签发托管租约");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
