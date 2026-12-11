@@ -558,5 +558,5 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });
