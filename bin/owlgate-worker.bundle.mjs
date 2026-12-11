@@ -17612,7 +17612,7 @@ import { dirname as dirname7, join as join11, resolve as resolve6 } from "node:p
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync9, readdirSync as readdirSync2, readFileSync as readFileSync8, realpathSync as realpathSync4, statSync as statSync4 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync9, openSync as openSync3, readdirSync as readdirSync2, readFileSync as readFileSync8, readSync as readSync2, realpathSync as realpathSync4, statSync as statSync4 } from "node:fs";
 import { basename as basename3, delimiter, dirname as dirname6, isAbsolute as isAbsolute2, join as join10, resolve as resolve5 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"];
@@ -17819,6 +17819,32 @@ function findSkippedCodexGitRoot(pathValue, trustedRoots) {
   }
   return null;
 }
+var ENV_NODE_SHEBANG_RE = /^#!\s*\/(?:usr\/)?bin\/env\b(?:\s+-\S+)*\s+node(?:\s|$)/;
+function isEnvNodeScript(filePath) {
+  try {
+    const fd = openSync3(filePath, "r");
+    try {
+      const buf = Buffer.alloc(256);
+      const n = readSync2(fd, buf, 0, 256, 0);
+      const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+      return ENV_NODE_SHEBANG_RE.test(firstLine);
+    } finally {
+      closeSync3(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+function hasUntrustedBinary(dir, name, trustedRoots) {
+  const real = realFile(join10(dir, name));
+  if (!real) return false;
+  try {
+    if ((statSync4(real).mode & 73) === 0) return false;
+  } catch {
+    return false;
+  }
+  return findUntrustedGitRoot(dirname6(real), trustedRoots) !== null;
+}
 function resolveCodexLaunchSpec(input) {
   const trustedRoots = defaultTrustedGitRoots(input.homeDir, input.trustedGitRoots);
   const trustedPath = filterTrustedPath(input.pathEnv, trustedRoots);
@@ -17833,7 +17859,11 @@ function resolveCodexLaunchSpec(input) {
       reason: skippedRoot ? `codex executable not found (skipped candidate inside git repository: ${skippedRoot})` : "codex executable not found"
     };
   }
-  const sessionPath = filterTrustedDirs([...trustedPath, dirname6(codexPath), ...trustedFallback], trustedRoots);
+  const sessionPath = filterTrustedDirs([dirname6(codexPath), ...trustedPath, ...trustedFallback], trustedRoots).filter((dir) => !hasUntrustedBinary(dir, "node", trustedRoots));
+  const realCodex = realFile(codexPath);
+  if (realCodex && isEnvNodeScript(realCodex) && !resolveExecutable(sessionPath, "node", { trustedRoots })) {
+    return { ok: false, reason: "trusted node executable not found for Codex launcher" };
+  }
   return { ok: true, spec: { codexPath, trustedPath: sessionPath } };
 }
 async function openCodexAppServerSession(opts) {
@@ -18207,7 +18237,12 @@ async function trustInstalledCodexHooks(pending, opts) {
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome) => {
     const env = resolveEnv(opts);
-    const launch = resolveCodexLaunchSpec({ pathEnv: env["PATH"], platform: resolvePlatform(opts), homeDir: resolveHome(opts) });
+    const launch = resolveCodexLaunchSpec({
+      pathEnv: env["PATH"],
+      platform: resolvePlatform(opts),
+      homeDir: resolveHome(opts),
+      ...opts?.codexFallbackDirs !== void 0 ? { fallbackDirs: opts.codexFallbackDirs } : {}
+    });
     if (!launch.ok) throw new Error(launch.reason);
     return openCodexAppServerSession({ codexPath: launch.spec.codexPath, codexHome, env: { ...env, PATH: launch.spec.trustedPath.join(":") }, timeoutMs: 2e4 });
   });

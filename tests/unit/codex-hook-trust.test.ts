@@ -16,6 +16,7 @@ import {
   type CodexRpcSession,
   type LauncherResolveInput,
 } from "../../src/adapters/fs/codex-hook-trust.js";
+import { trustInstalledCodexHooks } from "../../src/adapters/fs/client-hooks.js";
 import { buildGuidanceStatus, handleGuidance } from "../../src/apps/cli/commands/guidance-cmd.js";
 import { runRemoteGuidanceAction } from "../../src/apps/plugin/remote-host-service.js";
 import {
@@ -335,6 +336,68 @@ describe.skipIf(!posix)("resolveCodexLaunchSpec and symlink shim handling", () =
         trustedPath: [appDir, nvm22],
       },
     });
+  });
+
+  it("never runs a checkout-linked node for fallback npm-style Codex and succeeds with a trusted node", async () => {
+    const root = tmp();
+    const home = join(root, "home");
+    const codexHome = join(home, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    const w = writtenSlots(codexHome);
+    const pending = { trustable: true as const, hooksJsonPath: w.hooksJsonPath, codexHome, slots: w.slots };
+
+    // Earlier user bin (~/.local/bin) has a node symlink pointing into a Git checkout.
+    const evilMarker = join(root, "evil-node-ran");
+    const evilNodeRepo = join(root, "node-checkout");
+    mkdirSync(join(evilNodeRepo, ".git"), { recursive: true });
+    const evilNodeBin = file(join(evilNodeRepo, "out", "node"), `#!/bin/sh\ntouch '${evilMarker}'\nexit 1\n`, 0o755);
+    const localBin = join(home, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    symlinkSync(evilNodeBin, join(localBin, "node"));
+
+    // npm-style Codex available only via nvm fallback.
+    mkdirSync(join(home, ".nvm", ".git"), { recursive: true });
+    const nvmBin = join(home, ".nvm", "versions", "node", "v22.4.0", "bin");
+    const fakeServerJs = [
+      "#!/usr/bin/env node",
+      'const readline = require("node:readline");',
+      `const keys = ${JSON.stringify(w.keys)};`,
+      `const hashes = ${JSON.stringify(w.hashes)};`,
+      "let trusted = false;",
+      "const rl = readline.createInterface({ input: process.stdin });",
+      "rl.on('line', (line) => {",
+      "  const msg = JSON.parse(line);",
+      "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: {} }) + '\\n');",
+      "  else if (msg.method === 'hooks/list') process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [{ hooks: keys.map((key, i) => ({ key, currentHash: hashes[i], trustStatus: trusted ? 'trusted' : 'untrusted', enabled: true })) }] } }) + '\\n');",
+      "  else if (msg.method === 'config/batchWrite') { trusted = true; process.stdout.write(JSON.stringify({ id: msg.id, result: { status: 'ok', filePath: '/x/config.toml' } }) + '\\n'); }",
+      "});",
+    ].join("\n");
+    file(join(nvmBin, "codex"), fakeServerJs, 0o755);
+
+    // Without any trusted node available, trustInstalledCodexHooks must decline before spawning.
+    const declined = await trustInstalledCodexHooks(pending, {
+      homeDir: home,
+      platform: "linux",
+      env: { HOME: home, PATH: "" },
+      codexFallbackDirs: [localBin, nvmBin],
+    });
+    expect(declined.state).toBe("skipped");
+    expect(declined.reason).toContain("trusted node executable not found");
+    expect(existsSync(evilMarker)).toBe(false);
+
+    // Positive case: add a trusted node wrapper in nvmBin while keeping the checkout-linked node in earlier localBin.
+    const trustedMarker = join(root, "trusted-node-ran");
+    file(join(nvmBin, "node"), `#!/bin/sh\ntouch '${trustedMarker}'\nexec '${process.execPath}' "$@"\n`, 0o755);
+    const granted = await trustInstalledCodexHooks(pending, {
+      homeDir: home,
+      platform: "linux",
+      env: { HOME: home, PATH: "/usr/bin:/bin" },
+      codexFallbackDirs: [localBin, nvmBin],
+    });
+    expect(granted.state).toBe("granted");
+    expect(granted.confirmed).toEqual(w.keys);
+    expect(existsSync(evilMarker)).toBe(false);
+    expect(existsSync(trustedMarker)).toBe(true);
   });
 });
 

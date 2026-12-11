@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isPosixSafeLauncherPath, parseCodexHookTrustState, type CodexHookSlot, type CodexTrustReceipt, type GuidanceHookLauncher } from "../../kernel/guidance.js";
@@ -199,6 +199,27 @@ function findSkippedCodexGitRoot(pathValue: string | undefined, trustedRoots: Re
   return null;
 }
 
+const ENV_NODE_SHEBANG_RE = /^#!\s*\/(?:usr\/)?bin\/env\b(?:\s+-\S+)*\s+node(?:\s|$)/;
+
+function isEnvNodeScript(filePath: string): boolean {
+  try {
+    const fd = openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(256);
+      const n = readSync(fd, buf, 0, 256, 0);
+      const firstLine = buf.subarray(0, n).toString("utf8").split(/\r?\n/, 1)[0] ?? "";
+      return ENV_NODE_SHEBANG_RE.test(firstLine);
+    } finally { closeSync(fd); }
+  } catch { return false; }
+}
+
+function hasUntrustedBinary(dir: string, name: string, trustedRoots: ReadonlySet<string>): boolean {
+  const real = realFile(join(dir, name));
+  if (!real) return false;
+  try { if ((statSync(real).mode & 0o111) === 0) return false; } catch { return false; }
+  return findUntrustedGitRoot(dirname(real), trustedRoots) !== null;
+}
+
 export interface CodexLaunchSpec {
   readonly codexPath: string;
   readonly trustedPath: readonly string[];
@@ -224,7 +245,12 @@ export function resolveCodexLaunchSpec(input: {
       reason: skippedRoot ? `codex executable not found (skipped candidate inside git repository: ${skippedRoot})` : "codex executable not found",
     };
   }
-  const sessionPath = filterTrustedDirs([...trustedPath, dirname(codexPath), ...trustedFallback], trustedRoots);
+  const sessionPath = filterTrustedDirs([dirname(codexPath), ...trustedPath, ...trustedFallback], trustedRoots)
+    .filter((dir) => !hasUntrustedBinary(dir, "node", trustedRoots));
+  const realCodex = realFile(codexPath);
+  if (realCodex && isEnvNodeScript(realCodex) && !resolveExecutable(sessionPath, "node", { trustedRoots })) {
+    return { ok: false, reason: "trusted node executable not found for Codex launcher" };
+  }
   return { ok: true, spec: { codexPath, trustedPath: sessionPath } };
 }
 

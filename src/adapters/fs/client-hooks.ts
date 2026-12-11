@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { canonicalCodexHooksJsonPath, defaultLauncherInput, grantCodexHookTrust, hashCodexHookIdentity, openCodexAppServerSession, resolveCodexLaunchSpec, resolveGuidanceLauncher, type CodexRpcSession, type LauncherResolveInput } from "./codex-hook-trust.js";
 import { buildOpenCodeGuidancePluginSource, codexSlotsTrust, inspectAntigravityHooks, inspectClaudeSettingsHooks, inspectCodexHooks, inspectOpenCodePluginSource, mergeAntigravityHooks, mergeClaudeSettingsHooks, mergeCodexHooksWithSlots, OWLGATE_OPENCODE_PLUGIN_FILENAME, parseCodexHookTrustState, removeAntigravityHooks, removeClaudeSettingsHooks, removeCodexHooks, type CodexHookSlot, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceConfigPathStatus } from "../../kernel/guidance.js";
 
-export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
+export interface ClientHooksOptions { readonly env?: Readonly<Record<string, string | undefined>>; readonly homeDir?: string; readonly platform?: NodeJS.Platform; readonly agentInstalled?: boolean; readonly launcherInput?: LauncherResolveInput; readonly codexFallbackDirs?: readonly string[]; readonly openCodexSession?: (codexHome: string) => Promise<CodexRpcSession>; }
 export interface ClientHooksMutationResult { readonly updatedPaths: readonly string[]; readonly preservedInertSlots: number; readonly warnings: readonly string[]; readonly codexPending?: CodexTrustPending; }
 export type CodexTrustPending =
   | { readonly trustable: true; readonly hooksJsonPath: string; readonly codexHome: string; readonly slots: readonly CodexHookSlot[] }
@@ -191,7 +191,12 @@ export async function trustInstalledCodexHooks(pending: CodexTrustPending, opts?
   if (!pending.trustable) return { state: "skipped", reason: pending.skipReason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] };
   const openSession = opts?.openCodexSession ?? (async (codexHome: string) => {
     const env = resolveEnv(opts);
-    const launch = resolveCodexLaunchSpec({ pathEnv: env["PATH"], platform: resolvePlatform(opts), homeDir: resolveHome(opts) });
+    const launch = resolveCodexLaunchSpec({
+      pathEnv: env["PATH"],
+      platform: resolvePlatform(opts),
+      homeDir: resolveHome(opts),
+      ...(opts?.codexFallbackDirs !== undefined ? { fallbackDirs: opts.codexFallbackDirs } : {}),
+    });
     if (!launch.ok) throw new Error(launch.reason);
     return openCodexAppServerSession({ codexPath: launch.spec.codexPath, codexHome, env: { ...env, PATH: launch.spec.trustedPath.join(":") }, timeoutMs: 20_000 });
   });
