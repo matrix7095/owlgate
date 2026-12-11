@@ -89,9 +89,9 @@ function luminance(c) {
  *
  * @param {string} filePath
  * @param {"dark" | "light"} theme
- * @param {number} [expectedMinWidth]
+ * @param {number} [expectedWidth]
  */
-export function validatePanelShotPng(filePath, theme, expectedMinWidth) {
+export function validatePanelShotPng(filePath, theme, expectedWidth) {
   let buf;
   try {
     buf = readFileSync(filePath);
@@ -104,8 +104,8 @@ export function validatePanelShotPng(filePath, theme, expectedMinWidth) {
     return { ok: false, reason: decoded.error, width: 0, height: 0, sha256 };
   }
   const { width, height, pixelAt } = decoded;
-  if (typeof expectedMinWidth === "number" && expectedMinWidth > 0 && width < expectedMinWidth) {
-    return { ok: false, reason: `width_below_expected(${width}<${expectedMinWidth})`, width, height, sha256 };
+  if (typeof expectedWidth === "number" && expectedWidth > 0 && width !== expectedWidth) {
+    return { ok: false, reason: `width_mismatch(${width}!=${expectedWidth})`, width, height, sha256 };
   }
   const tl = pixelAt(2, 2);
   const tr = pixelAt(width - 3, 2);
@@ -149,13 +149,13 @@ export function validatePanelShotPng(filePath, theme, expectedMinWidth) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, , pngPath, theme, minWidthRaw] = process.argv;
+  const [, , pngPath, theme, expectedWidthRaw] = process.argv;
   if (!pngPath || (theme !== "dark" && theme !== "light")) {
-    console.error("Usage: node tools/validate-panel-shot.mjs <png-path> <dark|light> [min-width]");
+    console.error("Usage: node tools/validate-panel-shot.mjs <png-path> <dark|light> [expected-width]");
     process.exit(2);
   }
-  const minWidth = minWidthRaw ? Number.parseInt(minWidthRaw, 10) : undefined;
-  const result = validatePanelShotPng(pngPath, theme, Number.isFinite(minWidth) ? minWidth : undefined);
+  const expectedWidth = expectedWidthRaw ? Number.parseInt(expectedWidthRaw, 10) : undefined;
+  const result = validatePanelShotPng(pngPath, theme, Number.isFinite(expectedWidth) ? expectedWidth : undefined);
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exit(result.ok ? 0 : 1);
 }

@@ -128,7 +128,7 @@ REQUIRED_PATHS=(
   "tools/orca-smoke-assert.mjs"
 )
 if [[ "$DO_SHOTS" -eq 1 ]]; then
-  REQUIRED_PATHS+=("tools/panel-shots.ps1" "tools/validate-panel-shot.mjs")
+  REQUIRED_PATHS+=("tools/panel-shots.ps1")
 fi
 
 for rel in "${REQUIRED_PATHS[@]}"; do
@@ -142,7 +142,7 @@ for rel in "${REQUIRED_PATHS[@]}"; do
 done
 
 PACKAGE_PATHS=("${REQUIRED_PATHS[@]}")
-for opt in "LICENSE" "README.md" "README.zh-CN.md" "tools/panel-shots.ps1" "tools/validate-panel-shot.mjs"; do
+for opt in "LICENSE" "README.md" "README.zh-CN.md" "tools/panel-shots.ps1"; do
   if [[ -e "${REPO_ROOT}/${opt}" ]]; then
     found=0
     for existing in "${PACKAGE_PATHS[@]}"; do

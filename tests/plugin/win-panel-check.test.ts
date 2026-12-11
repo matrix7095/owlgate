@@ -408,24 +408,155 @@ function buildSolidPng(
 }
 
 describe("tools/validate-panel-shot.mjs frame validator", () => {
-  it("accepts clean dark/light panel PNGs and rejects wrong theme, border bleed, and short width", () => {
+  it("accepts clean dark/light panel PNGs at exact width and rejects width mismatches (480 at 360 & 360 at 480), wrong theme, and border bleed", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-png-validator-"));
     try {
-      const darkOk = join(dir, "dark-ok.png");
-      const lightOk = join(dir, "light-ok.png");
+      const dark360 = join(dir, "dark-360.png");
+      const dark480 = join(dir, "dark-480.png");
+      const light360 = join(dir, "light-360.png");
+      const light480 = join(dir, "light-480.png");
       const bleed = join(dir, "bleed.png");
-      writeFileSync(darkOk, buildSolidPng(360, 200, [23, 23, 23]));
-      writeFileSync(lightOk, buildSolidPng(360, 200, [250, 250, 250]));
+      writeFileSync(dark360, buildSolidPng(360, 200, [23, 23, 23]));
+      writeFileSync(dark480, buildSolidPng(480, 200, [23, 23, 23]));
+      writeFileSync(light360, buildSolidPng(360, 200, [250, 250, 250]));
+      writeFileSync(light480, buildSolidPng(480, 200, [250, 250, 250]));
       writeFileSync(bleed, buildSolidPng(480, 200, [23, 23, 23], { x: 400, y: 2, rgb: [10, 14, 20] }));
 
-      expect(validatePanelShotPng(darkOk, "dark", 360).ok).toBe(true);
-      expect(validatePanelShotPng(lightOk, "light", 360).ok).toBe(true);
-      expect(validatePanelShotPng(darkOk, "light", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("light_canvas_too_dark") });
-      expect(validatePanelShotPng(lightOk, "dark", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("dark_canvas_too_bright") });
-      expect(validatePanelShotPng(darkOk, "dark", 480)).toMatchObject({ ok: false, reason: expect.stringContaining("width_below_expected") });
+      // Matching widths pass (exported API + CLI)
+      expect(validatePanelShotPng(dark360, "dark", 360).ok).toBe(true);
+      expect(validatePanelShotPng(dark480, "dark", 480).ok).toBe(true);
+      expect(validatePanelShotPng(light360, "light", 360).ok).toBe(true);
+      expect(validatePanelShotPng(light480, "light", 480).ok).toBe(true);
+
+      // Both width mismatch directions fail (480 requested at 360, and 360 requested at 480)
+      expect(validatePanelShotPng(dark480, "dark", 360)).toMatchObject({ ok: false, reason: "width_mismatch(480!=360)" });
+      expect(validatePanelShotPng(dark360, "dark", 480)).toMatchObject({ ok: false, reason: "width_mismatch(360!=480)" });
+      const cliMismatch = spawnSync(
+        process.execPath,
+        [join(REPO_ROOT, "tools/validate-panel-shot.mjs"), dark480, "dark", "360"],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      expect(cliMismatch.status).toBe(1);
+      expect(JSON.parse(cliMismatch.stdout)).toMatchObject({ ok: false, reason: "width_mismatch(480!=360)", width: 480 });
+
+      // Wrong theme and border bleed fail
+      expect(validatePanelShotPng(dark360, "light", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("light_canvas_too_dark") });
+      expect(validatePanelShotPng(light360, "dark", 360)).toMatchObject({ ok: false, reason: expect.stringContaining("dark_canvas_too_bright") });
       expect(validatePanelShotPng(bleed, "dark", 480)).toMatchObject({ ok: false, reason: expect.stringContaining("top_edge_nonuniform") });
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone Windows validation without node on PATH", () => {
+  it("accepts a valid capture and rejects wrong-width, bad-border, and duplicate frames when node is absent from PATH", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-ps-shots-"));
+    const binDir = join(tmp, "bin");
+    const fixturesDir = join(tmp, "fixtures");
+    const outValid = join(tmp, "out-valid");
+    const outBad = join(tmp, "out-bad");
+    const outMismatch = join(tmp, "out-mismatch");
+    const outDup = join(tmp, "out-dup");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(fixturesDir, { recursive: true });
+
+    try {
+      const valid360 = join(fixturesDir, "valid-360.png");
+      const valid480 = join(fixturesDir, "valid-480.png");
+      const bleed360 = join(fixturesDir, "bleed-360.png");
+      writeFileSync(valid360, buildSolidPng(360, 120, [23, 23, 23]));
+      writeFileSync(valid480, buildSolidPng(480, 120, [23, 23, 23]));
+      writeFileSync(bleed360, buildSolidPng(360, 120, [23, 23, 23], { x: 100, y: 2, rgb: [10, 14, 20] }));
+
+      // Minimal Windows batch shim for `orca` — requires zero node.exe
+      const orcaCmd = join(binDir, "orca.cmd");
+      writeFileSync(
+        orcaCmd,
+        [
+          "@echo off",
+          "setlocal enabledelayedexpansion",
+          'set "OUTFILE="',
+          'set "WIDTH=360"',
+          'set "THEME=dark"',
+          ":parse",
+          'if "%~1"=="" goto done',
+          'if "%~1"=="--out" (set "OUTFILE=%~2" & shift & shift & goto parse)',
+          'if "%~1"=="--width" (set "WIDTH=%~2" & shift & shift & goto parse)',
+          'if "%~1"=="--theme" (set "THEME=%~2" & shift & shift & goto parse)',
+          "shift",
+          "goto parse",
+          ":done",
+          'set "JSONPATH=%OUTFILE:\\=\\\\%"',
+          'if "%FAKE_ORCA_MODE%"=="valid" (',
+          '  if "%WIDTH%"=="480" (copy /y "%FAKE_VALID_480%" "%OUTFILE%" >nul) else (copy /y "%FAKE_VALID_360%" "%OUTFILE%" >nul)',
+          ') else if "%FAKE_ORCA_MODE%"=="bleed" (',
+          '  copy /y "%FAKE_BLEED_360%" "%OUTFILE%" >nul',
+          ') else if "%FAKE_ORCA_MODE%"=="dup" (',
+          '  copy /y "%FAKE_VALID_360%" "%OUTFILE%" >nul',
+          ') else if "%FAKE_ORCA_MODE%"=="mismatch" (',
+          '  copy /y "%FAKE_VALID_480%" "%OUTFILE%" >nul',
+          ')',
+          'echo {"ok":true,"result":{"path":"%JSONPATH%","width":%WIDTH%,"height":120,"theme":"%THEME%","themeApplied":true,"settled":true,"errors":[]}}',
+          "exit /b 0",
+        ].join("\r\n"),
+        "utf8",
+      );
+
+      // Strip every directory containing node.exe from PATH so panel-shots.ps1 cannot invoke Node
+      const sysRoot = process.env["SystemRoot"] ?? "C:\\Windows";
+      const cleanPath = [binDir, `${sysRoot}\\System32`, `${sysRoot}\\System32\\WindowsPowerShell\\v1.0`].join(";");
+      const psExe = existsSync("C:\\Program Files\\PowerShell\\7\\pwsh.exe")
+        ? "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+        : `${sysRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+      const baseEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: cleanPath,
+        Path: cleanPath,
+        FAKE_VALID_360: valid360,
+        FAKE_VALID_480: valid480,
+        FAKE_BLEED_360: bleed360,
+      };
+      const script = join(REPO_ROOT, "tools/panel-shots.ps1");
+
+      // 1. Valid 360 + 480 captures pass with exit 0 and zero node on PATH
+      const okRun = spawnSync(
+        psExe,
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-Mode", "scenario", "-Views", "timeline_worktree", "-Themes", "dark", "-Widths", "360,480", "-MaxAttempts", "1", "-Out", outValid],
+        { cwd: REPO_ROOT, env: { ...baseEnv, FAKE_ORCA_MODE: "valid" }, encoding: "utf8" },
+      );
+      expect(okRun.status, okRun.stderr).toBe(0);
+      expect(readFileSync(join(outValid, "run.log"), "utf8")).toContain("timeline_worktree dark 360 -> ok");
+      expect(readFileSync(join(outValid, "run.log"), "utf8")).toContain("timeline_worktree dark 480 -> ok");
+
+      // 2. Bad border frame is rejected with exit 42
+      const badRun = spawnSync(
+        psExe,
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-Mode", "scenario", "-Views", "timeline_worktree", "-Themes", "dark", "-Widths", "360", "-MaxAttempts", "1", "-Out", outBad],
+        { cwd: REPO_ROOT, env: { ...baseEnv, FAKE_ORCA_MODE: "bleed" }, encoding: "utf8" },
+      );
+      expect(badRun.status).toBe(42);
+      expect(readFileSync(join(outBad, "run.log"), "utf8")).toContain("-> invalid (top_edge_nonuniform");
+
+      // 3. Oversized 480px frame requested at 360px is rejected with width_mismatch
+      const mismatchRun = spawnSync(
+        psExe,
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-Mode", "scenario", "-Views", "timeline_worktree", "-Themes", "dark", "-Widths", "360", "-MaxAttempts", "1", "-Out", outMismatch],
+        { cwd: REPO_ROOT, env: { ...baseEnv, FAKE_ORCA_MODE: "mismatch" }, encoding: "utf8" },
+      );
+      expect(mismatchRun.status).toBe(42);
+      expect(readFileSync(join(outMismatch, "run.log"), "utf8")).toContain("-> invalid (width_mismatch(480!=360)");
+
+      // 4. Repeated identical frame across two scenarios is rejected with duplicate_frame_hash
+      const dupRun = spawnSync(
+        psExe,
+        ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", script, "-Mode", "scenario", "-Views", "timeline_worktree,timeline_project", "-Themes", "dark", "-Widths", "360", "-MaxAttempts", "1", "-Out", outDup],
+        { cwd: REPO_ROOT, env: { ...baseEnv, FAKE_ORCA_MODE: "dup" }, encoding: "utf8" },
+      );
+      expect(dupRun.status).toBe(42);
+      expect(readFileSync(join(outDup, "run.log"), "utf8")).toContain("-> invalid (duplicate_frame_hash");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
