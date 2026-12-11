@@ -245,6 +245,30 @@ function formatWindowPairLine(
   return { text: prefix ? `${prefix} ${parts.join(" · ")}` : parts.join(" · "), warning };
 }
 
+export type AgentCatalogIssue = "stale_token" | "not_signed_in" | "cli_missing" | "catalog_unavailable" | null;
+
+const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
+const CATALOG_SIGNED_OUT_RE = /account is signed out|not signed in|\bnotSignedIn\b/i;
+
+export function classifyAgentCatalogIssue(
+  agent: string,
+  warnings: readonly string[],
+  snapshots: readonly OrcaAgentQuotaSnapshot[],
+): AgentCatalogIssue {
+  const norm = agent.trim().toLowerCase();
+  if (!norm || warnings.length === 0) return null;
+  const agentWarn = warnings.find((w) => w.trim().toLowerCase().startsWith(`${norm}:`));
+  const orcaWarn = warnings.find((w) => w.trim().toLowerCase().startsWith("orca:"));
+  if (!agentWarn && !orcaWarn) return null;
+  if (agentWarn) {
+    if (CATALOG_CLI_MISSING_RE.test(agentWarn)) return "cli_missing";
+    if (CATALOG_SIGNED_OUT_RE.test(agentWarn)) return "not_signed_in";
+  }
+  const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm);
+  if (snap?.status === "error" && snap.failureKind === "stale-token") return "stale_token";
+  return "catalog_unavailable";
+}
+
 export function formatAgentQuotaLines(
   agent: string,
   snapshots: readonly OrcaAgentQuotaSnapshot[],
@@ -254,8 +278,14 @@ export function formatAgentQuotaLines(
 ): readonly { readonly text: string; readonly warning: boolean }[] {
   const o = { locale };
   const norm = agent.trim().toLowerCase();
-  const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm && s.status === "ok");
-  if (!snap) return [{ text: m.quota_no_data({}, o), warning: false }];
+  const rawSnap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm);
+  if (!rawSnap || rawSnap.status !== "ok") {
+    if (rawSnap?.status === "error" && rawSnap.failureKind === "stale-token") {
+      return [{ text: m.quota_stale_token({}, o), warning: true }];
+    }
+    return [{ text: m.quota_no_data({}, o), warning: false }];
+  }
+  const snap = rawSnap;
   if (norm === "antigravity" && snap.pools && snap.pools.length > 0) {
     const lines = snap.pools
       .map((p) => formatWindowPairLine(p.label ?? p.poolId, p.session, p.weekly, p.monthly, rule, nowMs, locale))

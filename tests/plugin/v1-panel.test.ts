@@ -11193,4 +11193,158 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     expect(notices.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("shows actionable login-renewal, cached-catalog, and picker hints on partial Claude catalog failures without false positives when catalog loads cleanly", async () => {
+    const basePolicy = {
+      source: "global" as const,
+      path: "/home/u/.config/owlgate/policy.yaml",
+      hashes: { global: "h-g", repo: null },
+      crossFamily: { reviewer: "prefer_cross" as const, oracle: "prefer_cross" as const },
+      reviewerCandidates: [
+        { agent: "codex", model: "gpt-6.2-astra", effort: "high" as const },
+        { agent: "claude", model: "opus", effort: "high" as const },
+      ],
+      oracleCandidates: [{ agent: "claude", model: "opus", effort: "high" as const }],
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 10 },
+      rules: [],
+    };
+    const baseSnap = {
+      hostId: "local",
+      hostLabel: "本地",
+      hosts: [{ hostId: "local", label: "本地", kind: "local" as const }],
+      repoRoot: "/repo",
+      repoName: "repo",
+      repos: [{ path: "/repo", name: "repo", hasOverride: false }],
+      presence: { mode: "active" as const, source: "default" },
+      activeWorktreePath: "/repo/wt",
+      worktrees: [],
+      policy: basePolicy,
+      globalPolicy: basePolicy,
+      refreshedAt: "2026-12-10T09:00:00.000Z",
+    };
+    const codexOpt = { id: "codex/gpt-6.2-astra", agent: "codex", model: "gpt-6.2-astra", family: "openai", label: "GPT-6.2-Astra", efforts: ["high" as const] };
+    const claudeOpt = { id: "claude/opus", agent: "claude", model: "opus", family: "claude", label: "Opus", efforts: ["high" as const] };
+
+    // Case 1: claude missing from catalog + warning + stale-token quota -> shows renewal hint in candidate row, picker, and quota section
+    const hStaleCold = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+      "v1.snapshot": () => baseSnap,
+      "v1.models.list": () => ({
+        ok: true,
+        hostId: "local",
+        models: [codexOpt],
+        warnings: ["claude: The provider did not return a model listing for this host and workspace."],
+        error: "claude: The provider did not return a model listing for this host and workspace.",
+      }),
+      "v1.quotas.list": () => ({
+        ok: true,
+        hostId: "local",
+        agents: [{ agent: "claude", status: "error", failureKind: "stale-token" }],
+        installedAgents: ["claude", "codex"],
+      }),
+      "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+    });
+    hStaleCold.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    selectMainTab(hStaleCold.Panel(), "settings");
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const coldText = collectText(hStaleCold.Panel());
+    expect(coldText).toContain("登录凭证需刷新");
+    expect(coldText).toContain("短期登录凭证已过期，运行一次后恢复");
+    // Open inline picker on the claude candidate row and verify renewal instruction is shown
+    const claudeItem = findNodes(hStaleCold.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("opus"))[0]!;
+    (claudeItem.props["onPress"] as () => void)();
+    const pickerText = collectText(hStaleCold.Panel());
+    expect(pickerText).toContain("在终端运行一次 claude 后点刷新即可恢复");
+    expect(pickerText).not.toContain("无匹配模型");
+
+    // Case 2: claude carried forward from cache + warning + stale-token -> shows pretty label + warning tone renewal hint
+    const hStaleCached = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+      "v1.snapshot": () => baseSnap,
+      "v1.models.list": () => ({
+        ok: true,
+        hostId: "local",
+        models: [codexOpt, claudeOpt],
+        warnings: ["claude: The provider did not return a model listing for this host and workspace."],
+        error: "claude: The provider did not return a model listing for this host and workspace.",
+      }),
+      "v1.quotas.list": () => ({
+        ok: true,
+        hostId: "local",
+        agents: [{ agent: "claude", status: "error", failureKind: "stale-token" }],
+        installedAgents: ["claude", "codex"],
+      }),
+      "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+    });
+    hStaleCached.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    selectMainTab(hStaleCached.Panel(), "settings");
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const cachedText = collectText(hStaleCached.Panel());
+    expect(cachedText).toContain("Opus");
+    expect(cachedText).toContain("登录凭证需刷新");
+    expect(cachedText).not.toContain("模型目录暂不可用");
+
+    // Case 3: claude carried forward + generic timeout warning (no stale-token) -> muted cached catalog hint
+    const hGenericCached = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+      "v1.snapshot": () => baseSnap,
+      "v1.models.list": () => ({
+        ok: true,
+        hostId: "local",
+        models: [codexOpt, claudeOpt],
+        warnings: ["claude: timeout"],
+        error: "claude: timeout",
+      }),
+      "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [], installedAgents: ["claude", "codex"] }),
+      "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+    });
+    hGenericCached.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    selectMainTab(hGenericCached.Panel(), "settings");
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(collectText(hGenericCached.Panel())).toContain("已用缓存目录");
+    const cachedItem = findNodes(hGenericCached.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("Opus"))[0]!;
+    (cachedItem.props["onPress"] as () => void)();
+    expect(collectText(hGenericCached.Panel())).toContain("已沿用上次缓存的模型；点刷新重试");
+
+    // Case 4: stale-token quota snapshot WITHOUT catalog warning -> candidate row must NOT show renewal warning
+    const hHealthyCatalog = loadV1PanelHarness({
+      "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+      "v1.snapshot": () => baseSnap,
+      "v1.models.list": () => ({ ok: true, hostId: "local", models: [codexOpt, claudeOpt] }),
+      "v1.quotas.list": () => ({
+        ok: true,
+        hostId: "local",
+        agents: [{ agent: "claude", status: "error", failureKind: "stale-token" }],
+        installedAgents: ["claude", "codex"],
+      }),
+      "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+    });
+    hHealthyCatalog.setup({ subscriptions: [] });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    selectMainTab(hHealthyCatalog.Panel(), "settings");
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    expect(collectText(hHealthyCatalog.Panel())).not.toContain("登录凭证需刷新");
+    expect(collectText(hHealthyCatalog.Panel())).toContain("短期登录凭证已过期，运行一次后恢复");
+
+    // Case 5: explicit missing-CLI warnings report the omitted candidate as uninstalled rather than retryable catalog unavailable
+    for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
+      const hCliMissing = loadV1PanelHarness({
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws", repoRoot: "/repo" }),
+        "v1.snapshot": () => baseSnap,
+        "v1.models.list": () => ({ ok: true, hostId: "local", models: [codexOpt], warnings: [cliMsg], error: cliMsg }),
+        "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [], installedAgents: ["codex"] }),
+        "v1.config.show": () => ({ ok: true, scope: "global", policy: basePolicy }),
+      });
+      hCliMissing.setup({ subscriptions: [] });
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      selectMainTab(hCliMissing.Panel(), "settings");
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      const missingText = collectText(hCliMissing.Panel());
+      expect(missingText).toContain("当前主机未安装");
+      expect(missingText).not.toContain("模型目录暂不可用");
+    }
+  });
 });

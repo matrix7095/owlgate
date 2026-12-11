@@ -317,6 +317,7 @@
 /** @typedef {{}} Quota_Short_5hInputs */
 /** @typedef {{}} Quota_Short_WeeklyInputs */
 /** @typedef {{ agent: NonNullable<unknown> }} Quota_Skeleton_LabelInputs */
+/** @typedef {{}} Quota_Stale_TokenInputs */
 /** @typedef {{ count: NonNullable<unknown> }} Quota_Summary_ManyInputs */
 /** @typedef {{}} Quota_Summary_UnlimitedInputs */
 /** @typedef {{ pct: NonNullable<unknown> }} Quota_Summary_Weekly_ShortInputs */
@@ -375,6 +376,7 @@
 /** @typedef {{}} Settings_Badge_Desc_TextInputs */
 /** @typedef {{}} Settings_Badge_Info_LabelInputs */
 /** @typedef {{}} Settings_Badge_TitleInputs */
+/** @typedef {{}} Settings_Cand_Cached_CatalogInputs */
 /** @typedef {{}} Settings_Cand_Current_CfgInputs */
 /** @typedef {{ role: NonNullable<unknown>, index: NonNullable<unknown> }} Settings_Cand_Delete_AriaInputs */
 /** @typedef {{}} Settings_Cand_Delete_TipInputs */
@@ -400,6 +402,8 @@
 /** @typedef {{}} Settings_Cand_SubtitleInputs */
 /** @typedef {{}} Settings_Cand_Unavail_CatalogInputs */
 /** @typedef {{}} Settings_Cand_Unavail_HostInputs */
+/** @typedef {{}} Settings_Cand_Unavail_RenewalInputs */
+/** @typedef {{}} Settings_Cand_Unavail_Signed_OutInputs */
 /** @typedef {{}} Settings_Clear_OverridesInputs */
 /** @typedef {{}} Settings_Discard_BtnInputs */
 /** @typedef {{}} Settings_Discard_PromptInputs */
@@ -421,6 +425,10 @@
 /** @typedef {{}} Settings_Oracle_DescInputs */
 /** @typedef {{ count: NonNullable<unknown> }} Settings_Override_CountInputs */
 /** @typedef {{}} Settings_Override_RepoInputs */
+/** @typedef {{}} Settings_Picker_Cached_HintInputs */
+/** @typedef {{ agent: NonNullable<unknown> }} Settings_Picker_Signed_OutInputs */
+/** @typedef {{ agent: NonNullable<unknown>, cmd: NonNullable<unknown> }} Settings_Picker_Stale_TokenInputs */
+/** @typedef {{}} Settings_Picker_Unavail_HintInputs */
 /** @typedef {{}} Settings_Promoted_OkInputs */
 /** @typedef {{}} Settings_Repo_LabelInputs */
 /** @typedef {{ name: NonNullable<unknown> }} Settings_Repo_NamedInputs */
@@ -1992,6 +2000,10 @@ export const quota_skeleton_label = /** @type {(inputs: Quota_Skeleton_LabelInpu
 	return /** @type {LocalizedString} */ (`读取 ${i?.agent} 额度`)
 };
 
+export const quota_stale_token = /** @type {(inputs: Quota_Stale_TokenInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`短期登录凭证已过期，运行一次后恢复`)
+};
+
 export const quota_summary_many = /** @type {(inputs: Quota_Summary_ManyInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`已配置 ${i?.count} 个 Agent`)
 };
@@ -2224,6 +2236,10 @@ export const settings_badge_title = /** @type {(inputs: Settings_Badge_TitleInpu
 	return /** @type {LocalizedString} */ (`工作区状态图标`)
 };
 
+export const settings_cand_cached_catalog = /** @type {(inputs: Settings_Cand_Cached_CatalogInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`已用缓存目录`)
+};
+
 export const settings_cand_current_cfg = /** @type {(inputs: Settings_Cand_Current_CfgInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`当前配置`)
 };
@@ -2324,6 +2340,14 @@ export const settings_cand_unavail_host = /** @type {(inputs: Settings_Cand_Unav
 	return /** @type {LocalizedString} */ (`当前主机未安装`)
 };
 
+export const settings_cand_unavail_renewal = /** @type {(inputs: Settings_Cand_Unavail_RenewalInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`登录凭证需刷新`)
+};
+
+export const settings_cand_unavail_signed_out = /** @type {(inputs: Settings_Cand_Unavail_Signed_OutInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`未登录`)
+};
+
 export const settings_clear_overrides = /** @type {(inputs: Settings_Clear_OverridesInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`清除覆盖`)
 };
@@ -2406,6 +2430,22 @@ export const settings_override_count = /** @type {(inputs: Settings_Override_Cou
 
 export const settings_override_repo = /** @type {(inputs: Settings_Override_RepoInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`仓库覆盖`)
+};
+
+export const settings_picker_cached_hint = /** @type {(inputs: Settings_Picker_Cached_HintInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`已沿用上次缓存的模型；点刷新重试`)
+};
+
+export const settings_picker_signed_out = /** @type {(inputs: Settings_Picker_Signed_OutInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.agent} 未登录，登录后点刷新即可读取模型`)
+};
+
+export const settings_picker_stale_token = /** @type {(inputs: Settings_Picker_Stale_TokenInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.agent} 短期登录凭证已过期，在终端运行一次 ${i?.cmd} 后点刷新即可恢复`)
+};
+
+export const settings_picker_unavail_hint = /** @type {(inputs: Settings_Picker_Unavail_HintInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`模型目录暂不可用；点刷新重试`)
 };
 
 export const settings_promoted_ok = /** @type {(inputs: Settings_Promoted_OkInputs) => LocalizedString} */ () => {

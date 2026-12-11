@@ -167,6 +167,11 @@ export function parseOrcaRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSna
       seen.add(agent);
       const rawStatus = entry["status"];
       const status: OrcaAgentQuotaSnapshot["status"] = rawStatus === "ok" ? "ok" : rawStatus === "error" ? "error" : "unavailable";
+      const usageMeta = entry["usageMetadata"];
+      const rawFailureKind = usageMeta && typeof usageMeta === "object" && !Array.isArray(usageMeta)
+        ? (usageMeta as Record<string, unknown>)["failureKind"]
+        : undefined;
+      const failureKind = typeof rawFailureKind === "string" && rawFailureKind.trim() ? rawFailureKind.trim() : undefined;
       const session = parseQuotaWindow(entry["session"]);
       const weekly = parseQuotaWindow(entry["weekly"]);
       const fableWeekly = agent === "claude" ? parseQuotaWindow(entry["fableWeekly"]) : null;
@@ -178,7 +183,9 @@ export function parseOrcaRateLimits(jsonRaw: string): readonly OrcaAgentQuotaSna
         if (parsedPools.length > 0) pools = parsedPools;
       }
       out.push({
-        agent, status, session, weekly,
+        agent, status,
+        ...(failureKind ? { failureKind } : {}),
+        session, weekly,
         ...(fableWeekly ? { fableWeekly } : {}),
         monthly,
         ...(pools ? { pools } : {}),
