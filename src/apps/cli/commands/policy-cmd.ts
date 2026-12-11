@@ -8,6 +8,7 @@ import {
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
 import { assessRisk } from "../../../kernel/risk.js";
+import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -90,6 +91,12 @@ async function evaluatePolicyForRepo(
   const stage: RubricStage = opts?.stage ?? "review";
   const role: RubricRole = stage === "review" ? "reviewer" : "oracle";
   const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "worktree", ...(ctx.env ? { env: ctx.env } : {}) });
+  const prechecks = evaluateRubricPrechecks({
+    docs: rubricCatalog.docs,
+    stage,
+    ...(stage === "review" ? { companionPaths: changedPaths } : {}),
+    ...(stage === "review" && !opts?.explicitPaths ? { addedLines: countNonGeneratedAddedLines(changedFiles) } : {}),
+  }, glob);
   const resolvedRubrics = resolveEffectiveRubrics({
     policy: loaded.policy,
     catalog: rubricCatalog.docs,
@@ -97,13 +104,19 @@ async function evaluatePolicyForRepo(
     stage,
     ...(stage === "review" ? { changedPaths } : {}),
     round: 1,
+    precheckSkippedIds: prechecks.skippedIds,
+    precheckSections: prechecks.sections,
   }, glob);
+  const budgetTrimmedIds = resolvedRubrics.skipped.filter((r) => r.skipReason === "budget_exceeded").map((r) => r.doc.id);
+  const budgetWarning = resolvedRubrics.overBudget
+    ? budgetTrimmedIds.length > 0
+      ? `Rubrics for stage "${stage}" exceeded token budget (${resolvedRubrics.requestedTokens} / ${resolvedRubrics.maxTokensPerStage} tokens; priority: blocking > repo > user > owlgate): kept ${resolvedRubrics.active.length} (${resolvedRubrics.totalTokens} tokens), skipped advisory rubric(s): ${budgetTrimmedIds.join(", ")}.`
+      : `Blocking rubrics for stage "${stage}" exceed token budget (${resolvedRubrics.totalTokens} / ${resolvedRubrics.maxTokensPerStage} tokens); blocking rubrics are never dropped.`
+    : null;
   const warnings = [
     ...loaded.warnings,
     ...rubricCatalog.warnings,
-    ...(resolvedRubrics.overBudget
-      ? [`Active rubrics for stage "${stage}" exceed token budget (${resolvedRubrics.totalTokens} / ${resolvedRubrics.maxTokensPerStage} tokens).`]
-      : []),
+    ...(budgetWarning ? [budgetWarning] : []),
   ];
   const rubrics = {
     stage,
@@ -111,6 +124,7 @@ async function evaluatePolicyForRepo(
     pathFilterApplied: stage === "review",
     pathFilterNote: stage === "review" ? "Matched against changed file paths" : "Ignored on non-diff stage (all enabled rubrics for role/stage apply)",
     totalTokens: resolvedRubrics.totalTokens,
+    requestedTokens: resolvedRubrics.requestedTokens,
     maxTokensPerStage: resolvedRubrics.maxTokensPerStage,
     overBudget: resolvedRubrics.overBudget,
     active: resolvedRubrics.active.map((r) => ({

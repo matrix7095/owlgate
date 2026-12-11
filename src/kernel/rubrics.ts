@@ -1,11 +1,15 @@
 import type { OracleConclusion, OraclePlanFinding, OwlGatePolicy, ReviewerConclusion, ReviewerFinding } from "../contracts/index.js";
 import type { GlobMatcher } from "./risk.js";
+import { parseRubricPrecheck } from "./rubric-precheck.js";
 
 export type RubricNamespace = "owlgate" | "user" | "repo";
 export type RubricRole = "reviewer" | "oracle";
 export type RubricStage = "review" | "plan" | "decide" | "arbitrate";
 export type RubricEnforcement = "off" | "advisory" | "blocking";
-export interface RubricPrecheck { readonly kind: "diff_new_comments"; }
+export type RubricPrecheck =
+  | { readonly kind: "diff_new_comments" }
+  | { readonly kind: "missing_companion_path"; readonly globs: readonly string[] }
+  | { readonly kind: "min_added_lines"; readonly threshold: number };
 
 export interface RubricDocument {
   readonly id: string;
@@ -38,7 +42,8 @@ export type RubricSkipReason =
   | "role_stage_mismatch"
   | "round_2_advisory"
   | "path_mismatch"
-  | "precheck_no_hits";
+  | "precheck_no_hits"
+  | "budget_exceeded";
 
 export interface ResolvedRubricItem {
   readonly doc: RubricDocument;
@@ -65,6 +70,7 @@ export interface ResolveRubricsResult {
   readonly active: readonly ResolvedRubricItem[];
   readonly skipped: readonly ResolvedRubricItem[];
   readonly totalTokens: number;
+  readonly requestedTokens: number;
   readonly maxTokensPerStage: number;
   readonly overBudget: boolean;
   readonly renderedSection: string | null;
@@ -80,6 +86,7 @@ export interface RubricDowngradeNote {
 export const DEFAULT_MAX_TOKENS_PER_STAGE = 800;
 const RUBRIC_ID_RE = /^(owlgate|user|repo)\/([a-z0-9][a-z0-9-]*)$/;
 const NAMESPACE_ORDER: Readonly<Record<RubricNamespace, number>> = { owlgate: 0, user: 1, repo: 2 };
+const ADVISORY_BUDGET_PRIORITY: Readonly<Record<RubricNamespace, number>> = { repo: 0, user: 1, owlgate: 2 };
 const VALID_ROLES = new Set<string>(["reviewer", "oracle"]);
 const VALID_STAGES = new Set<string>(["review", "plan", "decide", "arbitrate"]);
 const VALID_ENFORCEMENTS = new Set<string>(["off", "advisory", "blocking"]);
@@ -152,14 +159,9 @@ export function validateRubricDocument(
 
   let precheck: RubricPrecheck | null = null;
   if (frontmatter["precheck"] !== undefined && frontmatter["precheck"] !== null) {
-    if (expectedNamespace !== "owlgate") {
-      return { ok: false, error: `${sourcePath}: rubric "${rawId}" cannot declare precheck outside built-in owlgate/* rubrics.` };
-    }
-    const rawPre = frontmatter["precheck"];
-    if (!isPlainObj(rawPre) || rawPre["kind"] !== "diff_new_comments") {
-      return { ok: false, error: `${sourcePath}: rubric "${rawId}" has unsupported precheck (only { kind: "diff_new_comments" } is supported).` };
-    }
-    precheck = { kind: "diff_new_comments" };
+    const parsedPre = parseRubricPrecheck(frontmatter["precheck"], expectedNamespace, stages, rawId, sourcePath);
+    if (!parsedPre.ok) return parsedPre;
+    precheck = parsedPre.precheck;
   }
 
   const inspiredBy = typeof frontmatter["inspired_by"] === "string" && frontmatter["inspired_by"].trim()
@@ -229,7 +231,7 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
     const nsDiff = NAMESPACE_ORDER[a.namespace] - NAMESPACE_ORDER[b.namespace];
     return nsDiff !== 0 ? nsDiff : a.id.localeCompare(b.id);
   });
-  const active: ResolvedRubricItem[] = [];
+  const eligible: ResolvedRubricItem[] = [];
   const skipped: ResolvedRubricItem[] = [];
   const changedNorm = input.changedPaths?.map(normPath).filter(Boolean);
 
@@ -265,11 +267,36 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
       continue;
     }
 
-    active.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths, included: true, skipReason: null });
+    eligible.push({ doc, enforcement, paths, pathFilterApplied, matchedPaths, included: true, skipReason: null });
   }
 
+  const requestedTokens = eligible.reduce((acc, item) => acc + item.doc.estimatedTokens, 0);
+  const blockingEligible = eligible.filter((item) => item.enforcement === "blocking");
+  const advisoryEligible = eligible
+    .filter((item) => item.enforcement === "advisory")
+    .sort((a, b) => {
+      const priDiff = ADVISORY_BUDGET_PRIORITY[a.doc.namespace] - ADVISORY_BUDGET_PRIORITY[b.doc.namespace];
+      return priDiff !== 0 ? priDiff : a.doc.id.localeCompare(b.doc.id);
+    });
+
+  const kept: ResolvedRubricItem[] = [...blockingEligible];
+  let usedTokens = blockingEligible.reduce((acc, item) => acc + item.doc.estimatedTokens, 0);
+  for (const item of advisoryEligible) {
+    if (usedTokens + item.doc.estimatedTokens <= cfg.maxTokensPerStage) {
+      kept.push(item);
+      usedTokens += item.doc.estimatedTokens;
+    } else {
+      skipped.push({ ...item, included: false, skipReason: "budget_exceeded" });
+    }
+  }
+
+  const active = kept.sort((a, b) => {
+    const nsDiff = NAMESPACE_ORDER[a.doc.namespace] - NAMESPACE_ORDER[b.doc.namespace];
+    return nsDiff !== 0 ? nsDiff : a.doc.id.localeCompare(b.doc.id);
+  });
+
   const totalTokens = active.reduce((acc, item) => acc + item.doc.estimatedTokens, 0);
-  const overBudget = totalTokens > cfg.maxTokensPerStage;
+  const overBudget = requestedTokens > cfg.maxTokensPerStage;
 
   let renderedSection: string | null = null;
   if (active.length > 0) {
@@ -299,6 +326,7 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
     active,
     skipped,
     totalTokens,
+    requestedTokens,
     maxTokensPerStage: cfg.maxTokensPerStage,
     overBudget,
     renderedSection,

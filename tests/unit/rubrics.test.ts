@@ -124,6 +124,61 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       round: 1,
     }, glob);
     expect(budgetRes.overBudget).toBe(true);
+    expect(budgetRes.requestedTokens).toBeGreaterThan(100);
+    expect(budgetRes.totalTokens).toBeLessThanOrEqual(100);
+    expect(budgetRes.skipped.some((s) => s.skipReason === "budget_exceeded")).toBe(true);
+  });
+
+  it("enforces stage token budget with blocking > repo > user > owlgate priority while preserving canonical render order", () => {
+    const mk = (id: string, ns: "owlgate" | "user" | "repo", chars: number, enf: "advisory" | "blocking" = "advisory") => {
+      const res = validateRubricDocument({
+        id,
+        version: 1,
+        description: id,
+        roles: ["reviewer"],
+        stages: ["review"],
+        default_enforcement: enf,
+      }, "x".repeat(chars), ns, `${id}.md`);
+      if (!res.ok) throw new Error(res.error);
+      return res.doc;
+    };
+
+    const blockingBuiltin = mk("owlgate/must-run", "owlgate", 240, "blocking"); // 60 tok
+    const repoAdv = mk("repo/custom-a", "repo", 200, "advisory"); // 50 tok
+    const userAdv = mk("user/global-a", "user", 200, "advisory"); // 50 tok
+    const builtinAdv = mk("owlgate/builtin-a", "owlgate", 200, "advisory"); // 50 tok
+
+    const trimmed = resolveEffectiveRubrics({
+      policy: { rubrics: { max_tokens_per_stage: 120 } },
+      catalog: [builtinAdv, userAdv, repoAdv, blockingBuiltin],
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/a.ts"],
+      round: 1,
+    }, glob);
+    expect(trimmed.overBudget).toBe(true);
+    expect(trimmed.requestedTokens).toBe(210);
+    expect(trimmed.totalTokens).toBe(110);
+    // Blocking (60) + repo advisory (50) fit in 120; rendered in canonical namespace order (owlgate -> repo)
+    expect(trimmed.active.map((a) => a.doc.id)).toEqual(["owlgate/must-run", "repo/custom-a"]);
+    expect(trimmed.skipped.filter((s) => s.skipReason === "budget_exceeded").map((s) => s.doc.id).sort()).toEqual([
+      "owlgate/builtin-a",
+      "user/global-a",
+    ]);
+
+    // Blocking rubrics are NEVER dropped even when they alone exceed max_tokens_per_stage
+    const blockingOverflow = resolveEffectiveRubrics({
+      policy: { rubrics: { max_tokens_per_stage: 100 } },
+      catalog: [mk("owlgate/big-block", "owlgate", 480, "blocking"), repoAdv],
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/a.ts"],
+      round: 1,
+    }, glob);
+    expect(blockingOverflow.overBudget).toBe(true);
+    expect(blockingOverflow.active.map((a) => a.doc.id)).toEqual(["owlgate/big-block"]);
+    expect(blockingOverflow.totalTokens).toBe(120);
+    expect(blockingOverflow.skipped.some((s) => s.doc.id === "repo/custom-a" && s.skipReason === "budget_exceeded")).toBe(true);
   });
 
   it("downgrades advisory-tagged blockers to major while preserving core blockers and blocking-rubric blockers", () => {
@@ -314,6 +369,24 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       const rubricsOut = (polTest.output.data as Record<string, unknown>)["rubrics"] as Record<string, unknown>;
       expect(rubricsOut["stage"]).toBe("plan");
       expect(rubricsOut["pathFilterApplied"]).toBe(false);
+
+      // Verify policy test --stage review evaluates missing_companion_path and fails open on synthetic --paths for min_added_lines
+      mkdirSync(join(repo, ".owlgate", "rubrics"), { recursive: true });
+      writeFileSync(
+        join(repo, ".owlgate", "rubrics", "adr-discipline.md"),
+        "---\nid: repo/adr-discipline\nversion: 1\ndescription: ADR\nroles: [reviewer]\nstages: [review]\npaths: [\"src/ports/**\"]\nprecheck:\n  kind: missing_companion_path\n  globs: [\"docs/adr/*.md\"]\n---\n\nRequire ADR.\n",
+        "utf8",
+      );
+      const withAdr = await handlePolicy(parseCliArgs(["policy", "test", "--stage", "review", "--paths", "src/ports/store.ts,docs/adr/0011-x.md", "--repo-root", repo]), {
+        cwd: repo, orca: fakeOrca, env: { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(repo, "absent.yaml") },
+      });
+      expect(withAdr.exitCode).toBe(0);
+      const withAdrRubrics = (withAdr.output.data as Record<string, unknown>)["rubrics"] as {
+        active: { id: string }[];
+        skipped: { id: string; skipReason: string }[];
+      };
+      expect(withAdrRubrics.skipped.some((s) => s.id === "repo/adr-discipline" && s.skipReason === "precheck_no_hits")).toBe(true);
+      expect(withAdrRubrics.active.some((a) => a.id === "owlgate/reviewer-lean-diff")).toBe(true);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

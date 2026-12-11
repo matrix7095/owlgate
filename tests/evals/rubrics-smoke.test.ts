@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { loadBuiltinRubrics, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
+import { evaluateRubricPrechecks } from "../../src/kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics } from "../../src/kernel/rubrics.js";
 
 const glob = new PicomatchGlobMatcher();
@@ -56,5 +57,39 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       expect(res.overBudget, `${role}/${stage} exceeded token budget`).toBe(false);
       expect(res.renderedSection).not.toMatch(/\b(?:ponytail|delete-comment|poteto|pstack)\b/i);
     }
+
+    // Smoke check declarative precheck on shipped owlgate/reviewer-lean-diff:
+    // Small source diff + large rebuilt bundle skips owlgate/reviewer-lean-diff (min_added_lines: 15)
+    const tinyDiffWithBundle = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1,1 +1,4 @@",
+      "+export const a = 1;",
+      "+export const b = 2;",
+      "+export const c = 3;",
+      "diff --git a/bin/owlgate.bundle.mjs b/bin/owlgate.bundle.mjs",
+      "+++ b/bin/owlgate.bundle.mjs",
+      "@@ -1,1 +1,60 @@",
+      ...Array.from({ length: 59 }, (_, i) => `+const bundleLine${i} = ${i};`),
+    ].join("\n");
+    const precheckRes = evaluateRubricPrechecks({
+      docs: full.docs,
+      stage: "review",
+      unifiedDiff: tinyDiffWithBundle,
+      companionPaths: ["src/app.ts"],
+    }, glob);
+    const skippedReview = resolveEffectiveRubrics({
+      policy: undefined,
+      catalog: full.docs,
+      role: "reviewer",
+      stage: "review",
+      changedPaths: ["src/app.ts"],
+      round: 1,
+      precheckSkippedIds: precheckRes.skippedIds,
+      precheckSections: precheckRes.sections,
+    }, glob);
+    expect(skippedReview.active).toHaveLength(0);
+    expect(skippedReview.totalTokens).toBe(0);
+    expect(skippedReview.skipped.some((s) => s.doc.id === "owlgate/reviewer-lean-diff" && s.skipReason === "precheck_no_hits")).toBe(true);
   });
 });
