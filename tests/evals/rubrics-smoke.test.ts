@@ -41,6 +41,31 @@ describe("Rubrics seeded smoke eval suite (12 cases: 6 positive, 6 negative)", (
       "owlgate/reviewer-new-comments",
     ]);
 
+    // Per-document token ceilings: the three revised built-ins stay <= 160 tokens and fit alone at max_tokens_per_stage=160.
+    // Exception: owlgate/reviewer-new-comments (219 tokens) is intentionally preserved unchanged.
+    const revisedStageSpecs = [
+      { id: "owlgate/reviewer-lean-diff", role: "reviewer" as const, stage: "review" as const, changedPaths: ["src/app.ts"] },
+      { id: "owlgate/oracle-plan-sharpen", role: "oracle" as const, stage: "plan" as const },
+      { id: "owlgate/oracle-decide-premortem", role: "oracle" as const, stage: "decide" as const },
+    ];
+    for (const spec of revisedStageSpecs) {
+      const doc = builtin.docs.find((d) => d.id === spec.id);
+      expect(doc, `missing ${spec.id}`).toBeDefined();
+      expect(doc!.estimatedTokens, `${spec.id} exceeded 160 tokens (${doc!.estimatedTokens})`).toBeLessThanOrEqual(160);
+      const solo = resolveEffectiveRubrics({
+        policy: { rubrics: { max_tokens_per_stage: 160 } },
+        catalog: [doc!],
+        role: spec.role,
+        stage: spec.stage,
+        ...(spec.changedPaths ? { changedPaths: spec.changedPaths } : {}),
+        round: 1,
+      }, glob);
+      expect(solo.overBudget, `${spec.id} did not fit in 160-token budget`).toBe(false);
+      expect(solo.active.map((a) => a.doc.id)).toEqual([spec.id]);
+    }
+    const unchangedComments = builtin.docs.find((d) => d.id === "owlgate/reviewer-new-comments");
+    expect(unchangedComments?.estimatedTokens).toBeLessThanOrEqual(225);
+
     const full = loadRubricCatalog({ repoRoot: process.cwd(), repoMode: "worktree", ignoreGlobal: true });
     expect(full.warnings).toEqual([]);
     expect(full.docs.some((d) => d.id === "repo/adr-discipline")).toBe(true);

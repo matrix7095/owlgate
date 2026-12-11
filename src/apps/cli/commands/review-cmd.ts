@@ -25,7 +25,7 @@ import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffe
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
-  closeCaseLastTerminal, collectRangeChangedFiles, collectTerminalDispatchIds, countDecidedArbitrations,
+  closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop, SKIP_ESCAPE_COMMAND,
@@ -283,13 +283,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
     const rawDiffForPrecheck = incrementalDiff ?? initialDiff;
     const unifiedDiffForPrecheck = rawDiffForPrecheck !== null ? rawDiffForPrecheck : undefined;
+    const survivingCompanionPaths = collectRangeSurvivingPaths(repoRoot, baseSha, headSha);
     const prechecks = evaluateRubricPrechecks({
       docs: rubricCatalog.docs,
       stage: "review",
       ...(unifiedDiffForPrecheck !== undefined
         ? { unifiedDiff: unifiedDiffForPrecheck }
         : { addedLines: countNonGeneratedAddedLines(changedFiles) }),
-      companionPaths: changedPaths,
+      companionPaths: survivingCompanionPaths,
     }, glob);
     const resolvedRubrics = resolveEffectiveRubrics({
       policy: trustedRubricPolicy,

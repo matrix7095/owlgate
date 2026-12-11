@@ -13,7 +13,7 @@ import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../.
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import {
-  collectDirtyFileStats, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, withV1Store,
+  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, withV1Store,
 } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
@@ -24,6 +24,14 @@ export function collectChangedFileStats(repoRoot: string): readonly ChangedFileS
   try {
     const base = getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD");
     return parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", base, "HEAD"]));
+  } catch { return []; }
+}
+
+function collectPreviewSurvivingPaths(repoRoot: string): readonly string[] {
+  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return collectDirtySurvivingPaths(repoRoot);
+  try {
+    const base = getMergeBase(repoRoot, resolveDefaultTargetRef(repoRoot, resolveDefaultBranch(repoRoot)), "HEAD");
+    return collectRangeSurvivingPaths(repoRoot, base, "HEAD");
   } catch { return []; }
 }
 
@@ -64,6 +72,7 @@ async function evaluatePolicyForRepo(
   const changedFiles = opts?.explicitPaths
     ? opts.explicitPaths.map((p) => ({ path: p, added: 1, deleted: 0 }))
     : collectChangedFileStats(repoRoot);
+  const survivingPaths = opts?.explicitPaths ?? collectPreviewSurvivingPaths(repoRoot);
   const glob = new PicomatchGlobMatcher();
   const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy, envOpt);
   let l2Rules: ReturnType<typeof loadBundledL2Rules>;
@@ -94,7 +103,7 @@ async function evaluatePolicyForRepo(
   const prechecks = evaluateRubricPrechecks({
     docs: rubricCatalog.docs,
     stage,
-    ...(stage === "review" ? { companionPaths: changedPaths } : {}),
+    ...(stage === "review" ? { companionPaths: survivingPaths } : {}),
     ...(stage === "review" && !opts?.explicitPaths ? { addedLines: countNonGeneratedAddedLines(changedFiles) } : {}),
   }, glob);
   const resolvedRubrics = resolveEffectiveRubrics({
