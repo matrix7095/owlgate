@@ -23,6 +23,8 @@ export interface OrcaQuotaPool {
 export interface OrcaAgentQuotaSnapshot {
   readonly agent: string;
   readonly status: "ok" | "unavailable" | "error";
+  /** Optional opaque passthrough of Orca's `usageMetadata.failureKind` (e.g. `stale-token`), omitted on older CLIs. */
+  readonly failureKind?: string | null;
   readonly session?: OrcaQuotaWindow | null;
   readonly weekly?: OrcaQuotaWindow | null;
   readonly fableWeekly?: OrcaQuotaWindow | null;

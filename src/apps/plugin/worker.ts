@@ -73,6 +73,45 @@ type ConfigWriteLane = { inFlight: boolean; inFlightBaseHash?: string | undefine
 type SwitchWriteLane<T> = { inFlight: boolean; pending?: { value: T; repoRoot?: string | null; readonly resolves: Array<(r: V1ActionResult) => void> } | undefined };
 type ConfigMutation = { readonly kind: "save"; readonly patch: PolicySavePatch } | { readonly kind: "unset" | "promote"; readonly keys: readonly string[] };
 type ModelsFetchRes = { readonly models: readonly ModelOptionView[]; readonly warnings?: readonly string[]; readonly error?: string };
+
+const CLI_MISSING_WARN_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
+
+export function mergeModelCatalogWithCache(
+  prevModels: readonly ModelOptionView[],
+  nextRes: ModelsFetchRes,
+): ModelsFetchRes {
+  if (prevModels.length === 0) return nextRes;
+  const rawWarnings = nextRes.warnings?.length
+    ? nextRes.warnings
+    : nextRes.error
+      ? nextRes.error.split(";")
+      : [];
+  if (rawWarnings.length === 0) return nextRes;
+  let orcaWarned = false;
+  const missingCliAgents = new Set<string>();
+  const retryableWarnedAgents = new Set<string>();
+  for (const raw of rawWarnings) {
+    const match = /^([a-z0-9_-]+)\s*[:：]\s*(.+)$/i.exec(raw.trim());
+    if (!match) continue;
+    const prefix = match[1]!.toLowerCase();
+    const detail = match[2]!.trim();
+    if (prefix === "orca") {
+      orcaWarned = true;
+    } else if (CLI_MISSING_WARN_RE.test(detail)) {
+      missingCliAgents.add(prefix);
+    } else {
+      retryableWarnedAgents.add(prefix);
+    }
+  }
+  if (!orcaWarned && retryableWarnedAgents.size === 0) return nextRes;
+  const freshAgents = new Set(nextRes.models.map((m) => m.agent.trim().toLowerCase()).filter(Boolean));
+  const carried = prevModels.filter((m) => {
+    const agent = m.agent.trim().toLowerCase();
+    return Boolean(agent) && !freshAgents.has(agent) && !missingCliAgents.has(agent) && (orcaWarned || retryableWarnedAgents.has(agent));
+  });
+  if (carried.length === 0) return nextRes;
+  return { ...nextRes, models: [...nextRes.models, ...carried] };
+}
 type ConfigCtxReq = { readonly hostId?: string; readonly scope?: PolicyScope; readonly repoRoot?: string | null; readonly locale?: SupportedLocale };
 type ResolvedConfigCtx = { readonly targetHost: string; readonly parsed: ReturnType<typeof parseHostKey>; readonly scope: PolicyScope; readonly repoRoot: string | null };
 
@@ -524,11 +563,18 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         } catch {} finally { cacheHydrated = true; }
       })());
 
-    const storeModelCache = (targetHost: string, res: ModelsFetchRes): void => {
-      const hasWarn = Boolean(res.error || res.warnings?.length);
-      const ttlMs = res.models.length === 0 ? (hasWarn ? 0 : 15_000) : hasWarn ? 60_000 : MODEL_TTL_MS;
-      modelCacheByHost.set(targetHost, { atMs: nowFn(), ttlMs, models: res.models, ...(res.warnings?.length ? { warnings: res.warnings } : {}), ...(res.error ? { error: res.error } : {}) });
-      if (res.models.length > 0 || !hasWarn) persistModelCache();
+    const storeModelCache = (targetHost: string, res: ModelsFetchRes): CachedModelEntry => {
+      const merged = mergeModelCatalogWithCache(modelCacheByHost.get(targetHost)?.models ?? [], res);
+      const hasWarn = Boolean(merged.error || merged.warnings?.length);
+      const ttlMs = merged.models.length === 0 ? (hasWarn ? 0 : 15_000) : hasWarn ? 60_000 : MODEL_TTL_MS;
+      const entry: CachedModelEntry = {
+        atMs: nowFn(), ttlMs, models: merged.models,
+        ...(merged.warnings?.length ? { warnings: merged.warnings } : {}),
+        ...(merged.error ? { error: merged.error } : {}),
+      };
+      modelCacheByHost.set(targetHost, entry);
+      if (merged.models.length > 0 || !hasWarn) persistModelCache();
+      return entry;
     };
 
     const formatModelsRes = (hostId: string, res: ModelsFetchRes, cached?: boolean): V1ModelsListResponse => ({
@@ -1244,9 +1290,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         const parsed = parseHostKey(targetHost);
         await ensurePairedHostIdentity(parsed);
         const startedAt = nowFn(), res = await listModelsFn(parsed.kind === "paired" ? parsed.envName : null);
-        storeModelCache(targetHost, res);
-        logDiag({ level: res.warnings?.length ? "warn" : "info", event: "v1.models.list", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `models=${res.models.length}${res.error ? ` warnings=${res.error}` : ""}` });
-        return formatModelsRes(targetHost, res);
+        const stored = storeModelCache(targetHost, res);
+        logDiag({ level: stored.warnings?.length ? "warn" : "info", event: "v1.models.list", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `models=${stored.models.length}${stored.error ? ` warnings=${stored.error}` : ""}` });
+        return formatModelsRes(targetHost, stored);
       });
     });
 
@@ -2400,7 +2446,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           res = await runRemotePolicyTest(parsed.envName, repoRoot, effectiveRemoteOps);
         } else {
           const cached = modelCacheByHost.get("local");
-          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs ? cached.models : undefined;
+          const freshModels = cached && cached.ttlMs > 0 && nowFn() - cached.atMs < cached.ttlMs && !cached.error && !cached.warnings?.length ? cached.models : undefined;
           res = await runV1PolicyTest(repoRoot, {
             ...(freshModels ? { availableModels: freshModels } : {}),
             listModels: async () => { const r = await listModelsFn(null); storeModelCache("local", r); return r.models; },

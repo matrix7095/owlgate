@@ -2221,6 +2221,13 @@ export const quota_skeleton_label: ((inputs: Quota_Skeleton_LabelInputs, options
 /**
 * | output |
 * | --- |
+* | "Login token expired — run once to refresh" |
+*
+*/
+export const quota_stale_token: ((inputs?: Quota_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Quota_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "{count} agents configured" |
 *
 */
@@ -2627,6 +2634,13 @@ export const settings_badge_title: ((inputs?: Settings_Badge_TitleInputs, option
 /**
 * | output |
 * | --- |
+* | "Cached catalog" |
+*
+*/
+export const settings_cand_cached_catalog: ((inputs?: Settings_Cand_Cached_CatalogInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Cand_Cached_CatalogInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Current setting" |
 *
 */
@@ -2802,6 +2816,20 @@ export const settings_cand_unavail_host: ((inputs?: Settings_Cand_Unavail_HostIn
 /**
 * | output |
 * | --- |
+* | "Login renewal due" |
+*
+*/
+export const settings_cand_unavail_renewal: ((inputs?: Settings_Cand_Unavail_RenewalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Cand_Unavail_RenewalInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Not signed in" |
+*
+*/
+export const settings_cand_unavail_signed_out: ((inputs?: Settings_Cand_Unavail_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Cand_Unavail_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Clear overrides" |
 *
 */
@@ -2946,6 +2974,34 @@ export const settings_override_count: ((inputs: Settings_Override_CountInputs, o
 *
 */
 export const settings_override_repo: ((inputs?: Settings_Override_RepoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Override_RepoInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Showing cached models; refresh to retry." |
+*
+*/
+export const settings_picker_cached_hint: ((inputs?: Settings_Picker_Cached_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Picker_Cached_HintInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{agent} is signed out. Sign in, then refresh." |
+*
+*/
+export const settings_picker_signed_out: ((inputs: Settings_Picker_Signed_OutInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Picker_Signed_OutInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "{agent} login token expired. Run {cmd} once in a terminal, then refresh." |
+*
+*/
+export const settings_picker_stale_token: ((inputs: Settings_Picker_Stale_TokenInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Picker_Stale_TokenInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Catalog unavailable; refresh to retry." |
+*
+*/
+export const settings_picker_unavail_hint: ((inputs?: Settings_Picker_Unavail_HintInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Settings_Picker_Unavail_HintInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -5371,6 +5427,7 @@ export type Quota_Select_Weekly_AriaInputs = { agent: NonNullable<unknown> };
 export type Quota_Short_5hInputs = {};
 export type Quota_Short_WeeklyInputs = {};
 export type Quota_Skeleton_LabelInputs = { agent: NonNullable<unknown> };
+export type Quota_Stale_TokenInputs = {};
 export type Quota_Summary_ManyInputs = { count: NonNullable<unknown> };
 export type Quota_Summary_UnlimitedInputs = {};
 export type Quota_Summary_Weekly_ShortInputs = { pct: NonNullable<unknown> };
@@ -5429,6 +5486,7 @@ export type Settings_Badge_Desc_MinimalInputs = {};
 export type Settings_Badge_Desc_TextInputs = {};
 export type Settings_Badge_Info_LabelInputs = {};
 export type Settings_Badge_TitleInputs = {};
+export type Settings_Cand_Cached_CatalogInputs = {};
 export type Settings_Cand_Current_CfgInputs = {};
 export type Settings_Cand_Delete_AriaInputs = { role: NonNullable<unknown>, index: NonNullable<unknown> };
 export type Settings_Cand_Delete_TipInputs = {};
@@ -5454,6 +5512,8 @@ export type Settings_Cand_Search_PlaceholderInputs = {};
 export type Settings_Cand_SubtitleInputs = {};
 export type Settings_Cand_Unavail_CatalogInputs = {};
 export type Settings_Cand_Unavail_HostInputs = {};
+export type Settings_Cand_Unavail_RenewalInputs = {};
+export type Settings_Cand_Unavail_Signed_OutInputs = {};
 export type Settings_Clear_OverridesInputs = {};
 export type Settings_Discard_BtnInputs = {};
 export type Settings_Discard_PromptInputs = {};
@@ -5475,6 +5535,10 @@ export type Settings_No_Models_WarnInputs = {};
 export type Settings_Oracle_DescInputs = {};
 export type Settings_Override_CountInputs = { count: NonNullable<unknown> };
 export type Settings_Override_RepoInputs = {};
+export type Settings_Picker_Cached_HintInputs = {};
+export type Settings_Picker_Signed_OutInputs = { agent: NonNullable<unknown> };
+export type Settings_Picker_Stale_TokenInputs = { agent: NonNullable<unknown>, cmd: NonNullable<unknown> };
+export type Settings_Picker_Unavail_HintInputs = {};
 export type Settings_Promoted_OkInputs = {};
 export type Settings_Repo_LabelInputs = {};
 export type Settings_Repo_NamedInputs = { name: NonNullable<unknown> };

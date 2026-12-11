@@ -23,7 +23,7 @@ import {
   type DelegationDraftState, type DelegationScriptDemo, type DelegationScriptDemoId, type LeaseTtlPresetId,
 } from "./panel/delegation.js";
 import {
-  buildQuotaWindowOptions, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
+  buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
   formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
 } from "./panel/quota.js";
 import {
@@ -2321,10 +2321,27 @@ export default function Panel() {
           const modelMeta = models.find((item) => item.agent === cand.agent && item.model === cand.model);
           const candIcon = modelIconPath(cand.agent, cand.model, isDarkTheme) ?? OWLGATE_ICON_PATH;
           const candName = modelMeta ? modelDisplayName(modelMeta) : cand.model || m.settings_cand_pick_model({}, lo);
-          const provUnavail = mState.warnings.some((w) => { const l = w.toLowerCase(); return l.startsWith(`${cand.agent.toLowerCase()}:`) || l.startsWith("orca:"); });
-          const availWarn = catalogLoaded && !modelMeta ? (!catalogComplete || provUnavail ? m.settings_cand_unavail_catalog({}, lo) : m.settings_cand_unavail_host({}, lo)) : null;
-          const candMeta = [agentLabel(cand.agent), cand.effort, availWarn].filter(Boolean).join(" · ");
+          const agentIssue = classifyAgentCatalogIssue(cand.agent, mState.warnings, quotaSnapshots);
+          const availWarn = catalogLoaded && !modelMeta
+            ? (agentIssue === "stale_token"
+              ? m.settings_cand_unavail_renewal({}, lo)
+              : agentIssue === "not_signed_in"
+                ? m.settings_cand_unavail_signed_out({}, lo)
+                : agentIssue === "cli_missing"
+                  ? m.settings_cand_unavail_host({}, lo)
+                  : !catalogComplete || agentIssue === "catalog_unavailable"
+                    ? m.settings_cand_unavail_catalog({}, lo)
+                    : m.settings_cand_unavail_host({}, lo))
+            : null;
+          const cachedMeta = modelMeta && agentIssue === "catalog_unavailable" ? m.settings_cand_cached_catalog({}, lo) : null;
+          const candMeta = [agentLabel(cand.agent), cand.effort, availWarn, cachedMeta].filter(Boolean).join(" · ");
           const qHint = !availWarn ? evaluateCandidateQuotaHint(cand.agent, cand.model, modelMeta?.family, quotaSnapshots, draft.quota, nowMs, locale) : { state: "healthy" as const };
+          const warnMeta = qHint.hint ?? (modelMeta && agentIssue === "stale_token"
+            ? m.settings_cand_unavail_renewal({}, lo)
+            : modelMeta && agentIssue === "not_signed_in"
+              ? m.settings_cand_unavail_signed_out({}, lo)
+              : null);
+          const tabIssue = isOpen && !q ? classifyAgentCatalogIssue(tabAgent, mState.warnings, quotaSnapshots) : null;
           const allowedEfforts: readonly Effort[] = modelMeta?.efforts?.length ? EFFORT_VALUES.filter((e) => modelMeta.efforts!.includes(e) || e === cand.effort) : EFFORT_VALUES;
           const hasCurrentInList = filtered.some((item) => item.agent === cand.agent && item.model === cand.model);
           const idxStr = String(idx + 1);
@@ -2336,7 +2353,7 @@ export default function Panel() {
                   <List label={m.settings_cand_list_aria({ role: title, index: idxStr }, lo)}>
                     <ListItem current={isOpen} disabled={locked} onPress={() => togglePicker(idx, cand)}>
                       <IconTitleRow icon={candIcon} title={candName} {...(idx === 0 ? { badge: m.settings_cand_primary({}, lo) } : {})} meta={candMeta}
-                        {...(qHint.hint ? { warnMeta: qHint.hint } : {})}
+                        {...(warnMeta ? { warnMeta } : {})}
                         right={isOpen ? <NoShrink><Text size="xs" tone="accent">{`${m.common_collapse({}, lo)} ▴`}</Text></NoShrink> : null} />
                     </ListItem>
                   </List>
@@ -2363,12 +2380,19 @@ export default function Panel() {
                       <Btn key={ag} v={!q && tabAgent === ag ? "solid" : "ghost"} disabled={locked} onPress={() => set(pickerAtom, { ...read(pickerAtom), agent: ag, query: "" })}>{agentLabel(ag)}</Btn>
                     ))}
                   </HRow>
+                  {tabIssue === "stale_token" ? (
+                    <Text size="xs" tone="warning">{m.settings_picker_stale_token({ agent: agentLabel(tabAgent), cmd: tabAgent }, lo)}</Text>
+                  ) : tabIssue === "not_signed_in" ? (
+                    <Text size="xs" tone="warning">{m.settings_picker_signed_out({ agent: agentLabel(tabAgent) }, lo)}</Text>
+                  ) : tabIssue === "catalog_unavailable" ? (
+                    <Muted>{filtered.length > 0 ? m.settings_picker_cached_hint({}, lo) : m.settings_picker_unavail_hint({}, lo)}</Muted>
+                  ) : null}
                   {models.length === 0 && !mState.loading ? (
                     <Input label={m.settings_cand_model_id_aria({ role: title, index: idxStr }, lo)} labelHidden value={cand.model} placeholder={m.settings_cand_model_placeholder({}, lo)} disabled={locked}
                       onChange={(v: string) => patchItem(idx, (it) => ({ ...it, agent: tabAgent, model: v }))} />
                   ) : (
                     <Box maxHeight={200} scroll="y">
-                      {filtered.length === 0 && (q || !cand.model) ? <Muted>{mState.loading ? m.settings_cand_loading_models({}, lo) : m.settings_cand_no_match({}, lo)}</Muted> : (
+                      {filtered.length === 0 && (q || !cand.model) ? (tabIssue ? null : <Muted>{mState.loading ? m.settings_cand_loading_models({}, lo) : m.settings_cand_no_match({}, lo)}</Muted>) : (
                         <List label={m.settings_cand_options_aria({ role: title, index: idxStr }, lo)}>
                           {!q && tabAgent === cand.agent && cand.model && !hasCurrentInList ? (
                             <ListItem key={`cur-${cand.agent}-${cand.model}`} title={cand.model} description={m.settings_cand_current_cfg({}, lo)} icon="check" current disabled={locked} onPress={() => {}} />
