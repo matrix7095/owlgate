@@ -152,6 +152,23 @@
 /** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Enforce_BodyInputs */
 /** @typedef {{}} Gate_Notify_Retired_Key_TitleInputs */
 /** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Reviewer_Family_BodyInputs */
+/** @typedef {{}} Gate_Policy_Err_Default_MissingInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Delegation_ConflictInputs */
+/** @typedef {{ path: NonNullable<unknown>, keys: NonNullable<unknown> }} Gate_Policy_Err_Forbidden_Repo_KeysInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Invalid_ConfigInputs */
+/** @typedef {{ path: NonNullable<unknown>, timezone: NonNullable<unknown> }} Gate_Policy_Err_Invalid_TimezoneInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_IoInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Gate_Policy_Err_L2_Human_RemovedInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Merged_ConfigInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Merged_GlobalInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_YamlInputs */
+/** @typedef {{ role: NonNullable<unknown>, prev: NonNullable<unknown>, next: NonNullable<unknown> }} Gate_Relax_Cross_FamilyInputs */
+/** @typedef {{}} Gate_Relax_Delegation_EnabledInputs */
+/** @typedef {{}} Gate_Relax_Delegation_Paths_BroadenedInputs */
+/** @typedef {{}} Gate_Relax_Delegation_Paths_RemovedInputs */
+/** @typedef {{}} Gate_Relax_L2_HumanInputs */
+/** @typedef {{}} Gate_Relax_L2_RulesInputs */
+/** @typedef {{}} Gate_Relax_Skip_RuleInputs */
 /** @typedef {{}} Guidance_Action_Hint_DisabledInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Guidance_Action_Hint_InstallInputs */
 /** @typedef {{}} Guidance_Action_Hint_Needs_TrustInputs */
@@ -597,12 +614,23 @@
 /** @typedef {{}} Worker_Config_Unset_EmptyInputs */
 /** @typedef {{}} Worker_Config_Unset_FailedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_AcceptedInputs */
+/** @typedef {{ caseId: NonNullable<unknown>, optionId: NonNullable<unknown> }} Worker_Decision_Accepted_OptInputs */
+/** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Already_AcceptedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Already_Rolled_BackInputs */
 /** @typedef {{}} Worker_Decision_Manual_FallbackInputs */
 /** @typedef {{ cmd: NonNullable<unknown> }} Worker_Decision_Manual_NextInputs */
 /** @typedef {{ reason: NonNullable<unknown>, summary: NonNullable<unknown>, next: NonNullable<unknown> }} Worker_Decision_Manual_RollbackInputs */
+/** @typedef {{ summary: NonNullable<unknown>, command: NonNullable<unknown> }} Worker_Decision_Manual_Summary_CmdInputs */
 /** @typedef {{}} Worker_Decision_Missing_IdInputs */
+/** @typedef {{ recorded: NonNullable<unknown>, baseline: NonNullable<unknown> }} Worker_Decision_Reason_Base_Sha_MismatchInputs */
+/** @typedef {{ current: NonNullable<unknown>, expected: NonNullable<unknown> }} Worker_Decision_Reason_Branch_MismatchInputs */
+/** @typedef {{ count: NonNullable<unknown>, baseSha7: NonNullable<unknown>, caseId: NonNullable<unknown> }} Worker_Decision_Reason_Missing_TrailerInputs */
+/** @typedef {{}} Worker_Decision_Reason_No_Direct_ShellInputs */
+/** @typedef {{ current: NonNullable<unknown>, expected: NonNullable<unknown> }} Worker_Decision_Reason_Repo_MismatchInputs */
+/** @typedef {{ commits: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Decision_Reason_Revert_ConflictInputs */
+/** @typedef {{ worktree: NonNullable<unknown> }} Worker_Decision_Reason_Worktree_UnverifiedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Rolled_BackInputs */
+/** @typedef {{ caseId: NonNullable<unknown>, commits: NonNullable<unknown> }} Worker_Decision_Rolled_Back_CommitsInputs */
 /** @typedef {{}} Worker_Decision_UpdatedInputs */
 /** @typedef {{ agent: NonNullable<unknown> }} Worker_Guidance_Install_AgentInputs */
 /** @typedef {{}} Worker_Guidance_Install_AllInputs */
@@ -1260,6 +1288,74 @@ export const gate_notify_retired_key_title = /** @type {(inputs: Gate_Notify_Ret
 
 export const gate_notify_retired_reviewer_family_body = /** @type {(inputs: Gate_Notify_Retired_Reviewer_Family_BodyInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`owlgate：策略文件 ${i?.path} 使用了已废弃键 \`review.reviewer_family\`（已拦截）。请迁移到 \`cross_family.reviewer\` 后重新审查。`)
+};
+
+export const gate_policy_err_default_missing = /** @type {(inputs: Gate_Policy_Err_Default_MissingInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`未找到内置默认策略（预期路径：policy/default.yaml）。`)
+};
+
+export const gate_policy_err_delegation_conflict = /** @type {(inputs: Gate_Policy_Err_Delegation_ConflictInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`仓库策略 ${i?.path} 不得放宽全局托管边界：${i?.detail}`)
+};
+
+export const gate_policy_err_forbidden_repo_keys = /** @type {(inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`仓库策略 ${i?.path} 无效：个人托管键（${i?.keys}）仅可在全局策略中配置。`)
+};
+
+export const gate_policy_err_invalid_config = /** @type {(inputs: Gate_Policy_Err_Invalid_ConfigInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`策略配置 ${i?.path} 无效：${i?.detail}`)
+};
+
+export const gate_policy_err_invalid_timezone = /** @type {(inputs: Gate_Policy_Err_Invalid_TimezoneInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`策略配置 ${i?.path} 无效：无效的 IANA 时区 "${i?.timezone}"。`)
+};
+
+export const gate_policy_err_io = /** @type {(inputs: Gate_Policy_Err_IoInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`无法读取策略文件 ${i?.path}：${i?.detail}`)
+};
+
+export const gate_policy_err_l2_human_removed = /** @type {(inputs: Gate_Policy_Err_L2_Human_RemovedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`全局策略 ${i?.path} 不得移除 L2 人工审批规则（INV-18）。`)
+};
+
+export const gate_policy_err_merged_config = /** @type {(inputs: Gate_Policy_Err_Merged_ConfigInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`合并后的策略配置 ${i?.path} 无效：${i?.detail}`)
+};
+
+export const gate_policy_err_merged_global = /** @type {(inputs: Gate_Policy_Err_Merged_GlobalInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`合并全局策略 ${i?.path} 后的配置无效：${i?.detail}`)
+};
+
+export const gate_policy_err_yaml = /** @type {(inputs: Gate_Policy_Err_YamlInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`策略文件 ${i?.path} 的 YAML 语法无效：${i?.detail}`)
+};
+
+export const gate_relax_cross_family = /** @type {(inputs: Gate_Relax_Cross_FamilyInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`门禁放宽：cross_family.${i?.role} 约束弱化（${i?.prev} -> ${i?.next}）`)
+};
+
+export const gate_relax_delegation_enabled = /** @type {(inputs: Gate_Relax_Delegation_EnabledInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：在全局禁用基线上重新开启了 delegation.enabled`)
+};
+
+export const gate_relax_delegation_paths_broadened = /** @type {(inputs: Gate_Relax_Delegation_Paths_BroadenedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：delegation.allowed_paths 范围超出了基线限制`)
+};
+
+export const gate_relax_delegation_paths_removed = /** @type {(inputs: Gate_Relax_Delegation_Paths_RemovedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：移除或清空了 delegation.allowed_paths`)
+};
+
+export const gate_relax_l2_human = /** @type {(inputs: Gate_Relax_L2_HumanInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：L2 人工审批规则被移除或弱化`)
+};
+
+export const gate_relax_l2_rules = /** @type {(inputs: Gate_Relax_L2_RulesInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：L2 风险规则被移除或弱化`)
+};
+
+export const gate_relax_skip_rule = /** @type {(inputs: Gate_Relax_Skip_RuleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`门禁放宽：新增或扩大了 skip 跳过规则`)
 };
 
 export const guidance_action_hint_disabled = /** @type {(inputs: Guidance_Action_Hint_DisabledInputs) => LocalizedString} */ () => {
@@ -3042,6 +3138,14 @@ export const worker_decision_accepted = /** @type {(inputs: Worker_Decision_Acce
 	return /** @type {LocalizedString} */ (`已采纳 ${i?.caseId}`)
 };
 
+export const worker_decision_accepted_opt = /** @type {(inputs: Worker_Decision_Accepted_OptInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`已采纳 ${i?.caseId}（${i?.optionId}）`)
+};
+
+export const worker_decision_already_accepted = /** @type {(inputs: Worker_Decision_Already_AcceptedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`决策 ${i?.caseId} 已采纳，无需重复操作`)
+};
+
 export const worker_decision_already_rolled_back = /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`决策 ${i?.caseId} 已回滚，跳过重复执行`)
 };
@@ -3058,12 +3162,48 @@ export const worker_decision_manual_rollback = /** @type {(inputs: Worker_Decisi
 	return /** @type {LocalizedString} */ (`需人工执行回滚${i?.reason}：${i?.summary}${i?.next}`)
 };
 
+export const worker_decision_manual_summary_cmd = /** @type {(inputs: Worker_Decision_Manual_Summary_CmdInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.summary}；命令：${i?.command}`)
+};
+
 export const worker_decision_missing_id = /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`缺少决策 caseId。`)
 };
 
+export const worker_decision_reason_base_sha_mismatch = /** @type {(inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`记录的 base_sha（${i?.recorded}）与决策前基线（${i?.baseline}）不一致`)
+};
+
+export const worker_decision_reason_branch_mismatch = /** @type {(inputs: Worker_Decision_Reason_Branch_MismatchInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`当前分支（${i?.current}）与决策记录的分支（${i?.expected}）不一致`)
+};
+
+export const worker_decision_reason_missing_trailer = /** @type {(inputs: Worker_Decision_Reason_Missing_TrailerInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.baseSha7}..HEAD 区间内的 ${i?.count} 个提交均缺少归因标记（OwlGate-Decision: ${i?.caseId}），已拒绝盲目回滚`)
+};
+
+export const worker_decision_reason_no_direct_shell = /** @type {(inputs: Worker_Decision_Reason_No_Direct_ShellInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`不会在 Shell 中直接执行模型生成的命令或人工步骤`)
+};
+
+export const worker_decision_reason_repo_mismatch = /** @type {(inputs: Worker_Decision_Reason_Repo_MismatchInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`当前仓库（${i?.current}）与决策记录的仓库（${i?.expected}）不一致`)
+};
+
+export const worker_decision_reason_revert_conflict = /** @type {(inputs: Worker_Decision_Reason_Revert_ConflictInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`自动回滚归因提交（${i?.commits}）时发生冲突并已中止：${i?.detail}`)
+};
+
+export const worker_decision_reason_worktree_unverified = /** @type {(inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`无法校验工作区 ${i?.worktree} 的仓库归属`)
+};
+
 export const worker_decision_rolled_back = /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`已执行补偿回滚 ${i?.caseId}`)
+};
+
+export const worker_decision_rolled_back_commits = /** @type {(inputs: Worker_Decision_Rolled_Back_CommitsInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`已执行补偿回滚 ${i?.caseId}（已回滚提交：${i?.commits}）`)
 };
 
 export const worker_decision_updated = /** @type {(inputs: Worker_Decision_UpdatedInputs) => LocalizedString} */ () => {

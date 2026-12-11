@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildSync } from "esbuild";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { handleDecideReview } from "../../src/apps/cli/commands/delegation-cmd.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { syncAndResolveDelegation, syncAndResolveDelegationSync } from "../../src/apps/shared/delegation-state.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { formatGateNotification } from "../../src/apps/plugin/hook.js";
@@ -16,7 +18,7 @@ import {
   resolveLocale,
   shouldUseNativeRelativeTime,
 } from "../../src/apps/plugin/i18n/index.js";
-import { jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
+import { jumpPairedEnvViaCli, PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
 import {
   formatDelegationReason,
   formatGuidanceAgentActionHint,
@@ -380,23 +382,78 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     }
   });
 
-  it("localizes worker action receipts, request locale overrides, codex trust receipts, and paired jump/decision outcomes (F1)", async () => {
+  it("localizes worker action receipts, request locale overrides, codex trust receipts, and paired install/jump/decision outcomes (F1)", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f1-i18n-"));
     try {
+      // Real temp git repo for executed local git_revert rollback with OwlGate-Decision trailer
+      const gitRepoDir = join(tmpDir, "git-repo");
+      mkdirSync(gitRepoDir, { recursive: true });
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: gitRepoDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: gitRepoDir });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitRepoDir });
+      writeFileSync(join(gitRepoDir, "flag.txt"), "off\n", "utf8");
+      execFileSync("git", ["add", "flag.txt"], { cwd: gitRepoDir });
+      execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: gitRepoDir });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: gitRepoDir, encoding: "utf8" }).trim();
+      writeFileSync(join(gitRepoDir, "flag.txt"), "on\n", "utf8");
+      execFileSync("git", ["add", "flag.txt"], { cwd: gitRepoDir });
+      execFileSync("git", ["commit", "-q", "-m", "toggle flag\n\nOwlGate-Decision: dec-local-git"], { cwd: gitRepoDir });
+      const attributedSha7 = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: gitRepoDir, encoding: "utf8" }).trim();
+
+      // Fake orca CLI binary for paired installCliOnPairedEnv exercised through worker v1.installCli
+      const fakeOrcaBin = join(tmpDir, "fake-orca.mjs");
+      const fakeStateFile = join(tmpDir, "fake-orca-state.json");
+      writeFileSync(
+        fakeOrcaBin,
+        `#!${process.execPath}
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const statePath = ${JSON.stringify(fakeStateFile)};
+const load = () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { sent: [] });
+const save = (s) => writeFileSync(statePath, JSON.stringify(s));
+if (args[0] === "worktree" && args[1] === "list") {
+  console.log(JSON.stringify({ ok: true, result: { worktrees: [{ id: "wt-1", path: "/srv/app", name: "app" }] } }));
+} else if (args[0] === "terminal" && args[1] === "create") {
+  save({ sent: [] });
+  console.log(JSON.stringify({ ok: true, result: { terminal: { handle: "term-inst-1" } } }));
+} else if (args[0] === "terminal" && args[1] === "send") {
+  const s = load();
+  const idx = args.indexOf("--text");
+  if (idx >= 0 && args[idx + 1]) s.sent.push(args[idx + 1]);
+  save(s);
+  console.log(JSON.stringify({ ok: true }));
+} else if (args[0] === "terminal" && args[1] === "read") {
+  const s = load();
+  const lines = ["@@OG-INSTALL-READY"];
+  if (s.sent.join("").includes("@@OG-PAYLOAD-END")) lines.push("@@OG-INSTALL-OK");
+  console.log(JSON.stringify({ ok: true, result: { terminal: { tail: lines, nextCursor: lines.length } } }));
+} else {
+  console.log(JSON.stringify({ ok: true }));
+}
+`,
+        { encoding: "utf8", mode: 0o755 },
+      );
+      chmodSync(fakeOrcaBin, 0o755);
+
       const dbPath = join(tmpDir, "v1.sqlite");
       const store = new SqliteV1Store(dbPath);
       const nowIso = "2026-12-10T10:00:00.000Z";
-      for (const caseId of ["dec-local-1", "dec-local-2"]) {
+      for (const [caseId, wt, sha] of [
+        ["dec-local-1", "/repo", null],
+        ["dec-local-2", "/repo", null],
+        ["dec-local-cmd", "/repo", null],
+        ["dec-local-git", gitRepoDir, baseSha],
+      ] as const) {
         store.upsertCase({
           caseId,
           role: "oracle",
           kind: "decide",
-          repo: "/repo",
+          repo: caseId === "dec-local-git" ? "" : "/repo",
           branch: "main",
-          worktreePath: "/repo",
+          worktreePath: wt,
           status: "decided",
           round: 1,
-          baseSha: null,
+          baseSha: sha,
           lastReviewedSha: null,
           planPath: null,
           planHash: null,
@@ -435,7 +492,45 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         reviewedAt: null,
         createdAt: nowIso,
       });
+      store.upsertDelegationDecision({
+        caseId: "dec-local-cmd",
+        leaseId: null,
+        route: "auto_decide",
+        optionId: "opt_c",
+        confidence: "high",
+        rationale: "command with distinct summary",
+        compensationJson: JSON.stringify({
+          kind: "command",
+          summary: "Restore feature toggle file",
+          command: "git checkout -- config/flags.json",
+        }),
+        reviewStatus: "pending",
+        reviewedAt: null,
+        createdAt: nowIso,
+      });
+      store.upsertDelegationDecision({
+        caseId: "dec-local-git",
+        leaseId: null,
+        route: "auto_decide",
+        optionId: "opt_git",
+        confidence: "high",
+        rationale: "attributed commit rollback",
+        compensationJson: JSON.stringify({
+          kind: "git_revert",
+          summary: "Revert attributed flag toggle commit",
+          base_sha: baseSha,
+        }),
+        reviewStatus: "pending",
+        reviewedAt: null,
+        createdAt: nowIso,
+      });
       store.close();
+
+      // Verify CLI decide-review stays English-only for manual_steps
+      const cliManual = handleDecideReview(parseCliArgs(["decide-review", "dec-local-2", "--rollback"]), { cwd: tmpDir, v1DbPath: dbPath });
+      expect(cliManual.exitCode).toBe(3);
+      expect(cliManual.plainText).toContain("Model-generated commands or manual steps are never executed directly in a shell");
+      expect(cliManual.plainText).not.toMatch(/[\u4e00-\u9fff]/);
 
       const storage = new Map<string, unknown>();
       const handlers = new Map<string, (req?: unknown) => Promise<unknown> | unknown>();
@@ -462,7 +557,10 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         if (args[0] === "decide-review") {
           const caseId = args[1] ?? "dec-remote";
           if (args.includes("--accept")) {
-            return { ok: true, output: { schema_version: 1 as const, ok: true, command: "decide-review", protocol_version: 1, data: { caseId, status: "accepted" } } };
+            if (caseId === "dec-remote-dup") {
+              return { ok: true, output: { schema_version: 1 as const, ok: true, command: "decide-review", protocol_version: 1, data: { caseId, reviewStatus: "accepted", alreadyAccepted: true } } };
+            }
+            return { ok: true, output: { schema_version: 1 as const, ok: true, command: "decide-review", protocol_version: 1, data: { caseId, reviewStatus: "accepted", decision: { optionId: "opt_r1" } } } };
           }
           if (caseId === "dec-remote-manual") {
             return {
@@ -476,10 +574,22 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
                   caseId,
                   executed: false,
                   manualRequired: true,
-                  reason: "manual_only",
-                  compensation: { kind: "manual_steps", summary: "Revert remote change", command: "git revert abc1234" },
-                  nextCommand: "owlgate decide-review dec-remote-manual --accept",
+                  reason: "Model-generated commands or manual steps are never executed directly in a shell",
+                  compensation: { kind: "command", summary: "Revert remote change", command: "git revert abc1234" },
+                  nextCommand: "owlgate decide-review dec-remote-manual --rollback --confirm-manual",
                 },
+              },
+            };
+          }
+          if (caseId === "dec-remote-exec") {
+            return {
+              ok: true,
+              output: {
+                schema_version: 1 as const,
+                ok: true,
+                command: "decide-review",
+                protocol_version: 1,
+                data: { caseId, reviewStatus: "rolled_back", executed: true, revertedCommits: ["deadbeef123456"] },
               },
             };
           }
@@ -537,7 +647,11 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
             { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
           ],
         }),
-        remoteOps: { runRemote, listRepos: async () => [] },
+        remoteOps: {
+          runRemote,
+          listRepos: async () => [],
+          orcaBin: fakeOrcaBin,
+        },
       })(api);
 
       // Worker stored locale defaults to en, but explicit request locale overrides it
@@ -548,7 +662,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       expect(pauseEn.ok).toBe(true);
       expect(pauseEn.message).toBe("Resumed Reviewer & Oracle dispatch");
 
-      // Local v1.delegation.reviewDecision accept in zh-CN & rollback manualRequired in en (preserving caseId)
+      // Local first accept preserves optionId; repeated accept returns localized alreadyAccepted
       const localAcceptZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-1",
@@ -556,20 +670,89 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         locale: "zh-CN",
       })) as { ok: boolean; message?: string };
       expect(localAcceptZh.ok).toBe(true);
-      expect(localAcceptZh.message).toBe("已采纳 dec-local-1");
+      expect(localAcceptZh.message).toBe("已采纳 dec-local-1（opt_a）");
 
-      const localManualEn = (await handlers.get("v1.delegation.reviewDecision")!({
+      const localAcceptRepeatEn = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-1",
+        action: "accept",
+        locale: "en",
+      })) as { ok: boolean; message?: string };
+      expect(localAcceptRepeatEn.ok).toBe(true);
+      expect(localAcceptRepeatEn.message).toBe("Decision dec-local-1 is already accepted; no action needed");
+
+      const localAcceptRepeatZh = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-1",
+        action: "accept",
+        locale: "zh-CN",
+      })) as { ok: boolean; message?: string };
+      expect(localAcceptRepeatZh.ok).toBe(true);
+      expect(localAcceptRepeatZh.message).toBe("决策 dec-local-1 已采纳，无需重复操作");
+
+      // Local manual_steps rollback translates first-party reason in zh-CN (no English leak) and keeps summary + nextCommand
+      const localManualZh = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "local",
         caseId: "dec-local-2",
         action: "rollback",
+        locale: "zh-CN",
+      })) as { ok: boolean; error?: string; manualRequired?: boolean };
+      expect(localManualZh.ok).toBe(false);
+      expect(localManualZh.manualRequired).toBe(true);
+      expect(localManualZh.error).toContain("需人工执行回滚");
+      expect(localManualZh.error).toContain("不会在 Shell 中直接执行模型生成的命令或人工步骤");
+      expect(localManualZh.error).not.toContain("Model-generated commands");
+      expect(localManualZh.error).toContain("Revert config manually");
+      expect(localManualZh.error).toContain("owlgate decide-review dec-local-2 --rollback --confirm-manual");
+
+      // Local command compensation with distinct summary preserves BOTH summary AND command in both locales
+      const localCmdEn = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-cmd",
+        action: "rollback",
         locale: "en",
       })) as { ok: boolean; error?: string; manualRequired?: boolean };
-      expect(localManualEn.ok).toBe(false);
-      expect(localManualEn.manualRequired).toBe(true);
-      expect(localManualEn.error).toContain("Manual rollback required");
-      expect(localManualEn.error).toContain("Revert config manually");
+      expect(localCmdEn.ok).toBe(false);
+      expect(localCmdEn.manualRequired).toBe(true);
+      expect(localCmdEn.error).toContain("Restore feature toggle file");
+      expect(localCmdEn.error).toContain("git checkout -- config/flags.json");
+      expect(localCmdEn.error).not.toMatch(/[\u4e00-\u9fff]/);
 
-      // Paired v1.delegation.reviewDecision in en and zh-CN
+      const localCmdZh = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-cmd",
+        action: "rollback",
+        locale: "zh-CN",
+      })) as { ok: boolean; error?: string; manualRequired?: boolean };
+      expect(localCmdZh.ok).toBe(false);
+      expect(localCmdZh.error).toContain("Restore feature toggle file");
+      expect(localCmdZh.error).toContain("git checkout -- config/flags.json");
+      expect(localCmdZh.error).toContain("不会在 Shell 中直接执行模型生成的命令或人工步骤");
+
+      // Local real git_revert rollback preserves revertedCommits SHA and repeated rollback returns alreadyRolledBack
+      const localGitRollbackZh = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-git",
+        action: "rollback",
+        locale: "zh-CN",
+      })) as { ok: boolean; message?: string };
+      expect(localGitRollbackZh.ok).toBe(true);
+      expect(localGitRollbackZh.message).toContain("dec-local-git");
+      expect(localGitRollbackZh.message).toContain(attributedSha7);
+      expect(localGitRollbackZh.message).toContain("已回滚提交");
+
+      const localGitRepeatEn = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "local",
+        caseId: "dec-local-git",
+        action: "rollback",
+        locale: "en",
+      })) as { ok: boolean; message?: string; alreadyRolledBack?: boolean };
+      expect(localGitRepeatEn.ok).toBe(true);
+      expect(localGitRepeatEn.alreadyRolledBack).toBe(true);
+      expect(localGitRepeatEn.message).toContain("dec-local-git");
+      expect(localGitRepeatEn.message).toContain("already rolled back");
+
+      // Paired v1.delegation.reviewDecision covers accept with optionId, repeated accept, executed rollback with commits, repeated rollback, and manual follow-up (without reasonCode, older CLI compat)
       const pairedAcceptEn = (await handlers.get("v1.delegation.reviewDecision")!({
         hostId: "env:Gcp",
         caseId: "dec-remote-1",
@@ -577,7 +760,20 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
         locale: "en",
       })) as { ok: boolean; message?: string };
       expect(pairedAcceptEn.ok).toBe(true);
-      expect(pairedAcceptEn.message).toBe("Accepted dec-remote-1");
+      expect(pairedAcceptEn.message).toBe("Accepted dec-remote-1 (opt_r1)");
+
+      const pairedAcceptDupZh = (await handlers.get("v1.delegation.reviewDecision")!({
+        hostId: "env:Gcp",
+        caseId: "dec-remote-dup",
+        action: "accept",
+        locale: "zh-CN",
+      })) as { ok: boolean; message?: string };
+      expect(pairedAcceptDupZh.ok).toBe(true);
+      expect(pairedAcceptDupZh.message).toBe("决策 dec-remote-dup 已采纳，无需重复操作");
+
+      const pairedExecEn = await reviewRemoteDelegationDecision("Gcp", "dec-remote-exec", "rollback", { runRemote, locale: "en" });
+      expect(pairedExecEn.ok).toBe(true);
+      expect(pairedExecEn.message).toBe("Rolled back dec-remote-exec (reverted commit(s): deadbee)");
 
       const pairedAlreadyZh = await reviewRemoteDelegationDecision("Gcp", "dec-remote-done", "rollback", { runRemote, locale: "zh-CN" });
       expect(pairedAlreadyZh.ok).toBe(true);
@@ -589,11 +785,41 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       expect(pairedManualZh.ok).toBe(false);
       expect(pairedManualZh.manualRequired).toBe(true);
       expect(pairedManualZh.error).toContain("需人工执行回滚");
+      expect(pairedManualZh.error).toContain("不会在 Shell 中直接执行模型生成的命令或人工步骤");
+      expect(pairedManualZh.error).not.toContain("Model-generated commands");
+      expect(pairedManualZh.error).toContain("Revert remote change");
       expect(pairedManualZh.error).toContain("git revert abc1234");
-      expect(pairedManualZh.error).toContain("owlgate decide-review dec-remote-manual --accept");
+      expect(pairedManualZh.error).toContain("owlgate decide-review dec-remote-manual --rollback --confirm-manual");
 
-      expect(formatDecisionReviewOutcome("dec-x", "rollback", { executed: true }, "en")?.message).toContain("dec-x");
-      expect(formatDecisionReviewOutcome("dec-x", "rollback", { executed: true }, "zh-CN")?.message).toContain("dec-x");
+      // Manual conflict reason preserves raw git error detail in zh-CN
+      const conflictZh = formatDecisionReviewOutcome(
+        "dec-conflict",
+        "rollback",
+        {
+          manualRequired: true,
+          executed: false,
+          reason: "Automatic revert of attributed commit(s) (abc1234) hit a conflict and was aborted: CONFLICT (content): Merge conflict in app.ts",
+          compensation: { kind: "git_revert", summary: "Revert app.ts change" },
+        },
+        "zh-CN",
+      );
+      expect(conflictZh?.error).toContain("自动回滚归因提交（abc1234）时发生冲突并已中止");
+      expect(conflictZh?.error).toContain("CONFLICT (content): Merge conflict in app.ts");
+      expect(conflictZh?.error).toContain("Revert app.ts change");
+
+      // Paired v1.installCli exercised through worker in both en and zh-CN
+      const installEn = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "en" })) as { ok: boolean; message?: string };
+      expect(installEn.ok).toBe(true);
+      expect(installEn.message).toContain("Gcp");
+      expect(installEn.message).toContain(`v${PLUGIN_VERSION}`);
+      expect(installEn.message).toContain("CLI synced to bundled");
+      expect(installEn.message).not.toMatch(/[\u4e00-\u9fff]/);
+
+      const installZh = (await handlers.get("v1.installCli")!({ hostId: "env:Gcp", locale: "zh-CN" })) as { ok: boolean; message?: string };
+      expect(installZh.ok).toBe(true);
+      expect(installZh.message).toContain("Gcp");
+      expect(installZh.message).toContain(`v${PLUGIN_VERSION}`);
+      expect(installZh.message).toContain("CLI 已同步为插件内置版本");
 
       // Paired v1.guidance.action localizes CodexTrustReceipt while CLI formatCodexTrustReceipt stays English
       const guidanceEn = (await handlers.get("v1.guidance.action")!({
@@ -760,43 +986,112 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
       expect(notifications[0]!.body).toContain(globalPolicyPath);
       expect(notifications[0]!.body).not.toMatch(/[\u4e00-\u9fff]/);
 
-      // Switch worker locale to zh-CN -> same hook triggers Chinese desktop notification
+      // Switch worker locale to zh-CN -> same hook triggers Chinese desktop notification including translated skip-rule relaxation
       await handlers.get("v1.setLocale")!({ preference: "zh-CN", locale: "zh-CN" });
       hookCallbacks[0]!(hookEvent);
       await flush();
       expect(notifications.length).toBe(2);
       expect(notifications[1]!.title).toContain("全局策略");
       expect(notifications[1]!.body).toContain(globalPolicyPath);
+      expect(notifications[1]!.body).toContain("门禁放宽：新增或扩大了 skip 跳过规则");
+      expect(notifications[1]!.body).not.toContain("gate-relaxation: skip rule added or broadened");
 
-      // Unit coverage of all formatGateNotification variants in en & zh-CN
+      // Real delegation conflict (global disables delegation, repo policy tries to re-enable delegation.enabled)
+      const conflictGlobalPath = join(tmpDir, "global-conflict.yaml");
+      writeFileSync(
+        conflictGlobalPath,
+        [
+          "version: 1",
+          "delegation:",
+          "  enabled: false",
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      const repoPolicyDir = join(repoDir, ".owlgate");
+      mkdirSync(repoPolicyDir, { recursive: true });
+      const repoPolicyPath = join(repoPolicyDir, "policy.yaml");
+      writeFileSync(
+        repoPolicyPath,
+        [
+          "version: 1",
+          "delegation:",
+          "  enabled: true",
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      process.env["OWLGATE_GLOBAL_POLICY_PATH"] = conflictGlobalPath;
+
+      // CLI delegation conflict remains English-only
+      const cliConflict = evaluateLocalReviewGate({ repoRoot: repoDir, event: "push", v1DbPath: join(tmpDir, "cli-conflict.sqlite") });
+      expect(cliConflict.notifyTitle).toContain("Repo delegation override conflicts with global policy");
+      expect(cliConflict.notifyTitle).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(cliConflict.notifyBody).toContain("cannot relax global delegation boundary");
+      expect(cliConflict.notifyBody).not.toMatch(/[\u4e00-\u9fff]/);
+
+      // Worker agent.tool.before hook emits localized zh-CN delegation conflict explanation (preserving path and key)
+      hookCallbacks[0]!(hookEvent);
+      await flush();
+      expect(notifications.length).toBe(3);
+      expect(notifications[2]!.title).toContain("仓库托管覆盖与全局策略冲突");
+      expect(notifications[2]!.body).toContain(repoPolicyPath);
+      expect(notifications[2]!.body).toContain("不得放宽全局托管边界");
+      expect(notifications[2]!.body).toContain("重新开启了 delegation.enabled");
+      expect(notifications[2]!.body).not.toContain("cannot relax global delegation boundary");
+      expect(notifications[2]!.body).not.toContain("gate-relaxation:");
+
+      // Unit coverage of combined multi-layer, invalid-policy, and carry-forward notices in en & zh-CN
       const multi = formatGateNotification(
         {
           notifyItems: [
-            { kind: "invalid_layer", layer: "global", path: "/g.yaml", error: "bad yaml" },
-            { kind: "retired_key", key: "enforce", path: "/r.yaml" },
-            { kind: "delegation_conflict", blocking: true, error: "conflict detail" },
+            { kind: "invalid_layer", layer: "global", path: "/g.yaml", error: "Global policy /g.yaml cannot remove the L2 human escalation rule (INV-18)." },
+            { kind: "relaxed_layer", layer: "primary_repo", path: "/p.yaml", relaxations: ["gate-relaxation: cross_family.reviewer weakened (require_cross -> any)"] },
+            { kind: "delegation_conflict", blocking: true, error: "Repo policy /r.yaml cannot relax global delegation boundary: gate-relaxation: delegation.allowed_paths broadened beyond baseline" },
           ],
         },
         "zh-CN",
       );
       expect(multi?.title).toContain("多层");
-      expect(multi?.body).toContain("/g.yaml");
-      expect(multi?.body).toContain("bad yaml");
-      expect(multi?.body).toContain("/r.yaml");
-      expect(multi?.body).toContain("conflict detail");
+      expect(multi?.body).toContain("全局策略 /g.yaml 不得移除 L2 人工审批规则（INV-18）");
+      expect(multi?.body).toContain("owlgate config show");
+      expect(multi?.body).toContain("cross_family.reviewer 约束弱化（require_cross -> any）");
+      expect(multi?.body).toContain("仓库策略 /r.yaml 不得放宽全局托管边界");
+      expect(multi?.body).toContain("delegation.allowed_paths 范围超出了基线限制");
+      expect(multi?.body).not.toContain("cannot remove the L2");
+      expect(multi?.body).not.toContain("gate-relaxation:");
+
+      const invalidYamlZh = formatGateNotification(
+        {
+          notifyItems: [
+            { kind: "invalid_policy_allow", error: "Invalid YAML syntax in /repo/.owlgate/policy.yaml: bad indentation of a mapping entry", includeTestHint: true },
+          ],
+        },
+        "zh-CN",
+      );
+      expect(invalidYamlZh?.title).toContain("策略配置无效");
+      expect(invalidYamlZh?.body).toContain("策略文件 /repo/.owlgate/policy.yaml 的 YAML 语法无效：bad indentation of a mapping entry");
+      expect(invalidYamlZh?.body).toContain("owlgate policy test");
+
+      const carryCombinedZh = formatGateNotification(
+        {
+          notifyItems: [
+            { kind: "clean_sync_carry_forward", caseId: "rev-1234", sha7: "abc1234" },
+            { kind: "relaxed_layer", layer: "global", path: "/g.yaml", relaxations: ["gate-relaxation: skip rule added or broadened"] },
+          ],
+        },
+        "zh-CN",
+      );
+      expect(carryCombinedZh?.title).toContain("abc1234");
+      expect(carryCombinedZh?.body).toContain("rev-1234");
+      expect(carryCombinedZh?.body).toContain("门禁放宽：新增或扩大了 skip 跳过规则");
+      expect(carryCombinedZh?.body).not.toContain("gate-relaxation:");
 
       const carryEn = formatGateNotification(
         { notifyItems: [{ kind: "clean_sync_carry_forward", caseId: "rev-1234", sha7: "abc1234" }] },
         "en",
       );
-      const carryZh = formatGateNotification(
-        { notifyItems: [{ kind: "clean_sync_carry_forward", caseId: "rev-1234", sha7: "abc1234" }] },
-        "zh-CN",
-      );
       expect(carryEn?.title).toContain("abc1234");
       expect(carryEn?.body).toContain("rev-1234");
-      expect(carryZh?.title).toContain("abc1234");
-      expect(carryZh?.body).toContain("rev-1234");
+      expect(carryEn?.body).not.toMatch(/[\u4e00-\u9fff]/);
     } finally {
       if (prevGlobalEnv === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobalEnv;

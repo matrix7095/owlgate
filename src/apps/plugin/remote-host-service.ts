@@ -27,6 +27,7 @@ export interface RemoteHostOps {
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
   readonly listWorktrees?: (envName: string, opts?: { readonly force?: boolean }) => Promise<readonly PairedEnvWorktreeEntry[]>;
   readonly installCli?: (envName: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
+  readonly orcaBin?: string;
   readonly hostApi?: HostApiBridge; readonly resolveEnvId?: (envName: string) => string | null; readonly resolveRuntimeId?: (envName: string) => string | null;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
   readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
@@ -538,6 +539,72 @@ export async function testRemoteDelegationScript(
   };
 }
 
+function localizeDecisionManualReason(
+  data: Record<string, unknown>,
+  locale: SupportedLocale,
+): string {
+  const o = { locale };
+  const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
+  const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
+  const params = isPlainObj(data["reasonParams"]) ? data["reasonParams"] : null;
+  const pStr = (k: string): string => {
+    const v = params?.[k];
+    return typeof v === "string" || typeof v === "number" ? String(v) : "";
+  };
+  if (code) {
+    switch (code) {
+      case "no_direct_shell": return m.worker_decision_reason_no_direct_shell({}, o);
+      case "base_sha_mismatch": {
+        const recorded = pStr("recorded"), baseline = pStr("baseline");
+        if (recorded && baseline) return m.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o);
+        break;
+      }
+      case "repo_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return m.worker_decision_reason_repo_mismatch({ current, expected }, o);
+        break;
+      }
+      case "worktree_unverified": {
+        const worktree = pStr("worktree");
+        if (worktree) return m.worker_decision_reason_worktree_unverified({ worktree }, o);
+        break;
+      }
+      case "branch_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return m.worker_decision_reason_branch_mismatch({ current, expected }, o);
+        break;
+      }
+      case "missing_attribution_trailer": {
+        const count = pStr("count"), baseSha7 = pStr("baseSha7"), caseId = pStr("caseId");
+        if (count && baseSha7 && caseId) return m.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o);
+        break;
+      }
+      case "revert_conflict": {
+        const commits = pStr("commits"), detail = pStr("detail");
+        if (commits && detail) return m.worker_decision_reason_revert_conflict({ commits, detail }, o);
+        break;
+      }
+    }
+  }
+  if (!raw) return "";
+  if (raw === "Model-generated commands or manual steps are never executed directly in a shell") {
+    return m.worker_decision_reason_no_direct_shell({}, o);
+  }
+  const shaMatch = /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/.exec(raw);
+  if (shaMatch) return m.worker_decision_reason_base_sha_mismatch({ recorded: shaMatch[1]!, baseline: shaMatch[2]! }, o);
+  const repoMatch = /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/.exec(raw);
+  if (repoMatch) return m.worker_decision_reason_repo_mismatch({ current: repoMatch[1]!, expected: repoMatch[2]! }, o);
+  const wtMatch = /^Unable to verify repository ownership for worktree (.+)$/.exec(raw);
+  if (wtMatch) return m.worker_decision_reason_worktree_unverified({ worktree: wtMatch[1]! }, o);
+  const branchMatch = /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/.exec(raw);
+  if (branchMatch) return m.worker_decision_reason_branch_mismatch({ current: branchMatch[1]!, expected: branchMatch[2]! }, o);
+  const trailerMatch = /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/.exec(raw);
+  if (trailerMatch) return m.worker_decision_reason_missing_trailer({ count: trailerMatch[1]!, baseSha7: trailerMatch[2]!, caseId: trailerMatch[3]! }, o);
+  const conflictMatch = /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/.exec(raw);
+  if (conflictMatch) return m.worker_decision_reason_revert_conflict({ commits: conflictMatch[1]!, detail: conflictMatch[2]! }, o);
+  return raw;
+}
+
 export function formatDecisionReviewOutcome(
   caseId: string,
   action: "accept" | "rollback",
@@ -545,28 +612,42 @@ export function formatDecisionReviewOutcome(
   locale: SupportedLocale = DEFAULT_LOCALE,
 ): { readonly ok: boolean; readonly message?: string; readonly error?: string; readonly manualRequired?: boolean; readonly alreadyRolledBack?: boolean } | null {
   const o = { locale };
+  if (action === "accept" && data?.["alreadyAccepted"] === true) {
+    return { ok: true, message: m.worker_decision_already_accepted({ caseId }, o) };
+  }
   if (data?.["alreadyRolledBack"] === true) {
     return { ok: true, alreadyRolledBack: true, message: m.worker_decision_already_rolled_back({ caseId }, o) };
   }
   if (data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false)) {
     const comp = isPlainObj(data["compensation"]) ? data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" && comp["command"].trim()
-      ? comp["command"].trim()
-      : typeof comp?.["summary"] === "string" && comp["summary"].trim()
-        ? comp["summary"].trim()
-        : m.worker_decision_manual_fallback({}, o);
-    const reasonText = typeof data["reason"] === "string" && data["reason"].trim() ? data["reason"].trim() : "";
+    const summaryText = typeof comp?.["summary"] === "string" ? comp["summary"].trim() : "";
+    const commandText = typeof comp?.["command"] === "string" ? comp["command"].trim() : "";
+    const summary = summaryText && commandText && summaryText !== commandText
+      ? m.worker_decision_manual_summary_cmd({ summary: summaryText, command: commandText }, o)
+      : (summaryText || commandText || m.worker_decision_manual_fallback({}, o));
+    const reasonText = localizeDecisionManualReason(data, locale);
     const reason = reasonText ? (locale === "zh-CN" ? `（${reasonText}）` : ` (${reasonText})`) : "";
     const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim()
       ? m.worker_decision_manual_next({ cmd: data["nextCommand"].trim() }, o)
       : "";
     return { ok: false, manualRequired: true, error: m.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
   }
-  if (action === "accept" || data?.["executed"] === true) {
+  if (action === "accept") {
+    const decObj = isPlainObj(data?.["decision"]) ? data!["decision"] : null;
+    const optionId = asStr(decObj?.["optionId"]) ?? asStr(data?.["optionId"]);
     return {
       ok: true,
-      message: action === "accept"
-        ? m.worker_decision_accepted({ caseId }, o)
+      message: optionId
+        ? m.worker_decision_accepted_opt({ caseId, optionId }, o)
+        : m.worker_decision_accepted({ caseId }, o),
+    };
+  }
+  if (data?.["executed"] === true) {
+    const commits = strArr(data["revertedCommits"]).map((s) => s.slice(0, 7)).join(", ");
+    return {
+      ok: true,
+      message: commits
+        ? m.worker_decision_rolled_back_commits({ caseId, commits }, o)
         : m.worker_decision_rolled_back({ caseId }, o),
     };
   }
@@ -614,7 +695,10 @@ export async function installRemoteCli(
   envName: string,
   ops: RemoteHostOps = {},
 ): Promise<{ readonly ok: boolean; readonly message: string }> {
-  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, { ...(ops.locale ? { locale: ops.locale } : {}) })))(envName);
+  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, {
+    ...(ops.locale ? { locale: ops.locale } : {}),
+    ...(ops.orcaBin ? { orcaBin: ops.orcaBin } : {}),
+  })))(envName);
 }
 
 const VALID_GUIDANCE_HINT_CODES = new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);

@@ -154,6 +154,23 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Enforce_BodyInputs */
 /** @typedef {{}} Gate_Notify_Retired_Key_TitleInputs */
 /** @typedef {{ path: NonNullable<unknown> }} Gate_Notify_Retired_Reviewer_Family_BodyInputs */
+/** @typedef {{}} Gate_Policy_Err_Default_MissingInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Delegation_ConflictInputs */
+/** @typedef {{ path: NonNullable<unknown>, keys: NonNullable<unknown> }} Gate_Policy_Err_Forbidden_Repo_KeysInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Invalid_ConfigInputs */
+/** @typedef {{ path: NonNullable<unknown>, timezone: NonNullable<unknown> }} Gate_Policy_Err_Invalid_TimezoneInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_IoInputs */
+/** @typedef {{ path: NonNullable<unknown> }} Gate_Policy_Err_L2_Human_RemovedInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Merged_ConfigInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_Merged_GlobalInputs */
+/** @typedef {{ path: NonNullable<unknown>, detail: NonNullable<unknown> }} Gate_Policy_Err_YamlInputs */
+/** @typedef {{ role: NonNullable<unknown>, prev: NonNullable<unknown>, next: NonNullable<unknown> }} Gate_Relax_Cross_FamilyInputs */
+/** @typedef {{}} Gate_Relax_Delegation_EnabledInputs */
+/** @typedef {{}} Gate_Relax_Delegation_Paths_BroadenedInputs */
+/** @typedef {{}} Gate_Relax_Delegation_Paths_RemovedInputs */
+/** @typedef {{}} Gate_Relax_L2_HumanInputs */
+/** @typedef {{}} Gate_Relax_L2_RulesInputs */
+/** @typedef {{}} Gate_Relax_Skip_RuleInputs */
 /** @typedef {{}} Guidance_Action_Hint_DisabledInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Guidance_Action_Hint_InstallInputs */
 /** @typedef {{}} Guidance_Action_Hint_Needs_TrustInputs */
@@ -599,12 +616,23 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Worker_Config_Unset_EmptyInputs */
 /** @typedef {{}} Worker_Config_Unset_FailedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_AcceptedInputs */
+/** @typedef {{ caseId: NonNullable<unknown>, optionId: NonNullable<unknown> }} Worker_Decision_Accepted_OptInputs */
+/** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Already_AcceptedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Already_Rolled_BackInputs */
 /** @typedef {{}} Worker_Decision_Manual_FallbackInputs */
 /** @typedef {{ cmd: NonNullable<unknown> }} Worker_Decision_Manual_NextInputs */
 /** @typedef {{ reason: NonNullable<unknown>, summary: NonNullable<unknown>, next: NonNullable<unknown> }} Worker_Decision_Manual_RollbackInputs */
+/** @typedef {{ summary: NonNullable<unknown>, command: NonNullable<unknown> }} Worker_Decision_Manual_Summary_CmdInputs */
 /** @typedef {{}} Worker_Decision_Missing_IdInputs */
+/** @typedef {{ recorded: NonNullable<unknown>, baseline: NonNullable<unknown> }} Worker_Decision_Reason_Base_Sha_MismatchInputs */
+/** @typedef {{ current: NonNullable<unknown>, expected: NonNullable<unknown> }} Worker_Decision_Reason_Branch_MismatchInputs */
+/** @typedef {{ count: NonNullable<unknown>, baseSha7: NonNullable<unknown>, caseId: NonNullable<unknown> }} Worker_Decision_Reason_Missing_TrailerInputs */
+/** @typedef {{}} Worker_Decision_Reason_No_Direct_ShellInputs */
+/** @typedef {{ current: NonNullable<unknown>, expected: NonNullable<unknown> }} Worker_Decision_Reason_Repo_MismatchInputs */
+/** @typedef {{ commits: NonNullable<unknown>, detail: NonNullable<unknown> }} Worker_Decision_Reason_Revert_ConflictInputs */
+/** @typedef {{ worktree: NonNullable<unknown> }} Worker_Decision_Reason_Worktree_UnverifiedInputs */
 /** @typedef {{ caseId: NonNullable<unknown> }} Worker_Decision_Rolled_BackInputs */
+/** @typedef {{ caseId: NonNullable<unknown>, commits: NonNullable<unknown> }} Worker_Decision_Rolled_Back_CommitsInputs */
 /** @typedef {{}} Worker_Decision_UpdatedInputs */
 /** @typedef {{ agent: NonNullable<unknown> }} Worker_Guidance_Install_AgentInputs */
 /** @typedef {{}} Worker_Guidance_Install_AllInputs */
@@ -2783,6 +2811,244 @@ export const gate_notify_retired_reviewer_family_body = /** @type {((inputs: Gat
 	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
 	if (locale === "zh-CN") return __zh_cn2.gate_notify_retired_reviewer_family_body(inputs)
 	return __en.gate_notify_retired_reviewer_family_body(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Built-in default policy not found (expected policy/default.yaml)." |
+*
+* @param {Gate_Policy_Err_Default_MissingInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_default_missing = /** @type {((inputs?: Gate_Policy_Err_Default_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Default_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_default_missing(inputs)
+	return __en.gate_policy_err_default_missing(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Repo policy {path} cannot relax global delegation boundary: {detail}" |
+*
+* @param {Gate_Policy_Err_Delegation_ConflictInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_delegation_conflict = /** @type {((inputs: Gate_Policy_Err_Delegation_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Delegation_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_delegation_conflict(inputs)
+	return __en.gate_policy_err_delegation_conflict(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid repo policy {path}: personal delegation keys ({keys}) must be configured in global policy only." |
+*
+* @param {Gate_Policy_Err_Forbidden_Repo_KeysInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_forbidden_repo_keys = /** @type {((inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Forbidden_Repo_KeysInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_forbidden_repo_keys(inputs)
+	return __en.gate_policy_err_forbidden_repo_keys(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid policy config in {path}: {detail}" |
+*
+* @param {Gate_Policy_Err_Invalid_ConfigInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_invalid_config = /** @type {((inputs: Gate_Policy_Err_Invalid_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_invalid_config(inputs)
+	return __en.gate_policy_err_invalid_config(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid policy config in {path}: invalid IANA timezone \"{timezone}\"." |
+*
+* @param {Gate_Policy_Err_Invalid_TimezoneInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_invalid_timezone = /** @type {((inputs: Gate_Policy_Err_Invalid_TimezoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_TimezoneInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_invalid_timezone(inputs)
+	return __en.gate_policy_err_invalid_timezone(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Failed to read policy file {path}: {detail}" |
+*
+* @param {Gate_Policy_Err_IoInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_io = /** @type {((inputs: Gate_Policy_Err_IoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_IoInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_io(inputs)
+	return __en.gate_policy_err_io(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Global policy {path} cannot remove the L2 human escalation rule (INV-18)." |
+*
+* @param {Gate_Policy_Err_L2_Human_RemovedInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_l2_human_removed = /** @type {((inputs: Gate_Policy_Err_L2_Human_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_L2_Human_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_l2_human_removed(inputs)
+	return __en.gate_policy_err_l2_human_removed(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid merged policy config in {path}: {detail}" |
+*
+* @param {Gate_Policy_Err_Merged_ConfigInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_merged_config = /** @type {((inputs: Gate_Policy_Err_Merged_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_merged_config(inputs)
+	return __en.gate_policy_err_merged_config(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid merged policy after global layer {path}: {detail}" |
+*
+* @param {Gate_Policy_Err_Merged_GlobalInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_merged_global = /** @type {((inputs: Gate_Policy_Err_Merged_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_merged_global(inputs)
+	return __en.gate_policy_err_merged_global(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Invalid YAML syntax in {path}: {detail}" |
+*
+* @param {Gate_Policy_Err_YamlInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_policy_err_yaml = /** @type {((inputs: Gate_Policy_Err_YamlInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_YamlInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_policy_err_yaml(inputs)
+	return __en.gate_policy_err_yaml(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: cross_family.{role} weakened ({prev} -> {next})" |
+*
+* @param {Gate_Relax_Cross_FamilyInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_cross_family = /** @type {((inputs: Gate_Relax_Cross_FamilyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Cross_FamilyInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_cross_family(inputs)
+	return __en.gate_relax_cross_family(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.enabled re-enabled over disabled baseline" |
+*
+* @param {Gate_Relax_Delegation_EnabledInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_delegation_enabled = /** @type {((inputs?: Gate_Relax_Delegation_EnabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_EnabledInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_delegation_enabled(inputs)
+	return __en.gate_relax_delegation_enabled(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.allowed_paths broadened beyond baseline" |
+*
+* @param {Gate_Relax_Delegation_Paths_BroadenedInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_delegation_paths_broadened = /** @type {((inputs?: Gate_Relax_Delegation_Paths_BroadenedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_BroadenedInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_delegation_paths_broadened(inputs)
+	return __en.gate_relax_delegation_paths_broadened(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.allowed_paths removed or emptied" |
+*
+* @param {Gate_Relax_Delegation_Paths_RemovedInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_delegation_paths_removed = /** @type {((inputs?: Gate_Relax_Delegation_Paths_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_delegation_paths_removed(inputs)
+	return __en.gate_relax_delegation_paths_removed(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: L2 human escalation rule removed or weakened" |
+*
+* @param {Gate_Relax_L2_HumanInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_l2_human = /** @type {((inputs?: Gate_Relax_L2_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_l2_human(inputs)
+	return __en.gate_relax_l2_human(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: L2 rules removed or weakened" |
+*
+* @param {Gate_Relax_L2_RulesInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_l2_rules = /** @type {((inputs?: Gate_Relax_L2_RulesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_RulesInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_l2_rules(inputs)
+	return __en.gate_relax_l2_rules(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: skip rule added or broadened" |
+*
+* @param {Gate_Relax_Skip_RuleInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const gate_relax_skip_rule = /** @type {((inputs?: Gate_Relax_Skip_RuleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Skip_RuleInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.gate_relax_skip_rule(inputs)
+	return __en.gate_relax_skip_rule(inputs)
 });
 /**
 * | output |
@@ -9017,6 +9283,34 @@ export const worker_decision_accepted = /** @type {((inputs: Worker_Decision_Acc
 /**
 * | output |
 * | --- |
+* | "Accepted {caseId} ({optionId})" |
+*
+* @param {Worker_Decision_Accepted_OptInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_accepted_opt = /** @type {((inputs: Worker_Decision_Accepted_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Accepted_OptInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_accepted_opt(inputs)
+	return __en.worker_decision_accepted_opt(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Decision {caseId} is already accepted; no action needed" |
+*
+* @param {Worker_Decision_Already_AcceptedInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_already_accepted = /** @type {((inputs: Worker_Decision_Already_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Already_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_already_accepted(inputs)
+	return __en.worker_decision_already_accepted(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Decision {caseId} already rolled back; skipped duplicate action" |
 *
 * @param {Worker_Decision_Already_Rolled_BackInputs} inputs
@@ -9073,6 +9367,20 @@ export const worker_decision_manual_rollback = /** @type {((inputs: Worker_Decis
 /**
 * | output |
 * | --- |
+* | "{summary}; command: {command}" |
+*
+* @param {Worker_Decision_Manual_Summary_CmdInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_manual_summary_cmd = /** @type {((inputs: Worker_Decision_Manual_Summary_CmdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_Summary_CmdInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_manual_summary_cmd(inputs)
+	return __en.worker_decision_manual_summary_cmd(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Missing decision caseId." |
 *
 * @param {Worker_Decision_Missing_IdInputs} inputs
@@ -9087,6 +9395,104 @@ export const worker_decision_missing_id = /** @type {((inputs?: Worker_Decision_
 /**
 * | output |
 * | --- |
+* | "Recorded base_sha ({recorded}) does not match pre-decision baseline ({baseline})" |
+*
+* @param {Worker_Decision_Reason_Base_Sha_MismatchInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_base_sha_mismatch = /** @type {((inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Base_Sha_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_base_sha_mismatch(inputs)
+	return __en.worker_decision_reason_base_sha_mismatch(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Current branch ({current}) does not match decision branch ({expected})" |
+*
+* @param {Worker_Decision_Reason_Branch_MismatchInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_branch_mismatch = /** @type {((inputs: Worker_Decision_Reason_Branch_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Branch_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_branch_mismatch(inputs)
+	return __en.worker_decision_reason_branch_mismatch(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "None of the {count} commit(s) in {baseSha7}..HEAD contain the attribution trailer (OwlGate-Decision: {caseId}); refusing to blindly revert the range" |
+*
+* @param {Worker_Decision_Reason_Missing_TrailerInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_missing_trailer = /** @type {((inputs: Worker_Decision_Reason_Missing_TrailerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Missing_TrailerInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_missing_trailer(inputs)
+	return __en.worker_decision_reason_missing_trailer(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Model-generated commands or manual steps are never executed directly in a shell" |
+*
+* @param {Worker_Decision_Reason_No_Direct_ShellInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_no_direct_shell = /** @type {((inputs?: Worker_Decision_Reason_No_Direct_ShellInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_No_Direct_ShellInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_no_direct_shell(inputs)
+	return __en.worker_decision_reason_no_direct_shell(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Current repository ({current}) does not match decision repository ({expected})" |
+*
+* @param {Worker_Decision_Reason_Repo_MismatchInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_repo_mismatch = /** @type {((inputs: Worker_Decision_Reason_Repo_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Repo_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_repo_mismatch(inputs)
+	return __en.worker_decision_reason_repo_mismatch(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Automatic revert of attributed commit(s) ({commits}) hit a conflict and was aborted: {detail}" |
+*
+* @param {Worker_Decision_Reason_Revert_ConflictInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_revert_conflict = /** @type {((inputs: Worker_Decision_Reason_Revert_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Revert_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_revert_conflict(inputs)
+	return __en.worker_decision_reason_revert_conflict(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Unable to verify repository ownership for worktree {worktree}" |
+*
+* @param {Worker_Decision_Reason_Worktree_UnverifiedInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_reason_worktree_unverified = /** @type {((inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Worktree_UnverifiedInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_reason_worktree_unverified(inputs)
+	return __en.worker_decision_reason_worktree_unverified(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Rolled back {caseId}" |
 *
 * @param {Worker_Decision_Rolled_BackInputs} inputs
@@ -9097,6 +9503,20 @@ export const worker_decision_rolled_back = /** @type {((inputs: Worker_Decision_
 	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
 	if (locale === "zh-CN") return __zh_cn2.worker_decision_rolled_back(inputs)
 	return __en.worker_decision_rolled_back(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Rolled back {caseId} (reverted commit(s): {commits})" |
+*
+* @param {Worker_Decision_Rolled_Back_CommitsInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const worker_decision_rolled_back_commits = /** @type {((inputs: Worker_Decision_Rolled_Back_CommitsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Rolled_Back_CommitsInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.worker_decision_rolled_back_commits(inputs)
+	return __en.worker_decision_rolled_back_commits(inputs)
 });
 /**
 * | output |

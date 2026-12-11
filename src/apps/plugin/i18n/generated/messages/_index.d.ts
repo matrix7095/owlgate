@@ -1066,6 +1066,125 @@ export const gate_notify_retired_reviewer_family_body: ((inputs: Gate_Notify_Ret
 /**
 * | output |
 * | --- |
+* | "Built-in default policy not found (expected policy/default.yaml)." |
+*
+*/
+export const gate_policy_err_default_missing: ((inputs?: Gate_Policy_Err_Default_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Default_MissingInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Repo policy {path} cannot relax global delegation boundary: {detail}" |
+*
+*/
+export const gate_policy_err_delegation_conflict: ((inputs: Gate_Policy_Err_Delegation_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Delegation_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid repo policy {path}: personal delegation keys ({keys}) must be configured in global policy only." |
+*
+*/
+export const gate_policy_err_forbidden_repo_keys: ((inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Forbidden_Repo_KeysInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid policy config in {path}: {detail}" |
+*
+*/
+export const gate_policy_err_invalid_config: ((inputs: Gate_Policy_Err_Invalid_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Invalid_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid policy config in {path}: invalid IANA timezone \"{timezone}\"." |
+*
+*/
+export const gate_policy_err_invalid_timezone: ((inputs: Gate_Policy_Err_Invalid_TimezoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Invalid_TimezoneInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Failed to read policy file {path}: {detail}" |
+*
+*/
+export const gate_policy_err_io: ((inputs: Gate_Policy_Err_IoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_IoInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Global policy {path} cannot remove the L2 human escalation rule (INV-18)." |
+*
+*/
+export const gate_policy_err_l2_human_removed: ((inputs: Gate_Policy_Err_L2_Human_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_L2_Human_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid merged policy config in {path}: {detail}" |
+*
+*/
+export const gate_policy_err_merged_config: ((inputs: Gate_Policy_Err_Merged_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Merged_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid merged policy after global layer {path}: {detail}" |
+*
+*/
+export const gate_policy_err_merged_global: ((inputs: Gate_Policy_Err_Merged_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_Merged_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Invalid YAML syntax in {path}: {detail}" |
+*
+*/
+export const gate_policy_err_yaml: ((inputs: Gate_Policy_Err_YamlInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Policy_Err_YamlInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: cross_family.{role} weakened ({prev} -> {next})" |
+*
+*/
+export const gate_relax_cross_family: ((inputs: Gate_Relax_Cross_FamilyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_Cross_FamilyInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.enabled re-enabled over disabled baseline" |
+*
+*/
+export const gate_relax_delegation_enabled: ((inputs?: Gate_Relax_Delegation_EnabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_Delegation_EnabledInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.allowed_paths broadened beyond baseline" |
+*
+*/
+export const gate_relax_delegation_paths_broadened: ((inputs?: Gate_Relax_Delegation_Paths_BroadenedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_Delegation_Paths_BroadenedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: delegation.allowed_paths removed or emptied" |
+*
+*/
+export const gate_relax_delegation_paths_removed: ((inputs?: Gate_Relax_Delegation_Paths_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_Delegation_Paths_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: L2 human escalation rule removed or weakened" |
+*
+*/
+export const gate_relax_l2_human: ((inputs?: Gate_Relax_L2_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_L2_HumanInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: L2 rules removed or weakened" |
+*
+*/
+export const gate_relax_l2_rules: ((inputs?: Gate_Relax_L2_RulesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_L2_RulesInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "gate-relaxation: skip rule added or broadened" |
+*
+*/
+export const gate_relax_skip_rule: ((inputs?: Gate_Relax_Skip_RuleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Gate_Relax_Skip_RuleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Run /hooks in Codex to enable the OwlGate hook" |
 *
 */
@@ -4181,6 +4300,20 @@ export const worker_decision_accepted: ((inputs: Worker_Decision_AcceptedInputs,
 /**
 * | output |
 * | --- |
+* | "Accepted {caseId} ({optionId})" |
+*
+*/
+export const worker_decision_accepted_opt: ((inputs: Worker_Decision_Accepted_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Accepted_OptInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Decision {caseId} is already accepted; no action needed" |
+*
+*/
+export const worker_decision_already_accepted: ((inputs: Worker_Decision_Already_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Already_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Decision {caseId} already rolled back; skipped duplicate action" |
 *
 */
@@ -4209,6 +4342,13 @@ export const worker_decision_manual_rollback: ((inputs: Worker_Decision_Manual_R
 /**
 * | output |
 * | --- |
+* | "{summary}; command: {command}" |
+*
+*/
+export const worker_decision_manual_summary_cmd: ((inputs: Worker_Decision_Manual_Summary_CmdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Manual_Summary_CmdInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Missing decision caseId." |
 *
 */
@@ -4216,10 +4356,66 @@ export const worker_decision_missing_id: ((inputs?: Worker_Decision_Missing_IdIn
 /**
 * | output |
 * | --- |
+* | "Recorded base_sha ({recorded}) does not match pre-decision baseline ({baseline})" |
+*
+*/
+export const worker_decision_reason_base_sha_mismatch: ((inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Base_Sha_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Current branch ({current}) does not match decision branch ({expected})" |
+*
+*/
+export const worker_decision_reason_branch_mismatch: ((inputs: Worker_Decision_Reason_Branch_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Branch_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "None of the {count} commit(s) in {baseSha7}..HEAD contain the attribution trailer (OwlGate-Decision: {caseId}); refusing to blindly revert the range" |
+*
+*/
+export const worker_decision_reason_missing_trailer: ((inputs: Worker_Decision_Reason_Missing_TrailerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Missing_TrailerInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Model-generated commands or manual steps are never executed directly in a shell" |
+*
+*/
+export const worker_decision_reason_no_direct_shell: ((inputs?: Worker_Decision_Reason_No_Direct_ShellInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_No_Direct_ShellInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Current repository ({current}) does not match decision repository ({expected})" |
+*
+*/
+export const worker_decision_reason_repo_mismatch: ((inputs: Worker_Decision_Reason_Repo_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Repo_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Automatic revert of attributed commit(s) ({commits}) hit a conflict and was aborted: {detail}" |
+*
+*/
+export const worker_decision_reason_revert_conflict: ((inputs: Worker_Decision_Reason_Revert_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Revert_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Unable to verify repository ownership for worktree {worktree}" |
+*
+*/
+export const worker_decision_reason_worktree_unverified: ((inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Reason_Worktree_UnverifiedInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Rolled back {caseId}" |
 *
 */
 export const worker_decision_rolled_back: ((inputs: Worker_Decision_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Rolled back {caseId} (reverted commit(s): {commits})" |
+*
+*/
+export const worker_decision_rolled_back_commits: ((inputs: Worker_Decision_Rolled_Back_CommitsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Worker_Decision_Rolled_Back_CommitsInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -4716,6 +4912,23 @@ export type Gate_Notify_Primary_Relaxed_TitleInputs = {};
 export type Gate_Notify_Retired_Enforce_BodyInputs = { path: NonNullable<unknown> };
 export type Gate_Notify_Retired_Key_TitleInputs = {};
 export type Gate_Notify_Retired_Reviewer_Family_BodyInputs = { path: NonNullable<unknown> };
+export type Gate_Policy_Err_Default_MissingInputs = {};
+export type Gate_Policy_Err_Delegation_ConflictInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Policy_Err_Forbidden_Repo_KeysInputs = { path: NonNullable<unknown>, keys: NonNullable<unknown> };
+export type Gate_Policy_Err_Invalid_ConfigInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Policy_Err_Invalid_TimezoneInputs = { path: NonNullable<unknown>, timezone: NonNullable<unknown> };
+export type Gate_Policy_Err_IoInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Policy_Err_L2_Human_RemovedInputs = { path: NonNullable<unknown> };
+export type Gate_Policy_Err_Merged_ConfigInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Policy_Err_Merged_GlobalInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Policy_Err_YamlInputs = { path: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Gate_Relax_Cross_FamilyInputs = { role: NonNullable<unknown>, prev: NonNullable<unknown>, next: NonNullable<unknown> };
+export type Gate_Relax_Delegation_EnabledInputs = {};
+export type Gate_Relax_Delegation_Paths_BroadenedInputs = {};
+export type Gate_Relax_Delegation_Paths_RemovedInputs = {};
+export type Gate_Relax_L2_HumanInputs = {};
+export type Gate_Relax_L2_RulesInputs = {};
+export type Gate_Relax_Skip_RuleInputs = {};
 export type Guidance_Action_Hint_DisabledInputs = {};
 export type Guidance_Action_Hint_InstallInputs = { id: NonNullable<unknown> };
 export type Guidance_Action_Hint_Needs_TrustInputs = {};
@@ -5161,12 +5374,23 @@ export type Worker_Config_Saved_RemoteInputs = { envName: NonNullable<unknown> }
 export type Worker_Config_Unset_EmptyInputs = {};
 export type Worker_Config_Unset_FailedInputs = {};
 export type Worker_Decision_AcceptedInputs = { caseId: NonNullable<unknown> };
+export type Worker_Decision_Accepted_OptInputs = { caseId: NonNullable<unknown>, optionId: NonNullable<unknown> };
+export type Worker_Decision_Already_AcceptedInputs = { caseId: NonNullable<unknown> };
 export type Worker_Decision_Already_Rolled_BackInputs = { caseId: NonNullable<unknown> };
 export type Worker_Decision_Manual_FallbackInputs = {};
 export type Worker_Decision_Manual_NextInputs = { cmd: NonNullable<unknown> };
 export type Worker_Decision_Manual_RollbackInputs = { reason: NonNullable<unknown>, summary: NonNullable<unknown>, next: NonNullable<unknown> };
+export type Worker_Decision_Manual_Summary_CmdInputs = { summary: NonNullable<unknown>, command: NonNullable<unknown> };
 export type Worker_Decision_Missing_IdInputs = {};
+export type Worker_Decision_Reason_Base_Sha_MismatchInputs = { recorded: NonNullable<unknown>, baseline: NonNullable<unknown> };
+export type Worker_Decision_Reason_Branch_MismatchInputs = { current: NonNullable<unknown>, expected: NonNullable<unknown> };
+export type Worker_Decision_Reason_Missing_TrailerInputs = { count: NonNullable<unknown>, baseSha7: NonNullable<unknown>, caseId: NonNullable<unknown> };
+export type Worker_Decision_Reason_No_Direct_ShellInputs = {};
+export type Worker_Decision_Reason_Repo_MismatchInputs = { current: NonNullable<unknown>, expected: NonNullable<unknown> };
+export type Worker_Decision_Reason_Revert_ConflictInputs = { commits: NonNullable<unknown>, detail: NonNullable<unknown> };
+export type Worker_Decision_Reason_Worktree_UnverifiedInputs = { worktree: NonNullable<unknown> };
 export type Worker_Decision_Rolled_BackInputs = { caseId: NonNullable<unknown> };
+export type Worker_Decision_Rolled_Back_CommitsInputs = { caseId: NonNullable<unknown>, commits: NonNullable<unknown> };
 export type Worker_Decision_UpdatedInputs = {};
 export type Worker_Guidance_Install_AgentInputs = { agent: NonNullable<unknown> };
 export type Worker_Guidance_Install_AllInputs = {};

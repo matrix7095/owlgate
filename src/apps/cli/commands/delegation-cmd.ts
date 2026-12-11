@@ -201,18 +201,26 @@ export function handleDecideReview(
     }
 
     const confirmManual = boolFlag(args.flags, "confirm-manual");
-    const manualFallback = (reason: string) => {
+    const manualFallback = (
+      reason: string,
+      reasonCode?: string,
+      reasonParams?: Readonly<Record<string, string | number>>,
+    ) => {
+      const codeFields = {
+        ...(reasonCode ? { reasonCode } : {}),
+        ...(reasonParams ? { reasonParams } : {}),
+      };
       if (confirmManual) {
         const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
         return {
-          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, compensation: comp, decision: updated }),
+          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, ...codeFields, compensation: comp, decision: updated }),
           plainText: `Marked decision ${caseId} as manually rolled back: ${comp.command ?? comp.summary}\n`,
         };
       }
       return {
         exitCode: 3,
         output: okOutput("decide-review", {
-          caseId, reviewStatus: decision.reviewStatus, executed: false, manualRequired: true, reason, compensation: comp,
+          caseId, reviewStatus: decision.reviewStatus, executed: false, manualRequired: true, reason, ...codeFields, compensation: comp,
           nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`,
         }).output,
         plainText: `Compensation requires manual execution (${reason}):\n  Summary: ${comp.summary}${comp.command ? `\n  Command: ${comp.command}` : ""}\nAfter completing, run: owlgate decide-review ${caseId} --rollback --confirm-manual\n`,
@@ -224,7 +232,11 @@ export function handleDecideReview(
     const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
     if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
-        return manualFallback(`Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`);
+        return manualFallback(
+          `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,
+          "base_sha_mismatch",
+          { recorded: compBaseSha.slice(0, 7), baseline: trustedBaseSha.slice(0, 7) },
+        );
       }
       const wt = caseRec.worktreePath;
       const runGit = (gitArgs: readonly string[]) => execFileSync("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
@@ -234,10 +246,18 @@ export function handleDecideReview(
         try {
           const curCtx = resolveRepoContext(wt);
           if (curCtx.repo !== caseRec.repo) {
-            return manualFallback(`Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`);
+            return manualFallback(
+              `Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`,
+              "repo_mismatch",
+              { current: curCtx.repo, expected: caseRec.repo },
+            );
           }
         } catch {
-          return manualFallback(`Unable to verify repository ownership for worktree ${wt}`);
+          return manualFallback(
+            `Unable to verify repository ownership for worktree ${wt}`,
+            "worktree_unverified",
+            { worktree: wt },
+          );
         }
       }
       let curBranch = "";
@@ -248,7 +268,11 @@ export function handleDecideReview(
         return errorOutput("decide-review", "ROLLBACK_FAILED", `git rev-parse failed: ${msg}`, 10);
       }
       if (caseRec.branch && caseRec.branch !== "(detached)" && curBranch !== caseRec.branch) {
-        return manualFallback(`Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`);
+        return manualFallback(
+          `Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`,
+          "branch_mismatch",
+          { current: curBranch || "detached", expected: caseRec.branch },
+        );
       }
 
       const dirty = runGit(["status", "--porcelain"]).trim();
@@ -271,7 +295,11 @@ export function handleDecideReview(
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
       }
       if (verifiedShas.length === 0) {
-        return manualFallback(`None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`);
+        return manualFallback(
+          `None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`,
+          "missing_attribution_trailer",
+          { count: totalCommits, baseSha7: effectiveBaseSha.slice(0, 7), caseId },
+        );
       }
 
       try {
@@ -279,7 +307,12 @@ export function handleDecideReview(
       } catch (err) {
         try { runGit(["revert", "--abort"]); } catch {}
         const msg = err instanceof Error ? err.message : String(err);
-        return manualFallback(`Automatic revert of attributed commit(s) (${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}) hit a conflict and was aborted: ${msg}`);
+        const commits = verifiedShas.map((s) => s.slice(0, 7)).join(", ");
+        return manualFallback(
+          `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${msg}`,
+          "revert_conflict",
+          { commits, detail: msg },
+        );
       }
       const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
       return {
@@ -301,7 +334,7 @@ export function handleDecideReview(
         return errorOutput("decide-review", "L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3);
       }
     }
-    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell");
+    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell", "no_direct_shell");
   } finally {
     store.close();
   }

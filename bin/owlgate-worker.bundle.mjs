@@ -17456,11 +17456,15 @@ function handleDecideReview(args, ctx) {
       return errorOutput("decide-review", "NO_COMPENSATION", `Decision "${caseId}" has no structured compensation record.`, 2);
     }
     const confirmManual = boolFlag(args.flags, "confirm-manual");
-    const manualFallback = (reason) => {
+    const manualFallback = (reason, reasonCode, reasonParams) => {
+      const codeFields = {
+        ...reasonCode ? { reasonCode } : {},
+        ...reasonParams ? { reasonParams } : {}
+      };
       if (confirmManual) {
         const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
         return {
-          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, compensation: comp, decision: updated }),
+          ...okOutput("decide-review", { caseId, reviewStatus: "rolled_back", executed: false, manualRequired: true, reason, ...codeFields, compensation: comp, decision: updated }),
           plainText: `Marked decision ${caseId} as manually rolled back: ${comp.command ?? comp.summary}
 `
         };
@@ -17473,6 +17477,7 @@ function handleDecideReview(args, ctx) {
           executed: false,
           manualRequired: true,
           reason,
+          ...codeFields,
           compensation: comp,
           nextCommand: `owlgate decide-review ${caseId} --rollback --confirm-manual`
         }).output,
@@ -17488,7 +17493,11 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
     const effectiveBaseSha = trustedBaseSha ?? compBaseSha;
     if (!confirmManual && comp.kind === "git_revert" && effectiveBaseSha && /^[0-9a-f]{7,40}$/i.test(effectiveBaseSha)) {
       if (trustedBaseSha && compBaseSha && !trustedBaseSha.startsWith(compBaseSha) && !compBaseSha.startsWith(trustedBaseSha)) {
-        return manualFallback(`Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`);
+        return manualFallback(
+          `Recorded base_sha (${compBaseSha.slice(0, 7)}) does not match pre-decision baseline (${trustedBaseSha.slice(0, 7)})`,
+          "base_sha_mismatch",
+          { recorded: compBaseSha.slice(0, 7), baseline: trustedBaseSha.slice(0, 7) }
+        );
       }
       const wt = caseRec.worktreePath;
       const runGit2 = (gitArgs) => execFileSync5("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
@@ -17496,10 +17505,18 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
         try {
           const curCtx = resolveRepoContext(wt);
           if (curCtx.repo !== caseRec.repo) {
-            return manualFallback(`Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`);
+            return manualFallback(
+              `Current repository (${curCtx.repo}) does not match decision repository (${caseRec.repo})`,
+              "repo_mismatch",
+              { current: curCtx.repo, expected: caseRec.repo }
+            );
           }
         } catch {
-          return manualFallback(`Unable to verify repository ownership for worktree ${wt}`);
+          return manualFallback(
+            `Unable to verify repository ownership for worktree ${wt}`,
+            "worktree_unverified",
+            { worktree: wt }
+          );
         }
       }
       let curBranch = "";
@@ -17510,7 +17527,11 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
         return errorOutput("decide-review", "ROLLBACK_FAILED", `git rev-parse failed: ${msg}`, 10);
       }
       if (caseRec.branch && caseRec.branch !== "(detached)" && curBranch !== caseRec.branch) {
-        return manualFallback(`Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`);
+        return manualFallback(
+          `Current branch (${curBranch || "detached"}) does not match decision branch (${caseRec.branch})`,
+          "branch_mismatch",
+          { current: curBranch || "detached", expected: caseRec.branch }
+        );
       }
       const dirty = runGit2(["status", "--porcelain"]).trim();
       if (dirty.length > 0) {
@@ -17530,7 +17551,11 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `No commits found in ${effectiveBaseSha.slice(0, 7)}..HEAD.`, 2);
       }
       if (verifiedShas.length === 0) {
-        return manualFallback(`None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`);
+        return manualFallback(
+          `None of the ${totalCommits} commit(s) in ${effectiveBaseSha.slice(0, 7)}..HEAD contain the attribution trailer (OwlGate-Decision: ${caseId}); refusing to blindly revert the range`,
+          "missing_attribution_trailer",
+          { count: totalCommits, baseSha7: effectiveBaseSha.slice(0, 7), caseId }
+        );
       }
       try {
         runGit2(["revert", "--no-edit", ...verifiedShas]);
@@ -17540,7 +17565,12 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
         } catch {
         }
         const msg = err instanceof Error ? err.message : String(err);
-        return manualFallback(`Automatic revert of attributed commit(s) (${verifiedShas.map((s) => s.slice(0, 7)).join(", ")}) hit a conflict and was aborted: ${msg}`);
+        const commits = verifiedShas.map((s) => s.slice(0, 7)).join(", ");
+        return manualFallback(
+          `Automatic revert of attributed commit(s) (${commits}) hit a conflict and was aborted: ${msg}`,
+          "revert_conflict",
+          { commits, detail: msg }
+        );
       }
       const updated = store.updateDelegationDecisionReview(caseId, "rolled_back", nowIso);
       return {
@@ -17561,7 +17591,7 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
         return errorOutput("decide-review", "L2_COMMAND_BLOCKED", `Compensation command blocked by ${hit.id}: ${hit.reason}`, 3);
       }
     }
-    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell");
+    return manualFallback("Model-generated commands or manual steps are never executed directly in a shell", "no_direct_shell");
   } finally {
     store.close();
   }
@@ -18694,6 +18724,23 @@ __export(index_exports, {
   gate_notify_retired_enforce_body: () => gate_notify_retired_enforce_body3,
   gate_notify_retired_key_title: () => gate_notify_retired_key_title3,
   gate_notify_retired_reviewer_family_body: () => gate_notify_retired_reviewer_family_body3,
+  gate_policy_err_default_missing: () => gate_policy_err_default_missing3,
+  gate_policy_err_delegation_conflict: () => gate_policy_err_delegation_conflict3,
+  gate_policy_err_forbidden_repo_keys: () => gate_policy_err_forbidden_repo_keys3,
+  gate_policy_err_invalid_config: () => gate_policy_err_invalid_config3,
+  gate_policy_err_invalid_timezone: () => gate_policy_err_invalid_timezone3,
+  gate_policy_err_io: () => gate_policy_err_io3,
+  gate_policy_err_l2_human_removed: () => gate_policy_err_l2_human_removed3,
+  gate_policy_err_merged_config: () => gate_policy_err_merged_config3,
+  gate_policy_err_merged_global: () => gate_policy_err_merged_global3,
+  gate_policy_err_yaml: () => gate_policy_err_yaml3,
+  gate_relax_cross_family: () => gate_relax_cross_family3,
+  gate_relax_delegation_enabled: () => gate_relax_delegation_enabled3,
+  gate_relax_delegation_paths_broadened: () => gate_relax_delegation_paths_broadened3,
+  gate_relax_delegation_paths_removed: () => gate_relax_delegation_paths_removed3,
+  gate_relax_l2_human: () => gate_relax_l2_human3,
+  gate_relax_l2_rules: () => gate_relax_l2_rules3,
+  gate_relax_skip_rule: () => gate_relax_skip_rule3,
   guidance_action_hint_disabled: () => guidance_action_hint_disabled3,
   guidance_action_hint_install: () => guidance_action_hint_install3,
   guidance_action_hint_needs_trust: () => guidance_action_hint_needs_trust3,
@@ -19139,12 +19186,23 @@ __export(index_exports, {
   worker_config_unset_empty: () => worker_config_unset_empty3,
   worker_config_unset_failed: () => worker_config_unset_failed3,
   worker_decision_accepted: () => worker_decision_accepted3,
+  worker_decision_accepted_opt: () => worker_decision_accepted_opt3,
+  worker_decision_already_accepted: () => worker_decision_already_accepted3,
   worker_decision_already_rolled_back: () => worker_decision_already_rolled_back3,
   worker_decision_manual_fallback: () => worker_decision_manual_fallback3,
   worker_decision_manual_next: () => worker_decision_manual_next3,
   worker_decision_manual_rollback: () => worker_decision_manual_rollback3,
+  worker_decision_manual_summary_cmd: () => worker_decision_manual_summary_cmd3,
   worker_decision_missing_id: () => worker_decision_missing_id3,
+  worker_decision_reason_base_sha_mismatch: () => worker_decision_reason_base_sha_mismatch3,
+  worker_decision_reason_branch_mismatch: () => worker_decision_reason_branch_mismatch3,
+  worker_decision_reason_missing_trailer: () => worker_decision_reason_missing_trailer3,
+  worker_decision_reason_no_direct_shell: () => worker_decision_reason_no_direct_shell3,
+  worker_decision_reason_repo_mismatch: () => worker_decision_reason_repo_mismatch3,
+  worker_decision_reason_revert_conflict: () => worker_decision_reason_revert_conflict3,
+  worker_decision_reason_worktree_unverified: () => worker_decision_reason_worktree_unverified3,
   worker_decision_rolled_back: () => worker_decision_rolled_back3,
+  worker_decision_rolled_back_commits: () => worker_decision_rolled_back_commits3,
   worker_decision_updated: () => worker_decision_updated3,
   worker_guidance_install_agent: () => worker_guidance_install_agent3,
   worker_guidance_install_all: () => worker_guidance_install_all3,
@@ -21336,6 +21394,159 @@ var gate_notify_retired_reviewer_family_body = (
     return (
       /** @type {LocalizedString} */
       `owlgate: Policy file ${i?.path} uses retired key \`review.reviewer_family\` (blocked). Migrate to \`cross_family.reviewer\` and re-run review.`
+    );
+  }
+);
+var gate_policy_err_default_missing = (
+  /** @type {(inputs: Gate_Policy_Err_Default_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Built-in default policy not found (expected policy/default.yaml).`
+    );
+  }
+);
+var gate_policy_err_delegation_conflict = (
+  /** @type {(inputs: Gate_Policy_Err_Delegation_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Repo policy ${i?.path} cannot relax global delegation boundary: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_forbidden_repo_keys = (
+  /** @type {(inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid repo policy ${i?.path}: personal delegation keys (${i?.keys}) must be configured in global policy only.`
+    );
+  }
+);
+var gate_policy_err_invalid_config = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid policy config in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_invalid_timezone = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_TimezoneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid policy config in ${i?.path}: invalid IANA timezone "${i?.timezone}".`
+    );
+  }
+);
+var gate_policy_err_io = (
+  /** @type {(inputs: Gate_Policy_Err_IoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Failed to read policy file ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_l2_human_removed = (
+  /** @type {(inputs: Gate_Policy_Err_L2_Human_RemovedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Global policy ${i?.path} cannot remove the L2 human escalation rule (INV-18).`
+    );
+  }
+);
+var gate_policy_err_merged_config = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid merged policy config in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_merged_global = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_GlobalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid merged policy after global layer ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_yaml = (
+  /** @type {(inputs: Gate_Policy_Err_YamlInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Invalid YAML syntax in ${i?.path}: ${i?.detail}`
+    );
+  }
+);
+var gate_relax_cross_family = (
+  /** @type {(inputs: Gate_Relax_Cross_FamilyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: cross_family.${i?.role} weakened (${i?.prev} -> ${i?.next})`
+    );
+  }
+);
+var gate_relax_delegation_enabled = (
+  /** @type {(inputs: Gate_Relax_Delegation_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.enabled re-enabled over disabled baseline`
+    );
+  }
+);
+var gate_relax_delegation_paths_broadened = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_BroadenedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.allowed_paths broadened beyond baseline`
+    );
+  }
+);
+var gate_relax_delegation_paths_removed = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_RemovedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: delegation.allowed_paths removed or emptied`
+    );
+  }
+);
+var gate_relax_l2_human = (
+  /** @type {(inputs: Gate_Relax_L2_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: L2 human escalation rule removed or weakened`
+    );
+  }
+);
+var gate_relax_l2_rules = (
+  /** @type {(inputs: Gate_Relax_L2_RulesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: L2 rules removed or weakened`
+    );
+  }
+);
+var gate_relax_skip_rule = (
+  /** @type {(inputs: Gate_Relax_Skip_RuleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `gate-relaxation: skip rule added or broadened`
     );
   }
 );
@@ -25344,6 +25555,24 @@ var worker_decision_accepted = (
     );
   }
 );
+var worker_decision_accepted_opt = (
+  /** @type {(inputs: Worker_Decision_Accepted_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Accepted ${i?.caseId} (${i?.optionId})`
+    );
+  }
+);
+var worker_decision_already_accepted = (
+  /** @type {(inputs: Worker_Decision_Already_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Decision ${i?.caseId} is already accepted; no action needed`
+    );
+  }
+);
 var worker_decision_already_rolled_back = (
   /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */
   (i) => {
@@ -25380,6 +25609,15 @@ var worker_decision_manual_rollback = (
     );
   }
 );
+var worker_decision_manual_summary_cmd = (
+  /** @type {(inputs: Worker_Decision_Manual_Summary_CmdInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}; command: ${i?.command}`
+    );
+  }
+);
 var worker_decision_missing_id = (
   /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */
   () => {
@@ -25389,12 +25627,84 @@ var worker_decision_missing_id = (
     );
   }
 );
+var worker_decision_reason_base_sha_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Recorded base_sha (${i?.recorded}) does not match pre-decision baseline (${i?.baseline})`
+    );
+  }
+);
+var worker_decision_reason_branch_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Branch_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Current branch (${i?.current}) does not match decision branch (${i?.expected})`
+    );
+  }
+);
+var worker_decision_reason_missing_trailer = (
+  /** @type {(inputs: Worker_Decision_Reason_Missing_TrailerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `None of the ${i?.count} commit(s) in ${i?.baseSha7}..HEAD contain the attribution trailer (OwlGate-Decision: ${i?.caseId}); refusing to blindly revert the range`
+    );
+  }
+);
+var worker_decision_reason_no_direct_shell = (
+  /** @type {(inputs: Worker_Decision_Reason_No_Direct_ShellInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Model-generated commands or manual steps are never executed directly in a shell`
+    );
+  }
+);
+var worker_decision_reason_repo_mismatch = (
+  /** @type {(inputs: Worker_Decision_Reason_Repo_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Current repository (${i?.current}) does not match decision repository (${i?.expected})`
+    );
+  }
+);
+var worker_decision_reason_revert_conflict = (
+  /** @type {(inputs: Worker_Decision_Reason_Revert_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Automatic revert of attributed commit(s) (${i?.commits}) hit a conflict and was aborted: ${i?.detail}`
+    );
+  }
+);
+var worker_decision_reason_worktree_unverified = (
+  /** @type {(inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Unable to verify repository ownership for worktree ${i?.worktree}`
+    );
+  }
+);
 var worker_decision_rolled_back = (
   /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */
   (i) => {
     return (
       /** @type {LocalizedString} */
       `Rolled back ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_rolled_back_commits = (
+  /** @type {(inputs: Worker_Decision_Rolled_Back_CommitsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `Rolled back ${i?.caseId} (reverted commit(s): ${i?.commits})`
     );
   }
 );
@@ -27207,6 +27517,159 @@ var gate_notify_retired_reviewer_family_body2 = (
     return (
       /** @type {LocalizedString} */
       `owlgate\uFF1A\u7B56\u7565\u6587\u4EF6 ${i?.path} \u4F7F\u7528\u4E86\u5DF2\u5E9F\u5F03\u952E \`review.reviewer_family\`\uFF08\u5DF2\u62E6\u622A\uFF09\u3002\u8BF7\u8FC1\u79FB\u5230 \`cross_family.reviewer\` \u540E\u91CD\u65B0\u5BA1\u67E5\u3002`
+    );
+  }
+);
+var gate_policy_err_default_missing2 = (
+  /** @type {(inputs: Gate_Policy_Err_Default_MissingInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u672A\u627E\u5230\u5185\u7F6E\u9ED8\u8BA4\u7B56\u7565\uFF08\u9884\u671F\u8DEF\u5F84\uFF1Apolicy/default.yaml\uFF09\u3002`
+    );
+  }
+);
+var gate_policy_err_delegation_conflict2 = (
+  /** @type {(inputs: Gate_Policy_Err_Delegation_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u7B56\u7565 ${i?.path} \u4E0D\u5F97\u653E\u5BBD\u5168\u5C40\u6258\u7BA1\u8FB9\u754C\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_forbidden_repo_keys2 = (
+  /** @type {(inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4ED3\u5E93\u7B56\u7565 ${i?.path} \u65E0\u6548\uFF1A\u4E2A\u4EBA\u6258\u7BA1\u952E\uFF08${i?.keys}\uFF09\u4EC5\u53EF\u5728\u5168\u5C40\u7B56\u7565\u4E2D\u914D\u7F6E\u3002`
+    );
+  }
+);
+var gate_policy_err_invalid_config2 = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_invalid_timezone2 = (
+  /** @type {(inputs: Gate_Policy_Err_Invalid_TimezoneInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A\u65E0\u6548\u7684 IANA \u65F6\u533A "${i?.timezone}"\u3002`
+    );
+  }
+);
+var gate_policy_err_io2 = (
+  /** @type {(inputs: Gate_Policy_Err_IoInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u8BFB\u53D6\u7B56\u7565\u6587\u4EF6 ${i?.path}\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_l2_human_removed2 = (
+  /** @type {(inputs: Gate_Policy_Err_L2_Human_RemovedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5168\u5C40\u7B56\u7565 ${i?.path} \u4E0D\u5F97\u79FB\u9664 L2 \u4EBA\u5DE5\u5BA1\u6279\u89C4\u5219\uFF08INV-18\uFF09\u3002`
+    );
+  }
+);
+var gate_policy_err_merged_config2 = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_ConfigInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5408\u5E76\u540E\u7684\u7B56\u7565\u914D\u7F6E ${i?.path} \u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_merged_global2 = (
+  /** @type {(inputs: Gate_Policy_Err_Merged_GlobalInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5408\u5E76\u5168\u5C40\u7B56\u7565 ${i?.path} \u540E\u7684\u914D\u7F6E\u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_policy_err_yaml2 = (
+  /** @type {(inputs: Gate_Policy_Err_YamlInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u7B56\u7565\u6587\u4EF6 ${i?.path} \u7684 YAML \u8BED\u6CD5\u65E0\u6548\uFF1A${i?.detail}`
+    );
+  }
+);
+var gate_relax_cross_family2 = (
+  /** @type {(inputs: Gate_Relax_Cross_FamilyInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1Across_family.${i?.role} \u7EA6\u675F\u5F31\u5316\uFF08${i?.prev} -> ${i?.next}\uFF09`
+    );
+  }
+);
+var gate_relax_delegation_enabled2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_EnabledInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u5728\u5168\u5C40\u7981\u7528\u57FA\u7EBF\u4E0A\u91CD\u65B0\u5F00\u542F\u4E86 delegation.enabled`
+    );
+  }
+);
+var gate_relax_delegation_paths_broadened2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_BroadenedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1Adelegation.allowed_paths \u8303\u56F4\u8D85\u51FA\u4E86\u57FA\u7EBF\u9650\u5236`
+    );
+  }
+);
+var gate_relax_delegation_paths_removed2 = (
+  /** @type {(inputs: Gate_Relax_Delegation_Paths_RemovedInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u79FB\u9664\u6216\u6E05\u7A7A\u4E86 delegation.allowed_paths`
+    );
+  }
+);
+var gate_relax_l2_human2 = (
+  /** @type {(inputs: Gate_Relax_L2_HumanInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1AL2 \u4EBA\u5DE5\u5BA1\u6279\u89C4\u5219\u88AB\u79FB\u9664\u6216\u5F31\u5316`
+    );
+  }
+);
+var gate_relax_l2_rules2 = (
+  /** @type {(inputs: Gate_Relax_L2_RulesInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1AL2 \u98CE\u9669\u89C4\u5219\u88AB\u79FB\u9664\u6216\u5F31\u5316`
+    );
+  }
+);
+var gate_relax_skip_rule2 = (
+  /** @type {(inputs: Gate_Relax_Skip_RuleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u95E8\u7981\u653E\u5BBD\uFF1A\u65B0\u589E\u6216\u6269\u5927\u4E86 skip \u8DF3\u8FC7\u89C4\u5219`
     );
   }
 );
@@ -31215,6 +31678,24 @@ var worker_decision_accepted2 = (
     );
   }
 );
+var worker_decision_accepted_opt2 = (
+  /** @type {(inputs: Worker_Decision_Accepted_OptInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u91C7\u7EB3 ${i?.caseId}\uFF08${i?.optionId}\uFF09`
+    );
+  }
+);
+var worker_decision_already_accepted2 = (
+  /** @type {(inputs: Worker_Decision_Already_AcceptedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51B3\u7B56 ${i?.caseId} \u5DF2\u91C7\u7EB3\uFF0C\u65E0\u9700\u91CD\u590D\u64CD\u4F5C`
+    );
+  }
+);
 var worker_decision_already_rolled_back2 = (
   /** @type {(inputs: Worker_Decision_Already_Rolled_BackInputs) => LocalizedString} */
   (i) => {
@@ -31251,6 +31732,15 @@ var worker_decision_manual_rollback2 = (
     );
   }
 );
+var worker_decision_manual_summary_cmd2 = (
+  /** @type {(inputs: Worker_Decision_Manual_Summary_CmdInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.summary}\uFF1B\u547D\u4EE4\uFF1A${i?.command}`
+    );
+  }
+);
 var worker_decision_missing_id2 = (
   /** @type {(inputs: Worker_Decision_Missing_IdInputs) => LocalizedString} */
   () => {
@@ -31260,12 +31750,84 @@ var worker_decision_missing_id2 = (
     );
   }
 );
+var worker_decision_reason_base_sha_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u8BB0\u5F55\u7684 base_sha\uFF08${i?.recorded}\uFF09\u4E0E\u51B3\u7B56\u524D\u57FA\u7EBF\uFF08${i?.baseline}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_branch_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Branch_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u5206\u652F\uFF08${i?.current}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u7684\u5206\u652F\uFF08${i?.expected}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_missing_trailer2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Missing_TrailerInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `${i?.baseSha7}..HEAD \u533A\u95F4\u5185\u7684 ${i?.count} \u4E2A\u63D0\u4EA4\u5747\u7F3A\u5C11\u5F52\u56E0\u6807\u8BB0\uFF08OwlGate-Decision: ${i?.caseId}\uFF09\uFF0C\u5DF2\u62D2\u7EDD\u76F2\u76EE\u56DE\u6EDA`
+    );
+  }
+);
+var worker_decision_reason_no_direct_shell2 = (
+  /** @type {(inputs: Worker_Decision_Reason_No_Direct_ShellInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4E0D\u4F1A\u5728 Shell \u4E2D\u76F4\u63A5\u6267\u884C\u6A21\u578B\u751F\u6210\u7684\u547D\u4EE4\u6216\u4EBA\u5DE5\u6B65\u9AA4`
+    );
+  }
+);
+var worker_decision_reason_repo_mismatch2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Repo_MismatchInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5F53\u524D\u4ED3\u5E93\uFF08${i?.current}\uFF09\u4E0E\u51B3\u7B56\u8BB0\u5F55\u7684\u4ED3\u5E93\uFF08${i?.expected}\uFF09\u4E0D\u4E00\u81F4`
+    );
+  }
+);
+var worker_decision_reason_revert_conflict2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Revert_ConflictInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u81EA\u52A8\u56DE\u6EDA\u5F52\u56E0\u63D0\u4EA4\uFF08${i?.commits}\uFF09\u65F6\u53D1\u751F\u51B2\u7A81\u5E76\u5DF2\u4E2D\u6B62\uFF1A${i?.detail}`
+    );
+  }
+);
+var worker_decision_reason_worktree_unverified2 = (
+  /** @type {(inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u65E0\u6CD5\u6821\u9A8C\u5DE5\u4F5C\u533A ${i?.worktree} \u7684\u4ED3\u5E93\u5F52\u5C5E`
+    );
+  }
+);
 var worker_decision_rolled_back2 = (
   /** @type {(inputs: Worker_Decision_Rolled_BackInputs) => LocalizedString} */
   (i) => {
     return (
       /** @type {LocalizedString} */
       `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${i?.caseId}`
+    );
+  }
+);
+var worker_decision_rolled_back_commits2 = (
+  /** @type {(inputs: Worker_Decision_Rolled_Back_CommitsInputs) => LocalizedString} */
+  (i) => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u6267\u884C\u8865\u507F\u56DE\u6EDA ${i?.caseId}\uFF08\u5DF2\u56DE\u6EDA\u63D0\u4EA4\uFF1A${i?.commits}\uFF09`
     );
   }
 );
@@ -32926,6 +33488,142 @@ var gate_notify_retired_reviewer_family_body3 = (
     const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
     if (locale === "zh-CN") return gate_notify_retired_reviewer_family_body2(inputs);
     return gate_notify_retired_reviewer_family_body(inputs);
+  })
+);
+var gate_policy_err_default_missing3 = (
+  /** @type {((inputs?: Gate_Policy_Err_Default_MissingInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Default_MissingInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_default_missing2(inputs);
+    return gate_policy_err_default_missing(inputs);
+  })
+);
+var gate_policy_err_delegation_conflict3 = (
+  /** @type {((inputs: Gate_Policy_Err_Delegation_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Delegation_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_delegation_conflict2(inputs);
+    return gate_policy_err_delegation_conflict(inputs);
+  })
+);
+var gate_policy_err_forbidden_repo_keys3 = (
+  /** @type {((inputs: Gate_Policy_Err_Forbidden_Repo_KeysInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Forbidden_Repo_KeysInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_forbidden_repo_keys2(inputs);
+    return gate_policy_err_forbidden_repo_keys(inputs);
+  })
+);
+var gate_policy_err_invalid_config3 = (
+  /** @type {((inputs: Gate_Policy_Err_Invalid_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_invalid_config2(inputs);
+    return gate_policy_err_invalid_config(inputs);
+  })
+);
+var gate_policy_err_invalid_timezone3 = (
+  /** @type {((inputs: Gate_Policy_Err_Invalid_TimezoneInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Invalid_TimezoneInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_invalid_timezone2(inputs);
+    return gate_policy_err_invalid_timezone(inputs);
+  })
+);
+var gate_policy_err_io3 = (
+  /** @type {((inputs: Gate_Policy_Err_IoInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_IoInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_io2(inputs);
+    return gate_policy_err_io(inputs);
+  })
+);
+var gate_policy_err_l2_human_removed3 = (
+  /** @type {((inputs: Gate_Policy_Err_L2_Human_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_L2_Human_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_l2_human_removed2(inputs);
+    return gate_policy_err_l2_human_removed(inputs);
+  })
+);
+var gate_policy_err_merged_config3 = (
+  /** @type {((inputs: Gate_Policy_Err_Merged_ConfigInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_ConfigInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_merged_config2(inputs);
+    return gate_policy_err_merged_config(inputs);
+  })
+);
+var gate_policy_err_merged_global3 = (
+  /** @type {((inputs: Gate_Policy_Err_Merged_GlobalInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_Merged_GlobalInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_merged_global2(inputs);
+    return gate_policy_err_merged_global(inputs);
+  })
+);
+var gate_policy_err_yaml3 = (
+  /** @type {((inputs: Gate_Policy_Err_YamlInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Policy_Err_YamlInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_policy_err_yaml2(inputs);
+    return gate_policy_err_yaml(inputs);
+  })
+);
+var gate_relax_cross_family3 = (
+  /** @type {((inputs: Gate_Relax_Cross_FamilyInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Cross_FamilyInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_cross_family2(inputs);
+    return gate_relax_cross_family(inputs);
+  })
+);
+var gate_relax_delegation_enabled3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_EnabledInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_EnabledInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_enabled2(inputs);
+    return gate_relax_delegation_enabled(inputs);
+  })
+);
+var gate_relax_delegation_paths_broadened3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_Paths_BroadenedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_BroadenedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_paths_broadened2(inputs);
+    return gate_relax_delegation_paths_broadened(inputs);
+  })
+);
+var gate_relax_delegation_paths_removed3 = (
+  /** @type {((inputs?: Gate_Relax_Delegation_Paths_RemovedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Delegation_Paths_RemovedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_delegation_paths_removed2(inputs);
+    return gate_relax_delegation_paths_removed(inputs);
+  })
+);
+var gate_relax_l2_human3 = (
+  /** @type {((inputs?: Gate_Relax_L2_HumanInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_HumanInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_l2_human2(inputs);
+    return gate_relax_l2_human(inputs);
+  })
+);
+var gate_relax_l2_rules3 = (
+  /** @type {((inputs?: Gate_Relax_L2_RulesInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_L2_RulesInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_l2_rules2(inputs);
+    return gate_relax_l2_rules(inputs);
+  })
+);
+var gate_relax_skip_rule3 = (
+  /** @type {((inputs?: Gate_Relax_Skip_RuleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Gate_Relax_Skip_RuleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return gate_relax_skip_rule2(inputs);
+    return gate_relax_skip_rule(inputs);
   })
 );
 var guidance_action_hint_disabled3 = (
@@ -36488,6 +37186,22 @@ var worker_decision_accepted3 = (
     return worker_decision_accepted(inputs);
   })
 );
+var worker_decision_accepted_opt3 = (
+  /** @type {((inputs: Worker_Decision_Accepted_OptInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Accepted_OptInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_accepted_opt2(inputs);
+    return worker_decision_accepted_opt(inputs);
+  })
+);
+var worker_decision_already_accepted3 = (
+  /** @type {((inputs: Worker_Decision_Already_AcceptedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Already_AcceptedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_already_accepted2(inputs);
+    return worker_decision_already_accepted(inputs);
+  })
+);
 var worker_decision_already_rolled_back3 = (
   /** @type {((inputs: Worker_Decision_Already_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Already_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs, options = {}) => {
@@ -36520,6 +37234,14 @@ var worker_decision_manual_rollback3 = (
     return worker_decision_manual_rollback(inputs);
   })
 );
+var worker_decision_manual_summary_cmd3 = (
+  /** @type {((inputs: Worker_Decision_Manual_Summary_CmdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Manual_Summary_CmdInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_manual_summary_cmd2(inputs);
+    return worker_decision_manual_summary_cmd(inputs);
+  })
+);
 var worker_decision_missing_id3 = (
   /** @type {((inputs?: Worker_Decision_Missing_IdInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Missing_IdInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs = {}, options = {}) => {
@@ -36528,12 +37250,76 @@ var worker_decision_missing_id3 = (
     return worker_decision_missing_id(inputs);
   })
 );
+var worker_decision_reason_base_sha_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Base_Sha_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Base_Sha_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_base_sha_mismatch2(inputs);
+    return worker_decision_reason_base_sha_mismatch(inputs);
+  })
+);
+var worker_decision_reason_branch_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Branch_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Branch_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_branch_mismatch2(inputs);
+    return worker_decision_reason_branch_mismatch(inputs);
+  })
+);
+var worker_decision_reason_missing_trailer3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Missing_TrailerInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Missing_TrailerInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_missing_trailer2(inputs);
+    return worker_decision_reason_missing_trailer(inputs);
+  })
+);
+var worker_decision_reason_no_direct_shell3 = (
+  /** @type {((inputs?: Worker_Decision_Reason_No_Direct_ShellInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_No_Direct_ShellInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_no_direct_shell2(inputs);
+    return worker_decision_reason_no_direct_shell(inputs);
+  })
+);
+var worker_decision_reason_repo_mismatch3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Repo_MismatchInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Repo_MismatchInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_repo_mismatch2(inputs);
+    return worker_decision_reason_repo_mismatch(inputs);
+  })
+);
+var worker_decision_reason_revert_conflict3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Revert_ConflictInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Revert_ConflictInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_revert_conflict2(inputs);
+    return worker_decision_reason_revert_conflict(inputs);
+  })
+);
+var worker_decision_reason_worktree_unverified3 = (
+  /** @type {((inputs: Worker_Decision_Reason_Worktree_UnverifiedInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Reason_Worktree_UnverifiedInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_reason_worktree_unverified2(inputs);
+    return worker_decision_reason_worktree_unverified(inputs);
+  })
+);
 var worker_decision_rolled_back3 = (
   /** @type {((inputs: Worker_Decision_Rolled_BackInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Rolled_BackInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs, options = {}) => {
     const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
     if (locale === "zh-CN") return worker_decision_rolled_back2(inputs);
     return worker_decision_rolled_back(inputs);
+  })
+);
+var worker_decision_rolled_back_commits3 = (
+  /** @type {((inputs: Worker_Decision_Rolled_Back_CommitsInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Worker_Decision_Rolled_Back_CommitsInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return worker_decision_rolled_back_commits2(inputs);
+    return worker_decision_rolled_back_commits(inputs);
   })
 );
 var worker_decision_updated3 = (
@@ -37654,16 +38440,122 @@ var BLOCKED_FALLBACK_PATTERNS = [
     reason: "owlgate: Force-pushing the default branch (main/master) by an Agent is blocked under L2 red-line protection. Run it yourself in your own terminal if needed."
   }
 ];
+var POLICY_TEST_HINT_SUFFIX = ". Fix it and run `owlgate policy test` to verify.";
+function formatPolicyRelaxation(raw, locale) {
+  const trimmed = raw.trim();
+  const o = { locale };
+  switch (trimmed) {
+    case "gate-relaxation: L2 rules removed or weakened":
+      return index_exports.gate_relax_l2_rules({}, o);
+    case "gate-relaxation: L2 human escalation rule removed or weakened":
+      return index_exports.gate_relax_l2_human({}, o);
+    case "gate-relaxation: skip rule added or broadened":
+      return index_exports.gate_relax_skip_rule({}, o);
+    case "gate-relaxation: delegation.enabled re-enabled over disabled baseline":
+      return index_exports.gate_relax_delegation_enabled({}, o);
+    case "gate-relaxation: delegation.allowed_paths removed or emptied":
+      return index_exports.gate_relax_delegation_paths_removed({}, o);
+    case "gate-relaxation: delegation.allowed_paths broadened beyond baseline":
+      return index_exports.gate_relax_delegation_paths_broadened({}, o);
+  }
+  const cfMatch = /^gate-relaxation: cross_family\.(reviewer|oracle) weakened \(([^)]+) -> ([^)]+)\)$/.exec(trimmed);
+  if (cfMatch) return index_exports.gate_relax_cross_family({ role: cfMatch[1], prev: cfMatch[2], next: cfMatch[3] }, o);
+  return trimmed;
+}
+function formatRelaxationList(items, locale) {
+  return items.map((item) => formatPolicyRelaxation(item, locale)).join(locale === "zh-CN" ? "\uFF1B" : "; ");
+}
+function formatPolicyLoadError(raw, locale) {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const o = { locale };
+  const hasTestHint = trimmed.endsWith(POLICY_TEST_HINT_SUFFIX);
+  const core = hasTestHint ? trimmed.slice(0, -POLICY_TEST_HINT_SUFFIX.length).trim() : trimmed;
+  let translated = core;
+  let matched = false;
+  const delMatch = /^Repo policy (.+?) cannot relax global delegation boundary: ([\s\S]+)$/.exec(core);
+  if (delMatch) {
+    const detail = formatRelaxationList(delMatch[2].split(/\s*;\s*/).filter(Boolean), locale);
+    translated = index_exports.gate_policy_err_delegation_conflict({ path: delMatch[1], detail }, o);
+    matched = true;
+  }
+  if (!matched) {
+    const l2Match = /^Global policy (.+?) cannot remove the L2 human escalation rule \(INV-18\)\.?$/.exec(core);
+    if (l2Match) {
+      translated = index_exports.gate_policy_err_l2_human_removed({ path: l2Match[1] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const forbiddenMatch = /^Invalid repo policy (.+?): personal delegation keys \(([^)]+)\) must be configured in global policy only\.?$/.exec(core);
+    if (forbiddenMatch) {
+      translated = index_exports.gate_policy_err_forbidden_repo_keys({ path: forbiddenMatch[1], keys: forbiddenMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const tzMatch = /^Invalid policy config in (.+?): invalid IANA timezone "([^"]+)"\.?$/.exec(core);
+    if (tzMatch) {
+      translated = index_exports.gate_policy_err_invalid_timezone({ path: tzMatch[1], timezone: tzMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched && /^Built-in default policy not found \(expected policy\/default\.yaml\)\.?$/.test(core)) {
+    translated = index_exports.gate_policy_err_default_missing({}, o);
+    matched = true;
+  }
+  if (!matched) {
+    const yamlMatch = /^Invalid YAML syntax in (.+?): ([\s\S]+)$/.exec(core);
+    if (yamlMatch) {
+      translated = index_exports.gate_policy_err_yaml({ path: yamlMatch[1], detail: yamlMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const ioMatch = /^Failed to read policy file (.+?): ([\s\S]+)$/.exec(core);
+    if (ioMatch) {
+      translated = index_exports.gate_policy_err_io({ path: ioMatch[1], detail: ioMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const mergedGlobalMatch = /^Invalid merged policy after global layer (.+?): ([\s\S]+)$/.exec(core);
+    if (mergedGlobalMatch) {
+      translated = index_exports.gate_policy_err_merged_global({ path: mergedGlobalMatch[1], detail: mergedGlobalMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const mergedCfgMatch = /^Invalid merged policy config in (.+?): ([\s\S]+)$/.exec(core);
+    if (mergedCfgMatch) {
+      translated = index_exports.gate_policy_err_merged_config({ path: mergedCfgMatch[1], detail: mergedCfgMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (!matched) {
+    const invalidCfgMatch = /^Invalid policy config in (.+?): ([\s\S]+)$/.exec(core);
+    if (invalidCfgMatch) {
+      translated = index_exports.gate_policy_err_invalid_config({ path: invalidCfgMatch[1], detail: invalidCfgMatch[2] }, o);
+      matched = true;
+    }
+  }
+  if (hasTestHint) {
+    return index_exports.gate_notify_invalid_policy_allow_body({ error: translated.replace(/[.。]+$/, "") }, o);
+  }
+  return translated;
+}
 function formatGateNoticeItem(item, locale) {
   const o = { locale };
   switch (item.kind) {
-    case "invalid_layer":
+    case "invalid_layer": {
+      const errText2 = formatPolicyLoadError(item.error, locale).replace(/[.。]+$/, "");
       return {
         title: item.layer === "global" ? index_exports.gate_notify_invalid_global_title({}, o) : index_exports.gate_notify_invalid_primary_title({}, o),
-        body: index_exports.gate_notify_invalid_layer_body({ error: item.error, path: item.path }, o)
+        body: index_exports.gate_notify_invalid_layer_body({ error: errText2, path: item.path }, o)
       };
+    }
     case "relaxed_layer": {
-      const detail = item.relaxations.join("; ");
+      const detail = formatRelaxationList(item.relaxations, locale);
       return item.layer === "global" ? { title: index_exports.gate_notify_global_relaxed_title({}, o), body: index_exports.gate_notify_global_relaxed_body({ path: item.path, detail }, o) } : { title: index_exports.gate_notify_primary_relaxed_title({}, o), body: index_exports.gate_notify_primary_relaxed_body({ path: item.path, detail }, o) };
     }
     case "retired_key":
@@ -37674,13 +38566,16 @@ function formatGateNoticeItem(item, locale) {
     case "delegation_conflict":
       return {
         title: item.blocking ? index_exports.gate_notify_delegation_conflict_blocking_title({}, o) : index_exports.gate_notify_delegation_conflict_enforcing_title({}, o),
-        body: item.error
+        body: formatPolicyLoadError(item.error, locale)
       };
-    case "invalid_policy_allow":
+    case "invalid_policy_allow": {
+      const hasEmbeddedHint = item.error.trim().endsWith(POLICY_TEST_HINT_SUFFIX);
+      const errText2 = formatPolicyLoadError(item.error, locale);
       return {
         title: index_exports.gate_notify_invalid_policy_allow_title({}, o),
-        body: item.includeTestHint ? index_exports.gate_notify_invalid_policy_allow_body({ error: item.error }, o) : item.error
+        body: item.includeTestHint && !hasEmbeddedHint ? index_exports.gate_notify_invalid_policy_allow_body({ error: errText2.replace(/[.。]+$/, "") }, o) : errText2
       };
+    }
     case "clean_sync_carry_forward":
       return {
         title: index_exports.gate_notify_carry_forward_title({ sha7: item.sha7 }, o),
@@ -41702,23 +42597,100 @@ async function testRemoteDelegationScript(envName, script, ops = {}) {
     ...typeof d["durationMs"] === "number" ? { durationMs: d["durationMs"] } : {}
   };
 }
+function localizeDecisionManualReason(data, locale) {
+  const o = { locale };
+  const raw = typeof data["reason"] === "string" ? data["reason"].trim() : "";
+  const code = typeof data["reasonCode"] === "string" ? data["reasonCode"].trim() : "";
+  const params = isPlainObj2(data["reasonParams"]) ? data["reasonParams"] : null;
+  const pStr = (k) => {
+    const v = params?.[k];
+    return typeof v === "string" || typeof v === "number" ? String(v) : "";
+  };
+  if (code) {
+    switch (code) {
+      case "no_direct_shell":
+        return index_exports.worker_decision_reason_no_direct_shell({}, o);
+      case "base_sha_mismatch": {
+        const recorded = pStr("recorded"), baseline = pStr("baseline");
+        if (recorded && baseline) return index_exports.worker_decision_reason_base_sha_mismatch({ recorded, baseline }, o);
+        break;
+      }
+      case "repo_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return index_exports.worker_decision_reason_repo_mismatch({ current, expected }, o);
+        break;
+      }
+      case "worktree_unverified": {
+        const worktree = pStr("worktree");
+        if (worktree) return index_exports.worker_decision_reason_worktree_unverified({ worktree }, o);
+        break;
+      }
+      case "branch_mismatch": {
+        const current = pStr("current"), expected = pStr("expected");
+        if (current && expected) return index_exports.worker_decision_reason_branch_mismatch({ current, expected }, o);
+        break;
+      }
+      case "missing_attribution_trailer": {
+        const count = pStr("count"), baseSha7 = pStr("baseSha7"), caseId = pStr("caseId");
+        if (count && baseSha7 && caseId) return index_exports.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o);
+        break;
+      }
+      case "revert_conflict": {
+        const commits = pStr("commits"), detail = pStr("detail");
+        if (commits && detail) return index_exports.worker_decision_reason_revert_conflict({ commits, detail }, o);
+        break;
+      }
+    }
+  }
+  if (!raw) return "";
+  if (raw === "Model-generated commands or manual steps are never executed directly in a shell") {
+    return index_exports.worker_decision_reason_no_direct_shell({}, o);
+  }
+  const shaMatch = /^Recorded base_sha \(([^)]+)\) does not match pre-decision baseline \(([^)]+)\)$/.exec(raw);
+  if (shaMatch) return index_exports.worker_decision_reason_base_sha_mismatch({ recorded: shaMatch[1], baseline: shaMatch[2] }, o);
+  const repoMatch = /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/.exec(raw);
+  if (repoMatch) return index_exports.worker_decision_reason_repo_mismatch({ current: repoMatch[1], expected: repoMatch[2] }, o);
+  const wtMatch = /^Unable to verify repository ownership for worktree (.+)$/.exec(raw);
+  if (wtMatch) return index_exports.worker_decision_reason_worktree_unverified({ worktree: wtMatch[1] }, o);
+  const branchMatch = /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/.exec(raw);
+  if (branchMatch) return index_exports.worker_decision_reason_branch_mismatch({ current: branchMatch[1], expected: branchMatch[2] }, o);
+  const trailerMatch = /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/.exec(raw);
+  if (trailerMatch) return index_exports.worker_decision_reason_missing_trailer({ count: trailerMatch[1], baseSha7: trailerMatch[2], caseId: trailerMatch[3] }, o);
+  const conflictMatch = /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/.exec(raw);
+  if (conflictMatch) return index_exports.worker_decision_reason_revert_conflict({ commits: conflictMatch[1], detail: conflictMatch[2] }, o);
+  return raw;
+}
 function formatDecisionReviewOutcome(caseId, action, data, locale = DEFAULT_LOCALE) {
   const o = { locale };
+  if (action === "accept" && data?.["alreadyAccepted"] === true) {
+    return { ok: true, message: index_exports.worker_decision_already_accepted({ caseId }, o) };
+  }
   if (data?.["alreadyRolledBack"] === true) {
     return { ok: true, alreadyRolledBack: true, message: index_exports.worker_decision_already_rolled_back({ caseId }, o) };
   }
   if (data?.["manualRequired"] === true || action === "rollback" && data?.["executed"] === false) {
     const comp = isPlainObj2(data["compensation"]) ? data["compensation"] : null;
-    const summary = typeof comp?.["command"] === "string" && comp["command"].trim() ? comp["command"].trim() : typeof comp?.["summary"] === "string" && comp["summary"].trim() ? comp["summary"].trim() : index_exports.worker_decision_manual_fallback({}, o);
-    const reasonText = typeof data["reason"] === "string" && data["reason"].trim() ? data["reason"].trim() : "";
+    const summaryText = typeof comp?.["summary"] === "string" ? comp["summary"].trim() : "";
+    const commandText = typeof comp?.["command"] === "string" ? comp["command"].trim() : "";
+    const summary = summaryText && commandText && summaryText !== commandText ? index_exports.worker_decision_manual_summary_cmd({ summary: summaryText, command: commandText }, o) : summaryText || commandText || index_exports.worker_decision_manual_fallback({}, o);
+    const reasonText = localizeDecisionManualReason(data, locale);
     const reason = reasonText ? locale === "zh-CN" ? `\uFF08${reasonText}\uFF09` : ` (${reasonText})` : "";
     const nextCmd = typeof data["nextCommand"] === "string" && data["nextCommand"].trim() ? index_exports.worker_decision_manual_next({ cmd: data["nextCommand"].trim() }, o) : "";
     return { ok: false, manualRequired: true, error: index_exports.worker_decision_manual_rollback({ reason, summary, next: nextCmd }, o) };
   }
-  if (action === "accept" || data?.["executed"] === true) {
+  if (action === "accept") {
+    const decObj = isPlainObj2(data?.["decision"]) ? data["decision"] : null;
+    const optionId = asStr(decObj?.["optionId"]) ?? asStr(data?.["optionId"]);
     return {
       ok: true,
-      message: action === "accept" ? index_exports.worker_decision_accepted({ caseId }, o) : index_exports.worker_decision_rolled_back({ caseId }, o)
+      message: optionId ? index_exports.worker_decision_accepted_opt({ caseId, optionId }, o) : index_exports.worker_decision_accepted({ caseId }, o)
+    };
+  }
+  if (data?.["executed"] === true) {
+    const commits = strArr(data["revertedCommits"]).map((s) => s.slice(0, 7)).join(", ");
+    return {
+      ok: true,
+      message: commits ? index_exports.worker_decision_rolled_back_commits({ caseId, commits }, o) : index_exports.worker_decision_rolled_back({ caseId }, o)
     };
   }
   return null;
@@ -41750,7 +42722,10 @@ async function loadRemoteQuotas(envName, ops = {}) {
   return { ok: true, agents, ...installedAgents ? { installedAgents } : {}, ...fetchedAt ? { fetchedAt } : {} };
 }
 async function installRemoteCli(envName, ops = {}) {
-  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, { ...ops.locale ? { locale: ops.locale } : {} })))(envName);
+  return (ops.installCli ?? ((e) => installCliOnPairedEnv(e, {
+    ...ops.locale ? { locale: ops.locale } : {},
+    ...ops.orcaBin ? { orcaBin: ops.orcaBin } : {}
+  })))(envName);
 }
 var VALID_GUIDANCE_HINT_CODES = /* @__PURE__ */ new Set(["install", "partial", "disabled_by_user", "needs_trust", "paused_by_switch"]);
 function parseGuidanceStatusData(data) {
