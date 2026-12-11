@@ -712,5 +712,14 @@
   "rubrics_over_budget": "Active rubrics exceed stage token budget ({tokens}/{max} tok)",
   "rubrics_empty_custom": "No custom rubrics found in .owlgate/rubrics/ or ~/.config/owlgate/rubrics/",
   "rubrics_created_notice": "Created rubric template {id}",
-  "rubrics_remote_create_unsupported": "Creating rubric templates is only supported on the local host"
+  "rubrics_remote_create_unsupported": "Creating rubric templates is only supported on the local host",
+  "rubrics_override_indicator": "Override",
+  "rubrics_builtin_lean_diff_title": "Avoid over-engineering",
+  "rubrics_builtin_lean_diff_desc": "Flag dead code, extra abstractions, and duplicate helpers",
+  "rubrics_builtin_new_comments_title": "Trim noisy comments",
+  "rubrics_builtin_new_comments_desc": "Flag redundant, obsolete, or workaround comments in new code",
+  "rubrics_builtin_plan_sharpen_title": "Keep plans lean & testable",
+  "rubrics_builtin_plan_sharpen_desc": "Require minimal scope, real file citations, and concrete checks",
+  "rubrics_builtin_decide_premortem_title": "Ensure decisions roll back",
+  "rubrics_builtin_decide_premortem_desc": "Verify intent, prefer reversible options, and test rollback first"
 }

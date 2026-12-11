@@ -327,6 +327,14 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Quota_UnavailableInputs */
 /** @typedef {{}} Rubrics_Baseline_AlwaysInputs */
 /** @typedef {{}} Rubrics_Baseline_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_TitleInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Rubrics_Created_NoticeInputs */
 /** @typedef {{}} Rubrics_Empty_CustomInputs */
 /** @typedef {{}} Rubrics_Enforcement_AdvisoryInputs */
@@ -345,6 +353,7 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Rubrics_New_TemplateInputs */
 /** @typedef {{}} Rubrics_Open_FileInputs */
 /** @typedef {{ tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_Over_BudgetInputs */
+/** @typedef {{}} Rubrics_Override_IndicatorInputs */
 /** @typedef {{}} Rubrics_Precheck_TagInputs */
 /** @typedef {{}} Rubrics_Remote_Create_UnsupportedInputs */
 /** @typedef {{}} Rubrics_Remote_Local_OnlyInputs */
@@ -5270,6 +5279,118 @@ export const rubrics_baseline_title = /** @type {((inputs?: Rubrics_Baseline_Tit
 /**
 * | output |
 * | --- |
+* | "Verify intent, prefer reversible options, and test rollback first" |
+*
+* @param {Rubrics_Builtin_Decide_Premortem_DescInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_decide_premortem_desc = /** @type {((inputs?: Rubrics_Builtin_Decide_Premortem_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Decide_Premortem_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_decide_premortem_desc(inputs)
+	return __en.rubrics_builtin_decide_premortem_desc(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Ensure decisions roll back" |
+*
+* @param {Rubrics_Builtin_Decide_Premortem_TitleInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_decide_premortem_title = /** @type {((inputs?: Rubrics_Builtin_Decide_Premortem_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Decide_Premortem_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_decide_premortem_title(inputs)
+	return __en.rubrics_builtin_decide_premortem_title(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Flag dead code, extra abstractions, and duplicate helpers" |
+*
+* @param {Rubrics_Builtin_Lean_Diff_DescInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_lean_diff_desc = /** @type {((inputs?: Rubrics_Builtin_Lean_Diff_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Lean_Diff_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_lean_diff_desc(inputs)
+	return __en.rubrics_builtin_lean_diff_desc(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Avoid over-engineering" |
+*
+* @param {Rubrics_Builtin_Lean_Diff_TitleInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_lean_diff_title = /** @type {((inputs?: Rubrics_Builtin_Lean_Diff_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Lean_Diff_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_lean_diff_title(inputs)
+	return __en.rubrics_builtin_lean_diff_title(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Flag redundant, obsolete, or workaround comments in new code" |
+*
+* @param {Rubrics_Builtin_New_Comments_DescInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_new_comments_desc = /** @type {((inputs?: Rubrics_Builtin_New_Comments_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_New_Comments_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_new_comments_desc(inputs)
+	return __en.rubrics_builtin_new_comments_desc(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Trim noisy comments" |
+*
+* @param {Rubrics_Builtin_New_Comments_TitleInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_new_comments_title = /** @type {((inputs?: Rubrics_Builtin_New_Comments_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_New_Comments_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_new_comments_title(inputs)
+	return __en.rubrics_builtin_new_comments_title(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Require minimal scope, real file citations, and concrete checks" |
+*
+* @param {Rubrics_Builtin_Plan_Sharpen_DescInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_plan_sharpen_desc = /** @type {((inputs?: Rubrics_Builtin_Plan_Sharpen_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Plan_Sharpen_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_plan_sharpen_desc(inputs)
+	return __en.rubrics_builtin_plan_sharpen_desc(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Keep plans lean & testable" |
+*
+* @param {Rubrics_Builtin_Plan_Sharpen_TitleInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_builtin_plan_sharpen_title = /** @type {((inputs?: Rubrics_Builtin_Plan_Sharpen_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Plan_Sharpen_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_builtin_plan_sharpen_title(inputs)
+	return __en.rubrics_builtin_plan_sharpen_title(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "Created rubric template {id}" |
 *
 * @param {Rubrics_Created_NoticeInputs} inputs
@@ -5518,6 +5639,20 @@ export const rubrics_over_budget = /** @type {((inputs: Rubrics_Over_BudgetInput
 	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
 	if (locale === "zh-CN") return __zh_cn2.rubrics_over_budget(inputs)
 	return __en.rubrics_over_budget(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Override" |
+*
+* @param {Rubrics_Override_IndicatorInputs} inputs
+* @param {{ locale?: "en" | "zh-CN" }} options
+* @returns {LocalizedString}
+*/
+export const rubrics_override_indicator = /** @type {((inputs?: Rubrics_Override_IndicatorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Override_IndicatorInputs, { locale?: "en" | "zh-CN" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "zh-CN") return __zh_cn2.rubrics_override_indicator(inputs)
+	return __en.rubrics_override_indicator(inputs)
 });
 /**
 * | output |

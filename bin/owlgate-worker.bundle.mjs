@@ -19903,6 +19903,14 @@ __export(index_exports, {
   quota_unavailable: () => quota_unavailable3,
   rubrics_baseline_always: () => rubrics_baseline_always3,
   rubrics_baseline_title: () => rubrics_baseline_title3,
+  rubrics_builtin_decide_premortem_desc: () => rubrics_builtin_decide_premortem_desc3,
+  rubrics_builtin_decide_premortem_title: () => rubrics_builtin_decide_premortem_title3,
+  rubrics_builtin_lean_diff_desc: () => rubrics_builtin_lean_diff_desc3,
+  rubrics_builtin_lean_diff_title: () => rubrics_builtin_lean_diff_title3,
+  rubrics_builtin_new_comments_desc: () => rubrics_builtin_new_comments_desc3,
+  rubrics_builtin_new_comments_title: () => rubrics_builtin_new_comments_title3,
+  rubrics_builtin_plan_sharpen_desc: () => rubrics_builtin_plan_sharpen_desc3,
+  rubrics_builtin_plan_sharpen_title: () => rubrics_builtin_plan_sharpen_title3,
   rubrics_created_notice: () => rubrics_created_notice3,
   rubrics_empty_custom: () => rubrics_empty_custom3,
   rubrics_enforcement_advisory: () => rubrics_enforcement_advisory3,
@@ -19921,6 +19929,7 @@ __export(index_exports, {
   rubrics_new_template: () => rubrics_new_template3,
   rubrics_open_file: () => rubrics_open_file3,
   rubrics_over_budget: () => rubrics_over_budget3,
+  rubrics_override_indicator: () => rubrics_override_indicator3,
   rubrics_precheck_tag: () => rubrics_precheck_tag3,
   rubrics_remote_create_unsupported: () => rubrics_remote_create_unsupported3,
   rubrics_remote_local_only: () => rubrics_remote_local_only3,
@@ -23993,6 +24002,78 @@ var rubrics_baseline_title = (
     );
   }
 );
+var rubrics_builtin_decide_premortem_desc = (
+  /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Verify intent, prefer reversible options, and test rollback first`
+    );
+  }
+);
+var rubrics_builtin_decide_premortem_title = (
+  /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Ensure decisions roll back`
+    );
+  }
+);
+var rubrics_builtin_lean_diff_desc = (
+  /** @type {(inputs: Rubrics_Builtin_Lean_Diff_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Flag dead code, extra abstractions, and duplicate helpers`
+    );
+  }
+);
+var rubrics_builtin_lean_diff_title = (
+  /** @type {(inputs: Rubrics_Builtin_Lean_Diff_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Avoid over-engineering`
+    );
+  }
+);
+var rubrics_builtin_new_comments_desc = (
+  /** @type {(inputs: Rubrics_Builtin_New_Comments_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Flag redundant, obsolete, or workaround comments in new code`
+    );
+  }
+);
+var rubrics_builtin_new_comments_title = (
+  /** @type {(inputs: Rubrics_Builtin_New_Comments_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Trim noisy comments`
+    );
+  }
+);
+var rubrics_builtin_plan_sharpen_desc = (
+  /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Require minimal scope, real file citations, and concrete checks`
+    );
+  }
+);
+var rubrics_builtin_plan_sharpen_title = (
+  /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Keep plans lean & testable`
+    );
+  }
+);
 var rubrics_created_notice = (
   /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */
   (i) => {
@@ -24152,6 +24233,15 @@ var rubrics_over_budget = (
     return (
       /** @type {LocalizedString} */
       `Active rubrics exceed stage token budget (${i?.tokens}/${i?.max} tok)`
+    );
+  }
+);
+var rubrics_override_indicator = (
+  /** @type {(inputs: Rubrics_Override_IndicatorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `Override`
     );
   }
 );
@@ -30413,6 +30503,78 @@ var rubrics_baseline_title2 = (
     );
   }
 );
+var rubrics_builtin_decide_premortem_desc2 = (
+  /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u4EE3\u4E3A\u51B3\u7B56\u524D\u786E\u8BA4\u610F\u56FE\uFF0C\u4F18\u5148\u6700\u5C0F\u53EF\u9006\u65B9\u6848\u5E76\u6F14\u7EC3\u56DE\u6EDA`
+    );
+  }
+);
+var rubrics_builtin_decide_premortem_title2 = (
+  /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u786E\u4FDD\u51B3\u7B56\u53EF\u56DE\u6EDA`
+    );
+  }
+);
+var rubrics_builtin_lean_diff_desc2 = (
+  /** @type {(inputs: Rubrics_Builtin_Lean_Diff_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6311\u51FA\u6B7B\u4EE3\u7801\u3001\u591A\u4F59\u5C01\u88C5\u4E0E\u91CD\u590D\u9020\u8F6E\u5B50`
+    );
+  }
+);
+var rubrics_builtin_lean_diff_title2 = (
+  /** @type {(inputs: Rubrics_Builtin_Lean_Diff_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u51CF\u5C11\u8FC7\u5EA6\u8BBE\u8BA1`
+    );
+  }
+);
+var rubrics_builtin_new_comments_desc2 = (
+  /** @type {(inputs: Rubrics_Builtin_New_Comments_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6311\u51FA\u5E9F\u8BDD\u3001\u8FC7\u65F6\u8BF4\u660E\u4E0E\u63A9\u76D6\u9690\u60A3\u7684\u65B0\u589E\u6CE8\u91CA`
+    );
+  }
+);
+var rubrics_builtin_new_comments_title2 = (
+  /** @type {(inputs: Rubrics_Builtin_New_Comments_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6E05\u7406\u591A\u4F59\u6CE8\u91CA`
+    );
+  }
+);
+var rubrics_builtin_plan_sharpen_desc2 = (
+  /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_DescInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u6838\u5BF9\u662F\u5426\u8303\u56F4\u6700\u5C0F\u3001\u4F9D\u636E\u771F\u5B9E\u4EE3\u7801\u4E14\u6709\u660E\u786E\u9A8C\u8BC1`
+    );
+  }
+);
+var rubrics_builtin_plan_sharpen_title2 = (
+  /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_TitleInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u786E\u4FDD\u65B9\u6848\u7CBE\u7B80\u53EF\u6D4B`
+    );
+  }
+);
 var rubrics_created_notice2 = (
   /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */
   (i) => {
@@ -30572,6 +30734,15 @@ var rubrics_over_budget2 = (
     return (
       /** @type {LocalizedString} */
       `\u542F\u7528\u51C6\u5219\u8D85\u51FA\u5355\u9636\u6BB5\u9884\u7B97\uFF08${i?.tokens}/${i?.max} tok\uFF09`
+    );
+  }
+);
+var rubrics_override_indicator2 = (
+  /** @type {(inputs: Rubrics_Override_IndicatorInputs) => LocalizedString} */
+  () => {
+    return (
+      /** @type {LocalizedString} */
+      `\u5DF2\u8986\u76D6`
     );
   }
 );
@@ -36507,6 +36678,70 @@ var rubrics_baseline_title3 = (
     return rubrics_baseline_title(inputs);
   })
 );
+var rubrics_builtin_decide_premortem_desc3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Decide_Premortem_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Decide_Premortem_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_decide_premortem_desc2(inputs);
+    return rubrics_builtin_decide_premortem_desc(inputs);
+  })
+);
+var rubrics_builtin_decide_premortem_title3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Decide_Premortem_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Decide_Premortem_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_decide_premortem_title2(inputs);
+    return rubrics_builtin_decide_premortem_title(inputs);
+  })
+);
+var rubrics_builtin_lean_diff_desc3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Lean_Diff_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Lean_Diff_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_lean_diff_desc2(inputs);
+    return rubrics_builtin_lean_diff_desc(inputs);
+  })
+);
+var rubrics_builtin_lean_diff_title3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Lean_Diff_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Lean_Diff_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_lean_diff_title2(inputs);
+    return rubrics_builtin_lean_diff_title(inputs);
+  })
+);
+var rubrics_builtin_new_comments_desc3 = (
+  /** @type {((inputs?: Rubrics_Builtin_New_Comments_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_New_Comments_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_new_comments_desc2(inputs);
+    return rubrics_builtin_new_comments_desc(inputs);
+  })
+);
+var rubrics_builtin_new_comments_title3 = (
+  /** @type {((inputs?: Rubrics_Builtin_New_Comments_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_New_Comments_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_new_comments_title2(inputs);
+    return rubrics_builtin_new_comments_title(inputs);
+  })
+);
+var rubrics_builtin_plan_sharpen_desc3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Plan_Sharpen_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Plan_Sharpen_DescInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_plan_sharpen_desc2(inputs);
+    return rubrics_builtin_plan_sharpen_desc(inputs);
+  })
+);
+var rubrics_builtin_plan_sharpen_title3 = (
+  /** @type {((inputs?: Rubrics_Builtin_Plan_Sharpen_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Builtin_Plan_Sharpen_TitleInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_builtin_plan_sharpen_title2(inputs);
+    return rubrics_builtin_plan_sharpen_title(inputs);
+  })
+);
 var rubrics_created_notice3 = (
   /** @type {((inputs: Rubrics_Created_NoticeInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Created_NoticeInputs, { locale?: "en" | "zh-CN" }, {}>} */
   ((inputs, options = {}) => {
@@ -36649,6 +36884,14 @@ var rubrics_over_budget3 = (
     const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
     if (locale === "zh-CN") return rubrics_over_budget2(inputs);
     return rubrics_over_budget(inputs);
+  })
+);
+var rubrics_override_indicator3 = (
+  /** @type {((inputs?: Rubrics_Override_IndicatorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Rubrics_Override_IndicatorInputs, { locale?: "en" | "zh-CN" }, {}>} */
+  ((inputs = {}, options = {}) => {
+    const locale = experimentalStaticLocale ?? options.locale ?? getLocale();
+    if (locale === "zh-CN") return rubrics_override_indicator2(inputs);
+    return rubrics_override_indicator(inputs);
   })
 );
 var rubrics_precheck_tag3 = (

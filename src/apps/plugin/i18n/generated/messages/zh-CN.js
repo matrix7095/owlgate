@@ -325,6 +325,14 @@
 /** @typedef {{}} Quota_UnavailableInputs */
 /** @typedef {{}} Rubrics_Baseline_AlwaysInputs */
 /** @typedef {{}} Rubrics_Baseline_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Decide_Premortem_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Lean_Diff_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_New_Comments_TitleInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_DescInputs */
+/** @typedef {{}} Rubrics_Builtin_Plan_Sharpen_TitleInputs */
 /** @typedef {{ id: NonNullable<unknown> }} Rubrics_Created_NoticeInputs */
 /** @typedef {{}} Rubrics_Empty_CustomInputs */
 /** @typedef {{}} Rubrics_Enforcement_AdvisoryInputs */
@@ -343,6 +351,7 @@
 /** @typedef {{}} Rubrics_New_TemplateInputs */
 /** @typedef {{}} Rubrics_Open_FileInputs */
 /** @typedef {{ tokens: NonNullable<unknown>, max: NonNullable<unknown> }} Rubrics_Over_BudgetInputs */
+/** @typedef {{}} Rubrics_Override_IndicatorInputs */
 /** @typedef {{}} Rubrics_Precheck_TagInputs */
 /** @typedef {{}} Rubrics_Remote_Create_UnsupportedInputs */
 /** @typedef {{}} Rubrics_Remote_Local_OnlyInputs */
@@ -2015,6 +2024,38 @@ export const rubrics_baseline_title = /** @type {(inputs: Rubrics_Baseline_Title
 	return /** @type {LocalizedString} */ (`系统底座 · 核心门禁与防误报`)
 };
 
+export const rubrics_builtin_decide_premortem_desc = /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`代为决策前确认意图，优先最小可逆方案并演练回滚`)
+};
+
+export const rubrics_builtin_decide_premortem_title = /** @type {(inputs: Rubrics_Builtin_Decide_Premortem_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`确保决策可回滚`)
+};
+
+export const rubrics_builtin_lean_diff_desc = /** @type {(inputs: Rubrics_Builtin_Lean_Diff_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`挑出死代码、多余封装与重复造轮子`)
+};
+
+export const rubrics_builtin_lean_diff_title = /** @type {(inputs: Rubrics_Builtin_Lean_Diff_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`减少过度设计`)
+};
+
+export const rubrics_builtin_new_comments_desc = /** @type {(inputs: Rubrics_Builtin_New_Comments_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`挑出废话、过时说明与掩盖隐患的新增注释`)
+};
+
+export const rubrics_builtin_new_comments_title = /** @type {(inputs: Rubrics_Builtin_New_Comments_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`清理多余注释`)
+};
+
+export const rubrics_builtin_plan_sharpen_desc = /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_DescInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`核对是否范围最小、依据真实代码且有明确验证`)
+};
+
+export const rubrics_builtin_plan_sharpen_title = /** @type {(inputs: Rubrics_Builtin_Plan_Sharpen_TitleInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`确保方案精简可测`)
+};
+
 export const rubrics_created_notice = /** @type {(inputs: Rubrics_Created_NoticeInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`已创建准则模板 ${i?.id}`)
 };
@@ -2085,6 +2126,10 @@ export const rubrics_open_file = /** @type {(inputs: Rubrics_Open_FileInputs) =>
 
 export const rubrics_over_budget = /** @type {(inputs: Rubrics_Over_BudgetInputs) => LocalizedString} */ (i) => {
 	return /** @type {LocalizedString} */ (`启用准则超出单阶段预算（${i?.tokens}/${i?.max} tok）`)
+};
+
+export const rubrics_override_indicator = /** @type {(inputs: Rubrics_Override_IndicatorInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`已覆盖`)
 };
 
 export const rubrics_precheck_tag = /** @type {(inputs: Rubrics_Precheck_TagInputs) => LocalizedString} */ () => {

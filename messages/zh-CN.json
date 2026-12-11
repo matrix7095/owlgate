@@ -712,5 +712,14 @@
   "rubrics_over_budget": "启用准则超出单阶段预算（{tokens}/{max} tok）",
   "rubrics_empty_custom": "未在 .owlgate/rubrics/ 或 ~/.config/owlgate/rubrics/ 发现自定义准则",
   "rubrics_created_notice": "已创建准则模板 {id}",
-  "rubrics_remote_create_unsupported": "新建准则模板仅支持在本地主机使用"
+  "rubrics_remote_create_unsupported": "新建准则模板仅支持在本地主机使用",
+  "rubrics_override_indicator": "已覆盖",
+  "rubrics_builtin_lean_diff_title": "减少过度设计",
+  "rubrics_builtin_lean_diff_desc": "挑出死代码、多余封装与重复造轮子",
+  "rubrics_builtin_new_comments_title": "清理多余注释",
+  "rubrics_builtin_new_comments_desc": "挑出废话、过时说明与掩盖隐患的新增注释",
+  "rubrics_builtin_plan_sharpen_title": "确保方案精简可测",
+  "rubrics_builtin_plan_sharpen_desc": "核对是否范围最小、依据真实代码且有明确验证",
+  "rubrics_builtin_decide_premortem_title": "确保决策可回滚",
+  "rubrics_builtin_decide_premortem_desc": "代为决策前确认意图，优先最小可逆方案并演练回滚"
 }

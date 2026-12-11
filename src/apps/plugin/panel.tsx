@@ -1,5 +1,5 @@
 import {
-  atom, Badge, Box, Button, Callout, CodeView, Collapsible, env, Field, files, Heading, IconButton,
+  atom, Badge, Box, Button, Callout, Code, CodeView, Collapsible, env, Field, files, Heading, IconButton,
   Image, Input, List, ListItem, plugin, read, RelativeTime, Row, Select, Separator, set, Skeleton,
   Stack, Switch, Text, type Atom, type IconName, type OrcaNode, type OrcaTextNode, type PanelContext, type ReadonlyAtom,
 } from "orca";
@@ -27,7 +27,7 @@ import {
   formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
 } from "./panel/quota.js";
 import {
-  computeRubricsBudgetSummary, DEFAULT_RUBRICS_DRAFT, diffRubricsPatch, formatRubricsSectionSummary,
+  computeRubricsBudgetSummary, DEFAULT_RUBRICS_DRAFT, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsSectionSummary,
   getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, normalizeRubricsDraft,
   rebaseRubricsDraft, type RubricEnforcement, type RubricsDraftState,
 } from "./panel/rubrics.js";
@@ -2901,6 +2901,7 @@ export default function Panel() {
                 const rubricsCatalog = snap?.rubricsCatalog ?? [];
                 if (rubricsCatalog.length === 0) return null;
                 const groupedRubrics = groupRubricsCatalog(rubricsCatalog);
+                const duplicateCustomSlugs = findDuplicateCustomRubricSlugs(rubricsCatalog);
                 const rubricStats = computeRubricsBudgetSummary(rubricsCatalog, draft.rubrics);
                 const expandedId = read(expandedRubricIdAtom);
                 const newOpen = read(newRubricOpenAtom);
@@ -2933,51 +2934,70 @@ export default function Panel() {
                   const enf = getEffectiveRubricEnforcement(draft.rubrics, item);
                   const isOn = enf !== "off";
                   const isOpen = expandedId === item.id;
-                  const shortName = item.namespace === "owlgate" ? item.id.replace(/^owlgate\/(?:reviewer-|oracle-)/, "") : item.id;
+                  const display = formatRubricDisplay(item, locale, duplicateCustomSlugs);
                   const stagesText = item.stages.map(stageLabel).join(" · ");
                   const effPaths = getEffectiveRubricPaths(draft.rubrics, item);
-                  const metaParts = [
-                    sourceTag(item.namespace),
-                    ...(item.roles.length > 1 ? [item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · ")] : []),
-                    ...(item.namespace === "owlgate" && item.roles.includes("oracle") ? [stagesText] : []),
-                    enfLabel(enf),
+                  const isRepoOverridden = !isGlobalScope && activePol?.fieldSources?.[`rubrics.items.${item.id}`] === "repo";
+                  const detailMetaParts = [
+                    ...(item.namespace !== "owlgate" ? [sourceTag(item.namespace)] : []),
+                    ...(item.roles.includes("oracle") || item.namespace !== "owlgate" ? [stagesText] : []),
                     ...(item.hasPrecheck ? [m.rubrics_precheck_tag({}, lo)] : []),
                     `${item.estimatedTokens} tok`,
                   ];
                   const canOpenLocal = isLocalHost && item.namespace !== "owlgate" && Boolean(activeRepoScopeKey) && Boolean(item.sourcePath);
                   return (
-                    <Stack key={item.id} gap="xs">
+                    <Stack key={item.id} gap="none">
                       {idx > 0 ? <Separator /> : null}
-                      <SplitRow>
-                        <Grow>
-                          <List label={`rubric:${item.id}`}>
-                            <ListItem
-                              current={isOpen}
-                              disabled={locked}
-                              onPress={() => set(expandedRubricIdAtom, isOpen ? null : item.id)}
-                            >
-                              <Stack gap="none">
-                                <Text size="xs" weight="semibold" truncate>{`${isOpen ? "▾" : "▸"} ${shortName}`}</Text>
-                                <Text size="xs" muted truncate>{metaParts.join(" · ")}</Text>
-                              </Stack>
-                            </ListItem>
-                          </List>
-                        </Grow>
-                        <NoShrink>
-                          <HRow>
-                            {renderSourceBadgeOrReset([`rubrics.items.${item.id}`], locked)}
-                            <Switch
-                              label={item.id}
-                              checked={isOn}
-                              disabled={locked}
-                              onChange={(checked: boolean) => setRubricEnforcement(item.id, checked ? (item.defaultEnforcement === "off" ? "advisory" : item.defaultEnforcement) : "off")}
-                            />
-                          </HRow>
-                        </NoShrink>
-                      </SplitRow>
+                      <Switch
+                        label={display.title}
+                        checked={isOn}
+                        disabled={locked}
+                        onChange={(checked: boolean) => setRubricEnforcement(item.id, checked ? (item.defaultEnforcement === "off" ? "advisory" : item.defaultEnforcement) : "off")}
+                      />
+                      <List label={`rubric:${item.id}`}>
+                        <ListItem
+                          current={isOpen}
+                          disabled={locked}
+                          onPress={() => set(expandedRubricIdAtom, isOpen ? null : item.id)}
+                        >
+                          <SplitRow align="start">
+                            <Grow>
+                              <Text size="xs" muted>{display.description}</Text>
+                            </Grow>
+                            <NoShrink>
+                              <HRow>
+                                {item.namespace !== "owlgate" && !duplicateCustomSlugs.has(item.id.replace(/^(?:repo|user)\//, "") || item.id) ? (
+                                  <Muted>{sourceTag(item.namespace)}</Muted>
+                                ) : null}
+                                {isRepoOverridden ? (
+                                  <Text size="xs" tone="accent">{m.rubrics_override_indicator({}, lo)}</Text>
+                                ) : null}
+                                <Text size="xs" tone={enf === "blocking" ? "accent" : "neutral"} muted={enf !== "blocking"}>
+                                  {enfLabel(enf)}
+                                </Text>
+                                <Text size="xs" muted>{isOpen ? "▾" : "▸"}</Text>
+                              </HRow>
+                            </NoShrink>
+                          </SplitRow>
+                        </ListItem>
+                      </List>
                       {isOpen ? (
                         <Box {...PICKER_BOX}>
                           <Stack gap="xs">
+                            {isOn ? (
+                              <SplitRow>
+                                <Text size="xs">{m.rubrics_enforcement_label({}, lo)}</Text>
+                                <Segmented items={[
+                                  { id: "advisory", label: m.rubrics_enforcement_advisory({}, lo), active: enf === "advisory", disabled: locked, onPress: () => setRubricEnforcement(item.id, "advisory") },
+                                  { id: "blocking", label: m.rubrics_enforcement_blocking({}, lo), active: enf === "blocking", disabled: locked, onPress: () => setRubricEnforcement(item.id, "blocking") },
+                                ]} />
+                              </SplitRow>
+                            ) : null}
+                            <SplitRow>
+                              <Grow><Code>{item.id}</Code></Grow>
+                              {!isGlobalScope ? <NoShrink>{renderSourceBadgeOrReset([`rubrics.items.${item.id}`], locked)}</NoShrink> : null}
+                            </SplitRow>
+                            <Muted>{`${m.rubrics_meta_roles_tokens({ roles: item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · "), tokens: String(item.estimatedTokens) }, lo)}${detailMetaParts.length > 1 ? ` · ${detailMetaParts.slice(0, -1).join(" · ")}` : ""}`}</Muted>
                             <SplitRow>
                               <Grow><Muted>{m.rubrics_meta_source({ path: item.sourcePath }, lo)}</Muted></Grow>
                               {item.namespace !== "owlgate" ? (
@@ -2992,17 +3012,7 @@ export default function Panel() {
                                 </NoShrink>
                               ) : null}
                             </SplitRow>
-                            <Muted>{m.rubrics_meta_roles_tokens({ roles: item.roles.map((r) => (r === "oracle" ? "Oracle" : "Reviewer")).join(" · "), tokens: String(item.estimatedTokens) }, lo)}</Muted>
                             <Muted>{item.stages.includes("review") ? m.rubrics_meta_paths({ paths: effPaths.join(", ") }, lo) : m.rubrics_meta_paths_nondiff({}, lo)}</Muted>
-                            {isOn ? (
-                              <SplitRow>
-                                <Text size="xs">{m.rubrics_enforcement_label({}, lo)}</Text>
-                                <Segmented items={[
-                                  { id: "advisory", label: m.rubrics_enforcement_advisory({}, lo), active: enf === "advisory", disabled: locked, onPress: () => setRubricEnforcement(item.id, "advisory") },
-                                  { id: "blocking", label: m.rubrics_enforcement_blocking({}, lo), active: enf === "blocking", disabled: locked, onPress: () => setRubricEnforcement(item.id, "blocking") },
-                                ]} />
-                              </SplitRow>
-                            ) : null}
                             {item.preview ? <CodeView code={item.preview} language="markdown" /> : null}
                           </Stack>
                         </Box>

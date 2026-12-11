@@ -2277,6 +2277,62 @@ export const rubrics_baseline_title: ((inputs?: Rubrics_Baseline_TitleInputs, op
 /**
 * | output |
 * | --- |
+* | "Verify intent, prefer reversible options, and test rollback first" |
+*
+*/
+export const rubrics_builtin_decide_premortem_desc: ((inputs?: Rubrics_Builtin_Decide_Premortem_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Decide_Premortem_DescInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Ensure decisions roll back" |
+*
+*/
+export const rubrics_builtin_decide_premortem_title: ((inputs?: Rubrics_Builtin_Decide_Premortem_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Decide_Premortem_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Flag dead code, extra abstractions, and duplicate helpers" |
+*
+*/
+export const rubrics_builtin_lean_diff_desc: ((inputs?: Rubrics_Builtin_Lean_Diff_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Lean_Diff_DescInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Avoid over-engineering" |
+*
+*/
+export const rubrics_builtin_lean_diff_title: ((inputs?: Rubrics_Builtin_Lean_Diff_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Lean_Diff_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Flag redundant, obsolete, or workaround comments in new code" |
+*
+*/
+export const rubrics_builtin_new_comments_desc: ((inputs?: Rubrics_Builtin_New_Comments_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_New_Comments_DescInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Trim noisy comments" |
+*
+*/
+export const rubrics_builtin_new_comments_title: ((inputs?: Rubrics_Builtin_New_Comments_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_New_Comments_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Require minimal scope, real file citations, and concrete checks" |
+*
+*/
+export const rubrics_builtin_plan_sharpen_desc: ((inputs?: Rubrics_Builtin_Plan_Sharpen_DescInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Plan_Sharpen_DescInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Keep plans lean & testable" |
+*
+*/
+export const rubrics_builtin_plan_sharpen_title: ((inputs?: Rubrics_Builtin_Plan_Sharpen_TitleInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Builtin_Plan_Sharpen_TitleInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
 * | "Created rubric template {id}" |
 *
 */
@@ -2400,6 +2456,13 @@ export const rubrics_open_file: ((inputs?: Rubrics_Open_FileInputs, options?: { 
 *
 */
 export const rubrics_over_budget: ((inputs: Rubrics_Over_BudgetInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Over_BudgetInputs, { locale?: "en" | "zh-CN" }, {}>;
+/**
+* | output |
+* | --- |
+* | "Override" |
+*
+*/
+export const rubrics_override_indicator: ((inputs?: Rubrics_Override_IndicatorInputs, options?: { locale?: "en" | "zh-CN" }) => LocalizedString) & __ParaglideMessageMetadata<Rubrics_Override_IndicatorInputs, { locale?: "en" | "zh-CN" }, {}>;
 /**
 * | output |
 * | --- |
@@ -5316,6 +5379,14 @@ export type Quota_Tag_ExhaustedInputs = {};
 export type Quota_UnavailableInputs = {};
 export type Rubrics_Baseline_AlwaysInputs = {};
 export type Rubrics_Baseline_TitleInputs = {};
+export type Rubrics_Builtin_Decide_Premortem_DescInputs = {};
+export type Rubrics_Builtin_Decide_Premortem_TitleInputs = {};
+export type Rubrics_Builtin_Lean_Diff_DescInputs = {};
+export type Rubrics_Builtin_Lean_Diff_TitleInputs = {};
+export type Rubrics_Builtin_New_Comments_DescInputs = {};
+export type Rubrics_Builtin_New_Comments_TitleInputs = {};
+export type Rubrics_Builtin_Plan_Sharpen_DescInputs = {};
+export type Rubrics_Builtin_Plan_Sharpen_TitleInputs = {};
 export type Rubrics_Created_NoticeInputs = { id: NonNullable<unknown> };
 export type Rubrics_Empty_CustomInputs = {};
 export type Rubrics_Enforcement_AdvisoryInputs = {};
@@ -5334,6 +5405,7 @@ export type Rubrics_New_PlaceholderInputs = {};
 export type Rubrics_New_TemplateInputs = {};
 export type Rubrics_Open_FileInputs = {};
 export type Rubrics_Over_BudgetInputs = { tokens: NonNullable<unknown>, max: NonNullable<unknown> };
+export type Rubrics_Override_IndicatorInputs = {};
 export type Rubrics_Precheck_TagInputs = {};
 export type Rubrics_Remote_Create_UnsupportedInputs = {};
 export type Rubrics_Remote_Local_OnlyInputs = {};

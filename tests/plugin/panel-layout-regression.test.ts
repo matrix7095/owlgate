@@ -326,9 +326,15 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           (n) => n.type === "Collapsible" && n.props["title"] === rubricsTitle,
           "Rubrics Collapsible",
         );
+        for (const sw of findNodes(rubricsCol, (n) => n.type === "Switch")) {
+          expect(String(sw.props["label"] ?? "")).not.toMatch(/^(owlgate|repo|user)\//);
+        }
         const rubricRow = mustFind(
           rubricsCol,
-          (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("new-comments"),
+          (n) =>
+            n.type === "ListItem" &&
+            typeof n.props["onPress"] === "function" &&
+            collectText(n).includes(m.rubrics_builtin_new_comments_desc({}, lo)),
           "Rubric row ListItem",
         );
         h.press(rubricRow);
