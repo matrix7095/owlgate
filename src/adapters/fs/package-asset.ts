@@ -10,6 +10,13 @@ const PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts")
   ? resolve(CURRENT_DIR, "..", "..", "..")
   : resolve(CURRENT_DIR, "..");
 
+export const BUILTIN_RUBRIC_ASSET_REL_PATHS = [
+  "policy/rubrics/reviewer-lean-diff.md",
+  "policy/rubrics/reviewer-new-comments.md",
+  "policy/rubrics/oracle-plan-sharpen.md",
+  "policy/rubrics/oracle-decide-premortem.md",
+] as const;
+
 export const PACKAGED_ASSET_REL_PATHS = [
   "policy/default.yaml",
   "policy/l2-rules.yaml",
@@ -17,6 +24,7 @@ export const PACKAGED_ASSET_REL_PATHS = [
   "prompts/oracle-plan.md",
   "prompts/oracle-decide.md",
   "prompts/oracle-arbitrate.md",
+  ...BUILTIN_RUBRIC_ASSET_REL_PATHS,
 ] as const;
 
 export function resolvePackagedAsset(...segments: readonly string[]): string | null {

@@ -3,6 +3,7 @@ import { stringify as stringifyYaml } from "yaml";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { applyPolicyPatch, promotePolicyKeys, setPolicyKey, unsetPolicyKeys, type PolicyWriteResult, type WritablePolicyScope } from "../../../adapters/fs/policy-writer.js";
+import { createStarterRubricFile, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isSameFsPath, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -98,21 +99,41 @@ export async function handleConfig(
 
     const loaded = loadPolicy(resolvedRepoRoot ?? ctx.cwd, { ...envOpt, ...(resolvedRepoRoot ? {} : { repoPolicyOverride: null }) });
     if (!loaded.ok) return errOut("POLICY_CONFIG_ERROR", loaded.error, `Check ${loaded.path}`);
-    const warnings = [...loaded.warnings];
+    const cat = loadRubricCatalog({ repoRoot: resolvedRepoRoot, repoMode: resolvedRepoRoot ? "worktree" : "none", ...envOpt });
+    const warnings = [...loaded.warnings, ...cat.warnings];
     const redundantRepoKeys = resolvedRepoRoot ? detectRedundantRepoKeys(resolvedRepoRoot, loaded.layers, ctx.env) : [];
     if (redundantRepoKeys.length) warnings.push(`Repo policy keys duplicate lower layers and can be removed to inherit: owlgate config unset --scope repo ${redundantRepoKeys.join(" ")}`);
+    const rubricsCatalog = cat.docs.map((d) => ({
+      id: d.id, namespace: d.namespace, version: d.version, description: d.description,
+      roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
+      estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
+      preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
+    }));
     return {
       ...okOutput("config", {
         scope: "effective", source: loaded.source, path: loaded.path, layers: loaded.layers,
-        fieldSources: loaded.fieldSources, hashes: loaded.hashes, redundantRepoKeys, policy: loaded.policy,
+        fieldSources: loaded.fieldSources, hashes: loaded.hashes, redundantRepoKeys, policy: loaded.policy, rubricsCatalog,
       }, warnings),
       plainText: `# source: ${loaded.source} (${loaded.path})\n${warnings.map((w) => `# warning: ${w}\n`).join("")}${stringifyYaml(loaded.policy)}`,
     };
   }
 
-  if (sub === "set" || sub === "unset" || sub === "promote") {
+  if (sub === "set" || sub === "unset" || sub === "promote" || sub === "rubric-init") {
     const gate = checkGateInitiationWithDb(ctx);
     if (!gate.allowed) return errOut("RECURSIVE_GATE_BLOCKED", gate.reason);
+  }
+
+  if (sub === "rubric-init") {
+    const slug = args.positionals[2]?.trim();
+    if (!slug) return errOut("INVALID_USAGE", "Usage: owlgate config rubric-init <slug> [--repo-root <p>]");
+    const rr = tryRepoRoot();
+    if (!rr.ok) return rr.err;
+    const created = createStarterRubricFile(rr.root, slug);
+    if (!created.ok) return errOut("RUBRIC_INIT_FAILED", created.error);
+    return {
+      ...okOutput("config", { created: true, id: created.id, path: created.path }),
+      plainText: `Created rubric template ${created.id} at ${created.path}\n`,
+    };
   }
 
   if (sub === "set" || sub === "unset") {
@@ -170,5 +191,5 @@ export async function handleConfig(
     };
   }
 
-  return errOut("INVALID_SUBCOMMAND", `Unknown config subcommand "${sub}". Use: owlgate config show | set | unset | promote | path`);
+  return errOut("INVALID_SUBCOMMAND", `Unknown config subcommand "${sub}". Use: owlgate config show | set | unset | promote | path | rubric-init`);
 }

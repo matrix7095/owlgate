@@ -6,6 +6,7 @@ import type { OrcaWorkerApi } from "orca/worker";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
+import { loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
 import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
@@ -15,6 +16,7 @@ import { resolveDelegationConfig, type ActiveDelegationLeaseView, type Delegatio
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
 import { assessRisk } from "../../kernel/risk.js";
+import { DEFAULT_MAX_TOKENS_PER_STAGE, resolveRubricsConfig, type RubricEnforcement, type RubricNamespace, type RubricRole, type RubricStage } from "../../kernel/rubrics.js";
 import type { WorktreeBadgeConfig, WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca.js";
@@ -83,6 +85,28 @@ export interface V1DelegationLeaseActionResult extends V1ActionResult {
   readonly lease?: ActiveDelegationLeaseView | null;
   readonly skippedHosts?: readonly { readonly hostId: string; readonly label: string; readonly reason: string }[];
 }
+export interface PolicyRubricItemView {
+  readonly enforcement?: RubricEnforcement;
+  readonly paths?: readonly string[];
+}
+export interface PolicyRubricsView {
+  readonly max_tokens_per_stage: number;
+  readonly items: Readonly<Record<string, PolicyRubricItemView>>;
+}
+export interface RubricCatalogItemView {
+  readonly id: string;
+  readonly namespace: RubricNamespace;
+  readonly version: number;
+  readonly description: string;
+  readonly roles: readonly RubricRole[];
+  readonly stages: readonly RubricStage[];
+  readonly paths: readonly string[];
+  readonly defaultEnforcement: RubricEnforcement;
+  readonly estimatedTokens: number;
+  readonly sourcePath: string;
+  readonly hasPrecheck: boolean;
+  readonly preview: string;
+}
 export interface PolicySavePatch {
   readonly cross_family?: { readonly reviewer?: FamilyMode; readonly oracle?: FamilyMode };
   readonly roles?: { readonly oracle?: readonly PatchCandidate[]; readonly reviewer?: readonly PatchCandidate[] };
@@ -95,6 +119,10 @@ export interface PolicySavePatch {
     readonly default_lease_ttl?: string;
     readonly max_decisions_per_lease?: number;
     readonly allowed_paths?: readonly string[];
+  };
+  readonly rubrics?: {
+    readonly max_tokens_per_stage?: number;
+    readonly items?: Readonly<Record<string, PolicyRubricItemView | null>>;
   };
 }
 export interface V1QuotasListResponse {
@@ -122,7 +150,7 @@ export interface PolicySummaryView {
   readonly fieldSources?: Readonly<Record<string, PolicyFieldSource>>;
   readonly hashes?: { readonly global: string | null; readonly repo: string | null };
   readonly crossFamily: PolicyCrossFamilyView; readonly error?: string;
-  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly oracleCandidates: readonly PolicyCandidateView[];
+  readonly review: PolicyReviewConfigView; readonly quota?: PolicyQuotaView; readonly delegation?: PolicyDelegationView; readonly rubrics?: PolicyRubricsView; readonly oracleCandidates: readonly PolicyCandidateView[];
   readonly reviewerCandidates: readonly PolicyCandidateView[]; readonly rules: readonly PolicyRuleSummaryView[];
 }
 export interface ModelCatalogSummaryView { readonly count: number; readonly fetchedAt: number | null; readonly warningCount: number }
@@ -139,6 +167,7 @@ export interface V1PanelSnapshot {
   readonly delegation?: DelegationSnapshotView;
   readonly paused: boolean; readonly worktreeBadge?: WorktreeBadgeConfig; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];
   readonly worktreeDiff?: WorktreeDiffSummaryView | null; readonly policy: PolicySummaryView; readonly globalPolicy?: PolicySummaryView;
+  readonly rubricsCatalog?: readonly RubricCatalogItemView[]; readonly rubricsWarnings?: readonly string[];
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
   readonly dataStale?: boolean; readonly policyPlaceholder?: boolean; readonly overlay?: boolean; readonly lastSuccessAt?: string | null; readonly refreshedAt: string;
 }
@@ -290,6 +319,7 @@ export function policyObjectToSummaryView(
     list.map((c) => ({ agent: c.agent, model: c.model, effort: c.effort ?? def, ...(c.enabled !== undefined ? { enabled: c.enabled } : {}) }));
   const resolvedQuota = resolveQuotaConfig(policy);
   const resolvedDelegation = resolveDelegationConfig(policy);
+  const resolvedRubrics = resolveRubricsConfig(policy);
   return {
     source, path, crossFamily: resolveCrossFamilyConfig(policy), review: { ...resolveReviewConfig(policy) },
     quota: { agents: resolvedQuota.agents },
@@ -300,6 +330,10 @@ export function policyObjectToSummaryView(
       default_lease_ttl: resolvedDelegation.default_lease_ttl,
       max_decisions_per_lease: resolvedDelegation.max_decisions_per_lease,
       allowed_paths: resolvedDelegation.allowed_paths,
+    },
+    rubrics: {
+      max_tokens_per_stage: resolvedRubrics.maxTokensPerStage,
+      items: resolvedRubrics.items,
     },
     oracleCandidates: mapCands(policy.roles.oracle, "xhigh"), reviewerCandidates: mapCands(policy.roles.reviewer, "high"),
     rules: policy.rules.map((r, index) => {
@@ -312,7 +346,7 @@ export function policyObjectToSummaryView(
 
 export const emptyPolicySummary = (source: "default" | "error", path: string, error?: string): PolicySummaryView => ({
   source, path, ...(error ? { error } : {}), crossFamily: { ...DEFAULT_CROSS_FAMILY_CONFIG },
-  review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
+  review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
 const buildPolicySummary = (repoRoot: string | null, locale: SupportedLocale = DEFAULT_LOCALE): PolicySummaryView => {
@@ -383,11 +417,20 @@ export async function buildV1PanelSnapshot(
     });
     const presence = delegation.presence;
     const worktreeDiff = (activeWorkspace ?? repoRoot) ? await collectWorktreeDiffSummaryAsync((activeWorkspace ?? repoRoot)!) : null;
+    const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
+    const rubricsCatalog: RubricCatalogItemView[] = rubricCat.docs.map((d) => ({
+      id: d.id, namespace: d.namespace, version: d.version, description: d.description,
+      roles: d.roles, stages: d.stages, paths: d.paths, defaultEnforcement: d.defaultEnforcement,
+      estimatedTokens: d.estimatedTokens, sourcePath: d.sourcePath, hasPrecheck: Boolean(d.precheck),
+      preview: d.body.split(/\r?\n/).filter((l) => l.trim()).slice(0, 4).join("\n"),
+    }));
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot, locale), refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
+      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot, locale),
+      rubricsCatalog, ...(rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {}),
+      refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };
   } finally { store.close(); }
 }

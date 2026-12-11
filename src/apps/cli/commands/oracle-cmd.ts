@@ -7,6 +7,7 @@ import { formatReviewStatusDescription, OWLGATE_REVIEW_CONTEXT, resolveRepoForge
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
+import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { resolveRepoRoot, runGit, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
@@ -18,6 +19,7 @@ import {
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
 import type { RiskChangeType } from "../../../kernel/risk.js";
+import { enforcePlanRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import { filterGeneratedUnifiedDiff } from "../../../kernel/roles.js";
@@ -30,8 +32,8 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import {
-  closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, listAvailableModels, loadPromptTemplate,
-  makeCaseRecord, resolveAuthor, resolveOrcaPort, resolveRepoContext, runWorkerSessionLoop,
+  closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
+  makeCaseRecord, resolveAuthor, resolveOrcaPort, resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop,
   teardownAndDrainWorker, teardownWorker, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
@@ -59,7 +61,8 @@ function persistPlanFindings(store: SqliteV1Store, caseId: string, round: number
     const prev = byId.get(f.id);
     const rec: FindingRecord = {
       caseId, findingId: f.id, firstRound: prev?.firstRound ?? round, lastRound: round, severity: f.severity, file: f.section, line: null,
-      claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null, status: "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
+      claim: f.claim, acceptanceCriteria: f.acceptance_criteria ?? prev?.acceptanceCriteria ?? null, rubricId: f.rubric_id ?? prev?.rubricId ?? null,
+      status: "open", dispute: prev?.dispute ?? null, rulingReason: prev?.rulingReason ?? null,
     };
     store.upsertFinding(rec); byId.set(f.id, rec);
   }
@@ -464,24 +467,44 @@ export async function handleOracle(
         createdAt: reusableCase?.createdAt ?? new Date().toISOString(),
       });
       const template = loadOracleTemplate(repoRoot, "oracle-plan.md");
+      const trustedBaseRef = headSha ? resolveReviewBaseDetails(repoRoot, headSha, undefined, branch).baseSha : null;
+      const basePolForPlan = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, ctx.env ? { env: ctx.env } : undefined) : null;
+      const planRubricPolicy = basePolForPlan?.ok ? basePolForPlan.policy : policy;
+      const planCatalog = loadRubricCatalog({
+        repoRoot,
+        repoMode: trustedBaseRef ? "git_ref" : "none",
+        gitRef: trustedBaseRef,
+        ...(ctx.env ? { env: ctx.env } : {}),
+      });
+      const planRubrics = resolveEffectiveRubrics({
+        policy: planRubricPolicy,
+        catalog: planCatalog.docs,
+        role: "oracle",
+        stage: "plan",
+        round,
+      }, new PicomatchGlobMatcher());
+      const planPromptHash = hashPromptTemplate(planRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${planRubrics.fingerprintSource}` : template);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
         ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
         trigger: "manual", reason: `Oracle plan review (${target}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
-        pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
+        pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake,
         validationContext: { kind: "plan" }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
         renderSpec: (conclusionPath, retryErrors) => buildOraclePlanSpec({
           template, caseId, round, planMaxRounds, planPath: planAbs, planHash, repo, branch, conclusionPath,
           ...(priorOpenBlockers.length ? { priorFindings: priorOpenBlockers } : {}), ...(reservedFindingIds.length ? { reservedFindingIds } : {}),
-          ...(planDiff ? { planDiff } : {}), ...(authorNote ? { authorNote } : {}), ...(retryErrors ? { retryErrors } : {}),
+          ...(planDiff ? { planDiff } : {}), ...(authorNote ? { authorNote } : {}),
+          ...(planRubrics.renderedSection ? { rubricsSection: planRubrics.renderedSection } : {}),
+          ...(retryErrors ? { retryErrors } : {}),
         }),
       });
       if (!dispatched.ok) return errorOutput("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode);
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
-      const conclusion = frozen.conclusion, findings = conclusion.findings ?? [], points = conclusion.points ?? [];
+      const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
+      const conclusion = capped.conclusion, findings = conclusion.findings ?? [], points = conclusion.points ?? [];
       const softLanded = conclusion.result === "REVISE" && round >= planMaxRounds, approved = conclusion.result === "APPROVE" || softLanded;
       const effectiveResult = approved ? "APPROVE" : "REVISE";
       const advisoryWatchpointIds = softLanded ? findings.filter((f) => f.severity === "blocker").map((f) => f.id) : [];
@@ -495,6 +518,7 @@ export async function handleOracle(
           ...(softLanded ? { effective_result: "APPROVE", soft_landed: true } : {}),
           ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
           ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
+          ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
         }),
       });
       store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
@@ -572,16 +596,35 @@ export async function handleOracle(
       try { preBaseSha = runGit(repoRoot, ["rev-parse", "HEAD"]); } catch {}
       const caseRec = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "running", round: 1, baseSha: preBaseSha, planPath: optAbs });
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
+      const decideBaseRef = preBaseSha ? resolveReviewBaseDetails(repoRoot, preBaseSha, undefined, branch).baseSha : null;
+      const decideBasePol = decideBaseRef ? loadPolicyForRef(repoRoot, decideBaseRef, ctx.env ? { env: ctx.env } : undefined) : null;
+      const decideRubricPolicy = decideBasePol?.ok ? decideBasePol.policy : policy;
+      const decideCatalog = loadRubricCatalog({
+        repoRoot,
+        repoMode: decideBaseRef ? "git_ref" : "none",
+        gitRef: decideBaseRef,
+        ...(ctx.env ? { env: ctx.env } : {}),
+      });
+      const decideRubrics = resolveEffectiveRubrics({
+        policy: decideRubricPolicy,
+        catalog: decideCatalog.docs,
+        role: "oracle",
+        stage: "decide",
+        round: 1,
+      }, glob);
+      const decidePromptHash = hashPromptTemplate(decideRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${decideRubrics.fingerprintSource}` : template);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",
         reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
-        pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: hashPromptTemplate(template),
+        pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: decidePromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake,
         validationContext: { kind: "decide", validOptionIds: parsedOpts.options.map((o) => o.id) },
         renderSpec: (conclusionPath, retryErrors) => buildOracleDecideSpec({
           template, caseId, question: parsedOpts.question, ...(parsedOpts.context ? { context: parsedOpts.context } : {}),
-          baseSha: preBaseSha, options: parsedOpts.options, conclusionPath, ...(retryErrors ? { retryErrors } : {}),
+          baseSha: preBaseSha, options: parsedOpts.options, conclusionPath,
+          ...(decideRubrics.renderedSection ? { rubricsSection: decideRubrics.renderedSection } : {}),
+          ...(retryErrors ? { retryErrors } : {}),
         }),
       });
       if (!dispatched.ok) return errorOutput("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode);

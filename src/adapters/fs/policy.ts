@@ -205,6 +205,26 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
     if (Object.keys(prevDel).length > 0) acc["delegation"] = prevDel;
     else delete acc["delegation"];
   }
+  if (isPlainObj(layer["rubrics"])) {
+    const prevRub = isPlainObj(acc["rubrics"]) ? { ...acc["rubrics"] } : {};
+    if (typeof layer["rubrics"]["max_tokens_per_stage"] === "number") {
+      prevRub["max_tokens_per_stage"] = layer["rubrics"]["max_tokens_per_stage"];
+      fieldSources["rubrics.max_tokens_per_stage"] = source;
+    }
+    if (isPlainObj(layer["rubrics"]["items"])) {
+      const prevItems = isPlainObj(prevRub["items"]) ? { ...prevRub["items"] } : {};
+      for (const [id, rawEntry] of Object.entries(layer["rubrics"]["items"])) {
+        if (!isPlainObj(rawEntry)) continue;
+        const cur = isPlainObj(prevItems[id]) ? { ...prevItems[id] } : {};
+        if (typeof rawEntry["enforcement"] === "string") cur["enforcement"] = rawEntry["enforcement"];
+        if (Array.isArray(rawEntry["paths"])) cur["paths"] = structuredClone(rawEntry["paths"]);
+        prevItems[id] = cur;
+        fieldSources[`rubrics.items.${id}`] = source;
+      }
+      if (Object.keys(prevItems).length > 0) prevRub["items"] = prevItems;
+    }
+    if (Object.keys(prevRub).length > 0) acc["rubrics"] = prevRub;
+  }
   if (Array.isArray(layer["rules"])) { acc["rules"] = structuredClone(layer["rules"]); fieldSources["rules"] = source; }
 }
 
@@ -237,6 +257,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     ...(Object.keys(rev).length > 0 ? { review: rev } : {}), ...(Object.keys(ora).length > 0 ? { oracle: ora } : {}),
     ...(base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {}),
     ...(baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {}),
+    ...(base.rubrics && (base.rubrics.max_tokens_per_stage !== undefined || (base.rubrics.items && Object.keys(base.rubrics.items).length > 0)) ? { rubrics: structuredClone(base.rubrics) } : {}),
     rules: structuredClone(base.rules),
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
@@ -244,6 +265,8 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])), ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
     ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
+    ...(base.rubrics?.max_tokens_per_stage !== undefined ? { "rubrics.max_tokens_per_stage": "default" } : {}),
+    ...Object.fromEntries(Object.keys(base.rubrics?.items ?? {}).map((k) => [`rubrics.items.${k}`, "default"])),
   };
   const warnings: string[] = [], globalRelaxations: string[] = [];
   let layers: PolicyLayers = {}, globalHash: string | null = null, repoHash: string | null = null, topSource: PolicyLayerSource = "default", topPath = defaultPath, policyBeforeRepo: OwlGatePolicy = base;
