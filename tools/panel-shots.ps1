@@ -6,7 +6,8 @@ param(
   [string]$Views = 'timeline_worktree,timeline_worktree_empty,timeline_project,timeline_host,settings_policy,settings_system',
   [string]$Themes = 'dark,light',
   [string]$Widths = '360,480',
-  [int]$MaxAttempts = 5
+  [int]$MaxAttempts = 5,
+  [int]$SettleMs = 1000
 )
 $ErrorActionPreference = 'Continue'
 $log = "$Out\run.log"
@@ -241,7 +242,7 @@ try {
     if ($Mode -eq 'scenario' -and $viewList.Count -gt 0) {
       [void](& orca plugin shot '.' --panel owlgate --scenario $viewList[0] --theme $t --width $widthList[0] --out "$Out\warmup-$t.png" --json | Out-String)
       Remove-Item -LiteralPath "$Out\warmup-$t.png" -Force -EA SilentlyContinue
-      Start-Sleep -Milliseconds 1000
+      if ($SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
     }
     foreach ($v in $viewList) { foreach ($w in $widthList) {
       $key = "$v|$t|$w"
@@ -250,7 +251,7 @@ try {
       if (-not $res.passed -and $secondPassMax -gt 0) {
         [void]$deferred.Add(@($v, $t, $w, $key, $res.attempts))
       }
-      if ($Mode -eq 'scenario') { Start-Sleep -Milliseconds 1000 }
+      if ($Mode -eq 'scenario' -and $SettleMs -gt 0) { Start-Sleep -Milliseconds $SettleMs }
     } }
   }
 

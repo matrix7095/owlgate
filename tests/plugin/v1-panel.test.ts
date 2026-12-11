@@ -1766,15 +1766,16 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         writeFileSync(join(fwdOg, "owlgate.cmd"), `@echo off\r\ncall "${fakeGlobalCmd}" %*\r\n`, "utf8");
 
         // Run both Windows scenarios inside a single PowerShell process (isolated child scopes) to avoid 4x cold startup overhead
+        const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
         const winBatchPs1 = join(f7WinDir, "run-upgrade-checks.ps1");
         writeFileSync(
           winBatchPs1,
           [
             "$ErrorActionPreference = 'Stop'",
-            `$env:LOCALAPPDATA = ${JSON.stringify(depAppData)}`,
+            `$env:LOCALAPPDATA = ${psQuote(depAppData)}`,
             `& { ${winUpgradeCmd} }`,
             "Write-Output '@@SPLIT-BEFORE@@'",
-            `$env:LOCALAPPDATA = ${JSON.stringify(fwdAppData)}`,
+            `$env:LOCALAPPDATA = ${psQuote(fwdAppData)}`,
             `& { ${winProbeCmd} }`,
             "Write-Output '@@SPLIT-UPGRADE@@'",
             `& { ${winUpgradeCmd} }`,

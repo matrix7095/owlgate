@@ -59,7 +59,7 @@ for arg in "$@"; do
 done
 decoded=""
 if [[ -n "$b64" ]]; then
-  decoded="$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\0' || true)"
+  decoded="$(printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\\0' || true)"
 fi
 if [[ "$decoded" == *"GetTempPath"* ]]; then
   printf '%s\\r\\n' 'C:\\Users\\Test\\AppData\\Local\\Temp'
@@ -523,31 +523,31 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
       const script = join(REPO_ROOT, "tools/panel-shots.ps1");
 
       // Run all 4 scenarios in a single PowerShell process (one Add-Type Roslyn compile),
-      // each inside an isolated child scope `& { ... }` with hashtable parameter splatting
-      // so named parameters bind cleanly, script-scope state never leaks, and all exit codes report independently.
+      // invoking panel-shots.ps1 directly with explicit named parameters (each `& $Script` runs
+      // in a fresh child script scope) and capturing each scenario's exit code independently.
       const runnerPs1 = join(tmp, "run-all.ps1");
       writeFileSync(
         runnerPs1,
         [
           "param([string]$Script, [string]$OutValid, [string]$OutBad, [string]$OutMismatch, [string]$OutDup)",
-          "function Invoke-Case([string]$Mode, [hashtable]$ScriptParams) {",
-          "  $prevMode = $env:FAKE_ORCA_MODE",
-          "  $env:FAKE_ORCA_MODE = $Mode",
-          "  try {",
-          "    $global:LASTEXITCODE = 0",
-          "    & { & $Script @ScriptParams } *>$null",
-          "    if ($null -eq $LASTEXITCODE) { return 0 } else { return [int]$LASTEXITCODE }",
-          "  } finally {",
-          "    $env:FAKE_ORCA_MODE = $prevMode",
-          "  }",
-          "}",
-          "$results = [ordered]@{",
-          "  valid = Invoke-Case 'valid' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360,480'; MaxAttempts = 1; Out = $OutValid }",
-          "  bleed = Invoke-Case 'bleed' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutBad }",
-          "  mismatch = Invoke-Case 'mismatch' @{ Mode = 'scenario'; Views = 'timeline_worktree'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutMismatch }",
-          "  dup = Invoke-Case 'dup' @{ Mode = 'scenario'; Views = 'timeline_worktree,timeline_project'; Themes = 'dark'; Widths = '360'; MaxAttempts = 1; Out = $OutDup }",
-          "}",
-          "Write-Output ('RESULTS_JSON=' + ($results | ConvertTo-Json -Compress))",
+          "$env:FAKE_ORCA_MODE = 'valid'",
+          "$global:LASTEXITCODE = 0",
+          "& $Script -Mode scenario -Views timeline_worktree -Themes dark -Widths '360,480' -MaxAttempts 1 -SettleMs 0 -Out $OutValid *>$null",
+          "$cValid = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }",
+          "$env:FAKE_ORCA_MODE = 'bleed'",
+          "$global:LASTEXITCODE = 0",
+          "& $Script -Mode scenario -Views timeline_worktree -Themes dark -Widths '360' -MaxAttempts 1 -SettleMs 0 -Out $OutBad *>$null",
+          "$cBleed = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }",
+          "$env:FAKE_ORCA_MODE = 'mismatch'",
+          "$global:LASTEXITCODE = 0",
+          "& $Script -Mode scenario -Views timeline_worktree -Themes dark -Widths '360' -MaxAttempts 1 -SettleMs 0 -Out $OutMismatch *>$null",
+          "$cMismatch = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }",
+          "$env:FAKE_ORCA_MODE = 'dup'",
+          "$global:LASTEXITCODE = 0",
+          "& $Script -Mode scenario -Views 'timeline_worktree,timeline_project' -Themes dark -Widths '360' -MaxAttempts 1 -SettleMs 0 -Out $OutDup *>$null",
+          "$cDup = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }",
+          'Write-Output "RESULTS_CODES=$cValid,$cBleed,$cMismatch,$cDup"',
+          "exit 0",
         ].join("\r\n"),
         "utf8",
       );
@@ -557,32 +557,27 @@ describe.skipIf(process.platform !== "win32")("tools/panel-shots.ps1 standalone 
         { cwd: REPO_ROOT, env: baseEnv, encoding: "utf8" },
       );
       expect(batchRun.status, batchRun.stderr).toBe(0);
-      const jsonLine = batchRun.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULTS_JSON="));
-      expect(jsonLine, batchRun.stdout).toBeDefined();
-      const codes = JSON.parse(jsonLine!.slice("RESULTS_JSON=".length)) as {
-        valid: number;
-        bleed: number;
-        mismatch: number;
-        dup: number;
-      };
+      const codesLine = batchRun.stdout.split(/\r?\n/).find((l) => l.startsWith("RESULTS_CODES="));
+      expect(codesLine, batchRun.stdout).toBeDefined();
+      const [validCode, bleedCode, mismatchCode, dupCode] = codesLine!.slice("RESULTS_CODES=".length).trim().split(",").map(Number);
 
       // 1. Valid 360 + 480 captures pass with exit 0 and zero node on PATH
-      expect(codes.valid).toBe(0);
+      expect(validCode).toBe(0);
       const okLog = readFileSync(join(outValid, "run.log"), "utf8");
       expect(okLog).toContain("timeline_worktree dark 360 -> ok");
       expect(okLog).toContain("timeline_worktree dark 480 -> ok");
       expect(okLog).toContain("summary: passed=2/2 first_attempt=2 retried=0 failed=0 flake_rate=0%");
 
       // 2. Bad border frame is rejected with exit 42
-      expect(codes.bleed).toBe(42);
+      expect(bleedCode).toBe(42);
       expect(readFileSync(join(outBad, "run.log"), "utf8")).toContain("-> invalid (top_edge_nonuniform");
 
       // 3. Oversized 480px frame requested at 360px is rejected with width_mismatch
-      expect(codes.mismatch).toBe(42);
+      expect(mismatchCode).toBe(42);
       expect(readFileSync(join(outMismatch, "run.log"), "utf8")).toContain("-> invalid (width_mismatch(480!=360)");
 
       // 4. Repeated identical frame across two scenarios is rejected with duplicate_frame_hash
-      expect(codes.dup).toBe(42);
+      expect(dupCode).toBe(42);
       expect(readFileSync(join(outDup, "run.log"), "utf8")).toContain("-> invalid (duplicate_frame_hash");
     } finally {
       rmSync(tmp, { recursive: true, force: true });

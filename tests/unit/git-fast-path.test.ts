@@ -345,10 +345,9 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       const incTarget = join(fakeHome, "inc-origin.gitconfig");
       const incOrigin = "https://github.com/inc-org/inc-repo.git";
       writeFileSync(incTarget, `[remote "origin"]\n\turl = ${incOrigin}\n`, "utf8");
-      const incDirPosix = `${incDir.replace(/\\/g, "/")}/`;
       writeFileSync(
         join(fakeHome, ".gitconfig"),
-        `[includeIf "gitdir:${incDirPosix}"]\n\tpath = ${incTarget.replace(/\\/g, "/")}\n`,
+        `[includeIf "gitdir/i:**/inc-zone/"]\n\tpath = ${incTarget.replace(/\\/g, "/")}\n`,
         "utf8",
       );
       let gitIncUrl: string | null = null;
