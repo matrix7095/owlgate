@@ -6,20 +6,29 @@
 
 OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签或 PR 合并器；它把执行、会话历史与 token 统计完全交给 **Orca**，把合入拦截交给代码平台的 **`owlgate/review` 提交状态检查**，自身只负责三件事：
 
-1. **什么时候审**：由 `.owlgate/policy.yaml` 声明式规则与 `policy/l2-rules.yaml` 确定性 L2 红线决定。
+1. **什么时候审**：由 `.owlgate/policy.yaml` 声明式规则、`policy/l2-rules.yaml` 确定性 L2 红线，以及按角色组合的准则（`owlgate/*`、`user/*`、`repo/*`）决定。
 2. **派给哪个角色**：**Oracle**（方案评审 / L1 代理决策 / 争议仲裁）或 **Reviewer**（提交 diff 审查）。
-3. **选哪个模型**：按候选表顺序挑选当前可用模型，支持 `prefer_cross`（默认跨家族优先，不可用时降级同家族并标明）、`require_cross` 与 `any`。
+3. **选哪个模型**：按候选表顺序挑选当前可用模型，支持 `prefer_cross`（默认跨家族优先，不可用时降级同家族并标明）、`require_cross`、`any`，并结合各 Agent 订阅配额下限自动避让。
 
 ## 两个角色
 
 | 角色 | 职责 | 选模型策略 | 会话方式 |
 |---|---|---|---|
-| **Oracle** | 编码前方案评审（`oracle plan`）、离线 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型（默认 `xhigh`，不排除同家族） | 一问一会话 |
-| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer` 控制跨家族策略 | 同分支通过 `--terminal` 复用，达轮数/token 上限后轮换，`PASS` 后自动关 tab |
+| **Oracle** | 编码前方案评审（`oracle plan`）、离线 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型，按 `cross_family.oracle`（默认 `prefer_cross`、默认 `xhigh`）与配额下限筛选 | 一问一会话 |
+| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer`（默认 `prefer_cross`）与配额下限筛选 | 同分支通过 `--terminal` 复用，达轮数/token 上限后轮换，`PASS` 后自动关 tab |
+
+## 可组合准则（Rubrics）
+
+无需修改核心提示词模板，即可按角色挂接工程审查与方案准则：
+
+- **三层命名空间**：官方内置 `owlgate/*`（`policy/rubrics/*.md`）、个人全局 `user/*`（`~/.config/owlgate/rubrics/*.md` 或 `%APPDATA%\owlgate\rubrics\*.md`）、仓库自定义 `repo/*`（`.owlgate/rubrics/*.md`）。
+- **四条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen` 与 `owlgate/oracle-decide-premortem`。
+- **零 token 前置扫描与单阶段预算**：声明式前置扫描（`diff_new_comments`、`missing_companion_path`、`min_added_lines`）在派发前跳过无关准则；超出 `rubrics.max_tokens_per_stage`（默认 `800`）时确定性裁剪 `advisory` 准则，始终保留 `blocking` 准则。
+- **防自审绕过（`INV-18`）**：`repo/*` 准则严格从受信任的 `base_sha` git 引用读取，任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
 
 ## 快速开始
 
-环境要求：**Node.js >= 24.0.0**、**Orca >= 1.4.292**。
+环境要求：**Node.js >= 24.0.0**、**Orca >= 1.4.292**（支持 `claude`、`codex`、`opencode`、`pi` 与 `antigravity` 编码 Agent）。
 
 ```bash
 # 1. 生成 .owlgate/policy.yaml、安装本地 pre-push 钩子、设置平台必需检查 owlgate/review
@@ -58,16 +67,16 @@ owlgate why HEAD
 | `owlgate oracle decide <file>` | `resting` 状态下对可逆 L1 选项做代理决策（`DECIDE` 附非空 `rollback_plan` / `ESCALATE_HUMAN`） |
 | `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text>` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值自动进入 Oracle 仲裁 |
-| `owlgate policy test [--event <e>] [--json]` | 用当前改动试跑策略，不派活、不写状态 |
+| `owlgate policy test [--event <e>] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
 | `owlgate status [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
-| `owlgate report [--since <iso>] [--json]` | 周期/晨间简报，供 Orca automation 定时调用 |
+| `owlgate report [--since <iso>] [--json]` | 周期/晨间简报，供 Orca automation 定时调用（含各准则撤销误报率统计） |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
 | `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
 | `owlgate config show\|set\|unset\|promote\|path` | 查看或修改全局与仓库两层策略配置 |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子 |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity`、`codex`、`opencode`、`pi`） |
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
 | `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
 | `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
@@ -87,12 +96,12 @@ owlgate why HEAD
   - **项目 / 机器**：汇总当前仓库下多个 worktree 或当前主机上全部仓库的门禁状态。
   - **顶栏、状态栏与底栏控制**：切换本机与已配对的 Orca 远程环境（`env:<name>`）、通过 Orca 状态栏或快捷键 `Mod+Alt+G` 开关侧栏、一键授予或撤销带时效的**托管租约**、暂停/恢复派发，以及打开「设置」。
 - **设置视图（2 个子页签）**：
-  - **审查与策略**：编辑全局与仓库两层策略（跨家族规则、Oracle / Reviewer 候选链与思考强度、轮数与 token 上限）、设置各 Agent **配额下限**（`quotas`）、配置**休息托管**静默时段（含 IANA 时区）与自定义探测脚本、执行「试跑当前改动」（`policy test`），并将配置保存到本机或配对主机。
-  - **主机与系统**：管理 **Agent 自动提醒**钩子（`guidance`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
+  - **策略**：编辑全局与仓库两层策略（跨家族规则、Oracle / Reviewer 候选链与思考强度、模型目录失败时的缓存兜底与登录续期/未登录提示、轮数与 token 上限）、管理可组合**准则**（`owlgate/*`、`user/*`、`repo/*` 执法级别、单阶段预算与本地模板新建）、设置各 Agent **额度保底**（`quotas`）、配置**托管**静默时段（含 IANA 时区）与自定义探测脚本、执行「试跑当前改动」（`policy test`），并将配置保存到本机或配对主机。
+  - **主机与系统**：管理 **Agent 自动提醒**钩子（`guidance`，含 `pi`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
 
 ### 配对主机执行与插件目录外写入说明
 
-- **配对主机终端执行**：切换到配对环境（`env:<name>`）时，插件会在该主机临时打开 Orca 终端（`orca terminal create` / `read` / `close`）执行 `owlgate ... --json` 以读取状态、试跑策略、保存 `.owlgate/policy.yaml` 或切换 `presence` / `pause`。点击「安装 / 重装 CLI」时，插件直接将当前插件包内已经审核的 CLI、策略与提示词文件经该终端流式同步到远端，并在临时 staging 目录校验 SHA-256 后再原子替换，**不会**在运行时从 GitHub 下载可执行代码。
+- **配对主机终端执行**：切换到配对环境（`env:<name>`）时，插件会在该主机临时打开 Orca 终端（`orca terminal create` / `read` / `close`）执行 `owlgate ... --json` 以读取状态、试跑策略、保存 `.owlgate/policy.yaml` 或切换 `presence` / `pause`（配对远端需运行匹配当前协议的 CLI，旧版本将提示一键同步升级）。点击「安装 / 重装 CLI」时，插件直接将当前插件包内已经审核的 CLI、策略、内置准则与提示词文件经该终端流式同步到远端，并在临时 staging 目录校验 SHA-256 后再原子替换，**不会**在运行时从 GitHub 下载可执行代码。
 - **插件目录外写入的 PATH shim 与状态文件**：
   - **本机 Linux / macOS**：
     - `~/.local/bin/owlgate`：带 `# owlgate-plugin-shim` 标记的 PATH shim，指向插件内置 `bin/owlgate.mjs`；若目标路径已存在无该标记的文件或符号链接，绝不覆盖。
@@ -101,12 +110,12 @@ owlgate why HEAD
     - `%LOCALAPPDATA%\owlgate\owlgate.cmd`：带 `rem owlgate-plugin-shim` 标记的 PATH shim；若已存在无标记的脚本或符号链接，绝不覆盖。
     - `%USERPROFILE%\.local\state\owlgate\`：本机 SQLite 状态库与导出的排查日志。
   - **配对远端 Linux / macOS**（仅在手动触发远端安装/同步 CLI 时写入）：
-    - `~/.local/share/owlgate/`：同步的插件内置 CLI（`bin/`）、默认策略（`policy/`）与提示词模板（`prompts/`）。
+    - `~/.local/share/owlgate/`：同步的插件内置 CLI（`bin/`）、默认策略与内置准则（`policy/`、`policy/rubrics/`）及提示词模板（`prompts/`）。
     - `~/.local/bin/owlgate`：带 `# owlgate-plugin-shim` 标记的 PATH shim（保留已存在的非插件管理文件或符号链接）。
   - **配对远端 Windows**（仅在手动触发远端安装/同步 CLI 时写入）：
-    - `%LOCALAPPDATA%\owlgate\`：同步的插件内置 CLI（`bin/`）、默认策略（`policy/`）、提示词模板（`prompts/`）及带标记保护的 `owlgate.cmd`。
-  - **仓库级文件**（仅在执行 `owlgate init` 或保存策略时写入）：
-    - `.owlgate/policy.yaml`，以及 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
+    - `%LOCALAPPDATA%\owlgate\`：同步的插件内置 CLI（`bin/`）、默认策略与内置准则（`policy/`、`policy/rubrics/`）、提示词模板（`prompts/`）及带标记保护的 `owlgate.cmd`。
+  - **仓库级文件**（仅在执行 `owlgate init`、新建仓库准则模板或保存策略时写入）：
+    - `.owlgate/policy.yaml`、可选自定义准则 `.owlgate/rubrics/*.md`，以及 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
 
 ### 卸载与清理
 
@@ -124,14 +133,17 @@ fi
 for rel in \
   bin/owlgate.mjs bin/owlgate.bundle.mjs \
   policy/default.yaml policy/l2-rules.yaml \
+  policy/rubrics/reviewer-lean-diff.md policy/rubrics/reviewer-new-comments.md \
+  policy/rubrics/oracle-plan-sharpen.md policy/rubrics/oracle-decide-premortem.md \
   prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
   sub="${rel%%/*}"
   p="$HOME/.local/share/owlgate/$rel"
-  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
+  parent="$(dirname "$p")"
+  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ ! -L "$parent" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
     rm -f "$p"
   fi
 done
-rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
+rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy/rubrics ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
 ```
 
 **Windows（PowerShell）：**
@@ -152,13 +164,16 @@ if (Test-Path -LiteralPath $shim -PathType Leaf) {
 $manifestFiles = @(
   'bin\owlgate.mjs', 'bin\owlgate.bundle.mjs',
   'policy\default.yaml', 'policy\l2-rules.yaml',
+  'policy\rubrics\reviewer-lean-diff.md', 'policy\rubrics\reviewer-new-comments.md',
+  'policy\rubrics\oracle-plan-sharpen.md', 'policy\rubrics\oracle-decide-premortem.md',
   'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
 )
 if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
   foreach ($rel in $manifestFiles) {
     $subDir = Join-Path $ogDir ($rel.Split('\')[0])
     $p = Join-Path $ogDir $rel
-    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $parentDir = Split-Path -Parent $p
+    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path -LiteralPath $parentDir -PathType Container) -and -not ((Get-Item -LiteralPath $parentDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       if (Test-Path -LiteralPath $p -PathType Leaf) {
         $f = Get-Item -LiteralPath $p -Force
         if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -167,7 +182,7 @@ if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -Li
       }
     }
   }
-  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
+  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy\rubrics'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
     if ((Test-Path -LiteralPath $dir -PathType Container) -and -not ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }
     }
@@ -200,4 +215,6 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [架构分层与策略扩展](./docs/guide/extending.md)
 - [协议、Schema 与数据存储](./docs/protocol.md)
 - [ADR-0003：Oracle + Reviewer 策略层重构](./docs/adr/0003-oracle-reviewer-policy-layer.md)
+- [ADR-0010：可组合准则（Rubrics）](./docs/adr/0010-composable-rubrics.md)
+- [ADR-0012：移除旧兼容层与架构简化](./docs/adr/0012-drop-legacy-compat-and-simplify-architecture.md)
 - [README 与插件展示资源维护手册](./docs/guide/maintaining-showcase.md)

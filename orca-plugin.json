@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "4.0.1",
-  "description": "Policy layer for Oracle + Reviewer workflows on Orca.",
+  "description": "Policy layer for Oracle + Reviewer workflows, composable rubrics, and bounded delegation on Orca.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"

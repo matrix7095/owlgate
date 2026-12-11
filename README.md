@@ -6,20 +6,29 @@
 
 OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR merger. Instead, it delegates execution to **Orca** (`>= 1.4.292`) and delegates merge blocking to your **Git forge** via the `owlgate/review` commit status, focusing solely on three decisions:
 
-1. **When to review** (declarative rules in `.owlgate/policy.yaml` + deterministic L2 guardrails in `policy/l2-rules.yaml`).
+1. **When to review** (declarative rules in `.owlgate/policy.yaml`, deterministic L2 guardrails in `policy/l2-rules.yaml`, and composable role-scoped rubrics across `owlgate/*`, `user/*`, and `repo/*`).
 2. **Which role to dispatch** (**Oracle** vs **Reviewer**).
-3. **Which agent and model to use** (ordered candidate chains with `prefer_cross` / `require_cross` / `any` family control).
+3. **Which agent and model to use** (ordered candidate chains with `prefer_cross` / `require_cross` / `any` family control and per-agent quota floors).
 
 ## Two Roles
 
 | Role | Responsibility | Model Selection | Session Lifecycle |
 |---|---|---|---|
-| **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` (default effort `xhigh`, no family exclusion) | One session per question/case |
-| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
+| **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` honoring `cross_family.oracle` (`prefer_cross` default, default effort `xhigh`) and quota floors | One session per question/case |
+| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) and quota floors | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
+
+## Composable Rubrics
+
+Attach role-scoped review and planning rubrics without modifying core prompt templates:
+
+- **Three namespaced tiers**: built-in `owlgate/*` (`policy/rubrics/*.md`), personal global `user/*` (`~/.config/owlgate/rubrics/*.md` or `%APPDATA%\owlgate\rubrics\*.md`), and repository custom `repo/*` (`.owlgate/rubrics/*.md`).
+- **Four built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, and `owlgate/oracle-decide-premortem`.
+- **Zero-token prechecks & stage budget**: pure declarative diff prechecks (`diff_new_comments`, `missing_companion_path`, `min_added_lines`) skip irrelevant rubrics before dispatch, and `rubrics.max_tokens_per_stage` (default `800`) deterministically trims overflow `advisory` rubrics while preserving `blocking` ones.
+- **Anti-tamper guardrails (`INV-18`)**: `repo/*` rubrics load strictly from the trusted `base_sha` git ref, and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
 
 ## Quick Start
 
-Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292**.
+Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292** (supports `claude`, `codex`, `opencode`, `pi`, and `antigravity` coding agents).
 
 ```bash
 # 1. Initialize .owlgate/policy.yaml, install local pre-push hook, and set `owlgate/review` as required status check
@@ -58,16 +67,16 @@ owlgate why HEAD
 | `owlgate oracle decide <file>` | L1 proxy decision while `resting` (`DECIDE` with non-empty `rollback_plan` / `ESCALATE_HUMAN`) |
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text>` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
-| `owlgate policy test [--event <e>] [--json]` | Dry-run policy rules and model selection on current diff |
+| `owlgate policy test [--event <e>] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
 | `owlgate status [--json]` | List current branch review states and recent Oracle cases |
-| `owlgate report [--since <iso>] [--json]` | Period/morning summary for Orca automations |
+| `owlgate report [--since <iso>] [--json]` | Period/morning summary for Orca automations (including per-rubric overruled false-positive rates) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
 | `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
 | `owlgate config show\|set\|unset\|promote\|path` | Inspect or edit layered global and repository policy files |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity`, `codex`, `opencode`, `pi`) |
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
 | `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
 | `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
@@ -87,12 +96,12 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
   - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host.
   - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**.
 - **Settings view (2 sub-tabs)**:
-  - **Review & Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, round/token limits), configure per-agent **quota floors** (`quotas`), configure **delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
-  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
+  - **Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, cached-model fallback with login-renewal/signed-out hints, round/token limits), manage composable **Rubrics** (`owlgate/*`, `user/*`, `repo/*` enforcement levels, stage token budget, and local template creation), configure per-agent **Quota Floor** (`quotas`), configure **Delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
+  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`, including `pi`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
 
 ### Paired-Host Execution & Files Written Outside the Plugin Directory
 
-- **Paired-host terminal execution**: When you target a paired Orca environment (`env:<name>`), the plugin worker runs `owlgate ... --json` commands inside a temporary Orca terminal (`orca terminal create` / `read` / `close`) on that paired host to load status, dry-run policies, save `.owlgate/policy.yaml`, and update `presence` / `pause`. When you click **Install / Reinstall CLI** for a paired host, the plugin streams the reviewed CLI and policy/prompt files already bundled inside the installed plugin package over that terminal and verifies their SHA-256 digest in a staging directory before moving them into place — it does **not** download executable code from GitHub at runtime.
+- **Paired-host terminal execution**: When you target a paired Orca environment (`env:<name>`), the plugin worker runs `owlgate ... --json` commands inside a temporary Orca terminal (`orca terminal create` / `read` / `close`) on that paired host to load status, dry-run policies, save `.owlgate/policy.yaml`, and update `presence` / `pause` (paired remote hosts must run a matching CLI protocol; outdated CLIs prompt you to sync). When you click **Install / Reinstall CLI** for a paired host, the plugin streams the reviewed CLI, policy/rubric, and prompt files already bundled inside the installed plugin package over that terminal and verifies their SHA-256 digest in a staging directory before moving them into place — it does **not** download executable code from GitHub at runtime.
 - **PATH shims & state written outside the plugin directory**:
   - **Local Linux / macOS**:
     - `~/.local/bin/owlgate`: executable PATH shim marked with `# owlgate-plugin-shim` pointing to the plugin's bundled `bin/owlgate.mjs`. Existing unmanaged files or symlinks without the marker are never overwritten.
@@ -101,12 +110,12 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
     - `%LOCALAPPDATA%\owlgate\owlgate.cmd`: PATH shim marked with `rem owlgate-plugin-shim`. Existing unmanaged scripts or symlinks without the marker are never overwritten.
     - `%USERPROFILE%\.local\state\owlgate\`: local SQLite state and exported diagnostic logs.
   - **Paired remote Linux / macOS** (created only when you explicitly install/sync the CLI on that paired host):
-    - `~/.local/share/owlgate/`: synced bundled CLI (`bin/`), default policies (`policy/`), and prompt templates (`prompts/`).
+    - `~/.local/share/owlgate/`: synced bundled CLI (`bin/`), default policies & built-in rubrics (`policy/`, `policy/rubrics/`), and prompt templates (`prompts/`).
     - `~/.local/bin/owlgate`: executable PATH shim marked with `# owlgate-plugin-shim` (existing unmanaged binaries or symlinks are preserved untouched).
   - **Paired remote Windows** (created only when you explicitly install/sync the CLI on that paired host):
-    - `%LOCALAPPDATA%\owlgate\`: synced bundled CLI (`bin/`), default policies (`policy/`), prompt templates (`prompts/`), and marker-guarded `owlgate.cmd`.
-  - **Per-repository files** (created only when you run `owlgate init` or save policy settings):
-    - `.owlgate/policy.yaml`, and either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
+    - `%LOCALAPPDATA%\owlgate\`: synced bundled CLI (`bin/`), default policies & built-in rubrics (`policy/`, `policy/rubrics/`), prompt templates (`prompts/`), and marker-guarded `owlgate.cmd`.
+  - **Per-repository files** (created only when you run `owlgate init`, create a repo rubric template, or save policy settings):
+    - `.owlgate/policy.yaml`, optional custom rubrics under `.owlgate/rubrics/*.md`, and either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
 
 ### Uninstalling & Cleaning Up
 
@@ -124,14 +133,17 @@ fi
 for rel in \
   bin/owlgate.mjs bin/owlgate.bundle.mjs \
   policy/default.yaml policy/l2-rules.yaml \
+  policy/rubrics/reviewer-lean-diff.md policy/rubrics/reviewer-new-comments.md \
+  policy/rubrics/oracle-plan-sharpen.md policy/rubrics/oracle-decide-premortem.md \
   prompts/reviewer.md prompts/oracle-plan.md prompts/oracle-decide.md prompts/oracle-arbitrate.md; do
   sub="${rel%%/*}"
   p="$HOME/.local/share/owlgate/$rel"
-  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
+  parent="$(dirname "$p")"
+  if [ ! -L "$HOME/.local/share/owlgate" ] && [ ! -L "$HOME/.local/share/owlgate/$sub" ] && [ ! -L "$parent" ] && [ -f "$p" ] && [ ! -L "$p" ]; then
     rm -f "$p"
   fi
 done
-rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
+rmdir ~/.local/share/owlgate/bin ~/.local/share/owlgate/policy/rubrics ~/.local/share/owlgate/policy ~/.local/share/owlgate/prompts ~/.local/share/owlgate 2>/dev/null || true
 ```
 
 **Windows (PowerShell):**
@@ -152,13 +164,16 @@ if (Test-Path -LiteralPath $shim -PathType Leaf) {
 $manifestFiles = @(
   'bin\owlgate.mjs', 'bin\owlgate.bundle.mjs',
   'policy\default.yaml', 'policy\l2-rules.yaml',
+  'policy\rubrics\reviewer-lean-diff.md', 'policy\rubrics\reviewer-new-comments.md',
+  'policy\rubrics\oracle-plan-sharpen.md', 'policy\rubrics\oracle-decide-premortem.md',
   'prompts\reviewer.md', 'prompts\oracle-plan.md', 'prompts\oracle-decide.md', 'prompts\oracle-arbitrate.md'
 )
 if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -LiteralPath $ogDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
   foreach ($rel in $manifestFiles) {
     $subDir = Join-Path $ogDir ($rel.Split('\')[0])
     $p = Join-Path $ogDir $rel
-    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $parentDir = Split-Path -Parent $p
+    if ((Test-Path -LiteralPath $subDir -PathType Container) -and -not ((Get-Item -LiteralPath $subDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path -LiteralPath $parentDir -PathType Container) -and -not ((Get-Item -LiteralPath $parentDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       if (Test-Path -LiteralPath $p -PathType Leaf) {
         $f = Get-Item -LiteralPath $p -Force
         if (-not ($f.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -167,7 +182,7 @@ if ((Test-Path -LiteralPath $ogDir -PathType Container) -and -not ((Get-Item -Li
       }
     }
   }
-  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
+  foreach ($dir in (Join-Path $ogDir 'bin'), (Join-Path $ogDir 'policy\rubrics'), (Join-Path $ogDir 'policy'), (Join-Path $ogDir 'prompts'), $ogDir) {
     if ((Test-Path -LiteralPath $dir -PathType Container) -and -not ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
       if (-not (Get-ChildItem -LiteralPath $dir -Force)) { Remove-Item -LiteralPath $dir -Force }
     }
@@ -200,6 +215,8 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [Architecture & Extending Policy](./docs/guide/extending.md)
 - [Protocol, Schemas & Storage](./docs/protocol.md)
 - [ADR-0003: Oracle + Reviewer Policy Layer](./docs/adr/0003-oracle-reviewer-policy-layer.md)
+- [ADR-0010: Composable Rubrics](./docs/adr/0010-composable-rubrics.md)
+- [ADR-0012: Drop Legacy Compatibility Shims](./docs/adr/0012-drop-legacy-compat-and-simplify-architecture.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 3.3.0 -->
+<!-- owlgate:showcase-synced 4.0.1 -->
