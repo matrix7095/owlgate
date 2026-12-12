@@ -282,7 +282,14 @@ function mapRemoteProjectQualityReport(raw: Record<string, unknown>) {
     }),
     rubricStats: mapObjList(raw["rubricStats"], (rs) => {
       const rubricId = asStr(rs["rubricId"]);
-      return rubricId ? { rubricId, total: asCount(rs["total"]), overruled: asCount(rs["overruled"]) } : null;
+      if (!rubricId) return null;
+      const total = asCount(rs["total"]);
+      const overruled = asCount(rs["overruled"]);
+      const rawRate = rs["effectiveFalsePositiveRate"];
+      const effectiveFalsePositiveRate = typeof rawRate === "number" && Number.isFinite(rawRate)
+        ? rawRate
+        : (total > 0 ? overruled / total : 0);
+      return { rubricId, total, overruled, effectiveFalsePositiveRate };
     }),
   };
 }

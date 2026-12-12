@@ -8,7 +8,7 @@ import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
-import { detectDefaultBranch, parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
+import { detectDefaultBranch, parseNumstatZ, readRegisteredLinkedWorktreePaths, resolveEffectivePrimaryRoot, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
@@ -29,7 +29,7 @@ import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
-import { buildProjectQualityReportViews, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
+import { buildProjectQualityReportViews, canonicalProjectPathKey, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
 
 export { buildWorktreePipelines };
 export type {
@@ -424,10 +424,34 @@ export async function buildV1PanelSnapshot(
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
     const rubricsCatalog: RubricCatalogItemView[] = formatRubricCatalogViews(rubricCat.docs);
     const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 86_400_000).toISOString();
-    const projectReports = buildProjectQualityReportViews(
-      store.readReviewerCasesHistory({ sinceIso: since30d, limit: 300 }),
-      { windowDays: 30, resolvePrimary: (wt) => (existsSync(wt) ? primaryRoot(wt) : null) },
-    );
+    const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
+    const effPrimaryRoots = new Map<string, string | null>();
+    const cachedEffectivePrimary = (wt: string): string | null => {
+      const k = canonicalProjectPathKey(wt);
+      if (!effPrimaryRoots.has(k)) effPrimaryRoots.set(k, resolveEffectivePrimaryRoot(wt));
+      return effPrimaryRoots.get(k) ?? null;
+    };
+    const livePrimarySet = new Set<string>();
+    for (const r of repos) {
+      const p = cachedEffectivePrimary(r.path);
+      if (p) livePrimarySet.add(p);
+    }
+    for (const { c } of entries30d) {
+      const p = cachedEffectivePrimary(c.worktreePath);
+      if (p) livePrimarySet.add(p);
+    }
+    const registeredPrimaryByWorktreeKey = new Map<string, string>();
+    for (const prim of livePrimarySet) {
+      for (const linked of readRegisteredLinkedWorktreePaths(prim)) {
+        const lk = canonicalProjectPathKey(linked);
+        if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
+      }
+    }
+    const projectReports = buildProjectQualityReportViews(entries30d, {
+      windowDays: 30,
+      resolveEffectivePrimary: cachedEffectivePrimary,
+      registeredPrimaryByWorktreeKey,
+    });
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,

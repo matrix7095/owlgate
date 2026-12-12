@@ -617,7 +617,7 @@ const CATALOG = {
   timeline_project_kpi_first_pass: ["First-pass", "首轮通过"],
   timeline_project_kpi_reviews: ["Reviews", "完成审查"],
   timeline_project_median_round: ["Median round time", "单轮耗时中位数"],
-  timeline_project_multi_blockers: ["Multi-round blockers", "跨轮未解阻断"],
+  timeline_project_multi_blockers: ["Multi-round blockers", "跨轮阻断"],
   timeline_project_report_desc: ["{firstPass}/{total} first-pass", "首轮通过 {firstPass}/{total}"],
   timeline_project_report_title: ["Last 30 days", "近 30 天审查"],
   timeline_project_rubric_counts: ["{total} hit(s) · {overruled} overruled", "{total} 条 · 驳回 {overruled}"],

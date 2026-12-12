@@ -1,13 +1,35 @@
+import { realpathSync } from "node:fs";
 import { nonEmptyString, parseRoundResultJson } from "../../kernel/case-summary.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../plugin/worktree-path.js";
+
+export function canonicalProjectPathKey(raw: string | null | undefined): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let resolved = trimmed;
+  if (!(process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")))) {
+    try {
+      resolved = realpathSync.native(trimmed);
+    } catch {
+      resolved = trimmed;
+    }
+  }
+  return normalizeWorktreePath(resolved);
+}
+
+export const isVerifiedRepoSlug = (repo: string | null | undefined): boolean =>
+  Boolean(repo && /^[^/\\:\s]+\/[^/\\:\s]+$/.test(repo) && !/^local\//i.test(repo));
+
+const isExplicitFilesystemRoot = (repo: string | null | undefined): boolean =>
+  Boolean(repo && (repo.startsWith("/") || repo.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(repo)));
 
 export interface ReportProjectScope {
   readonly repo: string;
   readonly verifiedOrigin: boolean;
   readonly repoRoot: string;
   readonly primaryRoot: string;
-  readonly hasConflictingLocalSlug?: boolean;
+  readonly registeredWorktreeKeys?: ReadonlySet<string>;
 }
 
 export interface HotspotFileStat {
@@ -21,6 +43,7 @@ export interface ProjectRubricBriefStat {
   readonly rubricId: string;
   readonly total: number;
   readonly overruled: number;
+  readonly effectiveFalsePositiveRate: number;
 }
 
 export interface ReviewerQualitySummary {
@@ -30,6 +53,7 @@ export interface ReviewerQualitySummary {
   readonly medianRoundDurationMs: number | null;
   readonly multiRoundBlockers: number;
   readonly hotspotFiles: readonly HotspotFileStat[];
+  readonly rubricStats: readonly ProjectRubricBriefStat[];
 }
 
 export interface ProjectQualityReportView extends ReviewerQualitySummary {
@@ -51,29 +75,43 @@ export function matchesReportProjectScope(
   target: { readonly repo: string; readonly worktreePath: string },
   scope: ReportProjectScope,
   opts: {
-    readonly resolvePrimary?: (worktreePath: string) => string | null;
+    readonly resolveEffectivePrimary?: (worktreePath: string) => string | null;
     readonly pathExists?: (worktreePath: string) => boolean;
-    readonly onAmbiguousRemovedWorktree?: (worktreePath: string) => void;
+    readonly onUnprovenRemovedWorktree?: (worktreePath: string) => void;
   } = {},
 ): boolean {
-  const normWt = normalizeWorktreePath(target.worktreePath);
-  const matchesLineage = (): boolean => {
-    if (!normWt) return false;
-    if (normWt === scope.primaryRoot || normWt === scope.repoRoot) return true;
-    if (scope.primaryRoot && normWt.startsWith(`${scope.primaryRoot}/`)) return true;
-    const resolved = opts.resolvePrimary ? normalizeWorktreePath(opts.resolvePrimary(target.worktreePath)) : "";
-    return Boolean(resolved && resolved === scope.primaryRoot);
+  const scopePrimaryKey = canonicalProjectPathKey(scope.primaryRoot);
+  const scopeRepoKey = canonicalProjectPathKey(scope.repoRoot);
+  const wtKey = canonicalProjectPathKey(target.worktreePath);
+
+  const hasVerifiedWorktreeLineage = (): boolean => {
+    if (!wtKey || !scopePrimaryKey) return false;
+    if (wtKey === scopePrimaryKey || (scopeRepoKey && wtKey === scopeRepoKey)) return true;
+    if (scope.registeredWorktreeKeys?.has(wtKey)) return true;
+    const resolved = opts.resolveEffectivePrimary ? canonicalProjectPathKey(opts.resolveEffectivePrimary(target.worktreePath)) : "";
+    return Boolean(resolved && resolved === scopePrimaryKey);
   };
 
   if (scope.verifiedOrigin) {
-    if (target.repo === scope.repo) return true;
-    return (target.repo === "" || /^local\//i.test(target.repo)) && matchesLineage();
+    if (target.repo.toLowerCase() === scope.repo.toLowerCase()) return true;
+    if (target.repo === "" || /^local\//i.test(target.repo)) {
+      if (hasVerifiedWorktreeLineage()) return true;
+      const expectedLocal = `local/${scope.repo.split("/").pop()?.toLowerCase() ?? ""}`;
+      if (target.repo.toLowerCase() === expectedLocal && opts.pathExists && !opts.pathExists(target.worktreePath)) {
+        opts.onUnprovenRemovedWorktree?.(target.worktreePath);
+      }
+      return false;
+    }
+    return false;
   }
 
-  if (matchesLineage()) return true;
-  if (target.repo === scope.repo && opts.pathExists && !opts.pathExists(target.worktreePath)) {
-    if (!scope.hasConflictingLocalSlug) return true;
-    opts.onAmbiguousRemovedWorktree?.(target.worktreePath);
+  const targetRepoLower = target.repo.toLowerCase();
+  const scopeRepoLower = scope.repo.toLowerCase();
+  if ((targetRepoLower === scopeRepoLower || !isVerifiedRepoSlug(target.repo)) && hasVerifiedWorktreeLineage()) {
+    return true;
+  }
+  if (targetRepoLower === scopeRepoLower && opts.pathExists && !opts.pathExists(target.worktreePath)) {
+    opts.onUnprovenRemovedWorktree?.(target.worktreePath);
   }
   return false;
 }
@@ -101,6 +139,7 @@ export function computeReviewerQualitySummary(
   let reviewedCases = 0, firstPassCount = 0, totalValidRounds = 0, multiRoundBlockers = 0;
   const timedDurations: number[] = [];
   const fileMap = new Map<string, { readonly cases: Set<string>; findingsCount: number; blockerCount: number }>();
+  const rubricMap = new Map<string, { total: number; overruled: number }>();
 
   for (const { c, rounds, findings } of entries) {
     if (c.role !== "reviewer" || c.kind !== "review") continue;
@@ -129,8 +168,16 @@ export function computeReviewerQualitySummary(
 
     const seenFindingIds = new Set<string>();
     for (const f of findings) {
-      if (seenFindingIds.has(f.findingId) || f.status === "overruled") continue;
+      if (seenFindingIds.has(f.findingId)) continue;
       seenFindingIds.add(f.findingId);
+      const rid = nonEmptyString(f.rubricId);
+      if (rid) {
+        const cur = rubricMap.get(rid) ?? { total: 0, overruled: 0 };
+        cur.total += 1;
+        if (f.status === "overruled") cur.overruled += 1;
+        rubricMap.set(rid, cur);
+      }
+      if (f.status === "overruled") continue;
       if (f.severity === "blocker" && f.lastRound > f.firstRound) multiRoundBlockers += 1;
       const normFile = normFindingFile(f.file);
       if (!normFile) continue;
@@ -145,8 +192,18 @@ export function computeReviewerQualitySummary(
   const hotspotFiles: HotspotFileStat[] = [...fileMap.entries()]
     .filter(([, b]) => b.cases.size >= 2)
     .map(([file, b]) => ({ file, casesCount: b.cases.size, findingsCount: b.findingsCount, blockerCount: b.blockerCount }))
-    .sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || b.blockerCount - a.blockerCount || a.file.localeCompare(b.file))
+    .sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || a.file.localeCompare(b.file))
     .slice(0, Math.max(1, maxHotspotFiles));
+
+  const rubricStats: ProjectRubricBriefStat[] = [...rubricMap.entries()]
+    .map(([rubricId, s]) => ({
+      rubricId,
+      total: s.total,
+      overruled: s.overruled,
+      effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0,
+    }))
+    .sort((a, b) => b.overruled - a.overruled || b.total - a.total || a.rubricId.localeCompare(b.rubricId))
+    .slice(0, 5);
 
   return {
     reviewedCases,
@@ -155,6 +212,7 @@ export function computeReviewerQualitySummary(
     medianRoundDurationMs: computeMedianMs(timedDurations),
     multiRoundBlockers,
     hotspotFiles,
+    rubricStats,
   };
 }
 
@@ -162,43 +220,93 @@ export function buildProjectQualityReportViews(
   entries: readonly ReviewerCaseHistoryEntry[],
   opts: {
     readonly windowDays?: number;
-    readonly resolvePrimary?: (worktreePath: string) => string | null;
+    readonly resolveEffectivePrimary?: (worktreePath: string) => string | null;
+    readonly registeredPrimaryByWorktreeKey?: ReadonlyMap<string, string>;
   } = {},
 ): readonly ProjectQualityReportView[] {
   const windowDays = opts.windowDays ?? 30;
+  const reviewerEntries = entries.filter((e) => e.c.role === "reviewer" && e.c.kind === "review");
+  const resolvedPrimaryByEntry = new Map<ReviewerCaseHistoryEntry, string | null>();
+  const verifiedSlugByPrimaryKey = new Map<string, string | "ambiguous">();
+  const primaryPathByVerifiedSlug = new Map<string, string>();
+  const canonicalSlugByLower = new Map<string, string>();
+
+  for (const entry of reviewerEntries) {
+    const wtKey = canonicalProjectPathKey(entry.c.worktreePath);
+    const livePrim = opts.resolveEffectivePrimary ? opts.resolveEffectivePrimary(entry.c.worktreePath) : null;
+    const regPrim = !livePrim && wtKey ? (opts.registeredPrimaryByWorktreeKey?.get(wtKey) ?? null) : null;
+    const explicitPrim = !livePrim && !regPrim && isExplicitFilesystemRoot(entry.c.repo) ? entry.c.repo : null;
+    const effPrim = livePrim ?? regPrim ?? explicitPrim;
+    resolvedPrimaryByEntry.set(entry, effPrim);
+    const primKey = canonicalProjectPathKey(effPrim);
+    if (isVerifiedRepoSlug(entry.c.repo)) {
+      const slugLower = entry.c.repo.toLowerCase();
+      if (!canonicalSlugByLower.has(slugLower)) canonicalSlugByLower.set(slugLower, entry.c.repo);
+      if (effPrim && !primaryPathByVerifiedSlug.has(slugLower)) {
+        primaryPathByVerifiedSlug.set(slugLower, effPrim);
+      }
+      if (primKey) {
+        const prev = verifiedSlugByPrimaryKey.get(primKey);
+        if (prev === undefined) verifiedSlugByPrimaryKey.set(primKey, slugLower);
+        else if (prev !== slugLower) verifiedSlugByPrimaryKey.set(primKey, "ambiguous");
+      }
+    }
+  }
+
   const groups = new Map<string, {
     repo: string;
     repoRoot: string | null;
-    worktreePath: string;
-    worktreePaths: Set<string>;
+    worktreePaths: Map<string, string>;
     entries: ReviewerCaseHistoryEntry[];
   }>();
 
-  for (const entry of entries) {
+  for (const entry of reviewerEntries) {
     const { c } = entry;
-    if (c.role !== "reviewer" || c.kind !== "review") continue;
-    const primary = opts.resolvePrimary ? opts.resolvePrimary(c.worktreePath) : null;
-    const normPrimary = primary ? normalizeWorktreePath(primary) : "";
-    const normWt = normalizeWorktreePath(c.worktreePath);
-    const verifiedRepo = Boolean(c.repo && !/^local\//i.test(c.repo));
-    const groupKey = normPrimary || (verifiedRepo ? `repo:${c.repo.toLowerCase()}` : (normWt || c.repo));
+    const effPrim = resolvedPrimaryByEntry.get(entry) ?? null;
+    const primKey = canonicalProjectPathKey(effPrim);
+    const wtKey = canonicalProjectPathKey(c.worktreePath);
+    let groupKey: string;
+    let groupRepo: string;
+    let groupRoot: string | null;
+
+    if (isVerifiedRepoSlug(c.repo)) {
+      const slugLower = c.repo.toLowerCase();
+      groupKey = `repo:${slugLower}`;
+      groupRepo = canonicalSlugByLower.get(slugLower) ?? c.repo;
+      groupRoot = primaryPathByVerifiedSlug.get(slugLower) ?? effPrim;
+    } else {
+      if (!primKey) {
+        // Unproven removed local/* worktree without Git worktree ancestry — exclude rather than fabricating or polluting a live local/* project
+        continue;
+      }
+      const mappedSlug = verifiedSlugByPrimaryKey.get(primKey);
+      if (mappedSlug && mappedSlug !== "ambiguous") {
+        groupKey = `repo:${mappedSlug}`;
+        groupRepo = canonicalSlugByLower.get(mappedSlug) ?? mappedSlug;
+        groupRoot = primaryPathByVerifiedSlug.get(mappedSlug) ?? effPrim;
+      } else {
+        groupKey = `root:${primKey}`;
+        groupRepo = c.repo;
+        groupRoot = effPrim;
+      }
+    }
+
     let bucket = groups.get(groupKey);
     if (!bucket) {
       bucket = {
-        repo: c.repo,
-        repoRoot: primary ?? null,
-        worktreePath: primary ?? c.worktreePath,
-        worktreePaths: new Set<string>(),
+        repo: groupRepo,
+        repoRoot: groupRoot,
+        worktreePaths: new Map<string, string>(),
         entries: [],
       };
       groups.set(groupKey, bucket);
     }
-    if (!bucket.repoRoot && primary) {
-      bucket.repoRoot = primary;
-      bucket.worktreePath = primary;
+    if (!bucket.repoRoot && groupRoot) bucket.repoRoot = groupRoot;
+    if (groupRoot) {
+      const rk = canonicalProjectPathKey(groupRoot);
+      if (rk && !bucket.worktreePaths.has(rk)) bucket.worktreePaths.set(rk, groupRoot);
     }
-    if (normWt) bucket.worktreePaths.add(c.worktreePath);
-    if (primary) bucket.worktreePaths.add(primary);
+    if (wtKey && !bucket.worktreePaths.has(wtKey)) bucket.worktreePaths.set(wtKey, c.worktreePath);
     bucket.entries.push(entry);
   }
 
@@ -206,32 +314,17 @@ export function buildProjectQualityReportViews(
   for (const bucket of groups.values()) {
     const summary = computeReviewerQualitySummary(bucket.entries, 5);
     if (summary.reviewedCases === 0) continue;
-    const rubricMap = new Map<string, { total: number; overruled: number }>();
-    for (const { findings } of bucket.entries) {
-      const seen = new Set<string>();
-      for (const f of findings) {
-        if (seen.has(f.findingId)) continue;
-        seen.add(f.findingId);
-        const rid = nonEmptyString(f.rubricId);
-        if (!rid) continue;
-        const cur = rubricMap.get(rid) ?? { total: 0, overruled: 0 };
-        cur.total += 1;
-        if (f.status === "overruled") cur.overruled += 1;
-        rubricMap.set(rid, cur);
-      }
-    }
-    const rubricStats: ProjectRubricBriefStat[] = [...rubricMap.entries()]
-      .map(([rubricId, s]) => ({ rubricId, total: s.total, overruled: s.overruled }))
-      .sort((a, b) => b.overruled - a.overruled || b.total - a.total || a.rubricId.localeCompare(b.rubricId))
-      .slice(0, 5);
+    const orderedWorktrees = [...bucket.worktreePaths.entries()]
+      .sort(([ka], [kb]) => ka.localeCompare(kb))
+      .map(([, v]) => v);
+    const primaryWorktree = bucket.repoRoot ?? orderedWorktrees[0] ?? "";
     out.push({
       ...summary,
       repo: bucket.repo,
       repoRoot: bucket.repoRoot,
-      worktreePath: bucket.worktreePath,
-      worktreePaths: [...bucket.worktreePaths],
+      worktreePath: primaryWorktree,
+      worktreePaths: orderedWorktrees,
       windowDays,
-      rubricStats,
     });
   }
   return out;

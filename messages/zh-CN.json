@@ -572,7 +572,7 @@
   "timeline_project_kpi_first_pass": "首轮通过",
   "timeline_project_kpi_reviews": "完成审查",
   "timeline_project_median_round": "单轮耗时中位数",
-  "timeline_project_multi_blockers": "跨轮未解阻断",
+  "timeline_project_multi_blockers": "跨轮阻断",
   "timeline_project_report_desc": "首轮通过 {firstPass}/{total}",
   "timeline_project_report_title": "近 30 天审查",
   "timeline_project_rubric_counts": "{total} 条 · 驳回 {overruled}",

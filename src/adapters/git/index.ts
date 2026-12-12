@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -268,6 +268,51 @@ export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
     const primary = dirname(linked.commonDir), norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
     return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join(primary, ".git"), primary) ? primary : null;
   } catch { return null; }
+}
+
+const canonicalDiskPath = (p: string): string => {
+  try { return realpathSync.native(p); } catch { return resolve(p); }
+};
+
+export function resolveEffectivePrimaryRoot(checkoutPath: string): string | null {
+  try {
+    if (!checkoutPath.trim() || !existsSync(checkoutPath)) return null;
+    const dotGit = join(checkoutPath, ".git");
+    if (!existsSync(dotGit)) return null;
+    const st = statSync(dotGit);
+    if (st.isFile()) {
+      const prim = resolvePrimaryRepoRoot(checkoutPath);
+      return prim ? canonicalDiskPath(prim) : null;
+    }
+    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, checkoutPath)) {
+      return canonicalDiskPath(checkoutPath);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function readRegisteredLinkedWorktreePaths(primaryRoot: string): readonly string[] {
+  try {
+    const wtDir = join(primaryRoot, ".git", "worktrees");
+    if (!existsSync(wtDir) || !statSync(wtDir).isDirectory()) return [];
+    const out = new Set<string>();
+    for (const entry of readdirSync(wtDir)) {
+      const entryDir = join(wtDir, entry);
+      const gitdirFile = join(entryDir, "gitdir");
+      if (!existsSync(gitdirFile) || !statSync(gitdirFile).isFile()) continue;
+      const raw = readFileSync(gitdirFile, "utf8").trim();
+      if (!raw) continue;
+      const resolvedGit = resolve(entryDir, raw);
+      const wtPath = basename(resolvedGit) === ".git" ? dirname(resolvedGit) : resolvedGit;
+      out.add(wtPath);
+      if (existsSync(wtPath)) out.add(canonicalDiskPath(wtPath));
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
 }
 
 function stripGitDirName(dirPath: string, fallback: string): string {

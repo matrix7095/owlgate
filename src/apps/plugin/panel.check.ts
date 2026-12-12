@@ -184,8 +184,8 @@ const mkPopulatedSnapshot = (todayIso: (minutesAgo: number) => string): V1PanelS
         { file: "src/apps/plugin/v1-panel-service.ts", casesCount: 3, findingsCount: 3, blockerCount: 1 },
       ],
       rubricStats: [
-        { rubricId: "owlgate/reviewer-lean-diff", total: 12, overruled: 2 },
-        { rubricId: "owlgate/reviewer-new-comments", total: 8, overruled: 1 },
+        { rubricId: "owlgate/reviewer-lean-diff", total: 12, overruled: 2, effectiveFalsePositiveRate: 2 / 12 },
+        { rubricId: "owlgate/reviewer-new-comments", total: 8, overruled: 1, effectiveFalsePositiveRate: 1 / 8 },
       ],
     },
   ],

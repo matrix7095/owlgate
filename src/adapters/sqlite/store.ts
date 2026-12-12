@@ -370,12 +370,6 @@ export class SqliteV1Store implements StorePort {
     });
   }
 
-  listDistinctWorktreesForRepo(repo: string): readonly string[] {
-    return this.allRows("SELECT DISTINCT worktree_path FROM cases WHERE repo = ?", repo)
-      .map((r) => String(r["worktree_path"]))
-      .filter(Boolean);
-  }
-
   listRubricStatsForCases(caseIds: readonly string[]): readonly RubricStatsRecord[] {
     if (caseIds.length === 0) return [];
     const byRubric = new Map<string, { total: number; overruled: number; resolved: number; open: number; upheld: number }>();

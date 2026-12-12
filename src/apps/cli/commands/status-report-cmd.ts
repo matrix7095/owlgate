@@ -3,16 +3,18 @@ import { existsSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
-import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../../adapters/git/index.js";
+import {
+  getMergeBase, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
+  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolvePrimaryRepoRoot, resolveRepoRoot,
+} from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import {
-  buildProjectQualityReportViews, computeReviewerQualitySummary, matchesReportProjectScope,
-  type ReportProjectScope,
+  buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
+  isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
 import { actionList, summarizeActivity } from "./report-activity.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
@@ -109,6 +111,12 @@ export function handleV1Status(
     const history = store.readStatusHistory(repoFilter);
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
     const arbReviewIds = new Set(history.filter(({ c }) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map(({ c }) => c.planPath!));
+    const linkedPrimaryCache = new Map<string, string | null>();
+    const cachedLinkedPrimary = (wt: string): string | null => {
+      const k = canonicalProjectPathKey(wt);
+      if (!linkedPrimaryCache.has(k)) linkedPrimaryCache.set(k, resolvePrimaryRepoRoot(wt));
+      return linkedPrimaryCache.get(k) ?? null;
+    };
     const pipelineInputs: PipelineCaseInput[] = [], reviewers: Array<Record<string, unknown>> = [], oracles: Array<Record<string, unknown>> = [];
 
     for (const { c, rounds, findings } of history) {
@@ -123,6 +131,7 @@ export function handleV1Status(
         caseRecord: c, rounds, findings, caseTokens: tok.caseTokens, roundTokens: tok.roundTokens,
         sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !r.endedAt),
         matchedSessionIdByRound: tok.roundSessionIds,
+        repoRoot: cachedLinkedPrimary(c.worktreePath),
       });
       const common = {
         caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
@@ -180,17 +189,48 @@ export function handleV1Status(
     for (const warning of warnings) lines.push(`Warning: ${warning}`);
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
-    const primaryCache = new Map<string, string | null>();
-    const cachedPrimary = (wt: string): string | null => {
-      const k = normalizeWorktreePath(wt);
-      if (!primaryCache.has(k)) primaryCache.set(k, existsSync(wt) ? resolvePrimaryRepoRoot(wt) : null);
-      return primaryCache.get(k) ?? null;
+    const effectivePrimaryCache = new Map<string, string | null>();
+    const cachedEffectivePrimary = (wt: string): string | null => {
+      const k = canonicalProjectPathKey(wt);
+      if (!effectivePrimaryCache.has(k)) effectivePrimaryCache.set(k, resolveEffectivePrimaryRoot(wt));
+      return effectivePrimaryCache.get(k) ?? null;
     };
     const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const projectReports = buildProjectQualityReportViews(
-      store.readReviewerCasesHistory({ sinceIso: since30d, ...(repoFilter ? { repo: repoFilter } : { limit: 300 }) }),
-      { windowDays: 30, resolvePrimary: cachedPrimary },
-    );
+    const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
+    const livePrimarySet = new Set<string>();
+    if (resolvedRepoRoot) {
+      const p = cachedEffectivePrimary(resolvedRepoRoot);
+      if (p) livePrimarySet.add(p);
+    }
+    for (const { c } of entries30d) {
+      const p = cachedEffectivePrimary(c.worktreePath);
+      if (p) livePrimarySet.add(p);
+    }
+    const registeredPrimaryByWorktreeKey = new Map<string, string>();
+    for (const prim of livePrimarySet) {
+      for (const linked of readRegisteredLinkedWorktreePaths(prim)) {
+        const lk = canonicalProjectPathKey(linked);
+        if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
+      }
+    }
+    const allProjectReports = buildProjectQualityReportViews(entries30d, {
+      windowDays: 30,
+      resolveEffectivePrimary: cachedEffectivePrimary,
+      registeredPrimaryByWorktreeKey,
+    });
+    const statusPrimaryRoot = resolvedRepoRoot ? (cachedEffectivePrimary(resolvedRepoRoot) ?? resolvedRepoRoot) : null;
+    const statusScope: ReportProjectScope | null = !includeAll && repoFilter && resolvedRepoRoot && statusPrimaryRoot
+      ? {
+          repo: repoFilter,
+          verifiedOrigin: Boolean(verifiedOriginRepo),
+          repoRoot: canonicalProjectPathKey(resolvedRepoRoot),
+          primaryRoot: canonicalProjectPathKey(statusPrimaryRoot),
+          registeredWorktreeKeys: new Set(readRegisteredLinkedWorktreePaths(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
+        }
+      : null;
+    const projectReports = statusScope
+      ? allProjectReports.filter((r) => matchesReportProjectScope({ repo: r.repo, worktreePath: r.worktreePath }, statusScope, { resolveEffectivePrimary: cachedEffectivePrimary, pathExists: existsSync }))
+      : allProjectReports;
     return {
       ...okOutput("status", {
         ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
@@ -222,8 +262,19 @@ export async function handleV1StatusAsync(
   return handleV1Status(args, ctx, cliVersion);
 }
 
+export interface ReportGitDeps {
+  readonly isDirectory?: (dir: string) => boolean;
+  readonly pathExists?: (dir: string) => boolean;
+  readonly resolveRepoRoot?: (dir: string) => string;
+  readonly resolveOriginUrl?: (repoRoot: string) => string | null;
+  readonly resolvePrimaryRepoName?: (repoRoot: string) => string;
+  readonly resolveEffectivePrimaryRoot?: (checkoutPath: string) => string | null;
+  readonly readRegisteredLinkedWorktreePaths?: (primaryRoot: string) => readonly string[];
+  readonly isRenamedWorktreeLineage?: (repoRoot: string, c: Pick<CaseRecord, "branch" | "lastReviewedSha">, headSha: string | null) => boolean;
+}
+
 export function handleV1Report(
-  args: ParsedArgs, ctx: CliRuntimeContext,
+  args: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {},
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   const sinceRaw = stringFlag(args.flags, "since"), daysRaw = stringFlag(args.flags, "days");
   const projectFlag = boolFlag(args.flags, "project"), repoRootFlag = stringFlag(args.flags, "repo-root");
@@ -235,31 +286,49 @@ export function handleV1Report(
     }
     daysWindow = Number(daysRaw.trim());
   }
+  const isDirFn = deps.isDirectory ?? ((d: string) => statSync(d).isDirectory());
+  const pathExistsFn = deps.pathExists ?? existsSync;
+  const resolveRootFn = deps.resolveRepoRoot ?? resolveRepoRoot;
+  const resolveOriginFn = deps.resolveOriginUrl ?? resolveOriginUrl;
+  const resolveNameFn = deps.resolvePrimaryRepoName ?? resolvePrimaryRepoName;
+  const resolveEffPrimFn = deps.resolveEffectivePrimaryRoot ?? resolveEffectivePrimaryRoot;
+  const readRegWorktreesFn = deps.readRegisteredLinkedWorktreePaths ?? readRegisteredLinkedWorktreePaths;
+  const renamedLineageFn = deps.isRenamedWorktreeLineage ?? isRenamedWorktreeLineage;
+
   const wantProject = projectFlag || args.flags.has("repo-root");
-  let baseScope: Omit<ReportProjectScope, "hasConflictingLocalSlug"> | null = null;
+  let projectScope: ReportProjectScope | null = null;
+  let displayPrimaryRoot: string | null = null;
   if (wantProject) {
     if (args.flags.has("repo-root") && !repoRootFlag?.trim()) {
       return errorOutput("report", "INVALID_REPO_ROOT", "Expected a directory path after --repo-root.", 2);
     }
-    const targetDir = repoRootFlag?.trim() ? resolve(ctx.cwd, repoRootFlag) : ctx.cwd;
+    const rawTarget = repoRootFlag?.trim() ?? "";
+    const targetDir = rawTarget
+      ? (/^[A-Za-z]:[\\/]/.test(rawTarget) || rawTarget.startsWith("//") || rawTarget.startsWith("\\\\") ? rawTarget : resolve(ctx.cwd, rawTarget))
+      : ctx.cwd;
     try {
-      if (!statSync(targetDir).isDirectory()) throw new Error("Not a directory");
-      const resolvedRoot = resolveRepoRoot(targetDir);
-      const originUrl = resolveOriginUrl(resolvedRoot);
-      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRoot));
-      const verifiedOrigin = Boolean(originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug));
-      const primary = resolvePrimaryRepoRoot(resolvedRoot) ?? resolvedRoot;
-      baseScope = {
+      if (!isDirFn(targetDir)) throw new Error("Not a directory");
+      const resolvedRoot = resolveRootFn(targetDir);
+      const originUrl = resolveOriginFn(resolvedRoot);
+      const slug = parseRepoSlugFromUrl(originUrl, resolveNameFn(resolvedRoot));
+      const verifiedOrigin = Boolean(originUrl && isVerifiedRepoSlug(slug));
+      const primary = resolveEffPrimFn(resolvedRoot) ?? resolvedRoot;
+      displayPrimaryRoot = primary;
+      const registeredWorktreeKeys = new Set(
+        readRegWorktreesFn(primary).map(canonicalProjectPathKey).filter(Boolean),
+      );
+      projectScope = {
         repo: slug,
         verifiedOrigin,
-        repoRoot: normalizeWorktreePath(resolvedRoot),
-        primaryRoot: normalizeWorktreePath(primary),
+        repoRoot: canonicalProjectPathKey(resolvedRoot),
+        primaryRoot: canonicalProjectPathKey(primary),
+        registeredWorktreeKeys,
       };
     } catch {
       return errorOutput("report", "INVALID_REPO_ROOT", `Cannot resolve Git repository at "${targetDir}".`, 2);
     }
   }
-  const defaultWindowDays = wantProject ? 30 : null;
+  const defaultWindowDays = wantProject && !sinceRaw ? 30 : null;
   const effectiveDays = daysWindow ?? defaultWindowDays;
   const sinceMs = sinceRaw
     ? Date.parse(sinceRaw)
@@ -268,34 +337,18 @@ export function handleV1Report(
   const sinceIso = new Date(sinceMs).toISOString();
 
   return withV1Store(ctx, (store) => {
-    const primaryCache = new Map<string, string | null>();
-    const cachedPrimary = (wt: string): string | null => {
-      const k = normalizeWorktreePath(wt);
-      if (!primaryCache.has(k)) primaryCache.set(k, existsSync(wt) ? resolvePrimaryRepoRoot(wt) : null);
-      return primaryCache.get(k) ?? null;
+    const effectivePrimaryCache = new Map<string, string | null>();
+    const cachedEffectivePrimary = (wt: string): string | null => {
+      const k = canonicalProjectPathKey(wt);
+      if (!effectivePrimaryCache.has(k)) effectivePrimaryCache.set(k, resolveEffPrimFn(wt));
+      return effectivePrimaryCache.get(k) ?? null;
     };
-    let projectScope: ReportProjectScope | null = null;
-    if (baseScope) {
-      let hasConflictingLocalSlug = false;
-      if (!baseScope.verifiedOrigin) {
-        for (const wt of store.listDistinctWorktreesForRepo(baseScope.repo)) {
-          if (!existsSync(wt)) continue;
-          const normWt = normalizeWorktreePath(wt);
-          const prim = normalizeWorktreePath(cachedPrimary(wt) ?? wt);
-          if (prim && prim !== baseScope.primaryRoot && normWt !== baseScope.repoRoot && !normWt.startsWith(`${baseScope.primaryRoot}/`)) {
-            hasConflictingLocalSlug = true;
-            break;
-          }
-        }
-      }
-      projectScope = { ...baseScope, hasConflictingLocalSlug };
-    }
-    const ambiguousRemovedPaths = new Set<string>();
+    const unprovenRemovedPaths = new Set<string>();
     const inScope = (target: { readonly repo: string; readonly worktreePath: string }): boolean =>
       !projectScope || matchesReportProjectScope(target, projectScope, {
-        resolvePrimary: cachedPrimary,
-        pathExists: existsSync,
-        onAmbiguousRemovedWorktree: (wt) => { ambiguousRemovedPaths.add(normalizeWorktreePath(wt) || wt); },
+        resolveEffectivePrimary: cachedEffectivePrimary,
+        pathExists: pathExistsFn,
+        onUnprovenRemovedWorktree: (wt) => { unprovenRemovedPaths.add(canonicalProjectPathKey(wt) || wt); },
       });
 
     const cases = store.listCases({ sinceIso }).filter(inScope);
@@ -307,7 +360,11 @@ export function handleV1Report(
     const skipped = reviews.filter((c) => c.status === "skipped"), tampered = reviews.filter((c) => c.status === "tampered");
     const humanNeeded = cases.filter((c) => c.status === "human");
 
-    const planKey = (c: CaseRecord) => JSON.stringify([c.repo, c.planPath, c.planHash]);
+    const planKey = (c: CaseRecord) => JSON.stringify([
+      projectScope ? projectScope.repo.toLowerCase() : c.repo.toLowerCase(),
+      c.planPath ? (canonicalProjectPathKey(c.planPath) || c.planPath) : null,
+      c.planHash,
+    ]);
     const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
     for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(inScope)) {
       const last = rounds.get(c.caseId);
@@ -334,7 +391,8 @@ export function handleV1Report(
       const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
       const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
       const approval = sameBranch ?? eligible?.find(({ plan }) =>
-        plan.worktreePath === c.worktreePath && isRenamedWorktreeLineage(c.worktreePath, plan, evidence?.headSha ?? null));
+        canonicalProjectPathKey(plan.worktreePath) === canonicalProjectPathKey(c.worktreePath) &&
+        renamedLineageFn(c.worktreePath, plan, evidence?.headSha ?? null));
       const planCaseId = approval?.plan.caseId ?? null;
       const unconfirmed = !planCaseId && Boolean(c.planHash || c.planPath || !last);
       return { caseId: c.caseId, branch: c.branch, planCaseId, unconfirmed };
@@ -382,14 +440,14 @@ export function handleV1Report(
     const { activity, usage } = summarizeActivity(activityRows, includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
     const reviewerHistory = store.readReviewerCasesHistory({ sinceIso }).filter(({ c }) => inScope(c));
     const quality = computeReviewerQualitySummary(reviewerHistory);
-    const warnings = ambiguousRemovedPaths.size > 0 && projectScope
-      ? [`Excluded ${ambiguousRemovedPaths.size} removed worktree path(s) under shared slug "${projectScope.repo}" that could not be disambiguated.`]
+    const warnings = unprovenRemovedPaths.size > 0 && projectScope
+      ? [`Excluded ${unprovenRemovedPaths.size} removed worktree path(s) under "${projectScope.repo}" without verified worktree ancestry.`]
       : [];
 
     const summary = {
       since: sinceIso, totalCases: cases.length,
       scope: projectScope
-        ? { mode: "project" as const, repo: projectScope.repo, repoRoot: projectScope.primaryRoot, days: effectiveDays }
+        ? { mode: "project" as const, repo: projectScope.repo, repoRoot: displayPrimaryRoot ?? projectScope.primaryRoot, days: effectiveDays }
         : { mode: "all" as const, days: effectiveDays },
       windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
       attention, activity, ...(usage ? { usage } : {}),

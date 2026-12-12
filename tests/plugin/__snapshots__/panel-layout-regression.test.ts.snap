@@ -753,7 +753,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Text[muted] "单轮耗时中位数"
               Text[weight="medium"] "46s"
             Row
-              Text[muted] "跨轮未解阻断"
+              Text[muted] "跨轮阻断"
               Text[weight="medium"] "2"
             Stack
               Separator

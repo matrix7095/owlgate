@@ -88,6 +88,13 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
         return errorOutput(cmd, "INVALID_REPO_ROOT", `Expected one directory path after --repo-root. Usage: ${usage}`, 2);
       }
     }
+    if (cmd === "report") {
+      for (const boolOpt of ["project", "usage"] as const) {
+        if (argv.filter((t) => t === `--${boolOpt}` || t.startsWith(`--${boolOpt}=`)).length > 1) {
+          return errorOutput(cmd, "INVALID_ARGUMENT", `Expected at most one --${boolOpt} flag. Usage: ${usage}`, 2);
+        }
+      }
+    }
   }
   try {
     const versionRes = () => okOutput("version", { version: CLI_VERSION, protocolVersion: PROTOCOL_VERSION, protocolRange: PROTOCOL_RANGE, nodeVersion: process.version });
