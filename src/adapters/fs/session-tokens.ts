@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import fs, { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
@@ -49,11 +49,35 @@ function extractCodexSessionId(fp: string, head: string): string | undefined {
   return UUID_TAIL_RE.exec(fp)?.[1];
 }
 
+interface CachedDir<T> { readonly dirMtimeMs: number; readonly checkedAt: number; readonly lastMissRescanAt: number; readonly items: readonly T[]; }
 const setBounded = <K, V>(map: Map<K, V>, max: number, key: K, val: V): V => { if (!map.has(key) && map.size >= max) map.delete(map.keys().next().value!); map.set(key, val); return val; };
 const SHARED_TOKEN_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly tokens: number | null }>(), SHARED_PREFIX_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly text: string }>();
 const SHARED_HEADER_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly item: IndexedFile | null }>(), SHARED_AGY_ENTRY_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly entry: AgyDirEntry }>();
-const SHARED_JSONL_DIR_CACHE = new Map<string, { readonly dirMtimeMs: number; readonly checkedAt: number; readonly items: readonly IndexedFile[] }>(), SHARED_AGY_ROOT_CACHE = new Map<string, { readonly dirMtimeMs: number; readonly checkedAt: number; readonly items: readonly AgyDirEntry[] }>();
+const SHARED_JSONL_DIR_CACHE = new Map<string, CachedDir<IndexedFile>>(), SHARED_AGY_ROOT_CACHE = new Map<string, CachedDir<AgyDirEntry>>();
 const SHARED_RESOLVERS = new Map<string, LocalTranscriptTokenResolver>();
+
+function scanDirWithCache<T>(
+  cache: Map<string, CachedDir<T>>, key: string, dir: string, state: DirScanState,
+  itemKey: (x: T) => string, refreshKnown: (prev: readonly T[]) => readonly T[], enumerate: () => readonly T[],
+): readonly T[] {
+  const dirSt = fs.statSync(dir, { throwIfNoEntry: false });
+  if (!dirSt?.isDirectory()) return [];
+  const now = Date.now(), cached = cache.get(key);
+  if (cached && cached.dirMtimeMs === dirSt.mtimeMs) {
+    if (!state.force) {
+      state.usedCache = true;
+      if (now - cached.checkedAt < DIR_CACHE_TTL_MS) return cached.items;
+      const refreshed = refreshKnown(cached.items);
+      setBounded(cache, MAX_DIR_CACHE, key, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, lastMissRescanAt: cached.lastMissRescanAt, items: refreshed });
+      return refreshed;
+    }
+    if (now - cached.lastMissRescanAt < DIR_CACHE_TTL_MS) return cached.items;
+  }
+  const items = enumerate();
+  const changed = !cached || cached.dirMtimeMs !== dirSt.mtimeMs || items.length !== cached.items.length || items.some((x, i) => itemKey(x) !== itemKey(cached.items[i]!));
+  setBounded(cache, MAX_DIR_CACHE, key, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, lastMissRescanAt: state.force && !changed ? now : 0, items });
+  return items;
+}
 
 function collectRoundNeedles(r: TranscriptRoundInput): readonly string[] {
   const out: string[] = [];
@@ -64,33 +88,34 @@ function collectRoundNeedles(r: TranscriptRoundInput): readonly string[] {
   return out;
 }
 
+function loadJsonlItem(
+  kind: string, fp: string,
+  parse: (fp: string, st: { readonly birthtimeMs: number; readonly mtimeMs: number; readonly size: number }, head: string) => IndexedFile | null,
+): IndexedFile | null {
+  try {
+    const st = fs.statSync(fp, { throwIfNoEntry: false });
+    if (!st?.isFile()) return null;
+    const hKey = `${kind}\0${fp}`, prev = SHARED_HEADER_CACHE.get(hKey);
+    if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.item;
+    const item = parse(fp, st, readSliceUtf8(fp, 0, HEAD_BYTES));
+    setBounded(SHARED_HEADER_CACHE, MAX_FILE_CACHE, hKey, { size: st.size, mtimeMs: st.mtimeMs, item });
+    return item;
+  } catch { return null; }
+}
+
 function scanJsonlDirCached(
   kind: string, dir: string, state: DirScanState,
   parse: (fp: string, st: { readonly birthtimeMs: number; readonly mtimeMs: number; readonly size: number }, head: string) => IndexedFile | null,
 ): readonly IndexedFile[] {
-  const dirSt = statSync(dir, { throwIfNoEntry: false });
-  if (!dirSt?.isDirectory()) return [];
-  const dirKey = `${kind}\0${dir}`, now = Date.now(), cached = SHARED_JSONL_DIR_CACHE.get(dirKey);
-  if (!state.force && cached && cached.dirMtimeMs === dirSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS) {
-    state.usedCache = true;
-    return cached.items;
-  }
-  const out: IndexedFile[] = [];
-  try {
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith(".jsonl")) continue;
-      const fp = join(dir, name);
-      try {
-        const st = statSync(fp), hKey = `${kind}\0${fp}`, prev = SHARED_HEADER_CACHE.get(hKey);
-        if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) { if (prev.item) out.push(prev.item); continue; }
-        const item = parse(fp, st, readSliceUtf8(fp, 0, HEAD_BYTES));
-        setBounded(SHARED_HEADER_CACHE, MAX_FILE_CACHE, hKey, { size: st.size, mtimeMs: st.mtimeMs, item });
-        if (item) out.push(item);
-      } catch {}
-    }
-  } catch {}
-  setBounded(SHARED_JSONL_DIR_CACHE, MAX_DIR_CACHE, dirKey, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, items: out });
-  return out;
+  return scanDirWithCache(
+    SHARED_JSONL_DIR_CACHE, `${kind}\0${dir}`, dir, state, (x) => x.path,
+    (prev) => prev.map((it) => loadJsonlItem(kind, it.path, parse)).filter((it): it is IndexedFile => it !== null),
+    () => {
+      const out: IndexedFile[] = [];
+      try { for (const name of fs.readdirSync(dir)) { if (!name.endsWith(".jsonl")) continue; const item = loadJsonlItem(kind, join(dir, name), parse); if (item) out.push(item); } } catch {}
+      return out;
+    },
+  );
 }
 
 function pickClosest<T extends { readonly startMs: number }>(items: readonly T[], startedMs: number, accept: (f: T) => boolean): T | null {
@@ -113,7 +138,7 @@ export class LocalTranscriptTokenResolver {
   }
 
   private readPrefixCached(filePath: string, maxBytes: number): string {
-    const st = statSync(filePath, { throwIfNoEntry: false });
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
     if (!st?.isFile()) return "";
     const key = `${filePath}\0${maxBytes}`, cached = SHARED_PREFIX_CACHE.get(key);
     if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.text;
@@ -193,36 +218,35 @@ export class LocalTranscriptTokenResolver {
 
   private listAgyBrainDirs(state: DirScanState): readonly AgyDirEntry[] {
     const brainRoot = join(this.homeDir, ".gemini", "antigravity-cli", "brain");
-    const rootSt = statSync(brainRoot, { throwIfNoEntry: false });
-    if (!rootSt?.isDirectory()) return [];
-    const now = Date.now(), cached = SHARED_AGY_ROOT_CACHE.get(brainRoot);
-    if (!state.force && cached && cached.dirMtimeMs === rootSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS) {
-      state.usedCache = true;
-      return cached.items;
-    }
-    const out: AgyDirEntry[] = [];
-    try {
-      for (const convId of readdirSync(brainRoot)) {
-        if (!convId || convId.startsWith(".")) continue;
-        const transcriptPath = join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+    const loadAgy = (convId: string, transcriptPath: string): AgyDirEntry | null => {
+      try {
+        const st = fs.statSync(transcriptPath, { throwIfNoEntry: false });
+        if (!st?.isFile()) return null;
+        const prev = SHARED_AGY_ENTRY_CACHE.get(transcriptPath);
+        if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.entry;
+        const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(readSliceUtf8(transcriptPath, 0, AGY_META_BYTES));
+        const parsedCreated = createdM ? Date.parse(createdM[1]!) : Number.NaN;
+        const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : (Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs);
+        const entry: AgyDirEntry = { convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs, size: st.size };
+        setBounded(SHARED_AGY_ENTRY_CACHE, MAX_FILE_CACHE, transcriptPath, { size: st.size, mtimeMs: st.mtimeMs, entry });
+        return entry;
+      } catch { return null; }
+    };
+    return scanDirWithCache(
+      SHARED_AGY_ROOT_CACHE, brainRoot, brainRoot, state, (x) => x.transcriptPath,
+      (prev) => prev.map((e) => loadAgy(e.convId, e.transcriptPath)).filter((e): e is AgyDirEntry => e !== null).sort((a, b) => b.createdMs - a.createdMs),
+      () => {
+        const out: AgyDirEntry[] = [];
         try {
-          const st = statSync(transcriptPath);
-          if (!st.isFile()) continue;
-          const prev = SHARED_AGY_ENTRY_CACHE.get(transcriptPath);
-          if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) { out.push(prev.entry); continue; }
-          const metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES);
-          const createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead);
-          const parsedCreated = createdM ? Date.parse(createdM[1]!) : Number.NaN;
-          const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : (Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs);
-          const entry: AgyDirEntry = { convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs, size: st.size };
-          setBounded(SHARED_AGY_ENTRY_CACHE, MAX_FILE_CACHE, transcriptPath, { size: st.size, mtimeMs: st.mtimeMs, entry });
-          out.push(entry);
+          for (const convId of fs.readdirSync(brainRoot)) {
+            if (!convId || convId.startsWith(".")) continue;
+            const entry = loadAgy(convId, join(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl"));
+            if (entry) out.push(entry);
+          }
         } catch {}
-      }
-    } catch {}
-    out.sort((a, b) => b.createdMs - a.createdMs);
-    setBounded(SHARED_AGY_ROOT_CACHE, MAX_DIR_CACHE, brainRoot, { dirMtimeMs: rootSt.mtimeMs, checkedAt: now, items: out });
-    return out;
+        return out.sort((a, b) => b.createdMs - a.createdMs);
+      },
+    );
   }
 
   private matchAgySessionId(r: TranscriptRoundInput, startMs: number, endMs: number, needles: readonly string[]): string | null {
@@ -250,7 +274,7 @@ export class LocalTranscriptTokenResolver {
   }
 
   private getFileTokens(agent: "claude" | "codex" | "pi", filePath: string): number | null {
-    const st = statSync(filePath, { throwIfNoEntry: false });
+    const st = fs.statSync(filePath, { throwIfNoEntry: false });
     if (!st?.isFile()) return null;
     const key = `${agent}\0${filePath}`, hit = SHARED_TOKEN_CACHE.get(key);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.tokens;
