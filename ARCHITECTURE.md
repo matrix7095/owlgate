@@ -1,36 +1,35 @@
-# Architecture
+# OwlGate architecture
 
-`owlgate` enforces strict unidirectional layering verified by `tests/arch/layering.test.ts` (`tools/arch-check.ts`):
+OwlGate selects a review policy and records the outcome. Orca runs the reviewer and Oracle sessions. The Git hosting platform enforces the required `owlgate/review` commit status when branch protection requires it. A generic Git remote relies on the local pre-push hook.
 
-```text
-apps/        CLI entrypoint (`bin/owlgate.mjs` -> `dist/owlgate.mjs`) + Orca plugin (`worker.ts`, `panel.tsx`, `verdict-editor.ts`)
-   ↓
-adapters/    All I/O (SQLite WAL, Git + Worktree Pool, Sandbox Repro, Forge HTTP APIs, Orca CLI/Host API, Agent CLI, Crypto/Keys, Frame Codec)
-extensions/  Gates, Presets, Model Providers (depends ONLY on `kernel` + `contracts`)
-   ↓
-kernel/      100% pure domain logic (`settle`, `classify`, `attestation`, `defense`, `presence`, `prompts`, `merge`, `analytics`, `review-intensity`, `model-family`)
-   ↓
-contracts/   Generated TS types & zero-runtime-import standalone Ajv validators from `contracts/schemas/*.schema.json`
-```
+## Where to make a change
 
-## Extension Seams (Section 4.2)
+| Layer | Responsibility | Start here |
+| --- | --- | --- |
+| Applications | Coordinate the CLI, plugin and shared review decisions | `src/apps/cli/dispatch.ts`, `src/apps/plugin/worker.ts`, `src/apps/shared/review-gate.ts` |
+| Adapters | Run Git, talk to Orca and the hosting platform, read files and persist records | `src/adapters/git/index.ts`, `src/adapters/orca-cli/index.ts`, `src/adapters/forge/status-port.ts` |
+| Kernel | Evaluate risk, policy, reviewer transitions and delegation with pure functions | `src/kernel/risk.ts`, `src/kernel/policy.ts`, `src/kernel/review-loop.ts`, `src/kernel/delegation.ts` |
+| Ports | Describe the interfaces for external operations | `src/ports/forge.ts`, `src/ports/orca.ts`, `src/ports/store.ts` |
+| Contracts | Define and validate data exchanged across boundaries | `contracts/schemas/cli-output.schema.json`, `src/contracts/index.ts` |
 
-1. `GateHandler` (`src/kernel/seams.ts`) — `plan-review`, `decision`, `release-qa`, `arbitration`
-2. `ModelProvider` (`src/kernel/seams.ts`) — `orca-catalog`, `external-command`
-3. `ForgeAdapter` (`src/kernel/seams.ts`) — `github`, `gitlab`, `gitea`, `generic-git`
+Each layer can import from its own row and the rows below it. The kernel cannot import Node APIs or third-party packages. See `tools/arch-check.ts` and `tests/arch/layering.test.ts`. Edit the source schemas and run `npm run contracts:generate` to refresh generated types and validators.
 
-Every seam negotiates an integer `apiVersion` (`1..1`) and passes `tests/conformance/seams.test.ts`.
+## From a plan to a push
 
-## Core Runtime Flows
+1. **Preview**. `owlgate policy test` evaluates the working changes and available candidates. It can read local configuration and query Orca. It does not dispatch a review or publish a commit status.
+2. **Plan**. `owlgate oracle plan <file>` records the plan hash and each Oracle response. At the configured round limit, unresolved items can become advisory watchpoints. The stored round distinguishes the original decision from the effective approval. See `src/apps/cli/commands/oracle-cmd.ts`.
+3. **Review**. `owlgate review` checks the worktree and selects a base commit. The reviewer uses the committed changes and trusted policy inputs. OwlGate can reuse a previous pass if the checks in `src/apps/shared/clean-sync.ts` succeed. For a new review it prepares a specification, dispatches through Orca and validates the returned conclusion. See `src/apps/cli/commands/review-cmd.ts` and `src/apps/cli/commands/review-helpers.ts`.
+4. **Resolve**. A blocking finding can lead to a follow-up review, a dispute or Oracle arbitration. The current case can change after a round ends. Compare `owlgate why HEAD` with `owlgate why <case_id>` when investigating a mismatch.
+5. **Push**. Git sends ref updates to `owlgate check-push --stdin`. The local gate evaluates each applicable target. The platform separately checks the status on the pushed commit. Inspect the returned `forgeStatus` when a local pass has no corresponding platform status. See `src/apps/cli/commands/check-push-cmd.ts`.
 
-1. **Empirical QA & Attestation (`submit` -> `verify-push` / `attest verify`)**:
-   - Locks the 4-tuple worktree quad `(head_sha, tree_sha, status_hash, stash_hash)`.
-   - Selects review intensity (`reuse` -> `skip_preflight_only` -> `diff_review` -> `full_review`).
-   - Re-runs every P0/P1 `repro` twice on `head` and once on `base` inside the 2-slot worktree pool (`.owlgate/pool/{a,b}`) with `repro.files` path safety (`INV-22`) and sanitized environment (`INV-19`).
-   - Settles under a single-winner SQLite lease (`INV-06`), writes an RFC 8785 HMAC-SHA256 signed annotated tag `refs/tags/owlgate/attest/<head_sha>`, and enforces server-side via `server` / `receive` / `detect`.
-2. **Event-Sourced WAL Ledger (`~/.local/state/owlgate/ledger.v1.sqlite`)**:
-   - `journal_mode=WAL`, `busy_timeout=5000`; append-only `events` table is the source of truth; `runs` is deterministically projected (`INV-10`).
-   - Expand-contract migrations track `schema_version`, `min_reader`, and `min_writer` with automatic pre-migration backups (retaining last 3).
-3. **Cross-Host Orca Plugin (`orca-plugin.json`)**:
-   - `trusted-worker` never opens SQLite directly; local host calls CLI via `node:child_process`, remote hosts invoke `owlgate ... --json --frame` over Orca's Host API terminal channel (`@@OG-BEGIN` / 64-char base64 / SHA-256 / `@@OG-END`), requiring zero SSH configuration.
-   - `agent.tool.before` hook (`onError: "pass"`) provides early client-side denial for `--no-verify`, default-branch force push, and `core.hooksPath` tampering.
+## State and execution boundaries
+
+`src/adapters/sqlite/store.ts` owns the SQLite database and its schema. By default it opens `~/.local/state/owlgate/owlgate.v1.sqlite`. The `OWLGATE_V1_DB_PATH` override takes precedence over `OWLGATE_STATE_DIR`. Cases hold current state. Rounds store per-attempt results. Findings, settings, delegation leases and decisions have separate tables. For a test, use an isolated home, state directory and database.
+
+The CLI starts at `bin/owlgate.mjs`. It prefers the local build when present and falls back to `bin/owlgate.bundle.mjs`. Run `npm run build` after changing bundled code. The panel in `src/apps/plugin/panel.tsx` requests snapshots from the worker. The local snapshot service reads SQLite and collects Git changes asynchronously in `src/apps/plugin/v1-panel-service.ts`.
+
+For a paired host, `src/apps/plugin/remote-host-service.ts` requests a compact host summary and the selected repository policy. `src/apps/plugin/orca-env.ts` handles transport and compatibility. Eligible status requests can reuse a scoped CLI process. The process serves framed, compressed status replies and expires after inactivity. Its input accepts refresh requests only. See `src/apps/cli/panel-status.ts` and `src/apps/shared/panel-status.ts`.
+
+## Verification
+
+Use `npm run docs:check` for command names and architecture file references. Run `npm run verify` for the full local suite. The [contributor guide](CONTRIBUTING.md) covers engineering rules and [active invariants](docs/invariants.md) list the behaviors that require extra review.
