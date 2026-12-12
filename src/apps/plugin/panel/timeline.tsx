@@ -541,8 +541,8 @@ export function TimelineView({
       <HRow wrap>
         <Text size="xs" muted>{m.timeline_diff_label({}, o)}</Text>
         <Text size="xs" muted>{m.timeline_diff_files({ scope: diff.scope === "working" ? m.timeline_diff_working({}, o) : m.timeline_diff_branch({}, o), files: diff.files }, o)}</Text>
-        <Text size="xs" weight="semibold" tone="success">{`+${diff.added.toLocaleString("en-US")}`}</Text>
-        <Text size="xs" weight="semibold" tone="danger">{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" muted>{`+${diff.added.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" muted>{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
       </HRow>
     );
 

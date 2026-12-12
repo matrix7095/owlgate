@@ -1,0 +1,320 @@
+import { Button, CodeView, Collapsible, env, files, plugin, RelativeTime, Row, Select, Separator, Skeleton, Stack, Switch, Text, type OrcaNode } from "orca";
+import {
+  formatRelativeTimeCompact, m, shouldUseNativeRelativeTime, type LocalePreference, type SupportedLocale,
+} from "../i18n/index.js";
+import type { HostOptionView, ModelOptionView, V1DiagnosticsExportResponse, V1PanelSnapshot } from "../v1-panel-service.js";
+import { formatClockTime, formatLatencySec } from "./format.js";
+import {
+  Btn, buildManualUpgradeCmd, CopyPathRow, GhostIcon, Grow, HRow, Muted,
+  SplitRow, StatusPill, SysCard, SysRow, type NoticeView, type Tone,
+} from "./primitives.js";
+
+export interface DiagHostState {
+  readonly hostId: string | null;
+  readonly loading: boolean;
+  readonly count: number;
+  readonly warnCount: number;
+  readonly reportText: string;
+}
+
+export function buildFallbackDiagText(hostId: string, snap: V1PanelSnapshot | null, warnings: readonly string[]): string {
+  const notes = [
+    ...warnings.map((w) => `[WARN] [models] ${w}`),
+    ...(snap?.hostError ? [`[WARN] [host] ${snap.hostError}`] : []),
+    ...(snap?.policy?.error ? [`[ERROR] [policy] ${snap.policy.error}`] : []),
+  ];
+  return [
+    "=== OwlGate Diagnostics ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${hostId} (CLI=${snap?.cliVersion ?? "unknown"})`,
+    ...(snap?.localCliPath ? [`CLI Path: ${snap.localCliPath}`] : []), ...(snap?.connection ? [`Connection: ${snap.connection}`] : []),
+    "", `--- Events (${notes.length}) ---`, ...(notes.length > 0 ? notes : ["(no events recorded)"]), "",
+  ].join("\n");
+}
+
+export function SystemTab(p: {
+  readonly hostId: string;
+  readonly hostLabel: string;
+  readonly currentHost: HostOptionView | undefined;
+  readonly snap: V1PanelSnapshot | null;
+  readonly isLoading: boolean;
+  readonly isRefreshing: boolean;
+  readonly isStaleSnapshot: boolean;
+  readonly lastFetchErr: string | null;
+  readonly isBusy: boolean;
+  readonly isPinging: boolean;
+  readonly isCheckingUpdate: boolean;
+  readonly pendingAction: string | null;
+  readonly cliIsOutdated: boolean;
+  readonly cliIsNewer: boolean;
+  readonly cliActionLocked: boolean;
+  readonly targetCliVersion: string | null;
+  readonly followWorkspace: boolean;
+  readonly locale: SupportedLocale;
+  readonly localePref: LocalePreference;
+  readonly models: readonly ModelOptionView[];
+  readonly modelsHostMatches: boolean;
+  readonly modelsFetchedAt: number | null;
+  readonly modelsWarnings: readonly string[];
+  readonly diag: DiagHostState;
+  readonly diagnostics: readonly string[];
+  readonly suppressAccentPrimary: boolean;
+  readonly guidanceCard: OrcaNode;
+  readonly worktreeBadgeCard: OrcaNode;
+  readonly readCurHost: () => string;
+  readonly onPing: () => void;
+  readonly onToggleFollowWorkspace: (checked: boolean) => void;
+  readonly onChangeLocale: (raw: string) => void;
+  readonly onInstallCli: (opts?: { readonly reinstall?: boolean }) => void;
+  readonly onCheckUpdate: () => void;
+  readonly onReloadDiagnostics: () => Promise<void>;
+  readonly onCopyText: (text: string, okText: string) => void;
+  readonly setNotice: (notice: NoticeView) => void;
+}) {
+  const {
+    hostId, hostLabel, currentHost, snap, isLoading, isRefreshing, isStaleSnapshot, lastFetchErr,
+    isBusy, isPinging, isCheckingUpdate, pendingAction, cliIsOutdated, cliIsNewer, cliActionLocked,
+    targetCliVersion, followWorkspace, locale, localePref, models, modelsHostMatches, modelsFetchedAt,
+    modelsWarnings, diag, diagnostics, suppressAccentPrimary, guidanceCard, worktreeBadgeCard,
+    readCurHost, onPing, onToggleFollowWorkspace, onChangeLocale, onInstallCli, onCheckUpdate,
+    onReloadDiagnostics, onCopyText, setNotice,
+  } = p;
+  const lo = { locale };
+  const isLocal = hostId === "local", stats = snap?.connectionStats;
+  const connPlatform = stats?.platform ?? currentHost?.platform ?? null;
+  const parsedLastOk = snap?.lastSuccessAt ? Date.parse(snap.lastSuccessAt) : Number.NaN;
+  const snapLastOkAtMs = Number.isFinite(parsedLastOk) ? parsedLastOk : null;
+  const connLastOkAtMs = stats?.lastOkAt ?? snapLastOkAtMs;
+  const syncLastOkAtMs = snapLastOkAtMs ?? connLastOkAtMs;
+  const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
+  const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
+  const connBadge: { readonly tone: Tone; readonly label: string } = !snap
+    ? { tone: "neutral", label: m.header_status_connecting({}, lo) }
+    : connFailed || snap.cliMissing || isStaleSnapshot
+      ? { tone: "warning", label: m.system_conn_offline({}, lo) }
+      : { tone: "success", label: m.system_conn_ok({}, lo) };
+  const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? m.system_channel_in_process({}, lo) : m.system_channel_orca_sub({}, lo);
+  const connChannel = isLocal
+    ? m.common_local_cli({}, lo)
+    : stats?.spawnsPerCall != null ? m.system_channel_spawns({ kind: chKind, spawns: String(stats.spawnsPerCall) }, lo) : chKind;
+  const hasLatency = stats?.lastRoundTripMs != null || stats?.medianRoundTripMs != null;
+  const manualUpgradeCmd = buildManualUpgradeCmd(isLocal, connPlatform, targetCliVersion ?? snap?.pluginVersion ?? "latest");
+  const globalPolicyPath = snap?.policy?.layers?.global ?? null;
+  const repoPolicyPath = snap?.policyPlaceholder ? null : snap?.policy?.layers ? (snap.policy.layers.repo ?? null)
+    : snap?.policy?.source === "repo" || snap?.policy?.source === "error" ? (snap.policy.path || null) : null;
+  const useLocalModels = modelsHostMatches && modelsFetchedAt !== null;
+  const catalogFetchedAt = useLocalModels ? modelsFetchedAt : (snap?.modelCatalog?.fetchedAt ?? null);
+  const catalogCount = useLocalModels ? models.length : (snap?.modelCatalog?.count ?? 0);
+  const catalogWarnings = useLocalModels ? modelsWarnings.length : (snap?.modelCatalog?.warningCount ?? 0);
+  const cliVersionText = snap?.cliMissing ? m.system_cli_not_installed({}, lo)
+    : snap?.cliVersion
+      ? cliIsOutdated && targetCliVersion ? `v${snap.cliVersion} → v${targetCliVersion}`
+        : cliIsNewer && targetCliVersion ? m.system_cli_newer_text({ cli: snap.cliVersion, plugin: targetCliVersion }, lo) : `v${snap.cliVersion}`
+      : "—";
+  const diagCount = diag.hostId === hostId ? diag.count : 0;
+  const diagWarnCount = (diag.hostId === hostId ? diag.warnCount : 0) + diagnostics.length;
+  const diagDesc = diagCount > 0 || diagWarnCount > 0
+    ? m.system_diag_desc({ count: String(diagCount), warns: diagWarnCount > 0 ? m.system_diag_desc_warns({ count: String(diagWarnCount) }, lo) : "" }, lo)
+    : m.system_diag_desc_empty({}, lo);
+  const localeOptions = [
+    { value: "auto", label: m.lang_auto({}, lo) },
+    { value: "en", label: m.lang_en({}, lo) },
+    { value: "zh-CN", label: m.lang_zh_cn({}, lo) },
+  ];
+  const getCurrentDiagText = () =>
+    (diag.hostId === hostId && diag.reportText ? diag.reportText : "") || buildFallbackDiagText(hostId, snap, modelsWarnings);
+
+  const handleExportDiagnostics = () => {
+    const exportHost = hostId, reportData = getCurrentDiagText();
+    const suggestedName = `owlgate-diag-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`;
+    const exportViaWorker = () => plugin.request<V1DiagnosticsExportResponse>("diagnostics.export", { hostId: exportHost, text: reportData }, { timeoutMs: 10_000 })
+      .then((r) => {
+        if (readCurHost() === exportHost) {
+          setNotice(r?.ok && r.path
+            ? { tone: "success", text: m.system_diag_exported({ path: r.path }, lo) }
+            : { tone: "danger", text: r?.error ?? m.system_diag_export_failed({}, lo) });
+        }
+      })
+      .catch((err) => {
+        if (readCurHost() === exportHost) {
+          setNotice({ tone: "danger", text: m.system_diag_export_failed_detail({ detail: err instanceof Error ? err.message : String(err) }, lo) });
+        }
+      });
+    if (files && typeof files.saveAs === "function") {
+      void files.saveAs({ suggestedName, mimeType: "text/plain", data: reportData })
+        .then((res) => {
+          if (res?.status === "saved" && readCurHost() === exportHost) {
+            setNotice({ tone: "success", text: m.system_diag_exported_name({ name: suggestedName }, lo) });
+          }
+        })
+        .catch(() => void exportViaWorker());
+      return;
+    }
+    void exportViaWorker();
+  };
+
+  const handleClearDiagnostics = () => {
+    const targetHost = hostId;
+    void plugin.request<{ readonly ok: boolean; readonly error?: string }>("diagnostics.clear", { hostId: targetHost }, { timeoutMs: 10_000 })
+      .then((res) => {
+        void onReloadDiagnostics();
+        if (readCurHost() === targetHost) {
+          setNotice(res?.ok !== false
+            ? { tone: "success", text: m.system_diag_cleared({}, lo) }
+            : { tone: "danger", text: res?.error ?? m.common_operation_failed({}, lo) });
+        }
+      })
+      .catch((err) => {
+        if (readCurHost() === targetHost) {
+          setNotice({ tone: "danger", text: err instanceof Error ? err.message : m.common_operation_failed({}, lo) });
+        }
+      });
+  };
+
+  const installBtnVariant = suppressAccentPrimary ? "outline" : "solid";
+  const installBtnTone = suppressAccentPrimary ? undefined : ("accent" as const);
+
+  return (
+    <Stack gap="sm">
+      <SysCard title={m.system_conn_title({}, lo)} right={<StatusPill tone={connBadge.tone} label={connBadge.label} />}>
+        {connFailed ? (
+          <Stack gap="none">
+            <Text size="xs" tone="warning">{syncLastOkAtMs != null ? m.system_conn_stale_last({ clock: formatClockTime(new Date(syncLastOkAtMs).toISOString(), locale) }, lo) : m.system_conn_stale_never({}, lo)}</Text>
+            <Text size="xs" tone="warning" truncate>{connError}</Text>
+          </Stack>
+        ) : null}
+        <SysRow label={m.system_conn_host({}, lo)} right={`${hostLabel}${connPlatform ? ` (${connPlatform})` : ""}`} />
+        <SysRow
+          label={m.system_conn_latency({}, lo)}
+          right={
+            isLocal ? (
+              <Text size="xs">{m.system_conn_latency_local({}, lo)}</Text>
+            ) : isLoading || (isRefreshing && !hasLatency) ? (
+              <Skeleton shape="text" lines={1} label={m.system_conn_latency_reading({}, lo)} />
+            ) : (
+              <HRow>
+                <Text size="xs">
+                  {hasLatency
+                    ? stats?.medianRoundTripMs != null
+                      ? m.system_conn_latency_stats({ last: formatLatencySec(stats?.lastRoundTripMs), med: formatLatencySec(stats.medianRoundTripMs) }, lo)
+                      : `${formatLatencySec(stats?.lastRoundTripMs)}`
+                    : "—"}
+                </Text>
+                <Button variant="ghost" tone="accent" size="xs" disabled={isBusy || isRefreshing || isPinging} onPress={onPing}>
+                  {isPinging ? m.system_conn_pinging({}, lo) : m.system_conn_ping({}, lo)}
+                </Button>
+              </HRow>
+            )
+          }
+        />
+        <SysRow
+          label={m.system_conn_last_contact({}, lo)}
+          right={
+            isLoading ? (
+              <Skeleton shape="text" lines={1} label={m.system_conn_last_contact_skeleton({}, lo)} />
+            ) : connLastOkAtMs != null ? (
+              shouldUseNativeRelativeTime(locale, env?.locale, localePref)
+                ? <RelativeTime at={connLastOkAtMs} format="short" />
+                : <Text size="xs">{formatRelativeTimeCompact(connLastOkAtMs, locale)}</Text>
+            ) : (
+              <Muted>—</Muted>
+            )
+          }
+        />
+        <SysRow label={m.system_conn_channel({}, lo)} right={connChannel} />
+        <Separator />
+        <Switch label={m.system_follow_workspace({}, lo)} checked={followWorkspace} onChange={onToggleFollowWorkspace} />
+        <SysRow label={m.lang_label({}, lo)} right={<Select label={m.lang_label({}, lo)} labelHidden value={localePref} options={localeOptions} onChange={onChangeLocale} />} />
+      </SysCard>
+      {guidanceCard}
+      {worktreeBadgeCard}
+      <SysCard
+        title={m.system_version_title({}, lo)}
+        right={
+          cliIsOutdated ? <StatusPill tone="warning" label={m.system_cli_outdated_badge({}, lo)} />
+            : cliIsNewer ? <StatusPill tone="neutral" label={m.system_cli_newer_badge({}, lo)} />
+              : snap && !snap.cliMissing ? <StatusPill tone="success" label={m.system_cli_up_to_date_badge({}, lo)} /> : null
+        }
+      >
+        <SysRow label={m.system_plugin_label({}, lo)} right={`v${snap?.pluginVersion ?? "—"}`} />
+        <SysRow label="CLI" right={cliVersionText} />
+        {snap?.localCliPath ? (
+          <CopyPathRow
+            label={m.system_path_label({}, lo)}
+            fullPath={snap.localCliPath}
+            emptyText="—"
+            copyLabel={m.system_cli_path_copy_aria({}, lo)}
+            onCopy={(fp) => onCopyText(fp, m.system_cli_path_copied({}, lo))}
+          />
+        ) : null}
+        {cliIsOutdated ? (
+          <SplitRow>
+            <Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow>
+            <GhostIcon icon="copy" label={m.system_upgrade_cmd_copy_aria({}, lo)} onPress={() => onCopyText(manualUpgradeCmd, m.system_upgrade_cmd_copied({}, lo))} />
+          </SplitRow>
+        ) : null}
+        <Row gap="xs" wrap>
+          {snap?.cliMissing ? (
+            <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="download" disabled={cliActionLocked} onPress={() => onInstallCli()}>
+              {pendingAction === "install-cli" ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}
+            </Btn>
+          ) : cliIsOutdated && targetCliVersion ? (
+            <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="upload" disabled={cliActionLocked} onPress={() => onInstallCli()}>
+              {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion }, lo)}
+            </Btn>
+          ) : null}
+          <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={onCheckUpdate}>
+            {isCheckingUpdate ? m.system_checking_update({}, lo) : m.system_check_update({}, lo)}
+          </Btn>
+          {snap && !snap.cliMissing ? (
+            <Btn icon="download" disabled={cliActionLocked} onPress={() => onInstallCli({ reinstall: true })}>
+              {pendingAction === "reinstall-cli" ? m.system_reinstalling({}, lo) : m.system_reinstall_cli({}, lo)}
+            </Btn>
+          ) : null}
+        </Row>
+      </SysCard>
+      <Collapsible title={m.system_diag_title({}, lo)} description={diagDesc}>
+        <Stack gap="xs">
+          <HRow>
+            <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>{m.common_export({}, lo)}</Btn>
+            <Btn v="outline" icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={() => onCopyText(getCurrentDiagText(), m.system_diag_copied({}, lo))}>{m.common_copy({}, lo)}</Btn>
+            <GhostIcon icon="refresh" label={m.system_diag_refresh_aria({}, lo)} disabled={diag.loading} onPress={() => void onReloadDiagnostics()} />
+            <GhostIcon icon="delete" label={m.system_diag_clear_aria({}, lo)} tooltip={m.system_diag_clear_tip({}, lo)} disabled={diag.count === 0} onPress={handleClearDiagnostics} />
+          </HRow>
+          <CodeView code={getCurrentDiagText()} language="log" maxHeight="md" wrap />
+        </Stack>
+      </Collapsible>
+      <Collapsible title={m.system_env_title({}, lo)} description={catalogFetchedAt != null ? m.system_env_desc_counts({ count: String(catalogCount) }, lo) : m.system_env_desc_default({}, lo)}>
+        <Stack gap="xs">
+          <CopyPathRow
+            label={m.system_env_global_label({}, lo)}
+            fullPath={globalPolicyPath}
+            emptyText={m.system_env_global_empty({}, lo)}
+            copyLabel={m.system_env_global_copy_aria({}, lo)}
+            onCopy={(fp) => onCopyText(fp, m.system_env_global_copied({}, lo))}
+          />
+          <CopyPathRow
+            label={m.system_env_repo_label({}, lo)}
+            fullPath={repoPolicyPath}
+            emptyText={m.system_env_repo_empty({}, lo)}
+            copyLabel={m.system_env_repo_copy_aria({}, lo)}
+            onCopy={(fp) => onCopyText(fp, m.system_env_repo_copied({}, lo))}
+          />
+          <Separator />
+          <SysRow label={m.system_env_model_label({}, lo)} right={catalogFetchedAt != null ? m.system_env_model_count({ count: String(catalogCount) }, lo) : <Muted>—</Muted>} />
+          <SysRow
+            label={m.system_env_last_fetch({}, lo)}
+            right={
+              catalogFetchedAt != null ? (
+                shouldUseNativeRelativeTime(locale, env?.locale, localePref)
+                  ? <RelativeTime at={catalogFetchedAt} format="short" />
+                  : <Text size="xs">{formatRelativeTimeCompact(catalogFetchedAt, locale)}</Text>
+              ) : (
+                <Muted>—</Muted>
+              )
+            }
+          />
+          <SysRow label={m.system_env_warnings_label({}, lo)} right={m.system_env_warnings_count({ count: String(catalogWarnings) }, lo)} />
+        </Stack>
+      </Collapsible>
+    </Stack>
+  );
+}

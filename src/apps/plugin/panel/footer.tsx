@@ -1,0 +1,200 @@
+import { Box, IconButton, Separator, Switch, Text } from "orca";
+import { m, type SupportedLocale } from "../i18n/index.js";
+import type { V1PanelSnapshot } from "../v1-panel-service.js";
+import type { LeaseTtlPreset, LeaseTtlPresetId } from "./delegation.js";
+import { Btn, GhostIcon, Grow, HRow, Muted, NoShrink, SplitRow } from "./primitives.js";
+import { Segmented } from "./timeline.js";
+
+export function PanelFooter(p: {
+  readonly snap: V1PanelSnapshot | null;
+  readonly hostReady: boolean;
+  readonly locale: SupportedLocale;
+  readonly isBusy: boolean;
+  readonly pendingAction: string | null;
+  readonly cliIsOutdated: boolean;
+  readonly cliActionLocked: boolean;
+  readonly targetCliVersion: string | null;
+  readonly effectivePresence: "online" | "resting";
+  readonly activeLease: NonNullable<V1PanelSnapshot["delegation"]>["activeLease"];
+  readonly repoPath: string;
+  readonly hasPairedRemotes: boolean;
+  readonly leaseDrawerOpen: boolean;
+  readonly leasePreset: LeaseTtlPresetId;
+  readonly leasePresets: readonly LeaseTtlPreset[];
+  readonly leaseScope: "repo" | "global";
+  readonly leaseSyncRemote: boolean;
+  readonly showSaveBar: boolean;
+  readonly canSave: boolean;
+  readonly draftOk: boolean;
+  readonly draftReason: string | null;
+  readonly hasTopAccentPrimary: boolean;
+  readonly onSaveConfig: () => void;
+  readonly onDiscardConfig: () => void;
+  readonly onInstallCli: () => void;
+  readonly onSetPaused: (paused: boolean) => void;
+  readonly onToggleLeaseDrawer: () => void;
+  readonly onCloseLeaseDrawer: () => void;
+  readonly onSelectLeasePreset: (id: LeaseTtlPresetId) => void;
+  readonly onSelectLeaseScope: (scope: "repo" | "global") => void;
+  readonly onChangeLeaseSyncRemote: (checked: boolean) => void;
+  readonly onGrantLease: () => void;
+  readonly onRevokeLease: () => void;
+}) {
+  const {
+    snap, hostReady, locale, isBusy, pendingAction, cliIsOutdated, cliActionLocked, targetCliVersion,
+    effectivePresence, activeLease, repoPath, hasPairedRemotes, leaseDrawerOpen, leasePreset, leasePresets,
+    leaseScope, leaseSyncRemote, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
+    onSaveConfig, onDiscardConfig, onInstallCli, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
+    onSelectLeasePreset, onSelectLeaseScope, onChangeLeaseSyncRemote, onGrantLease, onRevokeLease,
+  } = p;
+  const lo = { locale };
+  const drawerActive = hostReady && leaseDrawerOpen;
+  const restingOwnsAccent = hostReady && effectivePresence === "resting" && !showSaveBar && !drawerActive;
+  const upgradeOwnsAccent = !showSaveBar && !drawerActive && !restingOwnsAccent && !hasTopAccentPrimary;
+
+  return (
+    <Box direction="column" gap="xs" shrink={false}>
+      {showSaveBar ? (
+        <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
+          {!draftOk && draftReason ? <Text size="xs" tone="warning">{draftReason}</Text> : null}
+          <SplitRow>
+            <HRow>
+              <Btn v="solid" tone="accent" disabled={!canSave} onPress={onSaveConfig}>{m.common_save({}, lo)}</Btn>
+              <Btn v="outline" disabled={isBusy} onPress={onDiscardConfig}>{m.common_undo({}, lo)}</Btn>
+            </HRow>
+            <Muted truncate>{m.common_unsaved({}, lo)}</Muted>
+          </SplitRow>
+        </Box>
+      ) : null}
+      {drawerActive ? (
+        <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
+          <SplitRow>
+            <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
+            <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={onCloseLeaseDrawer} />
+          </SplitRow>
+          <Segmented
+            columns={4}
+            items={leasePresets.map((pr) => ({
+              id: pr.id,
+              label: pr.label,
+              active: leasePreset === pr.id,
+              disabled: isBusy,
+              onPress: () => onSelectLeasePreset(pr.id),
+            }))}
+          />
+          <Segmented
+            items={[
+              {
+                id: "repo",
+                label: m.delegation_scope_repo({}, lo),
+                active: leaseScope === "repo" && Boolean(repoPath),
+                disabled: isBusy || !repoPath,
+                onPress: () => onSelectLeaseScope("repo"),
+              },
+              {
+                id: "global",
+                label: m.delegation_scope_global({}, lo),
+                active: leaseScope === "global" || !repoPath,
+                disabled: isBusy,
+                onPress: () => onSelectLeaseScope("global"),
+              },
+            ]}
+          />
+          {hasPairedRemotes ? (
+            <Switch
+              label={m.delegation_sync_remote({}, lo)}
+              checked={leaseSyncRemote}
+              disabled={isBusy}
+              onChange={onChangeLeaseSyncRemote}
+            />
+          ) : null}
+          <Muted>{m.delegation_drawer_hint({}, lo)}</Muted>
+          <HRow>
+            <Btn
+              v={showSaveBar ? "outline" : "solid"}
+              {...(showSaveBar ? {} : { tone: "accent" as const })}
+              disabled={isBusy}
+              onPress={onGrantLease}
+            >
+              {pendingAction === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}
+            </Btn>
+            <Btn v="outline" disabled={isBusy} onPress={onCloseLeaseDrawer}>{m.common_cancel({}, lo)}</Btn>
+          </HRow>
+        </Box>
+      ) : null}
+      <Separator />
+      <SplitRow>
+        <Grow>
+          <HRow>
+            {snap?.cliMissing ? (
+              <Muted truncate>{`v${snap.pluginVersion}`}</Muted>
+            ) : cliIsOutdated ? (
+              <HRow>
+                <Muted truncate>{snap?.cliVersion ? `v${snap.pluginVersion} · CLI ${snap.cliVersion}` : `v${snap?.pluginVersion ?? "—"}`}</Muted>
+                <Btn
+                  v={upgradeOwnsAccent ? "solid" : "outline"}
+                  {...(upgradeOwnsAccent ? { tone: "accent" as const } : {})}
+                  icon="upload"
+                  tip={m.system_footer_upgrade_tip({ version: targetCliVersion ?? snap?.pluginVersion ?? "" }, lo)}
+                  disabled={cliActionLocked}
+                  onPress={onInstallCli}
+                >
+                  {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}
+                </Btn>
+              </HRow>
+            ) : (
+              <Muted truncate>
+                {snap?.cliVersion && snap.cliVersion === snap.pluginVersion
+                  ? `v${snap.pluginVersion}`
+                  : snap?.cliVersion
+                    ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo)
+                    : `v${snap?.pluginVersion ?? "—"}`}
+              </Muted>
+            )}
+          </HRow>
+        </Grow>
+        {hostReady ? (
+          <NoShrink>
+            <HRow>
+              {effectivePresence === "resting" ? (
+                <Btn
+                  v={restingOwnsAccent ? "solid" : "outline"}
+                  {...(restingOwnsAccent ? { tone: "accent" as const } : {})}
+                  tip={activeLease ? m.delegation_footer_revoke_tip({}, lo) : m.delegation_footer_go_online_tip({}, lo)}
+                  disabled={isBusy}
+                  onPress={onRevokeLease}
+                >
+                  {pendingAction === "revoke-lease"
+                    ? m.delegation_footer_revoking({}, lo)
+                    : activeLease
+                      ? m.delegation_footer_revoke({}, lo)
+                      : m.delegation_footer_go_online({}, lo)}
+                </Btn>
+              ) : (
+                <Btn
+                  v={leaseDrawerOpen ? "ghost" : "outline"}
+                  tone="neutral"
+                  tip={m.delegation_footer_btn_tip({}, lo)}
+                  disabled={isBusy}
+                  onPress={onToggleLeaseDrawer}
+                >
+                  {m.delegation_footer_btn({}, lo)}
+                </Btn>
+              )}
+              <IconButton
+                icon={snap?.paused ? "play" : "pause"}
+                label={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
+                tooltip={snap?.paused ? m.footer_resume_dispatch({}, lo) : m.footer_pause_dispatch({}, lo)}
+                size="xs"
+                variant={snap?.paused ? "solid" : "ghost"}
+                tone={snap?.paused ? "warning" : "neutral"}
+                disabled={isBusy}
+                onPress={() => onSetPaused(!snap?.paused)}
+              />
+            </HRow>
+          </NoShrink>
+        ) : null}
+      </SplitRow>
+    </Box>
+  );
+}

@@ -299,11 +299,60 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     ...populatedSnapshot, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
     connection: "配对环境 WinNas", hostError: "远端主机 WinNas 尚未安装 owlgate CLI。", pipelines: [],
   };
+  const cliMissingSnapshotEn: V1PanelSnapshot = {
+    ...populatedSnapshotEn, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
+    connection: "Paired WinNas", hostError: "owlgate CLI is not installed on WinNas.", pipelines: [],
+  };
   const offlineSnapshot: V1PanelSnapshot = {
     ...populatedSnapshot, hostId: "env:Gcp",
     hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
     connection: "配对环境 Gcp", dataStale: true, lastSuccessAt: todayIso(15), hostError: "连接 Gcp 超时",
   };
+  const offlineSnapshotEn: V1PanelSnapshot = {
+    ...populatedSnapshotEn, hostId: "env:Gcp",
+    hosts: SAMPLE_HOSTS.map((h) => (h.hostId === "env:Gcp" ? { ...h, reachable: false, stale: true } : h)),
+    connection: "Paired Gcp", dataStale: true, lastSuccessAt: todayIso(15), hostError: "Connection to Gcp timed out",
+  };
+  const mkPolicyErrorSnapshot = (en: boolean): V1PanelSnapshot => ({
+    ...(en ? populatedSnapshotEn : populatedSnapshot),
+    policy: {
+      ...REPO_OVERRIDE_POLICY,
+      source: "error",
+      error: en ? "Invalid YAML at .owlgate/policy.yaml:12:5" : ".owlgate/policy.yaml 第 12 行语法错误",
+    },
+  });
+  const mkPausedSnapshot = (en: boolean): V1PanelSnapshot => ({
+    ...(en ? populatedSnapshotEn : populatedSnapshot),
+    paused: true,
+  });
+  const mkErrorNoSnapshotScenario = (en: boolean) => ({
+    storage: { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" },
+    requests: {
+      ...baseRequests(en ? populatedSnapshotEn : populatedSnapshot, en),
+      "v1.snapshot": null,
+    },
+  });
+  const mkDirtyPolicyScenario = (en: boolean) => mkScenario(
+    {
+      "panel.locale": en ? "en" : "zh-CN",
+      panelTab: "settings",
+      settingsTab: "review",
+      settingsScope: "/repo",
+      activeHost: "local",
+      "panel.checkSeed": { draftPatch: { arbitrateAfter: "0" } },
+    },
+    { ...(en ? populatedSnapshotEn : populatedSnapshot), policy: REPO_OVERRIDE_POLICY },
+  );
+  const mkLeaseDrawerScenario = (en: boolean) => mkScenario(
+    {
+      "panel.locale": en ? "en" : "zh-CN",
+      panelTab: "timeline",
+      listScope: "worktree",
+      activeHost: "local",
+      "panel.checkSeed": { leaseDrawerOpen: true },
+    },
+    en ? populatedSnapshotEn : populatedSnapshot,
+  );
   const mkDelegationActiveScenario = (en: boolean) => mkScenario(
     { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local" },
     {
@@ -364,11 +413,23 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshot),
     settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshotEn),
     cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshot),
+    cli_missing_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshotEn),
     timeline_question: mkQuestionScenario(false),
     timeline_question_en: mkQuestionScenario(true),
     offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),
+    offline_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshotEn),
     delegation_active: mkDelegationActiveScenario(false),
     delegation_active_en: mkDelegationActiveScenario(true),
+    settings_policy_dirty: mkDirtyPolicyScenario(false),
+    settings_policy_dirty_en: mkDirtyPolicyScenario(true),
+    policy_error: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPolicyErrorSnapshot(false)),
+    policy_error_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPolicyErrorSnapshot(true)),
+    error_no_snapshot: mkErrorNoSnapshotScenario(false),
+    error_no_snapshot_en: mkErrorNoSnapshotScenario(true),
+    paused: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPausedSnapshot(false)),
+    paused_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPausedSnapshot(true)),
+    lease_drawer: mkLeaseDrawerScenario(false),
+    lease_drawer_en: mkLeaseDrawerScenario(true),
   };
 }
 
@@ -388,9 +449,21 @@ export default defineCheck({
   settings_system: DEFAULT_SCENARIOS.settings_system,
   settings_system_en: DEFAULT_SCENARIOS.settings_system_en,
   cli_missing: DEFAULT_SCENARIOS.cli_missing,
+  cli_missing_en: DEFAULT_SCENARIOS.cli_missing_en,
   timeline_question: DEFAULT_SCENARIOS.timeline_question,
   timeline_question_en: DEFAULT_SCENARIOS.timeline_question_en,
   offline: DEFAULT_SCENARIOS.offline,
+  offline_en: DEFAULT_SCENARIOS.offline_en,
   delegation_active: DEFAULT_SCENARIOS.delegation_active,
   delegation_active_en: DEFAULT_SCENARIOS.delegation_active_en,
+  settings_policy_dirty: DEFAULT_SCENARIOS.settings_policy_dirty,
+  settings_policy_dirty_en: DEFAULT_SCENARIOS.settings_policy_dirty_en,
+  policy_error: DEFAULT_SCENARIOS.policy_error,
+  policy_error_en: DEFAULT_SCENARIOS.policy_error_en,
+  error_no_snapshot: DEFAULT_SCENARIOS.error_no_snapshot,
+  error_no_snapshot_en: DEFAULT_SCENARIOS.error_no_snapshot_en,
+  paused: DEFAULT_SCENARIOS.paused,
+  paused_en: DEFAULT_SCENARIOS.paused_en,
+  lease_drawer: DEFAULT_SCENARIOS.lease_drawer,
+  lease_drawer_en: DEFAULT_SCENARIOS.lease_drawer_en,
 });

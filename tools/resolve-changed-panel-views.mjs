@@ -14,6 +14,16 @@ const ALL_BASE_VIEWS = [
   "settings_system",
 ];
 
+const EXTRA_TARGETED_BASE_VIEWS = [
+  "cli_missing",
+  "offline",
+  "settings_policy_dirty",
+  "policy_error",
+  "error_no_snapshot",
+  "paused",
+  "lease_drawer",
+];
+
 const TIMELINE_BASE_VIEWS = [
   "timeline_worktree",
   "timeline_worktree_empty",
@@ -68,7 +78,6 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
     }
     if (
       file === "src/apps/plugin/panel/timeline.tsx" ||
-      file === "src/apps/plugin/panel/format.ts" ||
       file === "src/apps/shared/pipeline-view.ts" ||
       file === "src/kernel/case-summary.ts"
     ) {
@@ -78,11 +87,66 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       reasons.push(`${file} -> timeline views`);
       continue;
     }
-    if (file === "src/apps/plugin/panel/rubrics.ts" || file === "src/apps/plugin/panel/quota.ts") {
+    if (file === "src/apps/plugin/panel/format.ts") {
+      locales.add("zh-CN");
+      locales.add("en");
+      for (const v of TIMELINE_BASE_VIEWS) baseViews.add(v);
+      baseViews.add("settings_policy");
+      baseViews.add("settings_system");
+      reasons.push(`${file} -> timeline + settings views`);
+      continue;
+    }
+    if (
+      file === "src/apps/plugin/panel/rubrics.ts" ||
+      file === "src/apps/plugin/panel/quota.ts" ||
+      file === "src/apps/plugin/panel/candidate-editor.tsx" ||
+      file === "src/apps/plugin/panel/rubrics-section.tsx"
+    ) {
       locales.add("zh-CN");
       locales.add("en");
       baseViews.add("settings_policy");
       reasons.push(`${file} -> settings_policy`);
+      continue;
+    }
+    if (
+      file === "src/apps/plugin/panel/settings-policy.tsx" ||
+      file === "src/apps/plugin/panel/delegation-section.tsx" ||
+      file === "src/apps/plugin/panel/policy-draft.ts" ||
+      file === "src/apps/plugin/panel/config-save.ts"
+    ) {
+      locales.add("zh-CN");
+      locales.add("en");
+      baseViews.add("settings_policy");
+      baseViews.add("settings_policy_dirty");
+      reasons.push(`${file} -> settings_policy + settings_policy_dirty`);
+      continue;
+    }
+    if (
+      file === "src/apps/plugin/panel/system-tab.tsx" ||
+      file === "src/apps/plugin/panel/guidance-card.tsx"
+    ) {
+      locales.add("zh-CN");
+      locales.add("en");
+      baseViews.add("settings_system");
+      reasons.push(`${file} -> settings_system`);
+      continue;
+    }
+    if (file === "src/apps/plugin/panel/notice.tsx") {
+      locales.add("zh-CN");
+      locales.add("en");
+      for (const v of ["timeline_worktree", "settings_policy", "cli_missing", "offline", "policy_error", "error_no_snapshot"]) {
+        baseViews.add(v);
+      }
+      reasons.push(`${file} -> status/notice alert views`);
+      continue;
+    }
+    if (file === "src/apps/plugin/panel/footer.tsx") {
+      locales.add("zh-CN");
+      locales.add("en");
+      for (const v of ["timeline_worktree", "delegation_active", "cli_missing", "paused", "lease_drawer", "settings_policy_dirty"]) {
+        baseViews.add(v);
+      }
+      reasons.push(`${file} -> footer, lease drawer, and sticky save bar views`);
       continue;
     }
     if (file === "src/apps/plugin/panel/delegation.ts" || file === "src/apps/plugin/delegation-demos.ts") {
@@ -132,7 +196,7 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
     };
   }
 
-  const orderedBase = ALL_BASE_VIEWS.filter((v) => baseViews.has(v));
+  const orderedBase = [...ALL_BASE_VIEWS, ...EXTRA_TARGETED_BASE_VIEWS].filter((v) => baseViews.has(v));
   const views = toScenarioNames(orderedBase, effectiveLocales);
   return {
     skip: false,
