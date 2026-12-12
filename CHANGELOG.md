@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.1.2
+
+### Patch Changes
+
+- 348f11a: Add declarative CLI command/subcommand/flag specifications, per-command boolean flag parsing, structured `--help` output with flags and examples, near-miss "Did you mean …?" suggestions, and interactive TTY error guidance while preserving non-TTY and `--json` output contracts.
+- 4751378: Refine bilingual Orca panel and plugin copy (`en` and `zh-CN`) to remove internal identifiers, unify delegation/review/quota/worktree terminology, add actionable recovery guidance to empty and error states, fit single-line labels within 360 px width, drop dead message keys, and add an i18n catalog terminology and label-length lint.
+- cef2526: Improve Orca panel timeline scannability, single-list grouping, blocked/human `owlgate why` recovery, and event-driven empty-worktree policy previews.
+
 ## 4.1.1
 
 ### Patch Changes
