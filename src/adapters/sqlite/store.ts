@@ -147,14 +147,36 @@ export class SqliteV1Store implements StorePort {
     return this.allRows(`SELECT * FROM cases ${where} ORDER BY updated_at DESC, rowid DESC ${limit}`, ...params).map(mapCaseRow);
   }
 
-  findByShaOrCaseId(ref: string): { readonly caseRecord: CaseRecord; readonly round: RoundRecord | null } | null {
+  findByShaOrCaseId(ref: string) {
     const direct = this.getCase(ref);
-    if (direct) return { caseRecord: direct, round: this.listRounds(direct.caseId).at(-1) ?? null };
-    const roundRow = this.getRow("SELECT * FROM rounds WHERE head_sha = ? OR head_sha LIKE ? ORDER BY started_at DESC, round DESC LIMIT 1", ref, `${ref}%`);
-    if (roundRow) { const r = mapRoundRow(roundRow), c = this.getCase(r.caseId); if (c) return { caseRecord: c, round: r }; }
-    const caseRow = this.getRow("SELECT * FROM cases WHERE last_reviewed_sha = ? OR last_reviewed_sha LIKE ? ORDER BY updated_at DESC LIMIT 1", ref, `${ref}%`);
-    if (caseRow) { const c = mapCaseRow(caseRow); return { caseRecord: c, round: this.listRounds(c.caseId).at(-1) ?? null }; }
-    return null;
+    if (direct) return { caseRecord: direct, round: this.listRounds(ref).at(-1) ?? null };
+    const match = this.findByCommit(ref);
+    return match === "ambiguous" ? null : match;
+  }
+
+  findByCommit(ref: string, repo?: string): { caseRecord: CaseRecord; round: RoundRecord | null } | "ambiguous" | null {
+    if (!/^[a-f0-9]{4,64}$/i.test(ref)) return null;
+    const pattern = ref.toLowerCase() + "%";
+    const scope = repo ? " AND c.repo = ?" : "";
+    const params = repo ? [pattern, repo] : [pattern];
+    const matches = this.allRows(`
+      WITH candidates AS (
+        SELECT c.case_id, c.role, r.round, r.head_sha AS sha, r.started_at AS ts
+        FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE r.head_sha LIKE ?${scope}
+        UNION ALL
+        SELECT c.case_id, c.role, NULL, c.last_reviewed_sha, c.updated_at
+        FROM cases c WHERE c.last_reviewed_sha LIKE ?${scope}
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (
+          PARTITION BY lower(sha) ORDER BY (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC
+        ) AS priority FROM candidates
+      ) SELECT case_id, round FROM ranked WHERE priority = 1 LIMIT 2`, ...params, ...params);
+    if (matches.length > 1) return "ambiguous";
+    const row = matches[0];
+    if (!row) return null;
+    const caseRecord = this.getCase(String(row["case_id"]));
+    const round = optNum(row, "round");
+    return caseRecord ? { caseRecord, round: round === null ? null : this.getRound(caseRecord.caseId, round) } : null;
   }
 
   upsertRound(r: RoundRecord): void {

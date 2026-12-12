@@ -55,6 +55,8 @@ owlgate why HEAD
   ```
 - `.owlgate/policy.yaml` 写错时（已移除的旧配置键除外），钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
 
+用 `owlgate why HEAD` 或提交号查询审查时，`status` 和 `action` 表示该轮结论。例如旧提交为 `block`，当前任务的 `caseStatus` 为 `pass`。缺少结论时显示 `unknown`。跳过审查时，`policySkip` 标明是否由策略跳过。用任务编号查询当前状态。查不到记录时，检查 `source` 是否为策略试跑。
+
 ## v1 全部 CLI 命令
 
 | 命令 | 说明 |

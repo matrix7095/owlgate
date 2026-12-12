@@ -74,6 +74,8 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    ```
    - `owlgate guidance` manages user-level client hooks/plugins (Claude Code, Codex, Antigravity, OpenCode, Pi) without touching any Git repository; hooks call `owlgate remind --client <client> --event <session_start|turn_start>` (read-only, fail-open `exit 0`).
 
+For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the matching round. An earlier commit can show `block` while `caseStatus` is now `pass`. Missing verdicts show `unknown`. For skipped rounds, `policySkip` identifies policy skips. Query by case ID for current status. Check `source` for a policy preview when no record matches.
+
 ## Exit Codes
 
 - `0`: PASS / APPROVE / DECIDE / SKIPPED
