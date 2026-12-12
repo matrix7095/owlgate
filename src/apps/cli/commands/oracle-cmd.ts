@@ -114,7 +114,7 @@ async function dispatchOracleSession(input: {
       reason: input.reason, pick: input.pick, cliVersion: input.cliVersion ?? null, promptHash: input.promptHash ?? null,
       startedAt, fromTerminal: input.fromTerminal, checkTamper: input.checkTamper, timeoutMinutes: input.timeoutMinutes,
       pollIntervalMs: input.pollIntervalMs, retrySeedPrefix: `${input.caseRecord.caseId}:${round}:${randomUUID().slice(0, 8)}`,
-      workerTitle,
+      workerTitle, keepOpen: true,
       missingConclusionError: (p) => `Oracle conclusion file missing at ${p}`,
       invalidJsonError: (msg) => `Invalid JSON in Oracle conclusion: ${msg}`,
       renderSpec: input.renderSpec,

@@ -178,7 +178,7 @@ export const hashPromptTemplate = (template: string): string => createHash("sha2
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
 
-const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerKeepOpen", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
 
 export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { readonly orca: OrcaPort; readonly isFake: boolean } {
   const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
@@ -382,6 +382,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly fromTerminal: string | undefined; readonly checkTamper: boolean; readonly timeoutMinutes: number;
   readonly pollIntervalMs: number; readonly retrySeedPrefix: string;
   readonly workerTitle?: string;
+  readonly keepOpen: boolean;
   readonly progress?: (line: string) => void;
   readonly initialTerminal?: string | null; readonly initialRunId?: string | undefined; readonly initialSessionId?: string | null;
   readonly missingConclusionError: (conclusionPath: string) => string; readonly invalidJsonError: (errMsg: string) => string;
@@ -404,7 +405,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
       ...(input.workerTitle ? { taskTitle: input.workerTitle } : {}),
-      ...(activeRunId ? { runId: activeRunId } : {}), retryRequestId: deriveRetryRequestUUID(seed), keepOpen: true,
+      ...(activeRunId ? { runId: activeRunId } : {}), retryRequestId: deriveRetryRequestUUID(seed), keepOpen: input.keepOpen,
       ...(input.fromTerminal ? { fromTerminal: input.fromTerminal } : {}), cwd: input.repoRoot,
     });
     if (!(startRes.status === "ready" || startRes.recoverableStartUnknown) || !startRes.dispatchId || !startRes.terminal) {

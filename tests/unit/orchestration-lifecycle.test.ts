@@ -263,6 +263,7 @@ describe("orchestration lifecycle & prompt loading", () => {
     );
     expect(partialFake.isFake).toBe(true);
     expect(partialFake.orca.checkMessages).toBeUndefined();
+    expect(partialFake.orca.workerKeepOpen).toBeUndefined();
     expect(partialFake.orca.workerRelease).toBeUndefined();
     expect(partialFake.orca.workerStop).toBeUndefined();
 
@@ -668,7 +669,7 @@ describe("orchestration lifecycle & prompt loading", () => {
 
       const res = await runWorkerSessionLoop<{ readonly okValue: number }>({
         orca,
-        startWorker: async (req) => orca.workerStart(req),
+        startWorker: async (req) => orca.workerStart(req), keepOpen: false,
         store,
         repoRoot: dir,
         roundDir: join(dir, "round-1"),
@@ -739,17 +740,20 @@ describe("orchestration lifecycle & prompt loading", () => {
       listAgents: async () => [{ agent: "codex", state: "working", paneKey: "c:p" }],
       showTerminal: async (h) => ({ handle: h, paneKey: h === "term_coord" ? "c:p" : "w:p", status: "running" }),
       closeTerminal: async (h) => ({ ok: true, handle: h }),
-      workerStart: async () => ({
-        status: "ready",
-        recoverableStartUnknown: false,
-        runId: "run_q1",
-        taskId: "task_q1",
-        dispatchId: "ctx_q1",
-        terminal: "term_q1",
-        state: "ready",
-        keptOpen: true,
-        notes: ["ready"],
-      }),
+      workerStart: async (req) => {
+        expect(req.keepOpen).toBe(true);
+        return {
+          status: "ready",
+          recoverableStartUnknown: false,
+          runId: "run_q1",
+          taskId: "task_q1",
+          dispatchId: "ctx_q1",
+          terminal: "term_q1",
+          state: "ready",
+          keptOpen: true,
+          notes: ["ready"],
+        };
+      },
       workerRead: async (req) => ({
         ok: true,
         dispatchId: req.dispatchId,
