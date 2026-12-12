@@ -209,7 +209,7 @@
   "header_status_active": "运行中",
   "header_status_connecting": "连接中",
   "header_status_delegated": "托管中",
-  "header_status_delegated_rem": "托管中 · 剩 {rem}",
+  "header_status_delegated_rem": "托管中 {rem}",
   "header_status_disconnected": "未连接",
   "header_status_offline": "已离线",
   "header_status_paused": "已暂停",

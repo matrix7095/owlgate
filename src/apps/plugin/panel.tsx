@@ -1562,15 +1562,16 @@ export default function Panel() {
   const effectivePresence: "online" | "resting" = snap?.delegation?.presence ?? snap?.presence ?? "online";
   const activeLease = snap?.delegation?.activeLease ?? null;
   const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
-  const headerStatus: { readonly tone: Tone; readonly text: string } = !snap
+  const headerStatus: { readonly tone: Tone; readonly text: string; readonly countdown?: boolean } = !snap
     ? { tone: "neutral", text: isLoading ? m.header_status_connecting({}, lo) : "—" }
     : snap.cliMissing ? { tone: "danger", text: m.header_status_disconnected({}, lo) }
       : isStaleSnapshot ? { tone: "warning", text: m.header_status_offline({}, lo) }
         : snap.paused ? { tone: "warning", text: m.header_status_paused({}, lo) }
           : effectivePresence === "resting"
-            ? { tone: "neutral", text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
+            ? { tone: "neutral", countdown: Boolean(remainingLeaseText), text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
             : { tone: "success", text: m.header_status_active({}, lo) };
 
+  const hasCountdown = headerStatus.countdown === true;
   const draftCheck = validateConfigDraft(activePol, locale);
   const patchDraft = (update: Partial<DraftState>) => {
     const cur = read(draftAtom);
@@ -3231,7 +3232,12 @@ export default function Panel() {
     <Box direction="column" gap="xs" height="100%" minHeight={0}>
       <Box direction="column" gap="xs" shrink={false}>
         <SplitRow>
-          <Grow><HRow><Heading level={2}>OwlGate</Heading><StatusPill tone={headerStatus.tone} label={headerStatus.text} /></HRow></Grow>
+          <Grow>
+            <HRow wrap={hasCountdown}>
+              <Heading level={2}>OwlGate</Heading>
+              <Chip tone={headerStatus.tone} label={headerStatus.text} pill fit={hasCountdown} />
+            </HRow>
+          </Grow>
           <NoShrink>
             <HRow>
               <Box maxWidth={124} shrink={false}><Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={(v: string) => void switchHost(v, { manual: true })} /></Box>

@@ -212,7 +212,7 @@ const CATALOG = {
   header_status_active: ["Active", "运行中"],
   header_status_connecting: ["Connecting", "连接中"],
   header_status_delegated: ["Delegated", "托管中"],
-  header_status_delegated_rem: ["Auto {rem}", "托管中 · 剩 {rem}"],
+  header_status_delegated_rem: ["Auto {rem}", "托管中 {rem}"],
   header_status_disconnected: ["Disconnected", "未连接"],
   header_status_offline: ["Offline", "已离线"],
   header_status_paused: ["Paused", "已暂停"],

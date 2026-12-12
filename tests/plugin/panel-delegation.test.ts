@@ -285,7 +285,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       syncRemoteHosts: true,
     }));
     const activeText = collectText(h.Panel());
-    expect(activeText).toContain("托管中 · 剩 3h20m");
+    expect(activeText).toContain("托管中 3h20m");
     expect(activeText).toContain("1 台远端主机已跳过");
     expect(activeText).toContain("待审阅托管决策");
     expect(activeText).toContain("基准 abcdef1 · 仅回滚本决策提交");
