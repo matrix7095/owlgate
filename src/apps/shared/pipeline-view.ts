@@ -7,6 +7,7 @@ export type PipelineGroupState = "running" | "pass" | "blocked" | "human" | "idl
 export interface FindingView {
   readonly caseId?: string; readonly id: string; readonly severity: FindingSeverity; readonly claim: string;
   readonly file: string | null; readonly line: number | null; readonly acceptanceCriteria: string | null;
+  readonly evidence?: string | null; readonly repro?: string | null;
   readonly status: FindingStatus; readonly firstRound: number; readonly lastRound: number;
   readonly dispute: string | null; readonly rulingReason: string | null;
 }
@@ -18,7 +19,7 @@ export interface PipelineStepView {
   readonly effort: string | null; readonly family: string | null; readonly startedAt: string; readonly endedAt: string | null;
   readonly durationMs: number | null; readonly tokens: number | null; readonly verdict: StepVerdict;
   readonly conclusion: string | null; readonly summary: string | null; readonly trigger: PipelineStepTriggerView;
-  readonly raised: readonly string[]; readonly resolved: readonly string[];
+  readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining?: readonly string[];
   readonly targetCaseId?: string | null; readonly ruledFindingIds?: readonly string[]; readonly rulings?: readonly PipelineStepRulingView[];
   readonly sessionId: string | null; readonly terminalHandle: string | null; readonly sessionAlive: boolean;
 }
@@ -180,17 +181,138 @@ function deriveGroupState(cases: readonly CaseOutcomeSummary[], steps: readonly 
   return states.includes("human") ? "human" : states.includes("blocked") ? "blocked" : "pass";
 }
 
+const trimNonEmpty = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+function extractRoundFindingNotes(
+  rounds: readonly RoundRecord[],
+  findingsById: ReadonlyMap<string, FindingRecord>,
+): { readonly evidenceById: ReadonlyMap<string, string>; readonly reproById: ReadonlyMap<string, string> } {
+  const evidenceById = new Map<string, string>(), reproById = new Map<string, string>();
+  const ordered = [...rounds].sort((a, b) => a.round - b.round);
+  for (const r of ordered) {
+    const parsed = parseRoundResultJson(r.result);
+    if (!parsed || !Array.isArray(parsed["findings"])) continue;
+    const directIds = new Set<string>();
+    for (const item of parsed["findings"]) {
+      if (!item || typeof item !== "object") continue;
+      const id = trimNonEmpty((item as Record<string, unknown>)["id"]);
+      if (id) directIds.add(id);
+    }
+    for (const item of parsed["findings"]) {
+      if (!item || typeof item !== "object") continue;
+      const o = item as Record<string, unknown>;
+      const id = trimNonEmpty(o["id"]), priorId = trimNonEmpty(o["prior_id"]);
+      const ev = trimNonEmpty(o["evidence"]), rp = trimNonEmpty(o["repro"]);
+      if (id) {
+        if (ev) evidenceById.set(id, ev);
+        if (rp) reproById.set(id, rp);
+      }
+      if (priorId && priorId !== id && !directIds.has(priorId) && findingsById.has(priorId)) {
+        if (ev) evidenceById.set(priorId, ev);
+        if (rp) reproById.set(priorId, rp);
+      }
+    }
+  }
+  return { evidenceById, reproById };
+}
+
+function deriveRoundChecklist(
+  roundNumber: number,
+  isLast: boolean,
+  verdict: StepVerdict,
+  parsed: Record<string, unknown> | null,
+  findings: readonly FindingRecord[],
+  findingsById: ReadonlyMap<string, FindingRecord>,
+): { readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining: readonly string[] } {
+  const raised = findings.filter((f) => f.firstRound === roundNumber).map((f) => f.findingId);
+  const raisedSet = new Set(raised);
+  if (verdict === "skipped") return { raised, resolved: [], remaining: [] };
+
+  const hasParsedFindings = Boolean(parsed && Array.isArray(parsed["findings"]));
+  const activeIds = new Set<string>(), activePriorIds = new Set<string>();
+  if (hasParsedFindings) {
+    for (const item of parsed!["findings"] as unknown[]) {
+      if (!item || typeof item !== "object") continue;
+      const o = item as Record<string, unknown>;
+      const id = trimNonEmpty(o["id"]), priorId = trimNonEmpty(o["prior_id"]);
+      if (id && findingsById.has(id)) {
+        activeIds.add(id);
+        if (findingsById.get(id)!.firstRound < roundNumber) activePriorIds.add(id);
+      }
+      if (priorId && findingsById.has(priorId) && findingsById.get(priorId)!.firstRound < roundNumber) {
+        activePriorIds.add(priorId);
+      }
+    }
+  }
+
+  const resolved: string[] = [], resolvedSet = new Set<string>();
+  const addResolved = (id: string) => {
+    if (!raisedSet.has(id) && !resolvedSet.has(id)) {
+      resolvedSet.add(id);
+      resolved.push(id);
+    }
+  };
+  if (parsed && Array.isArray(parsed["resolved_prior_ids"])) {
+    for (const rawId of parsed["resolved_prior_ids"]) {
+      const id = trimNonEmpty(rawId);
+      if (!id) continue;
+      const f = findingsById.get(id);
+      if (!f || activeIds.has(id) || activePriorIds.has(id)) continue;
+      if (isLast && f.status !== "resolved") continue;
+      addResolved(id);
+    }
+    if (verdict === "pass" || verdict === "approve") {
+      for (const f of findings) {
+        if (f.status === "resolved" && f.lastRound === roundNumber && !activeIds.has(f.findingId) && !activePriorIds.has(f.findingId)) {
+          addResolved(f.findingId);
+        }
+      }
+    }
+  } else {
+    for (const f of findings) {
+      if (f.status === "resolved" && f.lastRound === roundNumber) addResolved(f.findingId);
+    }
+  }
+
+  const remaining: string[] = [];
+  if (roundNumber >= 2 && verdict !== "pass" && verdict !== "approve") {
+    const remainingSet = new Set<string>();
+    const addRemaining = (id: string) => {
+      if (!raisedSet.has(id) && !resolvedSet.has(id) && !remainingSet.has(id)) {
+        remainingSet.add(id);
+        remaining.push(id);
+      }
+    };
+    if (hasParsedFindings) {
+      for (const id of activePriorIds) {
+        const f = findingsById.get(id);
+        if (f && f.severity === "blocker" && f.status !== "overruled") addRemaining(id);
+      }
+    } else {
+      for (const f of findings) {
+        if (f.severity === "blocker" && f.firstRound < roundNumber && f.status !== "overruled" && !(f.status === "resolved" && f.lastRound <= roundNumber)) {
+          addRemaining(f.findingId);
+        }
+      }
+    }
+  }
+  return { raised, resolved, remaining };
+}
+
 function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb: boolean): readonly PipelineStepView[] {
   const { caseRecord: c, rounds, findings } = input;
+  const findingsById = new Map(findings.map((f) => [f.findingId, f]));
   const isSkipped = c.status === "skipped";
   if (rounds.length === 0) {
-    const round = Math.max(1, c.round), targetCaseId = extractArbTarget(c, "", null);
+    const round = Math.max(1, c.round), targetCaseId = extractArbTarget(c, "", null), verdict = statusToVerdict(c.status, c.kind);
+    const raised = findings.map((f) => f.findingId), raisedSet = new Set(raised);
+    const resolved = verdict === "skipped" ? [] : findings.filter((f) => f.status === "resolved" && !raisedSet.has(f.findingId)).map((f) => f.findingId);
     return [{
       key: `${c.caseId}#${round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, round), round,
       agent: null, model: null, effort: null, family: null, startedAt: c.createdAt, endedAt: c.status === "running" ? null : c.updatedAt,
-      durationMs: null, tokens: null, verdict: statusToVerdict(c.status, c.kind), conclusion: c.status.toUpperCase(), summary: null,
+      durationMs: null, tokens: null, verdict, conclusion: c.status.toUpperCase(), summary: null,
       trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: c.lastReviewedSha },
-      raised: findings.map((f) => f.findingId), resolved: findings.filter((f) => f.status === "resolved").map((f) => f.findingId),
+      raised, resolved,
       ...(targetCaseId ? { targetCaseId } : {}), sessionId: null, terminalHandle: null, sessionAlive: false,
     }];
   }
@@ -202,14 +324,14 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
     const targetCaseId = extractArbTarget(c, r.reason, parsed);
     const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
     const ruledFindingIds = rulings.map((x) => x.findingId);
+    const checklist = deriveRoundChecklist(r.round, isLast, verdict, parsed, findings, findingsById);
     return {
       key: `${c.caseId}#${r.round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, r.round), round: r.round,
       agent: r.agent, model: r.model, effort: r.effort, family: r.family, startedAt: r.startedAt, endedAt: r.endedAt,
       durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(parsed, c.status),
       summary: c.role === "reviewer" ? (extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null)) : extractOracleSummary(r, isLast ? findings : []),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
-      raised: findings.filter((f) => f.firstRound === r.round).map((f) => f.findingId),
-      resolved: findings.filter((f) => f.status === "resolved" && f.lastRound === r.round).map((f) => f.findingId),
+      raised: checklist.raised, resolved: checklist.resolved, ...(checklist.remaining.length ? { remaining: checklist.remaining } : {}),
       ...(targetCaseId ? { targetCaseId } : {}), ...(ruledFindingIds.length ? { ruledFindingIds } : {}), ...(rulings.length ? { rulings } : {}),
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null, terminalHandle: r.terminalHandle ?? null, sessionAlive,
     };
@@ -250,11 +372,13 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
       }
       outcomes.push({ role: c.role, kind: c.kind, status: c.status, updatedAtMs: caseLatestMs, running: c.status === "running" || caseSteps.some((s) => s.verdict === "running") });
       if (c.status !== "skipped" && item.caseTokens && item.caseTokens > 0) { totalTokens += item.caseTokens; hasTokens = true; }
+      const { evidenceById, reproById } = extractRoundFindingNotes(item.rounds, new Map(item.findings.map((f) => [f.findingId, f])));
       for (const f of item.findings) {
         const key = `${c.caseId}:${f.findingId}`;
         if (!findingMap.has(key)) findingMap.set(key, {
           caseId: f.caseId, id: f.findingId, severity: f.severity, claim: f.claim, file: f.file ?? null, line: f.line ?? null,
-          acceptanceCriteria: f.acceptanceCriteria ?? null, status: f.status, firstRound: f.firstRound, lastRound: f.lastRound,
+          acceptanceCriteria: f.acceptanceCriteria ?? null, evidence: evidenceById.get(f.findingId) ?? null, repro: reproById.get(f.findingId) ?? null,
+          status: f.status, firstRound: f.firstRound, lastRound: f.lastRound,
           dispute: f.dispute ?? null, rulingReason: f.rulingReason ?? null,
         });
       }
@@ -342,6 +466,7 @@ export function compactWorktreePipelines(
     const compactSteps = keptSteps.map((s) => {
       for (const id of s.raised) referencedFindingIds.add(`${s.caseId}:${id}`);
       for (const id of s.resolved) referencedFindingIds.add(`${s.caseId}:${id}`);
+      for (const id of s.remaining ?? []) referencedFindingIds.add(`${s.caseId}:${id}`);
       if (s.ruledFindingIds) {
         const targetCase = s.targetCaseId ?? s.caseId;
         for (const id of s.ruledFindingIds) {
@@ -364,6 +489,8 @@ export function compactWorktreePipelines(
         ...f,
         claim: truncateCompactText(f.claim, maxText) ?? f.claim,
         acceptanceCriteria: truncateCompactText(f.acceptanceCriteria, maxText),
+        ...(f.evidence !== undefined ? { evidence: truncateCompactText(f.evidence ?? null, maxText) } : {}),
+        ...(f.repro !== undefined ? { repro: truncateCompactText(f.repro ?? null, maxText) } : {}),
         dispute: truncateCompactText(f.dispute, maxText),
         rulingReason: truncateCompactText(f.rulingReason, maxText),
       }));

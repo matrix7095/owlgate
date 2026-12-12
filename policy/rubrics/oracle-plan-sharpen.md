@@ -10,9 +10,10 @@ inspired_by: ponytail-and-pstack-sharpen
 ---
 
 ### Plan Sharpening Rubric
-Evaluate plan quality beyond hard blockers (tag with `rubric_id: "owlgate/oracle-plan-sharpen"`):
-1. Minimal scope: challenge speculative abstractions, flags, or deps when existing helpers or stdlib APIs suffice.
-2. Primary-source grounding: check that the plan cites real files, contracts, and callers instead of assumed interfaces.
-3. Objective verification: require repeatable checks (unit/invariant/eval), not prose-only checks.
-4. Normal-path gaps: flag omitted operational or common failure steps in stated scope.
+Beyond hard blockers (tag `rubric_id: "owlgate/oracle-plan-sharpen"`):
+1. Minimal scope: challenge speculative abstractions, flags, or deps when repo helpers or stdlib suffice.
+2. Primary sources: cite real files, contracts, and callers, not assumed interfaces.
+3. Objective checks: require repeatable unit/invariant/eval checks, not prose.
+4. Normal-path gaps: flag omitted operational or common failure steps in scope.
+5. Key assumption: name the riskiest unverified assumption and smallest check.
 Do NOT flag: explicit `Non-Goals`, wording, or contrived multi-fault cascades.
