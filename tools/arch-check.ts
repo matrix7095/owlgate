@@ -63,6 +63,22 @@ function classifyLayer(relFromSrc: string): ArchLayer | null {
   return null;
 }
 
+function resolveGlobalIdentifier(expr: ts.Expression): string | null {
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (
+    ts.isPropertyAccessExpression(expr) &&
+    ts.isIdentifier(expr.expression) &&
+    expr.expression.text === "globalThis"
+  ) {
+    return expr.name.text;
+  }
+  return null;
+}
+
+function isGeneratedSourcePath(relFromSrc: string): boolean {
+  return relFromSrc.includes(".generated.") || /(?:^|\/)generated\//.test(relFromSrc);
+}
+
 export function analyzeArchitecture(srcRoot: string): ArchReport {
   const violations: ArchViolation[] = [];
   const warnings: ArchWarning[] = [];
@@ -77,7 +93,7 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
     const lineCount = sourceText.split("\n").length;
     if (
       lineCount > MAX_SOFT_LINES &&
-      !relFromSrc.includes(".generated.")
+      !isGeneratedSourcePath(relFromSrc)
     ) {
       warnings.push({
         rule: "file-size",
@@ -91,7 +107,7 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
       filePath,
       sourceText,
       ts.ScriptTarget.ESNext,
-      true,
+      false,
       filePath.endsWith(".tsx")
         ? ts.ScriptKind.TSX
         : filePath.endsWith(".mjs")
@@ -192,21 +208,21 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
 
       if (layer === "kernel") {
         if (ts.isPropertyAccessExpression(node)) {
-          const left = node.expression.getText(sf);
+          const left = resolveGlobalIdentifier(node.expression);
           const right = node.name.text;
           if (left === "Date" && right === "now") {
             violations.push({
               rule: "kernel-purity",
               file: `src/${relFromSrc}`,
               line: lineOf(node),
-              message: "Date.now is forbidden in kernel/; inject Clock via ports.ts.",
+              message: "Date.now is forbidden in kernel/; inject clock values explicitly or via src/ports/.",
             });
           } else if (left === "Math" && right === "random") {
             violations.push({
               rule: "kernel-purity",
               file: `src/${relFromSrc}`,
               line: lineOf(node),
-              message: "Math.random is forbidden in kernel/; inject Random via ports.ts.",
+              message: "Math.random is forbidden in kernel/; inject randomness explicitly or via src/ports/.",
             });
           } else if (
             left === "process" &&
@@ -221,15 +237,14 @@ export function analyzeArchitecture(srcRoot: string): ArchReport {
           }
         } else if (
           ts.isNewExpression(node) &&
-          ts.isIdentifier(node.expression) &&
-          node.expression.text === "Date" &&
+          resolveGlobalIdentifier(node.expression) === "Date" &&
           (!node.arguments || node.arguments.length === 0)
         ) {
           violations.push({
             rule: "kernel-purity",
             file: `src/${relFromSrc}`,
             line: lineOf(node),
-            message: "new Date() without argument reads wall clock; inject Clock via ports.ts.",
+            message: "new Date() without argument reads wall clock; pass timestamps explicitly or via src/ports/.",
           });
         }
       }

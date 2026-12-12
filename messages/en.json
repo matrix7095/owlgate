@@ -561,7 +561,6 @@
   "timeline_last_sync": "Last sync",
   "timeline_list_project_aria": "Project {name}",
   "timeline_list_step_aria": "Step {label}",
-  "timeline_list_worktree_aria": "Worktree {name}",
   "timeline_next_arbitrate": "Review the rulings and resolve remaining disputes.",
   "timeline_next_blockers": "Review the remaining findings and decide how to fix them.",
   "timeline_next_decide": "Review the options and choose one manually.",

@@ -4,10 +4,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseCliArgs, requestsHelp } from "./args.js";
 import { STATUS_SESSION_FLAG } from "../shared/panel-status.js";
 import { servePanelStatus } from "./panel-status.js";
+import {
+  CLI_COMMAND_GROUPS, CLI_COMMAND_SPECS, getCommandKnownFlags,
+  type CliCommandSpec, type CliFlagSpec, type CliSubcommandSpec,
+} from "./command-spec.js";
 import type { CliRuntimeContext } from "./context.js";
-import { CLI_COMMANDS, CLI_VERSION, dispatchCli, formatCliStdout, type CliExecutionResult } from "./dispatch.js";
+import { CLI_COMMANDS, CLI_VERSION, dispatchCli, formatCliStdout, formatInteractiveCliError, type CliExecutionResult } from "./dispatch.js";
 
-export { CLI_COMMANDS, CLI_VERSION, formatCliStdout, type CliExecutionResult };
+export {
+  CLI_COMMAND_GROUPS, CLI_COMMAND_SPECS, CLI_COMMANDS, CLI_VERSION, formatCliStdout, formatInteractiveCliError, getCommandKnownFlags,
+  type CliCommandSpec, type CliExecutionResult, type CliFlagSpec, type CliSubcommandSpec,
+};
 export const runCli = (argv: readonly string[], ctx: CliRuntimeContext = { cwd: process.cwd() }) => dispatchCli(argv, ctx);
 
 const STDIN_COMMANDS = new Set(["why", "check-push", "remind"]);
@@ -39,10 +46,10 @@ export async function runCliMain(): Promise<void> {
     process.once("SIGHUP", () => process.exit(129));
   }
   const stdinText = await readOptionalStdin(argv);
-  const interactive = process.stdout.isTTY && process.stderr.isTTY && !argv.includes("--json");
+  const interactive = Boolean(process.stdout.isTTY && process.stderr.isTTY && !argv.includes("--json"));
   const res = await runCli(argv, {
     cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}),
-    ...(interactive ? { reviewProgress: (line: string) => process.stderr.write(`[owlgate] ${line}\n`) } : {}),
+    ...(interactive ? { interactive: true, reviewProgress: (line: string) => process.stderr.write(`[owlgate] ${line}\n`) } : {}),
   });
   const stdoutText = formatCliStdout(res);
   await new Promise<void>((resolveWrite) => {

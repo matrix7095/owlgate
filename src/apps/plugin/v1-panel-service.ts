@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { PicomatchGlobMatcher } from "../../adapters/fs/l2-rules.js";
@@ -28,6 +29,7 @@ import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsVia
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
+import { loadCachedGlobalScopedPolicy } from "./policy-scope-store.js";
 import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
 import { buildProjectQualityReportViews, canonicalProjectPathKey, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
 
@@ -240,27 +242,28 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi, opts: { readonly inc
   const pathsById = new Map<string, string>();
   const localWorkspaces: Array<Parameters<typeof collapseWorktreesToProjects>[0][number]> = [];
   const seenPaths = new Set<string>();
-  try {
-    const listed = (await orca.host.call("workspace.list", {})) as { readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & { readonly hostId?: string | null })[] } | null;
-    for (const w of listed?.workspaces ?? []) {
-      if (!w?.path) continue;
-      const rawHost = typeof w.hostId === "string" ? w.hostId.trim() : "";
-      if (rawHost && rawHost !== "local") continue;
-      const norm = normalizeWorktreePath(w.path);
-      if (w.id && norm) pathsById.set(w.id, norm);
-      if (!seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
+  const wantProjects = opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"));
+  const [listed, listedProjects] = await Promise.all([
+    orca.host.call("workspace.list", {}).catch(() => null) as Promise<{ readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & { readonly hostId?: string | null })[] } | null>,
+    wantProjects
+      ? (orca.host.call("project.list", {}).catch(() => null) as Promise<{ readonly projects?: readonly { readonly id?: string; readonly name?: string; readonly kind?: "git" | "folder"; readonly hostId?: string | null; readonly path?: string; readonly hidden?: boolean }[] } | null>)
+      : Promise.resolve(null),
+  ]);
+  for (const w of listed?.workspaces ?? []) {
+    if (!w?.path) continue;
+    const rawHost = typeof w.hostId === "string" ? w.hostId.trim() : "";
+    if (rawHost && rawHost !== "local") continue;
+    const norm = normalizeWorktreePath(w.path);
+    if (w.id && norm) pathsById.set(w.id, norm);
+    if (!seenPaths.has(w.path)) { seenPaths.add(w.path); localWorkspaces.push({ ...w, path: w.path }); }
+  }
+  if (wantProjects) {
+    const allLocal = (listedProjects?.projects ?? []).filter((p) => Boolean(p?.path) && (!p.hostId || p.hostId === "local"));
+    if (allLocal.length > 0) {
+      const filtered = allLocal.map((p) => (p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path) ? { ...p, kind: "folder" as const } : p));
+      const enriched = enrichProjectsWithWorktrees(filtered, localWorkspaces, { isInvalidWorktree: isNonExactLocalGitRoot, resolvePrimaryRoot: resolvePrimaryRepoRoot });
+      return { pathsById, repos: enriched.repos, coveredPaths: enriched.coveredPaths, hiddenPaths: new Set(enriched.hiddenPaths.map(normRepoPathKey).filter(Boolean)), hiddenRawPaths: enriched.hiddenPaths, ambiguousNames: new Set(enriched.ambiguousNames) };
     }
-  } catch {}
-  if (opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"))) {
-    try {
-      const listedProjects = (await orca.host.call("project.list", {})) as { readonly projects?: readonly { readonly id?: string; readonly name?: string; readonly kind?: "git" | "folder"; readonly hostId?: string | null; readonly path?: string; readonly hidden?: boolean }[] } | null;
-      const allLocal = (listedProjects?.projects ?? []).filter((p) => Boolean(p?.path) && (!p.hostId || p.hostId === "local"));
-      if (allLocal.length > 0) {
-        const filtered = allLocal.map((p) => (p.path && p.kind !== "folder" && isNonExactLocalGitRoot(p.path) ? { ...p, kind: "folder" as const } : p));
-        const enriched = enrichProjectsWithWorktrees(filtered, localWorkspaces, { isInvalidWorktree: isNonExactLocalGitRoot, resolvePrimaryRoot: resolvePrimaryRepoRoot });
-        return { pathsById, repos: enriched.repos, coveredPaths: enriched.coveredPaths, hiddenPaths: new Set(enriched.hiddenPaths.map(normRepoPathKey).filter(Boolean)), hiddenRawPaths: enriched.hiddenPaths, ambiguousNames: new Set(enriched.ambiguousNames) };
-      }
-    } catch {}
   }
   const [coveredPaths, hiddenPaths, hiddenRawPaths] = [new Set<string>(), new Set<string>(), [] as string[]];
   const gitWorkspaces = localWorkspaces.filter((w) => {
@@ -350,15 +353,33 @@ export const emptyPolicySummary = (source: "default" | "error", path: string, er
   review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
-const buildPolicySummary = (loaded: ReturnType<typeof loadPolicy>, locale: SupportedLocale): PolicySummaryView => {
-  return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale) : emptyPolicySummary("error", loaded.path, loaded.error);
-};
+const TOKEN_RESOLVER_TTL_MS = 2_500, COMPLETED_TRANSCRIPT_CACHE_MAX = 256;
+type ResolvedCaseTranscript = ReturnType<LocalTranscriptTokenResolver["resolveCaseRoundTranscripts"]>;
+let sharedTokenResolverState: { readonly envKey: string; readonly createdAtMs: number; readonly resolver: LocalTranscriptTokenResolver } | null = null;
+const completedCaseTranscriptCache = new Map<string, ResolvedCaseTranscript>();
+
+function getSharedTranscriptResolver(nowMs: number, homeOverride?: string): { readonly envKey: string; readonly resolver: LocalTranscriptTokenResolver } {
+  const home = homeOverride?.trim() || process.env["HOME"]?.trim() || process.env["USERPROFILE"]?.trim() || homedir();
+  const envKey = [home, process.env["CLAUDE_CONFIG_DIR"] ?? "", process.env["CODEX_HOME"] ?? "", process.env["PI_CODING_AGENT_DIR"] ?? "", process.env["PI_SESSION_DIR"] ?? ""].join("\0");
+  if (!sharedTokenResolverState || sharedTokenResolverState.envKey !== envKey || nowMs - sharedTokenResolverState.createdAtMs >= TOKEN_RESOLVER_TTL_MS || nowMs < sharedTokenResolverState.createdAtMs) {
+    sharedTokenResolverState = { envKey, createdAtMs: nowMs, resolver: new LocalTranscriptTokenResolver(home) };
+  }
+  return { envKey, resolver: sharedTokenResolverState.resolver };
+}
+
+const EMPTY_WS_SCAN: LocalWorkspacesScan = { pathsById: new Map(), repos: [], coveredPaths: new Set(), hiddenPaths: new Set(), hiddenRawPaths: [], ambiguousNames: new Set() };
+
+const buildPolicySummary = (loaded: ReturnType<typeof loadPolicy>, locale: SupportedLocale): PolicySummaryView =>
+  loaded.ok
+    ? { ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale), layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null }, fieldSources: loaded.fieldSources, hashes: loaded.hashes }
+    : emptyPolicySummary("error", loaded.path, loaded.error);
 
 export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
-  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number; readonly locale?: SupportedLocale } = {},
+  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly homeDir?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number; readonly locale?: SupportedLocale } = {},
 ): Promise<V1PanelSnapshot> {
-  const sessions = await listOrcaSessionsSafe(orca);
+  const earlyDiffTarget = options.activeWorkspaceRepo !== undefined ? (options.activeWorkspaceRepo ?? options.repoRoot ?? null) : (options.repoRoot ?? null);
+  const [sessions, earlyWsScan, earlyDiff] = await Promise.all([listOrcaSessionsSafe(orca), options.repos === undefined ? listLocalWorkspacesSafe(orca) : Promise.resolve(null), earlyDiffTarget ? collectWorktreeDiffSummaryAsync(earlyDiffTarget) : Promise.resolve(null)]);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
   try {
     const history = store.readStatusHistory();
@@ -371,16 +392,32 @@ export async function buildV1PanelSnapshot(
     const paused: boolean = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = history.map((entry) => ({ ...entry, lastRound: entry.rounds.at(-1) ?? null }));
-    const tokenResolver = new LocalTranscriptTokenResolver();
+    const { envKey: transcriptEnvKey, resolver: tokenResolver } = getSharedTranscriptResolver(Date.now(), options.homeDir);
     const needsWs = options.repos === undefined || casesWithLast.some(({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId));
-    const wsScan: LocalWorkspacesScan = needsWs ? await listLocalWorkspacesSafe(orca) : { pathsById: new Map(), repos: [], coveredPaths: new Set(), hiddenPaths: new Set(), hiddenRawPaths: [], ambiguousNames: new Set() };
+    const wsScan: LocalWorkspacesScan = earlyWsScan ?? (needsWs ? await listLocalWorkspacesSafe(orca) : EMPTY_WS_SCAN);
 
     const pipelineInputs: PipelineCaseInput[] = casesWithLast.map(({ c, rounds, lastRound, findings }) => {
       const matched = matchOrcaSession(sessions, { sessionId: lastRound?.sessionId ?? null, worktreePath: c.worktreePath, agent: lastRound?.agent ?? null, startedAt: lastRound?.startedAt ?? c.createdAt }, wsScan.pathsById);
       const running = matched?.running ?? c.status === "running";
-      const tokInfo = c.status === "skipped"
-        ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) }
-        : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
+      const isCompletedCase = !running && c.status !== "running" && rounds.length > 0 && rounds.every((r) => Boolean(r.endedAt));
+      const memoKey = isCompletedCase
+        ? `${transcriptEnvKey}\0${c.caseId}\0${c.worktreePath}\0${rounds.map((r) => `${r.round}:${r.agent ?? ""}:${r.sessionId ?? ""}:${r.terminalHandle ?? ""}:${r.orcaTaskId ?? ""}:${r.orcaDispatchId ?? ""}:${r.startedAt}:${r.endedAt ?? ""}`).join("|")}`
+        : null;
+      let tokInfo: ResolvedCaseTranscript;
+      if (c.status === "skipped") {
+        tokInfo = { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
+      } else if (memoKey && completedCaseTranscriptCache.has(memoKey)) {
+        tokInfo = completedCaseTranscriptCache.get(memoKey)!;
+      } else {
+        tokInfo = tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
+        if (memoKey && tokInfo.caseTokens !== null) {
+          if (completedCaseTranscriptCache.size >= COMPLETED_TRANSCRIPT_CACHE_MAX) {
+            const oldest = completedCaseTranscriptCache.keys().next().value;
+            if (oldest !== undefined) completedCaseTranscriptCache.delete(oldest);
+          }
+          completedCaseTranscriptCache.set(memoKey, tokInfo);
+        }
+      }
       const roundMatches = rounds.map((r, idx) => matchOrcaSession(sessions, { sessionId: tokInfo.roundSessionIds[idx] ?? r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
       return {
         caseRecord: c, rounds, findings,
@@ -427,7 +464,13 @@ export async function buildV1PanelSnapshot(
     });
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local" as const, reachable: true, stale: false }];
-    const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+    let resolvedPolicyRepo = join(tmpdir(), "owlgate-global-only-nonexistent");
+    if (repoRoot) {
+      try { resolvedPolicyRepo = resolveRepoRoot(repoRoot); } catch { resolvedPolicyRepo = repoRoot; }
+    }
+    const loadedPolicyForDelegation = repoRoot
+      ? loadPolicy(resolvedPolicyRepo)
+      : loadPolicy(resolvedPolicyRepo, { repoPolicyOverride: null });
     const repoSlugForDelegation = repoRoot ? (history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null) : null;
     const delegation = syncAndResolveDelegationSync({
       store,
@@ -436,7 +479,12 @@ export async function buildV1PanelSnapshot(
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
     });
     const presence = delegation.presence;
-    const worktreeDiff = (activeWorkspace ?? repoRoot) ? await collectWorktreeDiffSummaryAsync((activeWorkspace ?? repoRoot)!) : null;
+    const diffTarget = activeWorkspace ?? repoRoot;
+    const worktreeDiff = !diffTarget
+      ? null
+      : earlyDiffTarget && normRepoPathKey(diffTarget) === normRepoPathKey(earlyDiffTarget)
+        ? earlyDiff
+        : await collectWorktreeDiffSummaryAsync(diffTarget);
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
     const rubricsCatalog: RubricCatalogItemView[] = formatRubricCatalogViews(rubricCat.docs);
     const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 86_400_000).toISOString();
@@ -468,12 +516,16 @@ export async function buildV1PanelSnapshot(
       resolveEffectivePrimary: cachedEffectivePrimary,
       registeredPrimaryByWorktreeKey,
     });
+    const policy = buildPolicySummary(loadedPolicyForDelegation, locale);
+    const globalPolicy = !repoRoot || (loadedPolicyForDelegation.ok && loadedPolicyForDelegation.source !== "repo" && !loadedPolicyForDelegation.layers.repo)
+      ? policy
+      : loadCachedGlobalScopedPolicy({ locale });
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs), ...(projectReports.length > 0 ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}),
-      policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
+      policy, globalPolicy,
       rubricsCatalog, ...(rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {}),
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };
@@ -622,8 +674,11 @@ export async function jumpToV1Session(
   return { ok: false, mode: "workspace_fallback", message: missingLocal };
 }
 
-const execGitAsync = (cwd: string, args: readonly string[]): Promise<string> =>
-  new Promise((res, rej) => { execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => (err ? rej(err) : res(String(stdout)))); });
+const DEFAULT_GIT_TIMEOUT_MS = 15_000, SNAPSHOT_DIFF_GIT_TIMEOUT_MS = 5_000;
+const SNAPSHOT_MAX_UNTRACKED_FILES = 64, SNAPSHOT_MAX_UNTRACKED_BYTES = 1_048_576, UNTRACKED_READ_CONCURRENCY = 8;
+
+const execGitAsync = (cwd: string, args: readonly string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS): Promise<string> =>
+  new Promise((res, rej) => { execFile("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: true }, (err, stdout) => (err ? rej(err) : res(String(stdout)))); });
 
 function countBufferLines(buf: Buffer): number {
   if (buf.length === 0) return 0;
@@ -632,49 +687,74 @@ function countBufferLines(buf: Buffer): number {
   return buf[buf.length - 1] === 0x0a ? count - 1 : count;
 }
 
-async function collectChangedFileStatsAsync(repoRoot: string, requireKnownBase = false): Promise<{ readonly changedFiles: readonly ChangedFileStat[]; readonly baseRef: string | null; readonly targetRef: "WORKING" | "HEAD" | null }> {
-  if ((await execGitAsync(repoRoot, ["status", "--porcelain"])).trim().length > 0) {
+interface CollectDiffStatsOptions { readonly timeoutMs?: number; readonly maxUntrackedFiles?: number; readonly maxUntrackedBytes?: number; }
+
+async function countUntrackedLinesSafe(fullPath: string, maxBytes?: number): Promise<number> {
+  try {
+    if (maxBytes !== undefined) { const st = await stat(fullPath); if (!st.isFile() || st.size > maxBytes) return 0; }
+    return countBufferLines(await readFile(fullPath));
+  } catch { return 0; }
+}
+
+async function collectChangedFileStatsAsync(repoRoot: string, requireKnownBase = false, opts: CollectDiffStatsOptions = {}): Promise<{ readonly changedFiles: readonly ChangedFileStat[]; readonly baseRef: string | null; readonly targetRef: "WORKING" | "HEAD" | null }> {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  if ((await execGitAsync(repoRoot, ["status", "--porcelain"], timeoutMs)).trim().length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
-    const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
-    for (const s of parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]))) {
+    const [hasHead, untrackedRaw] = await Promise.all([
+      execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], timeoutMs).then(() => true, () => false),
+      execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"], timeoutMs),
+    ]);
+    for (const s of parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"], timeoutMs))) {
       const prev = byPath.get(s.path);
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
-    for (const rel of (await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean)) {
-      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
+    const untracked = untrackedRaw.split("\0").filter((rel) => Boolean(rel) && !byPath.has(rel));
+    const readCap = opts.maxUntrackedFiles ?? untracked.length;
+    for (let start = 0; start < untracked.length; start += UNTRACKED_READ_CONCURRENCY) {
+      const batch = untracked.slice(start, start + UNTRACKED_READ_CONCURRENCY);
+      const counts = await Promise.all(
+        batch.map((rel, idx) => (start + idx < readCap ? countUntrackedLinesSafe(join(repoRoot, rel), opts.maxUntrackedBytes) : Promise.resolve(0))),
+      );
+      for (let j = 0; j < batch.length; j += 1) {
+        byPath.set(batch[j]!, { added: counts[j]!, deleted: 0 });
+      }
     }
     return { changedFiles: Array.from(byPath.entries(), ([path, s]) => ({ path, added: s.added, deleted: s.deleted })), baseRef: hasHead ? "HEAD" : null, targetRef: "WORKING" };
   }
-  const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
+  const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"], timeoutMs).catch(() => "");
   const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
   for (const line of allRefsRaw.split(/\r?\n/)) { const [ref, sym = "", sha = ""] = line.split("\t"); if (ref) refMap.set(ref, { sym, sha }); }
   const detected = detectDefaultBranch(new Map(Array.from(refMap, ([name, ref]) => [name, ref.sym])));
   if (!detected && requireKnownBase) return { changedFiles: [], baseRef: null, targetRef: null };
   const branch = detected ||
-    (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
+    (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"], timeoutMs).catch(() => "main")).trim() || "main";
   let targetRef = branch;
   if (!branch.includes("/")) {
     let [localSha, remoteSha] = [refMap.get(`refs/heads/${branch}`)?.sha ?? "", refMap.get(`refs/remotes/origin/${branch}`)?.sha ?? ""];
     if (!localSha && !remoteSha) {
-      const extra = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(objectname)", `refs/heads/${branch}`, `refs/remotes/origin/${branch}`]).catch(() => "");
+      const extra = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(objectname)", `refs/heads/${branch}`, `refs/remotes/origin/${branch}`], timeoutMs).catch(() => "");
       for (const line of extra.split(/\r?\n/)) { const [ref, sha = ""] = line.split("\t"); if (ref === `refs/heads/${branch}`) localSha = sha; if (ref === `refs/remotes/origin/${branch}`) remoteSha = sha; }
     }
     targetRef = remoteSha ? `refs/remotes/origin/${branch}` : branch;
     if (localSha && remoteSha && localSha !== remoteSha) {
-      const isAnc = (a: string, b: string) => execGitAsync(repoRoot, ["merge-base", "--is-ancestor", a, b]).then(() => true, () => false);
+      const isAnc = (a: string, b: string) => execGitAsync(repoRoot, ["merge-base", "--is-ancestor", a, b], timeoutMs).then(() => true, () => false);
       targetRef = !(await isAnc(localSha, remoteSha)) && (await isAnc(remoteSha, localSha)) ? branch : `refs/remotes/origin/${branch}`;
     }
   }
   const comparisonRef = requireKnownBase && targetRef === branch ? `refs/heads/${branch}` : targetRef;
-  const baseSha = (await execGitAsync(repoRoot, ["merge-base", comparisonRef, "HEAD"]).catch(() => "")).trim();
-  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
+  const baseSha = (await execGitAsync(repoRoot, ["merge-base", comparisonRef, "HEAD"], timeoutMs).catch(() => "")).trim();
+  const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"], timeoutMs)) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 
-async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
+export async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
   if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
   try {
-    const stats = await collectChangedFileStatsAsync(worktreePath, true);
+    const stats = await collectChangedFileStatsAsync(worktreePath, true, {
+      timeoutMs: SNAPSHOT_DIFF_GIT_TIMEOUT_MS,
+      maxUntrackedFiles: SNAPSHOT_MAX_UNTRACKED_FILES,
+      maxUntrackedBytes: SNAPSHOT_MAX_UNTRACKED_BYTES,
+    });
     if (!stats.targetRef) return null;
     if (stats.changedFiles.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
     return { worktreePath, scope: stats.targetRef === "WORKING" ? "working" : "branch", files: stats.changedFiles.length, added: stats.changedFiles.reduce((s, f) => s + f.added, 0), deleted: stats.changedFiles.reduce((s, f) => s + f.deleted, 0) };
