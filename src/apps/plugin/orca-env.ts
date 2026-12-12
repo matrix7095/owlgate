@@ -1777,8 +1777,6 @@ function runPairedTerminalOnce(
               sendAttempted = true;
               // Raw trailing CR bypasses Orca's Agent prompt-submission pipeline (~2.86s saved/call).
               const sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]!}\r`), 12_000);
-              // Each Orca CLI call connects independently. Overlap a slow send with
-              // the first read only for nonce-matched, read-only refreshes.
               const sent = opts.statusToken ? await Promise.race([sending, sleep(1_000)]) : await sending;
               if (!sent) { pendingRefresh = sending; break; }
               if (sent?.["ok"] === false) {
@@ -2060,7 +2058,9 @@ async function runPanelStatusSession(
   const scope = JSON.stringify([identity, viaHost ? "host" : "cli", viaHost ? wt.workspaceId : wt.selector, wt.stamp, args]);
   const previous = statusSessions.get(envName);
   const started = Date.now();
-  if (previous?.scope !== scope || started - previous.lastUsed >= STATUS_SESSION_IDLE_MS - 30_000) closeStatusSession(envName);
+  const warm = previous?.scope === scope && started - previous.lastUsed < STATUS_SESSION_IDLE_MS - 30_000
+    && (viaHost ? hostStatusTerminals.has(envName) : envStatusTerminals.has(envName));
+  if (!warm) closeStatusSession(envName);
 
   const nonce = randomBytes(8).toString("hex");
   const root = args[5] ? " " + Buffer.from(args[5]).toString("base64url") : "";
@@ -2068,7 +2068,7 @@ async function runPanelStatusSession(
   if (command.length > POSIX_SEND_MAX_INLINE_BYTES) return null;
   const opts = {
     startEpoch, reuse: true, statusToken: `: og-status-${nonce}`,
-    timeoutMs: Math.min(transport.timeoutMs ?? 20_000, viaHost && previous?.scope === scope ? 4_000 : 8_000),
+    timeoutMs: Math.min(transport.timeoutMs ?? 20_000, viaHost && warm ? 4_000 : 8_000),
     pollIntervalMs: transport.pollIntervalMs ?? 200,
     isDone: (lines: readonly string[]) => isMarkedCommandDone(lines, nonce),
   };

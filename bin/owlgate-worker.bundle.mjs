@@ -20066,7 +20066,8 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
   const scope = JSON.stringify([identity, viaHost ? "host" : "cli", viaHost ? wt.workspaceId : wt.selector, wt.stamp, args]);
   const previous = statusSessions.get(envName);
   const started = Date.now();
-  if (previous?.scope !== scope || started - previous.lastUsed >= STATUS_SESSION_IDLE_MS - 3e4) closeStatusSession(envName);
+  const warm = previous?.scope === scope && started - previous.lastUsed < STATUS_SESSION_IDLE_MS - 3e4 && (viaHost ? hostStatusTerminals.has(envName) : envStatusTerminals.has(envName));
+  if (!warm) closeStatusSession(envName);
   const nonce = randomBytes3(8).toString("hex");
   const root = args[5] ? " " + Buffer.from(args[5]).toString("base64url") : "";
   const command = `PATH="$HOME/.local/bin:$PATH"; exec owlgate ${STATUS_SESSION_FLAG} ${nonce}${root}`;
@@ -20075,7 +20076,7 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
     startEpoch,
     reuse: true,
     statusToken: `: og-status-${nonce}`,
-    timeoutMs: Math.min(transport.timeoutMs ?? 2e4, viaHost && previous?.scope === scope ? 4e3 : 8e3),
+    timeoutMs: Math.min(transport.timeoutMs ?? 2e4, viaHost && warm ? 4e3 : 8e3),
     pollIntervalMs: transport.pollIntervalMs ?? 200,
     isDone: (lines) => isMarkedCommandDone(lines, nonce)
   };
@@ -21803,7 +21804,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean));
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
   const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
-  const statusRes = await runRemote(envName, ["status", "--all", "--include-policy", "--compact", ...targetRepo ? ["--repo-root", targetRepo] : []]);
+  const statusRes = await runRemote(envName, [...PANEL_STATUS_ARGS, ...targetRepo ? ["--repo-root", targetRepo] : []]);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const baseSnap = (hostPatch) => ({
     hostId: options.hostId,

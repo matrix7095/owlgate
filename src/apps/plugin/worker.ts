@@ -1146,7 +1146,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const oldTimer = remoteBgRefreshTimers.get(targetHost);
       if (oldTimer !== undefined) { clearTimeout(oldTimer); remoteBgRefreshTimers.delete(targetHost); }
       lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
-      // Agent activity changes the timeline, not the remote project inventory.
       void buildSnapshotForHost({ hostId: targetHost })
         .then((snap) => { if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap); })
         .catch(() => {})

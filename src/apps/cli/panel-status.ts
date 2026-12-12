@@ -3,8 +3,6 @@ import { gzipSync } from "node:zlib";
 import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_IDLE_MS } from "../shared/panel-status.js";
 import { dispatchCli } from "./dispatch.js";
 
-// The repository is fixed at process startup. The terminal only accepts refresh
-// nonces, never a command or new arguments. A late token is a POSIX shell no-op.
 export async function servePanelStatus(
   args: readonly string[], input: Readable, write: (frame: string) => Promise<void>,
 ): Promise<number> {

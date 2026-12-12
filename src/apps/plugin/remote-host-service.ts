@@ -12,6 +12,7 @@ import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { mergeScopedPolicyOverlays, parsePolicyObject, type PolicyScope } from "./policy-scope-store.js";
 import { cleanPolicyFieldSources } from "./policy-utils.js";
 import { resolveBlockerCounts } from "../shared/pipeline-view.js";
+import { PANEL_STATUS_ARGS } from "../shared/panel-status.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
   type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
@@ -306,7 +307,7 @@ export async function buildPairedEnvSnapshot(
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
   const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
 
-  const statusRes = await runRemote(envName, ["status", "--all", "--include-policy", "--compact", ...(targetRepo ? ["--repo-root", targetRepo] : [])]);
+  const statusRes = await runRemote(envName, [...PANEL_STATUS_ARGS, ...(targetRepo ? ["--repo-root", targetRepo] : [])]);
   const nowIso = new Date().toISOString();
   const baseSnap = (hostPatch: Partial<HostOptionView>) => ({
     hostId: options.hostId, hosts: options.hosts.map((h) => (h.hostId === options.hostId ? { ...h, ...hostPatch } : h)),
