@@ -8,7 +8,10 @@ import { describe, expect, it, vi } from "vitest";
 import { loadPolicy } from "../../src/adapters/fs/policy.js";
 import { promotePolicyKeys, unsetPolicyKeys } from "../../src/adapters/fs/policy-writer.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
-import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { handleV1Report, handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
+import { resolveEffectivePrimaryRoot, readRegisteredLinkedWorktreePaths, runGit } from "../../src/adapters/git/index.js";
+import { buildProjectQualityReportViews, canonicalProjectPathKey } from "../../src/apps/shared/project-report.js";
 import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
@@ -8557,6 +8560,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(p0.totals.findings).toBe(1);
       expect(p0.totals.resolved).toBe(1);
       expect(p0.totals.open).toBe(0);
+      expect(localSnap.projectReports?.[0]).toMatchObject({
+        reviewedCases: 1,
+        firstPassCount: 0,
+        averageRounds: 2,
+        multiRoundBlockers: 1,
+      });
 
       const cliRes = handleV1Status(
         { positionals: [], flags: new Map([["all", true]]), json: false },
@@ -8566,11 +8575,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         reviewers: readonly Record<string, unknown>[];
         oracles: readonly Record<string, unknown>[];
         pipelines: readonly { steps: readonly unknown[] }[];
+        projectReports?: readonly unknown[];
       };
       expect(cliOut.reviewers.length).toBeGreaterThanOrEqual(1);
       expect(cliOut.oracles.length).toBeGreaterThanOrEqual(1);
       expect(cliOut.pipelines).toHaveLength(1);
       expect(cliOut.pipelines[0]!.steps).toHaveLength(3);
+      expect(cliOut.projectReports).toHaveLength(1);
 
       const remoteWithPipelines = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
@@ -8592,6 +8603,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                 reviewers: cliOut.reviewers,
                 oracles: cliOut.oracles,
                 pipelines: cliOut.pipelines,
+                projectReports: cliOut.projectReports,
               },
             },
           }),
@@ -8606,6 +8618,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         acceptanceCriteria: "传入 AbortSignal",
         evidence: "fetch 未传 signal",
         repro: "pnpm test cancel",
+      });
+      expect(remoteWithPipelines.projectReports?.[0]).toMatchObject({
+        reviewedCases: 1,
+        firstPassCount: 0,
+        averageRounds: 2,
+        multiRoundBlockers: 1,
       });
 
       const remoteOutdated = await buildPairedEnvSnapshot("Gcp", {
@@ -11260,6 +11278,337 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const missingText = collectText(hCliMissing.Panel());
       expect(missingText).toContain("当前主机未安装");
       expect(missingText).not.toContain("模型目录暂不可用");
+    }
+  });
+
+  it("unifies verified project quality reports across primary, linked, and removed worktrees in both input orders while keeping same-name local/* roots separate", async () => {
+    const rawTmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-unify-"));
+    const tmpDir = realpathSync.native(rawTmpDir);
+    const primaryDir = join(tmpDir, "work", "demo");
+    const linkedDir = join(tmpDir, "work", "demo-link");
+    const aliasBaseDir = join(tmpDir, "symlink-alias");
+    const localA = join(tmpDir, "loc-a", "sandbox");
+    const localB = join(tmpDir, "loc-b", "sandbox");
+    try {
+      for (const dir of [primaryDir, localA, localB]) {
+        mkdirSync(dir, { recursive: true });
+        runGit(dir, ["init", "-b", "main"]);
+        runGit(dir, ["config", "user.name", "Tester"]);
+        runGit(dir, ["config", "user.email", "test@owlgate.local"]);
+        writeFileSync(join(dir, "index.ts"), "export const x = 1;\n", "utf8");
+        runGit(dir, ["add", "."]);
+        runGit(dir, ["commit", "-m", "init"]);
+      }
+      runGit(primaryDir, ["remote", "add", "origin", "https://github.com/owner/demo.git"]);
+      runGit(primaryDir, ["worktree", "add", "-b", "feat/link", linkedDir]);
+      let symlinkPrimaryDir: string | null = null;
+      if (process.platform !== "win32") {
+        symlinkSync(join(tmpDir, "work"), aliasBaseDir, "dir");
+        symlinkPrimaryDir = join(aliasBaseDir, "demo");
+      }
+
+      const runOrderScenario = async (order: "primary-first" | "linked-first") => {
+        const dbPath = join(tmpDir, `owlgate-${order}.sqlite`);
+        const nowMs = Date.now();
+        const isoAgo = (secAgo: number) => new Date(nowMs - secAgo * 1000).toISOString();
+        const primaryUpdated = order === "primary-first" ? isoAgo(60) : isoAgo(180);
+        const linkedUpdated = order === "linked-first" ? isoAgo(60) : isoAgo(180);
+        const store = new SqliteV1Store(dbPath);
+        try {
+          store.upsertCase({
+            caseId: "rev-prim", role: "reviewer", kind: "review", repo: "owner/demo", branch: "main",
+            worktreePath: primaryDir, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+            planPath: null, planHash: null, createdAt: isoAgo(300), updatedAt: primaryUpdated,
+          });
+          store.upsertRound({
+            caseId: "rev-prim", round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+            result: JSON.stringify({ verdict: "PASS", summary: "primary pass" }),
+            startedAt: isoAgo(300), endedAt: isoAgo(280),
+          });
+          store.upsertFinding({
+            caseId: "rev-prim", findingId: "P1", firstRound: 1, lastRound: 1, severity: "minor",
+            file: "src/hotspot.ts", line: 10, claim: "minor note", acceptanceCriteria: null,
+            rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+          });
+
+          store.upsertCase({
+            caseId: "rev-link", role: "reviewer", kind: "review", repo: "owner/demo", branch: "feat/link",
+            worktreePath: linkedDir, status: "block", round: 1, baseSha: "111", lastReviewedSha: "333",
+            planPath: null, planHash: null, createdAt: isoAgo(260), updatedAt: linkedUpdated,
+          });
+          store.upsertRound({
+            caseId: "rev-link", round: 1, headSha: "333", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+            result: JSON.stringify({ verdict: "BLOCK", summary: "linked block" }),
+            startedAt: isoAgo(260), endedAt: isoAgo(200),
+          });
+          store.upsertFinding({
+            caseId: "rev-link", findingId: "L1", firstRound: 1, lastRound: 1, severity: "blocker",
+            file: "src/hotspot.ts", line: 42, claim: "blocking defect", acceptanceCriteria: "fix defect",
+            rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+          });
+
+          for (const [cid, wt, durSec] of [["rev-loc-a", localA, 15], ["rev-loc-b", localB, 45]] as const) {
+            store.upsertCase({
+              caseId: cid, role: "reviewer", kind: "review", repo: "local/sandbox", branch: "main",
+              worktreePath: wt, status: cid === "rev-loc-a" ? "pass" : "block", round: 1, baseSha: "aaa", lastReviewedSha: "bbb",
+              planPath: null, planHash: null, createdAt: isoAgo(500), updatedAt: isoAgo(500 - durSec),
+            });
+            store.upsertRound({
+              caseId: cid, round: 1, headSha: "bbb", trigger: "manual", ruleIndex: 1, reason: "r1",
+              agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+              orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+              result: JSON.stringify({ verdict: cid === "rev-loc-a" ? "PASS" : "BLOCK", summary: cid }),
+              startedAt: isoAgo(500), endedAt: isoAgo(500 - durSec),
+            });
+          }
+
+          const entries = store.readReviewerCasesHistory({ sinceIso: isoAgo(86_400) });
+          const directViews = buildProjectQualityReportViews(entries, {
+            resolveEffectivePrimary: resolveEffectivePrimaryRoot,
+            registeredPrimaryByWorktreeKey: new Map(
+              readRegisteredLinkedWorktreePaths(primaryDir).map((p) => [canonicalProjectPathKey(p), resolveEffectivePrimaryRoot(primaryDir) ?? primaryDir]),
+            ),
+          });
+          const verifiedDirect = directViews.filter((v) => v.repo === "owner/demo");
+          expect(verifiedDirect).toHaveLength(1);
+          expect(verifiedDirect[0]).toMatchObject({
+            reviewedCases: 2,
+            firstPassCount: 1,
+            averageRounds: 1,
+            medianRoundDurationMs: 40_000,
+            hotspotFiles: [{ file: "src/hotspot.ts", casesCount: 2, findingsCount: 2, blockerCount: 1 }],
+          });
+          const localDirect = directViews.filter((v) => v.repo === "local/sandbox");
+          expect(localDirect).toHaveLength(2);
+        } finally {
+          store.close();
+        }
+
+        const cliProjectReport = handleV1Report(
+          parseCliArgs(["report", "--project"]),
+          { cwd: linkedDir, v1DbPath: dbPath },
+        );
+        expect(cliProjectReport.exitCode).toBe(0);
+        const expectedQuality = {
+          reviewedCases: 2,
+          firstPassCount: 1,
+          averageRounds: 1,
+          medianRoundDurationMs: 40_000,
+          multiRoundBlockers: 0,
+          hotspotFiles: [{ file: "src/hotspot.ts", casesCount: 2, findingsCount: 2, blockerCount: 1 }],
+          rubricStats: [{ rubricId: "owlgate/reviewer-lean-diff", total: 2, overruled: 0, effectiveFalsePositiveRate: 0 }],
+        };
+        expect(cliProjectReport.output.data?.["quality"]).toEqual(expectedQuality);
+
+        const fakeOrca = makeFakeOrcaApi(async () => ({ workspaces: [], projects: [], sessions: [] }));
+        const localPrimaryInput = symlinkPrimaryDir ?? primaryDir;
+        const localSnap = await buildV1PanelSnapshot(fakeOrca, {
+          v1DbPath: dbPath,
+          repoRoot: localPrimaryInput,
+          repos: [
+            { path: localPrimaryInput, name: "demo" },
+            { path: localA, name: "sandbox-a" },
+            { path: localB, name: "sandbox-b" },
+          ],
+          nowMs,
+        });
+        const localOwnerReports = (localSnap.projectReports ?? []).filter((r) => r.repo === "owner/demo");
+        expect(localOwnerReports).toHaveLength(1);
+        expect(localOwnerReports[0]).toMatchObject(expectedQuality);
+        expect((localSnap.projectReports ?? []).filter((r) => r.repo === "local/sandbox")).toHaveLength(2);
+
+        const statusRes = handleV1Status(
+          parseCliArgs(["status", "--all", "--compact", "--include-policy"]),
+          { cwd: primaryDir, v1DbPath: dbPath },
+        );
+        expect(statusRes.exitCode).toBe(0);
+        const pairedSnap = await buildPairedEnvSnapshot("Gcp", {
+          hostId: "env:Gcp",
+          hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+          ops: {
+            listRepos: async () => [
+              { path: primaryDir, name: "demo" },
+              { path: localA, name: "sandbox-a" },
+              { path: localB, name: "sandbox-b" },
+            ],
+            runRemote: async () => ({ ok: true, output: statusRes.output }),
+          },
+        });
+        const pairedOwnerReports = (pairedSnap.projectReports ?? []).filter((r) => r.repo === "owner/demo");
+        expect(pairedOwnerReports).toHaveLength(1);
+        expect(pairedOwnerReports[0]).toMatchObject(expectedQuality);
+        expect((pairedSnap.projectReports ?? []).filter((r) => r.repo === "local/sandbox")).toHaveLength(2);
+
+        for (const [snap, hostPrimary] of [[localSnap, localPrimaryInput], [pairedSnap, primaryDir]] as const) {
+          for (const activePath of [hostPrimary, linkedDir]) {
+            const h = loadV1PanelHarness({
+              "v1.workspaceHost": () => ({
+                hostId: snap.hostId,
+                workspaceId: `ws::${activePath}`,
+                repoRoot: hostPrimary,
+                worktreePath: activePath,
+                displayName: "demo",
+              }),
+              "v1.snapshot": () => snap,
+              "v1.models.list": () => ({ ok: true, hostId: snap.hostId, models: [] }),
+              "v1.quotas.list": () => ({ ok: true, hostId: snap.hostId, agents: [], installedAgents: [] }),
+            });
+            h.setup({ subscriptions: [] });
+            for (let i = 0; i < 6; i += 1) await Promise.resolve();
+            selectTimelineScope(h.Panel(), "project");
+            const collapsibles = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "近 30 天审查");
+            expect(collapsibles).toHaveLength(1);
+            expect(collapsibles[0]!.props["description"]).toBe("首轮通过 1/2");
+            const sectionText = collectText(collapsibles[0]!);
+            expect(sectionText).toContain("1 / 2");
+            expect(sectionText).toContain("40s");
+            expect(sectionText).toContain("src/hotspot.ts");
+          }
+
+          for (const [locPath, expectedDesc, expectedMedian] of [[localA, "首轮通过 1/1", "15s"], [localB, "首轮通过 0/1", "45s"]] as const) {
+            const hLoc = loadV1PanelHarness({
+              "v1.workspaceHost": () => ({
+                hostId: snap.hostId,
+                workspaceId: `ws::${locPath}`,
+                repoRoot: locPath,
+                worktreePath: locPath,
+                displayName: "sandbox",
+              }),
+              "v1.snapshot": () => snap,
+              "v1.models.list": () => ({ ok: true, hostId: snap.hostId, models: [] }),
+              "v1.quotas.list": () => ({ ok: true, hostId: snap.hostId, agents: [], installedAgents: [] }),
+            });
+            hLoc.setup({ subscriptions: [] });
+            for (let i = 0; i < 6; i += 1) await Promise.resolve();
+            selectTimelineScope(hLoc.Panel(), "project");
+            const coll = findNodes(hLoc.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "近 30 天审查");
+            expect(coll).toHaveLength(1);
+            expect(coll[0]!.props["description"]).toBe(expectedDesc);
+            expect(collectText(coll[0]!)).toContain(expectedMedian);
+          }
+        }
+      };
+
+      await runOrderScenario("primary-first");
+      await runOrderScenario("linked-first");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts the full 30-day reviewer window beyond 300 cases in buildV1PanelSnapshot, handleV1Status, and buildPairedEnvSnapshot", async () => {
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-f4-window-")));
+    const projADir = join(tmpDir, "proj-a");
+    const projBDir = join(tmpDir, "proj-b");
+    const dbPath = join(tmpDir, "owlgate.sqlite");
+    try {
+      for (const [dir, slug] of [[projADir, "owner/proj-a"], [projBDir, "owner/proj-b"]] as const) {
+        mkdirSync(dir, { recursive: true });
+        runGit(dir, ["init", "-b", "main"]);
+        runGit(dir, ["config", "user.name", "Tester"]);
+        runGit(dir, ["config", "user.email", "test@owlgate.local"]);
+        writeFileSync(join(dir, "index.ts"), "export const v = 1;\n", "utf8");
+        runGit(dir, ["add", "."]);
+        runGit(dir, ["commit", "-m", "init"]);
+        runGit(dir, ["remote", "add", "origin", `https://github.com/${slug}.git`]);
+      }
+
+      const nowMs = Date.now();
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.db.exec("BEGIN");
+        for (let i = 1; i <= 301; i += 1) {
+          const cid = `rev-a-${i}`;
+          const startIso = new Date(nowMs - (3600_000 + i * 10_000)).toISOString();
+          const endIso = new Date(nowMs - (3600_000 + i * 10_000) + 5_000).toISOString();
+          store.upsertCase({
+            caseId: cid, role: "reviewer", kind: "review", repo: "owner/proj-a", branch: `feat/${i}`,
+            worktreePath: projADir, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+            planPath: null, planHash: null, createdAt: startIso, updatedAt: endIso,
+          });
+          store.upsertRound({
+            caseId: cid, round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+            result: JSON.stringify({ verdict: "PASS", summary: "ok" }),
+            startedAt: startIso, endedAt: endIso,
+          });
+        }
+
+        const olderInWindowStart = new Date(nowMs - 25 * 86_400_000).toISOString();
+        const olderInWindowEnd = new Date(nowMs - 25 * 86_400_000 + 8_000).toISOString();
+        store.upsertCase({
+          caseId: "rev-b-in-window", role: "reviewer", kind: "review", repo: "owner/proj-b", branch: "feat/old-in",
+          worktreePath: projBDir, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+          planPath: null, planHash: null, createdAt: olderInWindowStart, updatedAt: olderInWindowEnd,
+        });
+        store.upsertRound({
+          caseId: "rev-b-in-window", round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "in window" }),
+          startedAt: olderInWindowStart, endedAt: olderInWindowEnd,
+        });
+
+        const outOfWindowStart = new Date(nowMs - 45 * 86_400_000).toISOString();
+        const outOfWindowEnd = new Date(nowMs - 45 * 86_400_000 + 8_000).toISOString();
+        store.upsertCase({
+          caseId: "rev-b-out-of-window", role: "reviewer", kind: "review", repo: "owner/proj-b", branch: "feat/out",
+          worktreePath: projBDir, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+          planPath: null, planHash: null, createdAt: outOfWindowStart, updatedAt: outOfWindowEnd,
+        });
+        store.upsertRound({
+          caseId: "rev-b-out-of-window", round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "out of window" }),
+          startedAt: outOfWindowStart, endedAt: outOfWindowEnd,
+        });
+        store.db.exec("COMMIT");
+      } finally {
+        store.close();
+      }
+
+      const cliA = handleV1Report(parseCliArgs(["report", "--repo-root", projADir]), { cwd: tmpDir, v1DbPath: dbPath });
+      const cliB = handleV1Report(parseCliArgs(["report", "--repo-root", projBDir]), { cwd: tmpDir, v1DbPath: dbPath });
+      expect((cliA.output.data?.["quality"] as { reviewedCases: number; firstPassCount: number })).toMatchObject({ reviewedCases: 301, firstPassCount: 301 });
+      expect((cliB.output.data?.["quality"] as { reviewedCases: number; firstPassCount: number })).toMatchObject({ reviewedCases: 1, firstPassCount: 1 });
+
+      const fakeOrca = makeFakeOrcaApi(async () => ({ workspaces: [], projects: [], sessions: [] }));
+      const localSnap = await buildV1PanelSnapshot(fakeOrca, {
+        v1DbPath: dbPath,
+        repoRoot: projADir,
+        repos: [{ path: projADir, name: "proj-a" }, { path: projBDir, name: "proj-b" }],
+        nowMs,
+      });
+      const localA = localSnap.projectReports?.find((r) => r.repo === "owner/proj-a");
+      const localB = localSnap.projectReports?.find((r) => r.repo === "owner/proj-b");
+      expect(localA).toMatchObject({ reviewedCases: 301, firstPassCount: 301 });
+      expect(localB).toMatchObject({ reviewedCases: 1, firstPassCount: 1 });
+
+      const statusAllCompact = handleV1Status(
+        parseCliArgs(["status", "--all", "--compact", "--include-policy"]),
+        { cwd: projADir, v1DbPath: dbPath },
+      );
+      expect(statusAllCompact.exitCode).toBe(0);
+      const pairedSnap = await buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false }],
+        ops: {
+          listRepos: async () => [{ path: projADir, name: "proj-a" }, { path: projBDir, name: "proj-b" }],
+          runRemote: async () => ({ ok: true, output: statusAllCompact.output }),
+        },
+      });
+      const pairedA = pairedSnap.projectReports?.find((r) => r.repo === "owner/proj-a");
+      const pairedB = pairedSnap.projectReports?.find((r) => r.repo === "owner/proj-b");
+      expect(pairedA).toMatchObject({ reviewedCases: 301, firstPassCount: 301 });
+      expect(pairedB).toMatchObject({ reviewedCases: 1, firstPassCount: 1 });
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

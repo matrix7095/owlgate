@@ -9239,9 +9239,9 @@ var require_picomatch2 = __commonJS({
 
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync9, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync10, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
-import { join as join17 } from "node:path";
+import { join as join18 } from "node:path";
 
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10311,7 +10311,7 @@ function compareSemver(a, b) {
 // src/adapters/git/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 var GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -10596,6 +10596,58 @@ function resolvePrimaryRepoRoot(repoRoot) {
     return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join(primary, ".git"), primary) ? primary : null;
   } catch {
     return null;
+  }
+}
+var canonicalDiskPath = (p) => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+};
+function inspectCheckoutRoots(checkoutPath) {
+  try {
+    const trimmed = checkoutPath.trim();
+    if (!trimmed || process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/"))) {
+      return { linkedPrimary: null, effectivePrimary: null };
+    }
+    const dotGit = join(trimmed, ".git");
+    const st = statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return { linkedPrimary: null, effectivePrimary: null };
+    if (st.isFile()) {
+      const prim = resolvePrimaryRepoRoot(trimmed);
+      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
+    }
+    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed)) {
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) };
+    }
+    return { linkedPrimary: null, effectivePrimary: null };
+  } catch {
+    return { linkedPrimary: null, effectivePrimary: null };
+  }
+}
+function resolveEffectivePrimaryRoot(checkoutPath) {
+  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
+}
+function readRegisteredLinkedWorktreePaths(primaryRoot) {
+  try {
+    const wtDir = join(primaryRoot, ".git", "worktrees");
+    if (!existsSync(wtDir) || !statSync(wtDir).isDirectory()) return [];
+    const out = /* @__PURE__ */ new Set();
+    for (const entry of readdirSync(wtDir)) {
+      const entryDir = join(wtDir, entry);
+      const gitdirFile = join(entryDir, "gitdir");
+      if (!existsSync(gitdirFile) || !statSync(gitdirFile).isFile()) continue;
+      const raw = readFileSync(gitdirFile, "utf8").trim();
+      if (!raw) continue;
+      const resolvedGit = resolve(entryDir, raw);
+      const wtPath = basename(resolvedGit) === ".git" ? dirname(resolvedGit) : resolvedGit;
+      out.add(wtPath);
+      if (existsSync(wtPath)) out.add(canonicalDiskPath(wtPath));
+    }
+    return [...out];
+  } catch {
+    return [];
   }
 }
 function stripGitDirName(dirPath, fallback) {
@@ -11197,7 +11249,7 @@ function loadBundledL2Rules(repoRoot) {
 // src/adapters/fs/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname3, join as join4, posix as posix2, sep, win32 as win322 } from "node:path";
 
 // src/kernel/rubrics.ts
@@ -11411,7 +11463,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   }
   let entries;
   try {
-    entries = readdirSync(dirPath).filter((name) => name.toLowerCase().endsWith(".md")).sort();
+    entries = readdirSync2(dirPath).filter((name) => name.toLowerCase().endsWith(".md")).sort();
   } catch (err) {
     return { docs, warnings: [`Failed to list rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
   }
@@ -12073,7 +12125,7 @@ var SqliteV1Store = class {
         GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)
       ) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id` : "";
     const rows = this.allRows(`
-      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
+      SELECT r.*, c.repo, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
         ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model
       FROM rounds r JOIN cases c ON c.case_id = r.case_id
       LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
@@ -12083,6 +12135,7 @@ var SqliteV1Store = class {
     return rows.map((row) => ({
       round: mapRoundRow(row),
       mixedModel: Boolean(row["mixed_model"]),
+      repo: String(row["repo"]),
       role: String(row["role"]),
       status: String(row["status"]),
       worktreePath: String(row["worktree_path"]),
@@ -12142,6 +12195,72 @@ var SqliteV1Store = class {
         effectiveFalsePositiveRate: total > 0 ? overruled / total : 0
       };
     });
+  }
+  listRubricStatsForCases(caseIds) {
+    if (caseIds.length === 0) return [];
+    const byRubric = /* @__PURE__ */ new Map();
+    const chunkSize = 400;
+    for (let i = 0; i < caseIds.length; i += chunkSize) {
+      const chunk = caseIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.allRows(
+        `SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE case_id IN (${placeholders}) AND rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id`,
+        ...chunk
+      );
+      for (const r of rows) {
+        const rid = String(r["rubric_id"]);
+        const cur = byRubric.get(rid) ?? { total: 0, overruled: 0, resolved: 0, open: 0, upheld: 0 };
+        cur.total += Number(r["total"] ?? 0);
+        cur.overruled += Number(r["overruled"] ?? 0);
+        cur.resolved += Number(r["resolved"] ?? 0);
+        cur.open += Number(r["open_cnt"] ?? 0);
+        cur.upheld += Number(r["upheld"] ?? 0);
+        byRubric.set(rid, cur);
+      }
+    }
+    return [...byRubric.entries()].map(([rubricId, s]) => ({
+      rubricId,
+      ...s,
+      effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0
+    })).sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));
+  }
+  readReviewerCasesHistory(filter) {
+    this.db.exec("BEGIN");
+    try {
+      const clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"];
+      const params = [filter.sinceIso];
+      if (filter.repo) {
+        clauses.push("repo = ?");
+        params.push(filter.repo);
+      }
+      const limitSql = filter.limit ? ` LIMIT ${Math.max(1, Math.floor(filter.limit))}` : "";
+      const entries = this.allRows(
+        `SELECT * FROM cases WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, rowid DESC${limitSql}`,
+        ...params
+      ).map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] }));
+      if (entries.length > 0) {
+        const byId = new Map(entries.map((e) => [e.c.caseId, e]));
+        const ids = [...byId.keys()];
+        const chunkSize = 400;
+        for (let i = 0; i < ids.length; i += chunkSize) {
+          const chunk = ids.slice(i, i + chunkSize);
+          const inSql = `WHERE case_id IN (${chunk.map(() => "?").join(",")})`;
+          for (const row of this.allRows(`SELECT * FROM rounds ${inSql} ORDER BY case_id, round`, ...chunk)) {
+            const round = mapRoundRow(row);
+            byId.get(round.caseId)?.rounds.push(round);
+          }
+          for (const row of this.allRows(`SELECT * FROM findings ${inSql} ORDER BY case_id, finding_id`, ...chunk)) {
+            const finding = mapFindingRow(row);
+            byId.get(finding.caseId)?.findings.push(finding);
+          }
+        }
+      }
+      this.db.exec("COMMIT");
+      return entries;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
   getSetting(key) {
     const row = this.getRow("SELECT value FROM settings WHERE key = ?", key);
@@ -14549,9 +14668,13 @@ function promotePolicyKeys(input) {
 
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync2, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
+import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync3, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join10, resolve as resolve5 } from "node:path";
+var canonicalSessionCwd = (raw) => {
+  const norm = normalizeWorktreePath(raw);
+  return /^[A-Za-z]:(\/|$)/.test(norm) || norm.startsWith("//") ? norm.toLowerCase() : norm;
+};
 var MATCH_WINDOW_MS = 12e4;
 var HEAD_BYTES = 16384;
 var AGY_META_BYTES = 512;
@@ -14592,7 +14715,7 @@ function parsePiHeader(fp, head) {
       if (parsed && typeof parsed === "object" && parsed.type === "session") {
         const sessionId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : void 0;
         const timestampMs = typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : Number.NaN;
-        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? normalizeWorktreePath(parsed.cwd) : void 0;
+        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? canonicalSessionCwd(parsed.cwd) : void 0;
         return { ...sessionId ? { sessionId } : {}, timestampMs, ...cwdNorm ? { cwdNorm } : {} };
       }
     } catch {
@@ -14654,7 +14777,7 @@ function scanJsonlDir(dir, parse) {
   if (!existsSync8(dir)) return [];
   const out = [];
   try {
-    for (const name of readdirSync2(dir)) {
+    for (const name of readdirSync3(dir)) {
       if (!name.endsWith(".jsonl")) continue;
       const fp = join10(dir, name);
       try {
@@ -14758,7 +14881,7 @@ var LocalTranscriptTokenResolver = class {
       const tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head);
       const ts = tsM ? Date.parse(tsM[1]) : Number.NaN;
       const sessionId = extractCodexSessionId(path, head);
-      return cwdM && Number.isFinite(ts) ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
+      return cwdM && Number.isFinite(ts) ? { path, cwdNorm: canonicalSessionCwd(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
     });
     this.codexDateCache.set(key, out);
     return out;
@@ -14808,7 +14931,7 @@ var LocalTranscriptTokenResolver = class {
     if (!existsSync8(brainRoot)) return this.agyDirsCache = [];
     const out = [];
     try {
-      for (const convId of readdirSync2(brainRoot)) {
+      for (const convId of readdirSync3(brainRoot)) {
         if (!convId || convId.startsWith(".")) continue;
         const transcriptPath = join10(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
         try {
@@ -14879,7 +15002,7 @@ var LocalTranscriptTokenResolver = class {
     if (!worktreePath || rounds.length === 0) {
       return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
     }
-    const targetNorm = normalizeWorktreePath(worktreePath), seen = /* @__PURE__ */ new Set();
+    const targetNorm = canonicalSessionCwd(worktreePath), seen = /* @__PURE__ */ new Set();
     const sessionByTerminal = /* @__PURE__ */ new Map();
     const roundTokens = [], roundSessionIds = [];
     let total = 0, found = false;
@@ -15411,7 +15534,7 @@ import { existsSync as existsSync13 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:path";
 
@@ -15419,7 +15542,7 @@ import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:p
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash5 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
 import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"];
@@ -15578,7 +15701,7 @@ function listNvmNodeBins(homeDir) {
   const versionsDir = join12(homeDir, ".nvm", "versions", "node");
   let entries;
   try {
-    entries = readdirSync3(versionsDir);
+    entries = readdirSync4(versionsDir);
   } catch {
     return [];
   }
@@ -15861,7 +15984,7 @@ function discoverClaudeSettingsPaths(opts) {
   const profilesRoot = join13(resolveOrcaUserDataDir(opts), "claude-profiles");
   if (existsSync11(profilesRoot)) {
     try {
-      for (const e of readdirSync4(profilesRoot, { withFileTypes: true })) {
+      for (const e of readdirSync5(profilesRoot, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
         const sf = join13(profilesRoot, e.name, "home", "settings.json");
         if (existsSync11(sf)) candidates.push(sf);
@@ -17219,6 +17342,18 @@ var CATALOG = {
   timeline_pill_block: ["{short} Block", "{short} \u62E6\u622A"],
   timeline_pill_block_count: ["{short} {count} blk", "{short} \u62E6 {count}"],
   timeline_project_empty: ["No gate runs in this project yet.", "\u8BE5\u9879\u76EE\u6682\u65E0 worktree \u95E8\u7981\u8BB0\u5F55\u3002"],
+  timeline_project_hotfile_counts: ["{cases} reviews \xB7 {findings} item(s)", "{cases} \u6B21\u5BA1\u67E5 \xB7 {findings} \u9879"],
+  timeline_project_hotfiles_heading: ["Frequent files", "\u9AD8\u9891\u6587\u4EF6"],
+  timeline_project_kpi_avg_rounds: ["Avg rounds", "\u5E73\u5747\u8F6E\u6570"],
+  timeline_project_kpi_first_pass: ["First-pass", "\u9996\u8F6E\u901A\u8FC7"],
+  timeline_project_kpi_reviews: ["Reviews", "\u5B8C\u6210\u5BA1\u67E5"],
+  timeline_project_median_round: ["Median round time", "\u5355\u8F6E\u8017\u65F6\u4E2D\u4F4D\u6570"],
+  timeline_project_multi_blockers: ["Multi-round blockers", "\u8DE8\u8F6E\u963B\u65AD"],
+  timeline_project_report_desc: ["{firstPass}/{total} first-pass", "\u9996\u8F6E\u901A\u8FC7 {firstPass}/{total}"],
+  timeline_project_report_title: ["Last 30 days", "\u8FD1 30 \u5929\u5BA1\u67E5"],
+  timeline_project_rubric_counts: ["{total} hit(s) \xB7 {overruled} overruled", "{total} \u6761 \xB7 \u9A73\u56DE {overruled}"],
+  timeline_project_rubrics_caveat: ["Overruled counts reflect disputed items only, not true false-positive rate.", "\u9A73\u56DE\u6570\u4EC5\u7EDF\u8BA1\u63D0\u51FA\u4EF2\u88C1\u7684\u95EE\u9898\uFF0C\u4E0D\u4EE3\u8868\u603B\u4F53\u8BEF\u62A5\u7387\u3002"],
+  timeline_project_rubrics_heading: ["Rubric hits", "\u51C6\u5219\u8BB0\u5F55"],
   timeline_project_subtitle: ["{count} worktree(s) \xB7 today", "{count} \u4E2A worktree \xB7 \u4ECA\u5929"],
   timeline_remaining_heading: ["{count} remaining", "\u5F85\u4FEE {count} \u9879"],
   timeline_repro_label: ["Repro:", "\u590D\u73B0\uFF1A"],
@@ -17391,10 +17526,17 @@ function normalizeWorktreePath2(p) {
   if (typeof p !== "string") return "";
   let s = p.trim().replace(/\\/g, "/");
   if (!s) return "";
+  if (/^\/\/\?\/UNC\//i.test(s)) {
+    s = `//${s.slice(8)}`;
+  } else if (/^\/\/\?\/[A-Za-z]:/.test(s)) {
+    s = s.slice(4);
+  }
+  const isUnc = s.startsWith("//") && !/^\/+$/.test(s);
   if (/^\/+$/.test(s)) return "/";
+  s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/");
   if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0].toLowerCase()}:/`;
-  s = s.replace(/\/+$/, "");
-  if (/^[A-Za-z]:(\/|$)/.test(s)) {
+  if (s !== "//") s = s.replace(/\/+$/, "");
+  if (/^[A-Za-z]:(\/|$)/.test(s) || isUnc) {
     s = s.toLowerCase();
   }
   return s;
@@ -20710,14 +20852,14 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 // src/apps/plugin/policy-scope-store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { tmpdir } from "node:os";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync17, realpathSync as realpathSync8 } from "node:fs";
+import { existsSync as existsSync17, realpathSync as realpathSync9 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 
 // src/apps/plugin/policy-format.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -21208,6 +21350,226 @@ function buildWorktreePipelines(inputs, options = {}) {
   return groups.sort((a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath));
 }
 
+// src/apps/shared/project-report.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { realpathSync as realpathSync8 } from "node:fs";
+import { basename as basename4, dirname as dirname10, join as join15 } from "node:path";
+var CANONICAL_PATH_CACHE_LIMIT = 2048;
+var canonicalPathCache = /* @__PURE__ */ new Map();
+function resolvePathWithExistingAncestor(input) {
+  if (process.platform === "darwin" && (input === "/home" || input.startsWith("/home/"))) {
+    return input;
+  }
+  if (process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(input) || input.startsWith("\\\\"))) {
+    return input;
+  }
+  try {
+    return realpathSync8.native(input);
+  } catch {
+    const segments = [];
+    let cur = input;
+    for (let depth = 0; depth < 8; depth += 1) {
+      const parent = dirname10(cur);
+      const base = basename4(cur);
+      if (!parent || parent === cur || !base) break;
+      if (process.platform === "darwin" && parent === "/home") break;
+      segments.unshift(base);
+      cur = parent;
+      try {
+        const realParent = realpathSync8.native(cur);
+        return join15(realParent, ...segments);
+      } catch {
+      }
+    }
+    return input;
+  }
+}
+function canonicalProjectPathKey(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const cached = canonicalPathCache.get(trimmed);
+  if (cached !== void 0) return cached;
+  const normalized = normalizeWorktreePath2(resolvePathWithExistingAncestor(trimmed));
+  if (canonicalPathCache.size >= CANONICAL_PATH_CACHE_LIMIT) canonicalPathCache.clear();
+  canonicalPathCache.set(trimmed, normalized);
+  return normalized;
+}
+var isVerifiedRepoSlug = (repo) => Boolean(repo && /^[^/\\:\s]+\/[^/\\:\s]+$/.test(repo) && !/^local\//i.test(repo));
+var isExplicitFilesystemRoot = (repo) => Boolean(repo && (repo.startsWith("/") || repo.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(repo)));
+var normFindingFile = (raw) => {
+  const trimmed = nonEmptyString(raw);
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+  return cleaned || null;
+};
+function computeMedianMs2(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? Math.round(sorted[mid]) : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+function computeReviewerQualitySummary(entries, maxHotspotFiles = 5) {
+  let reviewedCases = 0, firstPassCount = 0, totalValidRounds = 0, multiRoundBlockers = 0;
+  const timedDurations = [];
+  const fileMap = /* @__PURE__ */ new Map();
+  const rubricMap = /* @__PURE__ */ new Map();
+  for (const { c, rounds, findings } of entries) {
+    if (c.role !== "reviewer" || c.kind !== "review") continue;
+    const orderedRounds = [...rounds].sort((a, b) => a.round - b.round);
+    const validVerdictRounds = [];
+    for (const r of orderedRounds) {
+      const parsed = parseRoundResultJson(r.result);
+      if (parsed?.["skipped"] === true || nonEmptyString(parsed?.["carried_forward_from"])) continue;
+      const verdict = parsed?.["verdict"];
+      const isVerdict = verdict === "PASS" || verdict === "BLOCK";
+      if (isVerdict) validVerdictRounds.push({ round: r.round, verdict });
+      if ((r.agent || isVerdict) && r.endedAt) {
+        const startMs = Date.parse(r.startedAt), endMs = Date.parse(r.endedAt);
+        if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+          timedDurations.push(endMs - startMs);
+        }
+      }
+    }
+    if (validVerdictRounds.length > 0) {
+      reviewedCases += 1;
+      totalValidRounds += validVerdictRounds.length;
+      if (c.status === "pass" && validVerdictRounds.length === 1 && validVerdictRounds[0].round === 1 && validVerdictRounds[0].verdict === "PASS") {
+        firstPassCount += 1;
+      }
+    }
+    const seenFindingIds = /* @__PURE__ */ new Set();
+    for (const f of findings) {
+      if (seenFindingIds.has(f.findingId)) continue;
+      seenFindingIds.add(f.findingId);
+      const rid = nonEmptyString(f.rubricId);
+      if (rid) {
+        const cur = rubricMap.get(rid) ?? { total: 0, overruled: 0 };
+        cur.total += 1;
+        if (f.status === "overruled") cur.overruled += 1;
+        rubricMap.set(rid, cur);
+      }
+      if (f.status === "overruled") continue;
+      if (f.severity === "blocker" && f.lastRound > f.firstRound) multiRoundBlockers += 1;
+      const normFile = normFindingFile(f.file);
+      if (!normFile) continue;
+      const bucket = fileMap.get(normFile) ?? { cases: /* @__PURE__ */ new Set(), findingsCount: 0, blockerCount: 0 };
+      bucket.cases.add(c.caseId);
+      bucket.findingsCount += 1;
+      if (f.severity === "blocker") bucket.blockerCount += 1;
+      fileMap.set(normFile, bucket);
+    }
+  }
+  const hotspotFiles = [...fileMap.entries()].filter(([, b]) => b.cases.size >= 2).map(([file, b]) => ({ file, casesCount: b.cases.size, findingsCount: b.findingsCount, blockerCount: b.blockerCount })).sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || a.file.localeCompare(b.file)).slice(0, Math.max(1, maxHotspotFiles));
+  const rubricStats = [...rubricMap.entries()].map(([rubricId, s]) => ({
+    rubricId,
+    total: s.total,
+    overruled: s.overruled,
+    effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0
+  })).sort((a, b) => b.overruled - a.overruled || b.total - a.total || a.rubricId.localeCompare(b.rubricId)).slice(0, 5);
+  return {
+    reviewedCases,
+    firstPassCount,
+    averageRounds: reviewedCases > 0 ? Math.round(totalValidRounds / reviewedCases * 10) / 10 : null,
+    medianRoundDurationMs: computeMedianMs2(timedDurations),
+    multiRoundBlockers,
+    hotspotFiles,
+    rubricStats
+  };
+}
+function buildProjectQualityReportViews(entries, opts = {}) {
+  const windowDays = opts.windowDays ?? 30;
+  const reviewerEntries = entries.filter((e) => e.c.role === "reviewer" && e.c.kind === "review");
+  const resolvedPrimaryByEntry = /* @__PURE__ */ new Map();
+  const verifiedSlugByPrimaryKey = /* @__PURE__ */ new Map();
+  const primaryPathByVerifiedSlug = /* @__PURE__ */ new Map();
+  const canonicalSlugByLower = /* @__PURE__ */ new Map();
+  for (const entry of reviewerEntries) {
+    const wtKey = canonicalProjectPathKey(entry.c.worktreePath);
+    const livePrim = opts.resolveEffectivePrimary ? opts.resolveEffectivePrimary(entry.c.worktreePath) : null;
+    const regPrim = !livePrim && wtKey ? opts.registeredPrimaryByWorktreeKey?.get(wtKey) ?? null : null;
+    const explicitPrim = !livePrim && !regPrim && isExplicitFilesystemRoot(entry.c.repo) ? entry.c.repo : null;
+    const effPrim = livePrim ?? regPrim ?? explicitPrim;
+    resolvedPrimaryByEntry.set(entry, effPrim);
+    const primKey = canonicalProjectPathKey(effPrim);
+    if (isVerifiedRepoSlug(entry.c.repo)) {
+      const slugLower = entry.c.repo.toLowerCase();
+      if (!canonicalSlugByLower.has(slugLower)) canonicalSlugByLower.set(slugLower, entry.c.repo);
+      if (effPrim && !primaryPathByVerifiedSlug.has(slugLower)) {
+        primaryPathByVerifiedSlug.set(slugLower, effPrim);
+      }
+      if (primKey) {
+        const prev = verifiedSlugByPrimaryKey.get(primKey);
+        if (prev === void 0) verifiedSlugByPrimaryKey.set(primKey, slugLower);
+        else if (prev !== slugLower) verifiedSlugByPrimaryKey.set(primKey, "ambiguous");
+      }
+    }
+  }
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of reviewerEntries) {
+    const { c } = entry;
+    const effPrim = resolvedPrimaryByEntry.get(entry) ?? null;
+    const primKey = canonicalProjectPathKey(effPrim);
+    const wtKey = canonicalProjectPathKey(c.worktreePath);
+    let groupKey;
+    let groupRepo;
+    let groupRoot;
+    if (isVerifiedRepoSlug(c.repo)) {
+      const slugLower = c.repo.toLowerCase();
+      groupKey = `repo:${slugLower}`;
+      groupRepo = canonicalSlugByLower.get(slugLower) ?? c.repo;
+      groupRoot = primaryPathByVerifiedSlug.get(slugLower) ?? effPrim;
+    } else {
+      if (!primKey) {
+        continue;
+      }
+      const mappedSlug = verifiedSlugByPrimaryKey.get(primKey);
+      if (mappedSlug && mappedSlug !== "ambiguous") {
+        groupKey = `repo:${mappedSlug}`;
+        groupRepo = canonicalSlugByLower.get(mappedSlug) ?? mappedSlug;
+        groupRoot = primaryPathByVerifiedSlug.get(mappedSlug) ?? effPrim;
+      } else {
+        groupKey = `root:${primKey}`;
+        groupRepo = c.repo;
+        groupRoot = effPrim;
+      }
+    }
+    let bucket = groups.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        repo: groupRepo,
+        repoRoot: groupRoot,
+        worktreePaths: /* @__PURE__ */ new Map(),
+        entries: []
+      };
+      groups.set(groupKey, bucket);
+    }
+    if (!bucket.repoRoot && groupRoot) bucket.repoRoot = groupRoot;
+    if (groupRoot) {
+      const rk = canonicalProjectPathKey(groupRoot);
+      if (rk && !bucket.worktreePaths.has(rk)) bucket.worktreePaths.set(rk, groupRoot);
+    }
+    if (wtKey && !bucket.worktreePaths.has(wtKey)) bucket.worktreePaths.set(wtKey, c.worktreePath);
+    bucket.entries.push(entry);
+  }
+  const out = [];
+  for (const bucket of groups.values()) {
+    const summary = computeReviewerQualitySummary(bucket.entries, 5);
+    if (summary.reviewedCases === 0) continue;
+    const orderedWorktrees = [...bucket.worktreePaths.entries()].sort(([ka], [kb]) => ka.localeCompare(kb)).map(([, v]) => v);
+    const primaryWorktree = bucket.repoRoot ?? orderedWorktrees[0] ?? "";
+    out.push({
+      ...summary,
+      repo: bucket.repo,
+      repoRoot: bucket.repoRoot,
+      worktreePath: primaryWorktree,
+      worktreePaths: orderedWorktrees,
+      windowDays
+    });
+  }
+  return out;
+}
+
 // src/apps/plugin/v1-panel-service.ts
 var policyHasRepoOverride = (pol) => !pol ? void 0 : pol.layers !== void 0 ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : void 0;
 var firstStr = (o, ...keys) => {
@@ -21218,7 +21580,7 @@ var extractList = (raw, key) => Array.isArray(raw) ? raw : raw && typeof raw ===
 var canonicalLocalPathKey = (dirPath) => {
   if (!dirPath.trim()) return "";
   try {
-    return normRepoPathKey(realpathSync8.native(dirPath));
+    return normRepoPathKey(realpathSync9.native(dirPath));
   } catch {
     return normRepoPathKey(dirPath);
   }
@@ -21459,7 +21821,23 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       coveredPaths: wsScan.coveredPaths,
       hiddenPaths: effectiveHidden,
       ambiguousNames: wsScan.ambiguousNames
-    }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path)) }));
+    }).map((r) => {
+      const extraAliases = [...r.aliasPaths ?? []];
+      try {
+        const realR = realpathSync9.native(r.path);
+        if (realR && realR !== r.path) extraAliases.push(realR);
+        for (const lw of readRegisteredLinkedWorktreePaths(realR || r.path)) {
+          if (lw && lw !== r.path) extraAliases.push(lw);
+        }
+      } catch {
+      }
+      const uniqueAliases = Array.from(new Set(extraAliases));
+      return {
+        ...r,
+        ...uniqueAliases.length > 0 ? { aliasPaths: uniqueAliases } : {},
+        hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path))
+      };
+    });
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local", reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
@@ -21474,6 +21852,35 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const worktreeDiff = activeWorkspace ?? repoRoot ? await collectWorktreeDiffSummaryAsync(activeWorkspace ?? repoRoot) : null;
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
     const rubricsCatalog = formatRubricCatalogViews(rubricCat.docs);
+    const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 864e5).toISOString();
+    const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
+    const effPrimaryRoots = /* @__PURE__ */ new Map();
+    const cachedEffectivePrimary = (wt) => {
+      const k = canonicalProjectPathKey(wt);
+      if (!effPrimaryRoots.has(k)) effPrimaryRoots.set(k, resolveEffectivePrimaryRoot(wt));
+      return effPrimaryRoots.get(k) ?? null;
+    };
+    const livePrimarySet = /* @__PURE__ */ new Set();
+    for (const r of repos) {
+      const p = cachedEffectivePrimary(r.path);
+      if (p) livePrimarySet.add(p);
+    }
+    for (const { c } of entries30d) {
+      const p = cachedEffectivePrimary(c.worktreePath);
+      if (p) livePrimarySet.add(p);
+    }
+    const registeredPrimaryByWorktreeKey = /* @__PURE__ */ new Map();
+    for (const prim of livePrimarySet) {
+      for (const linked of readRegisteredLinkedWorktreePaths(prim)) {
+        const lk = canonicalProjectPathKey(linked);
+        if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
+      }
+    }
+    const projectReports = buildProjectQualityReportViews(entries30d, {
+      windowDays: 30,
+      resolveEffectivePrimary: cachedEffectivePrimary,
+      registeredPrimaryByWorktreeKey
+    });
     return {
       hostId: "local",
       hosts,
@@ -21491,6 +21898,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       paused,
       worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs),
+      ...projectReports.length > 0 ? { projectReports } : {},
       ...worktreeDiff ? { worktreeDiff } : {},
       policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
       rubricsCatalog,
@@ -21671,7 +22079,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) 
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
     for (const rel of (await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean)) {
-      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join15(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
+      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join16(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
     }
     return { changedFiles: Array.from(byPath.entries(), ([path, s]) => ({ path, added: s.added, deleted: s.deleted })), baseRef: hasHead ? "HEAD" : null, targetRef: "WORKING" };
   }
@@ -21707,7 +22115,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) 
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
-  if (!worktreePath || !existsSync17(join15(worktreePath, ".git"))) return null;
+  if (!worktreePath || !existsSync17(join16(worktreePath, ".git"))) return null;
   try {
     const stats = await collectChangedFileStatsAsync(worktreePath, true);
     if (!stats.targetRef) return null;
@@ -21766,7 +22174,7 @@ function parsePolicyObject(raw, source, path, meta = {}) {
   };
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
-  const def = loadPolicy(join16(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
+  const def = loadPolicy(join17(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged = def.ok ? structuredClone(def.policy) : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources = {
     "cross_family.reviewer": "default",
@@ -21784,7 +22192,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...meta.locale ? { locale: meta.locale } : {} }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
-  let resolvedRepo = join16(tmpdir(), "owlgate-global-only-nonexistent");
+  let resolvedRepo = join17(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) {
     try {
       resolvedRepo = resolveRepoRoot(repoPath);
@@ -22074,6 +22482,39 @@ function mapRemoteWorktreeDiff(raw) {
   const [worktreePath, scope] = [asStr(raw["worktreePath"]), asStr(raw["scope"])];
   return worktreePath && (scope === "working" || scope === "branch" || scope === "clean") ? { worktreePath, scope, files: asCount(raw["files"]), added: asCount(raw["added"]), deleted: asCount(raw["deleted"]) } : null;
 }
+function mapRemoteProjectQualityReport(raw) {
+  const [repo, worktreePath] = [asStr(raw["repo"]), asStr(raw["worktreePath"])];
+  if (!repo && !worktreePath) return null;
+  const reviewedCases = asCount(raw["reviewedCases"]);
+  if (reviewedCases <= 0) return null;
+  const avgRaw = raw["averageRounds"];
+  const averageRounds = typeof avgRaw === "number" && Number.isFinite(avgRaw) && avgRaw > 0 ? Math.round(avgRaw * 10) / 10 : null;
+  return {
+    repo: repo ?? "",
+    repoRoot: asStr(raw["repoRoot"]),
+    worktreePath: worktreePath ?? "",
+    worktreePaths: strArr(raw["worktreePaths"]),
+    windowDays: asCount(raw["windowDays"]) || 30,
+    reviewedCases,
+    firstPassCount: asCount(raw["firstPassCount"]),
+    averageRounds,
+    medianRoundDurationMs: asNumOrNull(raw["medianRoundDurationMs"]),
+    multiRoundBlockers: asCount(raw["multiRoundBlockers"]),
+    hotspotFiles: mapObjList(raw["hotspotFiles"], (hf) => {
+      const file = asStr(hf["file"]);
+      return file ? { file, casesCount: asCount(hf["casesCount"]), findingsCount: asCount(hf["findingsCount"]), blockerCount: asCount(hf["blockerCount"]) } : null;
+    }),
+    rubricStats: mapObjList(raw["rubricStats"], (rs) => {
+      const rubricId = asStr(rs["rubricId"]);
+      if (!rubricId) return null;
+      const total = asCount(rs["total"]);
+      const overruled = asCount(rs["overruled"]);
+      const rawRate = rs["effectiveFalsePositiveRate"];
+      const effectiveFalsePositiveRate = typeof rawRate === "number" && Number.isFinite(rawRate) ? rawRate : total > 0 ? overruled / total : 0;
+      return { rubricId, total, overruled, effectiveFalsePositiveRate };
+    })
+  };
+}
 function parseRemoteRubricsCatalog(raw) {
   if (!Array.isArray(raw)) return void 0;
   const out = [];
@@ -22161,6 +22602,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const data = statusRes.output.data;
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
   const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
+  const projectReports = Array.isArray(data["projectReports"]) ? mapObjList(data["projectReports"], mapRemoteProjectQualityReport) : void 0;
   const liveCliVersion = normalizeVersion(asStr(data["cliVersion"]));
   const cliVersion = liveCliVersion;
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
@@ -22270,6 +22712,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     worktreeBadge,
     hostError,
     pipelines,
+    ...projectReports && projectReports.length > 0 ? { projectReports } : {},
     ...worktreeDiff ? { worktreeDiff } : {},
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...globalPolicy ? { globalPolicy } : {},
@@ -22736,7 +23179,7 @@ var errText = (err, fallback) => err instanceof Error ? err.message : fallback ?
 var nonEmptyStr2 = (v) => typeof v === "string" && v.trim() ? v : null;
 var canonicalLocalPath = (p) => {
   try {
-    return p ? realpathSync9.native(p) : null;
+    return p ? realpathSync10.native(p) : null;
   } catch {
     return p ?? null;
   }
@@ -24732,9 +25175,9 @@ function createPluginWorker(deps = {}) {
       try {
         const targetHost = resolveTargetHost(req?.hostId);
         const content = typeof req?.text === "string" && req.text.trim() ? redactSecrets(req.text) : buildHostDiagReport(targetHost).reportText;
-        const logsDir = deps.exportLogsDir ?? join17(homedir9(), ".local", "state", "owlgate", "logs");
+        const logsDir = deps.exportLogsDir ?? join18(homedir9(), ".local", "state", "owlgate", "logs");
         mkdirSync8(logsDir, { recursive: true });
-        const filePath = join17(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+        const filePath = join18(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
         writeFileSync7(filePath, content, "utf8");
         logDiag({ level: "info", event: "diagnostics.export", hostId: targetHost, detail: `exported to ${filePath}` });
         return { ok: true, path: filePath };

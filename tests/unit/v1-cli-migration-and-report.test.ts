@@ -9,6 +9,7 @@ import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
+import { handleV1Report, type ReportGitDeps } from "../../src/apps/cli/commands/status-report-cmd.js";
 
 describe("CLI unknown commands, status/report/config", () => {
   it("separates current attention from past blocks and deduplicates opt-in session estimates", async () => {
@@ -165,10 +166,28 @@ describe("CLI unknown commands, status/report/config", () => {
         expect((await runCli(args, ctx)).output, args.join(" ")).toMatchObject({ command: "help", ok: true });
       }
       for (const args of [["pause", "--typo"], ["resume", "now"], ["report", "--sinc", "today"],
-        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"]]) {
+        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"],
+        ["report", "--since", "not-a-date"], ["report", "--days"], ["report", "--days", "0"], ["report", "--days", "abc"],
+        ["report", "--days", "4000"], ["report", "--days=7", "--days=30"], ["report", "--since=2026-10-01", "--days=7"],
+        ["report", "--project=yes"], ["report", "--project", "--project"], ["report", "--project=no", "--project"],
+        ["report", "--usage", "--usage"], ["report", "--usage=no", "--usage"],
+        ["report", "--repo-root"], ["report", "--repo-root="], ["report", "--repo-root=a", "--repo-root=b"], ["report", "--project"]]) {
         expect((await runCli(args, ctx)).exitCode, args.join(" ")).toBe(2);
       }
       expect(existsSync(ctx.v1DbPath)).toBe(false);
+      const gitDir = join(cwd, "valid-git");
+      mkdirSync(gitDir, { recursive: true });
+      runGit(gitDir, ["init", "-b", "main"]);
+      const gitCtx = { cwd: gitDir, v1DbPath: join(cwd, "git-no-open.sqlite") };
+      for (const dupArgs of [
+        ["report", "--project", "--project"],
+        ["report", "--project=no", "--project"],
+        ["report", "--usage", "--usage"],
+        ["report", "--usage=0", "--usage"],
+      ]) {
+        expect((await runCli(dupArgs, gitCtx)).exitCode, dupArgs.join(" ")).toBe(2);
+      }
+      expect(existsSync(gitCtx.v1DbPath)).toBe(false);
       expect(existsSync(join(cwd, ".owlgate"))).toBe(false);
       expect(parseCliArgs(["review", "--reason=-h"]).flags.get("reason")).toBe("-h");
       expect((await runCli(["--version"], ctx)).output).toEqual((await runCli(["version"], ctx)).output);
@@ -547,6 +566,477 @@ describe("CLI unknown commands, status/report/config", () => {
 
       const roState = readRemindDbState(dbPath, { repo: "local/repo", branch: "main", worktreePath: dir });
       expect(roState).not.toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes `report --project` and `--repo-root` by verified worktree ancestry across reviews, plans, decisions, activity, usage, rubrics, and quality", async () => {
+    const root = mkdtempSync(join(tmpdir(), "owlgate-proj-report-"));
+    const repoA = join(root, "ws-a", "demo");
+    const repoALinked = join(root, "ws-a", "demo-wt");
+    const repoAUnprunedRemoved = join(root, "ws-a", "demo-unpruned-gone");
+    const nestedOtherRepo = join(repoA, "vendor", "other");
+    const nestedSameNameRepo = join(repoA, "vendor", "demo");
+    const unrelatedDeletedSameName = join(root, "old-deleted", "demo");
+    const repoB = join(root, "ws-b", "demo");
+    const dbPath = join(root, "owlgate.v1.sqlite");
+    const homeDir = join(root, "home");
+    try {
+      for (const r of [repoA, repoB, nestedOtherRepo, nestedSameNameRepo]) {
+        mkdirSync(r, { recursive: true });
+        runGit(r, ["init", "-b", "main"]);
+        runGit(r, ["config", "user.name", "Tester"]);
+        runGit(r, ["config", "user.email", "test@owlgate.local"]);
+        writeFileSync(join(r, "index.ts"), "export const v = 1;\n", "utf8");
+        runGit(r, ["add", "."]);
+        runGit(r, ["commit", "-m", "init"]);
+      }
+      runGit(repoA, ["worktree", "add", "-b", "feat/linked", repoALinked]);
+      runGit(repoA, ["worktree", "add", "-b", "feat/unpruned", repoAUnprunedRemoved]);
+      rmSync(repoAUnprunedRemoved, { recursive: true, force: true });
+
+      const fixedDate = new Date("2026-12-10T12:00:00Z");
+      const nowMs = fixedDate.getTime();
+      const isoDaysAgo = (d: number, addSec = 0) => new Date(nowMs - d * 86_400_000 + addSec * 1000).toISOString();
+      const codexSessionDir = join(homeDir, ".codex", "sessions", "2026", "12", "05");
+      mkdirSync(codexSessionDir, { recursive: true });
+      writeFileSync(
+        join(codexSessionDir, "rollout-a1.jsonl"),
+        [
+          JSON.stringify({ timestamp: isoDaysAgo(5), type: "session_meta", payload: { cwd: repoA, id: "sess-a1" } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 1500 } } } }),
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        join(codexSessionDir, "rollout-nested.jsonl"),
+        [
+          JSON.stringify({ timestamp: isoDaysAgo(5), type: "session_meta", payload: { cwd: nestedOtherRepo, id: "sess-nested" } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 8800 } } } }),
+        ].join("\n"),
+        "utf8",
+      );
+
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "rev-a1", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/one",
+          worktreePath: repoA, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+          planPath: "/tmp/plan-a.md", planHash: "hash-a", createdAt: isoDaysAgo(5), updatedAt: isoDaysAgo(5, 40),
+        });
+        store.upsertRound({
+          caseId: "rev-a1", round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: "sess-a1",
+          result: JSON.stringify({ verdict: "PASS", summary: "clean" }),
+          startedAt: isoDaysAgo(5), endedAt: isoDaysAgo(5, 40),
+        });
+        store.upsertFinding({
+          caseId: "rev-a1", findingId: "F1", firstRound: 1, lastRound: 1, severity: "minor",
+          file: "src/alpha.ts", line: 12, claim: "alpha minor", acceptanceCriteria: null,
+          rubricId: "owlgate/reviewer-r1", status: "open", dispute: null, rulingReason: null,
+        });
+        store.upsertFinding({
+          caseId: "rev-a1", findingId: "F2", firstRound: 1, lastRound: 1, severity: "blocker",
+          file: "src/zeta.ts", line: 8, claim: "zeta b1", acceptanceCriteria: "fix",
+          rubricId: "owlgate/reviewer-r2", status: "resolved", dispute: null, rulingReason: null,
+        });
+        for (const [fid, rid, st] of [
+          ["R3", "owlgate/reviewer-r3", "overruled"],
+          ["R4", "owlgate/reviewer-r4", "open"],
+          ["R5", "owlgate/reviewer-r5", "open"],
+          ["R6", "owlgate/reviewer-r6", "open"],
+        ] as const) {
+          store.upsertFinding({
+            caseId: "rev-a1", findingId: fid, firstRound: 1, lastRound: 1, severity: "minor",
+            file: "src/single.ts", line: 1, claim: fid, acceptanceCriteria: null,
+            rubricId: rid, status: st, dispute: st === "overruled" ? "d" : null, rulingReason: st === "overruled" ? "ok" : null,
+          });
+        }
+
+        store.upsertCase({
+          caseId: "rev-a2", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/linked",
+          worktreePath: repoALinked, status: "pass", round: 2, baseSha: "111", lastReviewedSha: "333",
+          planPath: null, planHash: null, createdAt: isoDaysAgo(40), updatedAt: isoDaysAgo(2, 60),
+        });
+        store.upsertRound({
+          caseId: "rev-a2", round: 1, headSha: "223", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "BLOCK", summary: "1 blocker" }),
+          startedAt: isoDaysAgo(40), endedAt: isoDaysAgo(40, 50),
+        });
+        store.upsertRound({
+          caseId: "rev-a2", round: 2, headSha: "333", trigger: "manual", ruleIndex: 1, reason: "r2",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "fixed" }),
+          startedAt: isoDaysAgo(2), endedAt: isoDaysAgo(2, 60),
+        });
+        store.upsertFinding({
+          caseId: "rev-a2", findingId: "B1", firstRound: 1, lastRound: 2, severity: "blocker",
+          file: "src/zeta.ts", line: 30, claim: "unhandled null", acceptanceCriteria: "guard null",
+          rubricId: "owlgate/reviewer-r1", status: "resolved", dispute: null, rulingReason: null,
+        });
+        store.upsertFinding({
+          caseId: "rev-a2", findingId: "M1", firstRound: 1, lastRound: 1, severity: "minor",
+          file: "src/alpha.ts", line: 4, claim: "alpha second", acceptanceCriteria: null,
+          rubricId: "owlgate/reviewer-r2", status: "open", dispute: null, rulingReason: null,
+        });
+
+        store.upsertCase({
+          caseId: "rev-a3-unpruned", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/unpruned",
+          worktreePath: repoAUnprunedRemoved, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "334",
+          planPath: null, planHash: null, createdAt: isoDaysAgo(3), updatedAt: isoDaysAgo(3, 50),
+        });
+        store.upsertRound({
+          caseId: "rev-a3-unpruned", round: 1, headSha: "334", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "unpruned linked worktree" }),
+          startedAt: isoDaysAgo(3), endedAt: isoDaysAgo(3, 50),
+        });
+
+        store.upsertCase({
+          caseId: "plan-a1", role: "oracle", kind: "plan", repo: "local/demo", branch: "feat/one",
+          worktreePath: repoA, status: "approve", round: 1, baseSha: null, lastReviewedSha: null,
+          planPath: "/tmp/plan-a.md", planHash: "hash-a", createdAt: isoDaysAgo(6), updatedAt: isoDaysAgo(6, 20),
+        });
+        store.upsertRound({
+          caseId: "plan-a1", round: 1, headSha: null, trigger: "manual", ruleIndex: 1, reason: "plan",
+          agent: "claude", model: "opus", effort: "high", family: "claude",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ result: "APPROVE", effective_result: "APPROVE", plan_hash: "hash-a" }),
+          startedAt: isoDaysAgo(6), endedAt: isoDaysAgo(6, 20),
+        });
+        store.upsertFinding({
+          caseId: "plan-a1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "major",
+          file: "3. Design", line: null, claim: "plan section", acceptanceCriteria: null,
+          rubricId: "owlgate/oracle-plan-sharpen", status: "open", dispute: null, rulingReason: null,
+        });
+
+        store.upsertCase({
+          caseId: "dec-a1", role: "oracle", kind: "decide", repo: "local/demo", branch: "feat/linked",
+          worktreePath: repoALinked, status: "decided", round: 1, baseSha: null, lastReviewedSha: null,
+          planPath: null, planHash: null, createdAt: isoDaysAgo(2), updatedAt: isoDaysAgo(2, 10),
+        });
+        store.upsertDelegationDecision({
+          caseId: "dec-a1", leaseId: null, route: "lease", optionId: "opt_a", confidence: "high",
+          rationale: "reversible", compensationJson: JSON.stringify({ command: "git revert HEAD" }),
+          reviewStatus: "pending", reviewedAt: null, createdAt: isoDaysAgo(2, 10),
+        });
+
+        for (const [cid, rp, wt, sess] of [
+          ["rev-nested-other", "vendor/other", nestedOtherRepo, "sess-nested"],
+          ["rev-nested-same", "local/demo", nestedSameNameRepo, null],
+          ["rev-deleted-unrelated", "local/demo", unrelatedDeletedSameName, null],
+          ["rev-b1", "local/demo", repoB, null],
+        ] as const) {
+          store.upsertCase({
+            caseId: cid, role: "reviewer", kind: "review", repo: rp, branch: "feat/one",
+            worktreePath: wt, status: "block", round: 1, baseSha: "999", lastReviewedSha: "888",
+            planPath: "/tmp/plan-a.md", planHash: "hash-a", createdAt: isoDaysAgo(5), updatedAt: isoDaysAgo(5, 30),
+          });
+          store.upsertRound({
+            caseId: cid, round: 1, headSha: "888", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: sess,
+            result: JSON.stringify({ verdict: "BLOCK", summary: "excluded" }),
+            startedAt: isoDaysAgo(5), endedAt: isoDaysAgo(5, 30),
+          });
+          store.upsertFinding({
+            caseId: cid, findingId: "FX", firstRound: 1, lastRound: 1, severity: "blocker",
+            file: "src/foreign.ts", line: 1, claim: "foreign bug", acceptanceCriteria: "fix",
+            rubricId: "owlgate/reviewer-foreign", status: "overruled", dispute: "no", rulingReason: "ok",
+          });
+          const planId = `plan-${cid}`;
+          store.upsertCase({
+            caseId: planId, role: "oracle", kind: "plan", repo: rp, branch: "feat/one",
+            worktreePath: wt, status: "approve", round: 1, baseSha: null, lastReviewedSha: null,
+            planPath: "/tmp/plan-a.md", planHash: "hash-a", createdAt: isoDaysAgo(7), updatedAt: isoDaysAgo(7, 10),
+          });
+          store.upsertRound({
+            caseId: planId, round: 1, headSha: null, trigger: "manual", ruleIndex: 1, reason: "plan",
+            agent: "claude", model: "opus", effort: "high", family: "claude",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+            result: JSON.stringify({ result: "APPROVE", effective_result: "APPROVE", plan_hash: "hash-a" }),
+            startedAt: isoDaysAgo(7), endedAt: isoDaysAgo(7, 10),
+          });
+          const decId = `dec-${cid}`;
+          store.upsertCase({
+            caseId: decId, role: "oracle", kind: "decide", repo: rp, branch: "feat/one",
+            worktreePath: wt, status: "decided", round: 1, baseSha: null, lastReviewedSha: null,
+            planPath: null, planHash: null, createdAt: isoDaysAgo(4), updatedAt: isoDaysAgo(4, 10),
+          });
+          store.upsertDelegationDecision({
+            caseId: decId, leaseId: null, route: "lease", optionId: "opt_x", confidence: "low",
+            rationale: "foreign", compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: isoDaysAgo(4, 10),
+          });
+        }
+      } finally {
+        store.close();
+      }
+
+      const customSince = isoDaysAgo(15);
+      const env = { HOME: homeDir };
+      const resFromLinked = await runCli(["report", "--project", "--since", customSince, "--usage"], { cwd: repoALinked, v1DbPath: dbPath, env });
+      const resFromRepoRoot = await runCli(["report", "--repo-root", repoA, "--since", customSince, "--usage"], { cwd: root, v1DbPath: dbPath, env });
+      for (const res of [resFromLinked, resFromRepoRoot]) {
+        expect(res.exitCode).toBe(0);
+        expect(res.output.warnings?.[0]).toContain("Excluded 1 removed worktree path(s)");
+        expect(res.output.data?.["scope"]).toMatchObject({ mode: "project", repo: "local/demo", days: null });
+        expect(res.output.data?.["reviews"]).toMatchObject({ total: 3, passed: 3, blocked: 0, withApprovedPlan: 1 });
+        expect((res.output.data?.["planCoverage"] as readonly { caseId: string; planCaseId: string | null }[]).find((p) => p.caseId === "rev-a1")?.planCaseId).toBe("plan-a1");
+        expect((res.output.data?.["delegationDecisions"] as readonly { caseId: string }[]).map((d) => d.caseId)).toEqual(["dec-a1"]);
+        expect((res.output.data?.["activity"] as { dispatchedReviewerRounds: number }).dispatchedReviewerRounds).toBe(3);
+        expect(res.output.data?.["usage"]).toMatchObject({ sessions: 1, totalTokens: 1500 });
+        expect(res.output.data?.["quality"]).toEqual({
+          reviewedCases: 3,
+          firstPassCount: 2,
+          averageRounds: 1.3,
+          medianRoundDurationMs: 50_000,
+          multiRoundBlockers: 1,
+          hotspotFiles: [
+            { file: "src/alpha.ts", casesCount: 2, findingsCount: 2, blockerCount: 0 },
+            { file: "src/zeta.ts", casesCount: 2, findingsCount: 2, blockerCount: 2 },
+          ],
+          rubricStats: [
+            { rubricId: "owlgate/reviewer-r3", total: 1, overruled: 1, effectiveFalsePositiveRate: 1 },
+            { rubricId: "owlgate/reviewer-r1", total: 2, overruled: 0, effectiveFalsePositiveRate: 0 },
+            { rubricId: "owlgate/reviewer-r2", total: 2, overruled: 0, effectiveFalsePositiveRate: 0 },
+            { rubricId: "owlgate/reviewer-r4", total: 1, overruled: 0, effectiveFalsePositiveRate: 0 },
+            { rubricId: "owlgate/reviewer-r5", total: 1, overruled: 0, effectiveFalsePositiveRate: 0 },
+          ],
+        });
+        const allRoleRubrics = (res.output.data?.["rubricStats"] as readonly { rubricId: string }[]).map((r) => r.rubricId);
+        expect(allRoleRubrics).toContain("owlgate/oracle-plan-sharpen");
+        expect(allRoleRubrics).toContain("owlgate/reviewer-r6");
+        expect(allRoleRubrics).not.toContain("owlgate/reviewer-foreign");
+      }
+
+      const trimStore = new SqliteV1Store(dbPath);
+      try {
+        for (const cid of ["rev-b1", "plan-rev-b1", "dec-rev-b1", "rev-nested-same", "plan-rev-nested-same", "dec-rev-nested-same"]) {
+          trimStore.db.prepare("DELETE FROM delegation_decisions WHERE case_id = ?").run(cid);
+          trimStore.db.prepare("DELETE FROM findings WHERE case_id = ?").run(cid);
+          trimStore.db.prepare("DELETE FROM rounds WHERE case_id = ?").run(cid);
+          trimStore.db.prepare("DELETE FROM cases WHERE case_id = ?").run(cid);
+        }
+      } finally {
+        trimStore.close();
+      }
+      rmSync(repoB, { recursive: true, force: true });
+      rmSync(nestedSameNameRepo, { recursive: true, force: true });
+
+      const resNoOtherConflict = await runCli(["report", "--project", "--days", "30"], { cwd: repoA, v1DbPath: dbPath, env });
+      expect(resNoOtherConflict.exitCode).toBe(0);
+      expect(resNoOtherConflict.output.data?.["scope"]).toMatchObject({ mode: "project", repo: "local/demo", days: 30 });
+      expect(resNoOtherConflict.output.warnings?.[0]).toContain("Excluded 1 removed worktree path(s)");
+      expect((resNoOtherConflict.output.data?.["quality"] as { reviewedCases: number }).reviewedCases).toBe(3);
+
+      runGit(repoA, ["remote", "add", "origin", "https://github.com/owner/demo.git"]);
+      const resOriginBacked = await runCli(["report", "--repo-root", repoALinked, "--days", "30"], { cwd: root, v1DbPath: dbPath, env });
+      expect(resOriginBacked.exitCode).toBe(0);
+      expect(resOriginBacked.output.data?.["scope"]).toMatchObject({ mode: "project", repo: "owner/demo", days: 30 });
+      expect(resOriginBacked.output.warnings?.[0]).toContain("Excluded 1 removed worktree path(s)");
+      expect((resOriginBacked.output.data?.["quality"] as { reviewedCases: number }).reviewedCases).toBe(3);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("canonicalizes mixed-case Windows drive paths identically across `report --project` and `report --repo-root`", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-win-drive-report-"));
+    const dbPath = join(dir, "win.sqlite");
+    const homeDir = join(dir, "home");
+    const winPrimaryUpper = "C:\\Work\\Demo";
+    const winPrimaryLower = "c:/work/demo";
+    const winLinkedLower = "c:/work/demo-link";
+    const winLinkedMixed = "C:\\work\\DEMO-link";
+    const winOtherLive = "C:/Other/Demo";
+    const winNestedSub = "C:\\Work\\Demo\\vendor\\sub";
+    const since = "2026-12-11T08:00:00Z";
+    const started = "2026-12-11T09:00:00Z";
+    const ended = "2026-12-11T09:00:30Z";
+    try {
+      const codexDir = join(homeDir, ".codex", "sessions", "2026", "12", "11");
+      mkdirSync(codexDir, { recursive: true });
+      writeFileSync(
+        join(codexDir, "rollout-win-primary.jsonl"),
+        [
+          JSON.stringify({ timestamp: started, type: "session_meta", payload: { cwd: winPrimaryUpper, id: "win-sess-1" } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 1234 } } } }),
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        join(codexDir, "rollout-win-other.jsonl"),
+        [
+          JSON.stringify({ timestamp: started, type: "session_meta", payload: { cwd: "C:\\Other\\Demo", id: "win-sess-other" } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 9999 } } } }),
+        ].join("\n"),
+        "utf8",
+      );
+
+      const store = new SqliteV1Store(dbPath);
+      try {
+        store.upsertCase({
+          caseId: "plan-win-1", role: "oracle", kind: "plan", repo: "local/demo", branch: "feat/old-name",
+          worktreePath: winPrimaryLower, status: "approve", round: 1, baseSha: null, lastReviewedSha: "aaa111",
+          planPath: "C:\\Temp\\win-plan.md", planHash: "win-ph", createdAt: since, updatedAt: "2026-12-11T08:10:00Z",
+        });
+        store.upsertRound({
+          caseId: "plan-win-1", round: 1, headSha: null, trigger: "manual", ruleIndex: 1, reason: "plan",
+          agent: "claude", model: "opus", effort: "high", family: "claude",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ result: "APPROVE", effective_result: "APPROVE", plan_hash: "win-ph" }),
+          startedAt: since, endedAt: "2026-12-11T08:10:00Z",
+        });
+
+        store.upsertCase({
+          caseId: "rev-win-primary", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/new-name",
+          worktreePath: winPrimaryUpper, status: "pass", round: 1, baseSha: "000", lastReviewedSha: "bbb222",
+          planPath: "c:/temp/win-plan.md", planHash: "win-ph", createdAt: started, updatedAt: ended,
+        });
+        store.upsertRound({
+          caseId: "rev-win-primary", round: 1, headSha: "bbb222", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: "win-sess-1",
+          result: JSON.stringify({ verdict: "PASS", summary: "ok" }),
+          startedAt: started, endedAt: ended,
+        });
+        store.upsertFinding({
+          caseId: "rev-win-primary", findingId: "W1", firstRound: 1, lastRound: 1, severity: "minor",
+          file: "src\\win.ts", line: 10, claim: "win finding 1", acceptanceCriteria: null,
+          rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+        });
+
+        store.upsertCase({
+          caseId: "rev-win-linked", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/link",
+          worktreePath: winLinkedLower, status: "pass", round: 1, baseSha: "000", lastReviewedSha: "ccc333",
+          planPath: null, planHash: null, createdAt: started, updatedAt: ended,
+        });
+        store.upsertRound({
+          caseId: "rev-win-linked", round: 1, headSha: "ccc333", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "ok link" }),
+          startedAt: started, endedAt: ended,
+        });
+        store.upsertFinding({
+          caseId: "rev-win-linked", findingId: "W2", firstRound: 1, lastRound: 1, severity: "minor",
+          file: "src/win.ts", line: 22, claim: "win finding 2", acceptanceCriteria: null,
+          rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+        });
+
+        store.upsertCase({
+          caseId: "dec-win-linked", role: "oracle", kind: "decide", repo: "local/demo", branch: "feat/link",
+          worktreePath: winLinkedMixed, status: "decided", round: 1, baseSha: null, lastReviewedSha: null,
+          planPath: null, planHash: null, createdAt: started, updatedAt: ended,
+        });
+        store.upsertDelegationDecision({
+          caseId: "dec-win-linked", leaseId: null, route: "lease", optionId: "opt_win", confidence: "high",
+          rationale: "ok", compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: ended,
+        });
+
+        for (const [cid, wt, sess] of [
+          ["rev-win-other", winOtherLive, "win-sess-other"],
+          ["rev-win-nested", winNestedSub, null],
+        ] as const) {
+          store.upsertCase({
+            caseId: cid, role: "reviewer", kind: "review", repo: "local/demo", branch: "main",
+            worktreePath: wt, status: "block", round: 1, baseSha: "999", lastReviewedSha: "888",
+            planPath: null, planHash: null, createdAt: started, updatedAt: ended,
+          });
+          store.upsertRound({
+            caseId: cid, round: 1, headSha: "888", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: sess,
+            result: JSON.stringify({ verdict: "BLOCK", summary: "foreign" }),
+            startedAt: started, endedAt: ended,
+          });
+          store.upsertFinding({
+            caseId: cid, findingId: "WF", firstRound: 1, lastRound: 1, severity: "blocker",
+            file: "src/win.ts", line: 1, claim: "foreign", acceptanceCriteria: "fix",
+            rubricId: "owlgate/reviewer-new-comments", status: "open", dispute: null, rulingReason: null,
+          });
+          const decId = `dec-${cid}`;
+          store.upsertCase({
+            caseId: decId, role: "oracle", kind: "decide", repo: "local/demo", branch: "main",
+            worktreePath: wt, status: "decided", round: 1, baseSha: null, lastReviewedSha: null,
+            planPath: null, planHash: null, createdAt: started, updatedAt: ended,
+          });
+          store.upsertDelegationDecision({
+            caseId: decId, leaseId: null, route: "lease", optionId: "opt_bad", confidence: "low",
+            rationale: "foreign", compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: ended,
+          });
+        }
+      } finally {
+        store.close();
+      }
+
+      const normWin = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+      const fakeWinDeps: ReportGitDeps = {
+        isDirectory: (d) => ["c:/work/demo", "c:/work/demo-link", "c:/other/demo", "c:/work/demo/vendor/sub"].includes(normWin(d)),
+        pathExists: (d) => ["c:/work/demo", "c:/work/demo-link", "c:/other/demo", "c:/work/demo/vendor/sub"].includes(normWin(d)),
+        resolveRepoRoot: (d) => {
+          const n = normWin(d);
+          if (n === "c:/work/demo") return "C:/Work/Demo";
+          if (n === "c:/work/demo-link") return "C:/Work/demo-link";
+          if (n === "c:/other/demo") return "C:/Other/Demo";
+          if (n === "c:/work/demo/vendor/sub") return "C:/Work/Demo/vendor/sub";
+          throw new Error(`Unknown repo ${d}`);
+        },
+        resolveOriginUrl: () => null,
+        resolvePrimaryRepoName: () => "demo",
+        resolveEffectivePrimaryRoot: (d) => {
+          const n = normWin(d);
+          if (n === "c:/work/demo" || n === "c:/work/demo-link") return "C:\\Work\\Demo";
+          if (n === "c:/other/demo") return "C:\\Other\\Demo";
+          if (n === "c:/work/demo/vendor/sub") return "C:\\Work\\Demo\\vendor\\sub";
+          return null;
+        },
+        readRegisteredLinkedWorktreePaths: (p) => (normWin(p) === "c:/work/demo" ? ["C:\\Work\\demo-link"] : []),
+        isRenamedWorktreeLineage: (wt, plan, headSha) => normWin(wt) === "c:/work/demo" && plan.branch === "feat/old-name" && headSha === "bbb222",
+      };
+
+      const byProject = handleV1Report(
+        parseCliArgs(["report", "--project", "--since", since, "--usage"]),
+        { cwd: winPrimaryUpper, v1DbPath: dbPath, env: { HOME: homeDir } },
+        fakeWinDeps,
+      );
+      const byRepoRoot = handleV1Report(
+        parseCliArgs(["report", "--repo-root", winLinkedLower, "--since", since, "--usage"]),
+        { cwd: "D:\\Scratch", v1DbPath: dbPath, env: { HOME: homeDir } },
+        fakeWinDeps,
+      );
+
+      expect(byProject.exitCode).toBe(0);
+      expect(byRepoRoot.exitCode).toBe(0);
+      expect(byProject.output.data).toEqual(byRepoRoot.output.data);
+      expect(byProject.output.data?.["reviews"]).toMatchObject({ total: 2, passed: 2, blocked: 0, withApprovedPlan: 1 });
+      expect((byProject.output.data?.["planCoverage"] as readonly { caseId: string; planCaseId: string | null }[])).toEqual(
+        expect.arrayContaining([
+          { caseId: "rev-win-primary", branch: "feat/new-name", planCaseId: "plan-win-1", unconfirmed: false },
+          { caseId: "rev-win-linked", branch: "feat/link", planCaseId: null, unconfirmed: false },
+        ]),
+      );
+      expect((byProject.output.data?.["delegationDecisions"] as readonly { caseId: string }[]).map((d) => d.caseId)).toEqual(["dec-win-linked"]);
+      expect((byProject.output.data?.["activity"] as { dispatchedReviewerRounds: number }).dispatchedReviewerRounds).toBe(2);
+      expect(byProject.output.data?.["usage"]).toMatchObject({ sessions: 1, totalTokens: 1234 });
+      expect((byProject.output.data?.["rubricStats"] as readonly { rubricId: string; total: number }[])).toEqual([
+        expect.objectContaining({ rubricId: "owlgate/reviewer-lean-diff", total: 2 }),
+      ]);
+      expect(byProject.output.data?.["quality"]).toEqual({
+        reviewedCases: 2,
+        firstPassCount: 2,
+        averageRounds: 1,
+        medianRoundDurationMs: 30_000,
+        multiRoundBlockers: 0,
+        hotspotFiles: [{ file: "src/win.ts", casesCount: 2, findingsCount: 2, blockerCount: 0 }],
+        rubricStats: [{ rubricId: "owlgate/reviewer-lean-diff", total: 2, overruled: 0, effectiveFalsePositiveRate: 0 }],
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

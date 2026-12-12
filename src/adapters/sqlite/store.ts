@@ -297,7 +297,7 @@ export class SqliteV1Store implements StorePort {
         GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)
       ) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id` : "";
     const rows = this.allRows(`
-      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
+      SELECT r.*, c.repo, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
         ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model
       FROM rounds r JOIN cases c ON c.case_id = r.case_id
       LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
@@ -305,7 +305,7 @@ export class SqliteV1Store implements StorePort {
       WHERE julianday(r.started_at) >= julianday(?)
       ORDER BY r.started_at, r.case_id, r.round`, sinceIso);
     return rows.map((row) => ({
-      round: mapRoundRow(row), mixedModel: Boolean(row["mixed_model"]), role: String(row["role"]), status: String(row["status"]),
+      round: mapRoundRow(row), mixedModel: Boolean(row["mixed_model"]), repo: String(row["repo"]), role: String(row["role"]), status: String(row["status"]),
       worktreePath: String(row["worktree_path"]), prevSession: optStr(row, "prev_session"), prevTerminal: optStr(row, "prev_terminal"),
     }));
   }
@@ -368,6 +368,73 @@ export class SqliteV1Store implements StorePort {
         effectiveFalsePositiveRate: total > 0 ? overruled / total : 0,
       };
     });
+  }
+
+  listRubricStatsForCases(caseIds: readonly string[]): readonly RubricStatsRecord[] {
+    if (caseIds.length === 0) return [];
+    const byRubric = new Map<string, { total: number; overruled: number; resolved: number; open: number; upheld: number }>();
+    const chunkSize = 400;
+    for (let i = 0; i < caseIds.length; i += chunkSize) {
+      const chunk = caseIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.allRows(
+        `SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE case_id IN (${placeholders}) AND rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id`,
+        ...chunk,
+      );
+      for (const r of rows) {
+        const rid = String(r["rubric_id"]);
+        const cur = byRubric.get(rid) ?? { total: 0, overruled: 0, resolved: 0, open: 0, upheld: 0 };
+        cur.total += Number(r["total"] ?? 0);
+        cur.overruled += Number(r["overruled"] ?? 0);
+        cur.resolved += Number(r["resolved"] ?? 0);
+        cur.open += Number(r["open_cnt"] ?? 0);
+        cur.upheld += Number(r["upheld"] ?? 0);
+        byRubric.set(rid, cur);
+      }
+    }
+    return [...byRubric.entries()]
+      .map(([rubricId, s]) => ({
+        rubricId,
+        ...s,
+        effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0,
+      }))
+      .sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));
+  }
+
+  readReviewerCasesHistory(filter: { readonly sinceIso: string; readonly repo?: string | null; readonly limit?: number }) {
+    this.db.exec("BEGIN");
+    try {
+      const clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"];
+      const params: (string | number)[] = [filter.sinceIso];
+      if (filter.repo) { clauses.push("repo = ?"); params.push(filter.repo); }
+      const limitSql = filter.limit ? ` LIMIT ${Math.max(1, Math.floor(filter.limit))}` : "";
+      const entries = this.allRows(
+        `SELECT * FROM cases WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, rowid DESC${limitSql}`,
+        ...params,
+      ).map((r) => ({ c: mapCaseRow(r), rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
+      if (entries.length > 0) {
+        const byId = new Map(entries.map((e) => [e.c.caseId, e]));
+        const ids = [...byId.keys()];
+        const chunkSize = 400;
+        for (let i = 0; i < ids.length; i += chunkSize) {
+          const chunk = ids.slice(i, i + chunkSize);
+          const inSql = `WHERE case_id IN (${chunk.map(() => "?").join(",")})`;
+          for (const row of this.allRows(`SELECT * FROM rounds ${inSql} ORDER BY case_id, round`, ...chunk)) {
+            const round = mapRoundRow(row);
+            byId.get(round.caseId)?.rounds.push(round);
+          }
+          for (const row of this.allRows(`SELECT * FROM findings ${inSql} ORDER BY case_id, finding_id`, ...chunk)) {
+            const finding = mapFindingRow(row);
+            byId.get(finding.caseId)?.findings.push(finding);
+          }
+        }
+      }
+      this.db.exec("COMMIT");
+      return entries;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   getSetting(key: string): string | null { const row = this.getRow("SELECT value FROM settings WHERE key = ?", key); return typeof row?.["value"] === "string" ? row["value"] : null; }

@@ -8,7 +8,7 @@ export function parseRoundResultJson(raw: string | null | undefined): Record<str
   } catch { return null; }
 }
 
-const nonEmptyString = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+export const nonEmptyString = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
 
 export const extractReviewerSummary = (lastRound: RoundRecord | null): string | null => {
   const parsed = parseRoundResultJson(lastRound?.result);

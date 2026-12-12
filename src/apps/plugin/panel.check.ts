@@ -167,6 +167,28 @@ const mkPopulatedSnapshot = (todayIso: (minutesAgo: number) => string): V1PanelS
   },
   worktreeBadge: { enabled: true, style: "emoji" },
   pipelines: mkSamplePipelines(false, todayIso),
+  projectReports: [
+    {
+      repo: "matrix7095/owlgate",
+      repoRoot: "/repo",
+      worktreePath: "/repo",
+      worktreePaths: ["/repo", "/repo/ratfish", "/repo/amphipod"],
+      windowDays: 30,
+      reviewedCases: 20,
+      firstPassCount: 14,
+      averageRounds: 1.4,
+      medianRoundDurationMs: 46_000,
+      multiRoundBlockers: 2,
+      hotspotFiles: [
+        { file: "src/apps/plugin/panel.tsx", casesCount: 4, findingsCount: 5, blockerCount: 2 },
+        { file: "src/apps/plugin/v1-panel-service.ts", casesCount: 3, findingsCount: 3, blockerCount: 1 },
+      ],
+      rubricStats: [
+        { rubricId: "owlgate/reviewer-lean-diff", total: 12, overruled: 2, effectiveFalsePositiveRate: 2 / 12 },
+        { rubricId: "owlgate/reviewer-new-comments", total: 8, overruled: 1, effectiveFalsePositiveRate: 1 / 8 },
+      ],
+    },
+  ],
   worktreeDiff: { worktreePath: "/repo/ratfish", scope: "working", files: 12, added: 4889, deleted: 1659 },
   policy: SAMPLE_POLICY,
   rubricsCatalog: [

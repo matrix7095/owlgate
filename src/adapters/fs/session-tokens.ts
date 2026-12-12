@@ -4,6 +4,11 @@ import { join, resolve } from "node:path";
 import type { RoundRecord } from "../../ports/store.js";
 import { expandLeadingTilde, normalizeWorktreePath } from "./path.js";
 
+const canonicalSessionCwd = (raw: string): string => {
+  const norm = normalizeWorktreePath(raw);
+  return /^[A-Za-z]:(\/|$)/.test(norm) || norm.startsWith("//") ? norm.toLowerCase() : norm;
+};
+
 const MATCH_WINDOW_MS = 120_000, HEAD_BYTES = 16_384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32_768, CLAUDE_NEEDLE_BYTES = 65_536, PI_NEEDLE_BYTES = 65_536, CODEX_NEEDLE_BYTES = 262_144, CODEX_TAIL_BYTES = 131_072;
 const MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40;
 const UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
@@ -59,7 +64,7 @@ function parsePiHeader(fp: string, head: string): { readonly sessionId?: string;
       if (parsed && typeof parsed === "object" && parsed.type === "session") {
         const sessionId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : undefined;
         const timestampMs = typeof parsed.timestamp === "string" ? Date.parse(parsed.timestamp) : Number.NaN;
-        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? normalizeWorktreePath(parsed.cwd) : undefined;
+        const cwdNorm = typeof parsed.cwd === "string" && parsed.cwd.trim() ? canonicalSessionCwd(parsed.cwd) : undefined;
         return { ...(sessionId ? { sessionId } : {}), timestampMs, ...(cwdNorm ? { cwdNorm } : {}) };
       }
     } catch {}
@@ -228,7 +233,7 @@ export class LocalTranscriptTokenResolver {
       const ts = tsM ? Date.parse(tsM[1]!) : Number.NaN;
       const sessionId = extractCodexSessionId(path, head);
       return cwdM && Number.isFinite(ts)
-        ? { path, cwdNorm: normalizeWorktreePath(cwdM[1]!), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...(sessionId ? { sessionId } : {}) }
+        ? { path, cwdNorm: canonicalSessionCwd(cwdM[1]!), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...(sessionId ? { sessionId } : {}) }
         : null;
     });
     this.codexDateCache.set(key, out);
@@ -378,7 +383,7 @@ export class LocalTranscriptTokenResolver {
     if (!worktreePath || rounds.length === 0) {
       return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
     }
-    const targetNorm = normalizeWorktreePath(worktreePath), seen = new Set<string>();
+    const targetNorm = canonicalSessionCwd(worktreePath), seen = new Set<string>();
     const sessionByTerminal = new Map<string, string>();
     const roundTokens: (number | null)[] = [], roundSessionIds: (string | null)[] = [];
     let total = 0, found = false;

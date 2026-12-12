@@ -9,10 +9,11 @@ import {
   type LocalePreference, type SupportedLocale,
 } from "../i18n/index.js";
 import type {
-  FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, PolicyTestView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
+  FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, PolicyTestView, ProjectQualityReportView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
 } from "../v1-panel-service.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
 import { parseCompensationSummary } from "./delegation.js";
+import { formatRubricTitleById } from "./rubrics.js";
 import {
   computeTodayTotals, findingSeverityLabel, findingSeverityTone, findingStatusInfo, formatCompactStepPill,
   formatDurationCompact, formatStepAgentModel, formatStepLabel, formatStepResultSnippet, formatTokensCompact, formatTotalsInline,
@@ -191,18 +192,31 @@ function countStates(items: readonly WorktreePipelineView[]) {
   return { human, running, blocked, pass };
 }
 
+const isVerifiedSlug = (repo: string | null | undefined): boolean =>
+  Boolean(repo && /^[^/\\:\s]+\/[^/\\:\s]+$/.test(repo) && !/^local\//i.test(repo));
+
 function resolveProjectKeyForPipeline(
   p: Pick<WorktreePipelineView, "worktreePath" | "repo">,
   repos: readonly RepoOptionView[],
   locale: SupportedLocale,
+  verifiedSlugByRoot?: ReadonlyMap<string, string>,
 ): { readonly key: string; readonly name: string } {
-  const wtNorm = normalizeWorktreePath(p.worktreePath), repoNorm = normalizeWorktreePath(p.repo);
-  const hit = (raw: string) => { const n = normalizeWorktreePath(raw); return Boolean((wtNorm && n === wtNorm) || (repoNorm && n === repoNorm)); };
+  const wtNorm = normalizeWorktreePath(p.worktreePath);
+  const isLocalFallback = /^local\//i.test(p.repo);
+  const repoNorm = isLocalFallback ? "" : normalizeWorktreePath(p.repo);
+  const mappedSlug = (wtNorm && verifiedSlugByRoot?.get(wtNorm)) || (repoNorm && verifiedSlugByRoot?.get(repoNorm)) || (isVerifiedSlug(p.repo) ? p.repo.toLowerCase() : "");
+  const hit = (raw: string) => {
+    const n = normalizeWorktreePath(raw);
+    if (!n) return false;
+    if ((wtNorm && n === wtNorm) || (repoNorm && n === repoNorm)) return true;
+    return Boolean(mappedSlug && verifiedSlugByRoot?.get(n) === mappedSlug);
+  };
   for (const r of repos) {
     if (hit(r.path) || r.aliasPaths?.some(hit)) return { key: normalizeWorktreePath(r.path) || r.name, name: r.name || worktreeLeafLabel(r.path) };
   }
-  if (p.repo) return { key: repoNorm || p.repo.toLowerCase(), name: p.repo.includes("/") ? (p.repo.split("/").filter(Boolean).pop() ?? p.repo) : p.repo };
-  const leaf = worktreeLeafLabel(p.worktreePath) || m.timeline_ungrouped({}, { locale });
+  if (mappedSlug) return { key: mappedSlug, name: mappedSlug.split("/").filter(Boolean).pop() ?? mappedSlug };
+  if (p.repo && !isLocalFallback) return { key: repoNorm || p.repo.toLowerCase(), name: p.repo.includes("/") ? (p.repo.split("/").filter(Boolean).pop() ?? p.repo) : p.repo };
+  const leaf = worktreeLeafLabel(p.worktreePath) || (p.repo ? (p.repo.split("/").filter(Boolean).pop() ?? p.repo) : "") || m.timeline_ungrouped({}, { locale });
   return { key: wtNorm || leaf, name: leaf };
 }
 
@@ -408,15 +422,32 @@ export function TimelineView({
   const rawWtBranch = shortBranchLabel(currentPipeline?.branch ?? (targetIsActiveWt ? activeWt!.branch : null));
   const displayWtBranch = rawWtBranch && rawWtBranch.toLowerCase() === displayWtName.toLowerCase() ? "" : rawWtBranch;
 
+  const verifiedSlugByRoot = new Map<string, string>();
+  for (const p of pipelines) {
+    if (isVerifiedSlug(p.repo)) {
+      const wn = normalizeWorktreePath(p.worktreePath);
+      if (wn && !verifiedSlugByRoot.has(wn)) verifiedSlugByRoot.set(wn, p.repo.toLowerCase());
+    }
+  }
+  for (const r of snap.projectReports ?? []) {
+    if (isVerifiedSlug(r.repo)) {
+      const slugLower = r.repo.toLowerCase();
+      for (const cand of [r.repoRoot, r.worktreePath, ...(r.worktreePaths ?? [])]) {
+        const cn = normalizeWorktreePath(cand);
+        if (cn && !verifiedSlugByRoot.has(cn)) verifiedSlugByRoot.set(cn, slugLower);
+      }
+    }
+  }
+
   const currentProjectInfo = currentPipeline
-    ? resolveProjectKeyForPipeline(currentPipeline, repos, locale)
+    ? resolveProjectKeyForPipeline(currentPipeline, repos, locale, verifiedSlugByRoot)
     : targetWorktreePath
-      ? resolveProjectKeyForPipeline({ worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "" }, repos, locale)
+      ? resolveProjectKeyForPipeline({ worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "" }, repos, locale, verifiedSlugByRoot)
       : repos[0] ? { key: normalizeWorktreePath(repos[0].path) || repos[0].name, name: repos[0].name } : { key: "default", name: hostLabel };
 
   const pipelinesByProject = new Map<string, { readonly name: string; readonly items: WorktreePipelineView[] }>();
   for (const p of pipelines) {
-    const info = resolveProjectKeyForPipeline(p, repos, locale);
+    const info = resolveProjectKeyForPipeline(p, repos, locale, verifiedSlugByRoot);
     const bucket = pipelinesByProject.get(info.key);
     if (bucket) bucket.items.push(p); else pipelinesByProject.set(info.key, { name: info.name, items: [p] });
   }
@@ -574,56 +605,163 @@ export function TimelineView({
     );
   };
 
-  const renderProjectScope = () => (
-    <Stack gap="sm">
+  const renderProjectScope = () => {
+    const activeProjectPathKeys = new Set<string>();
+    if (targetNorm) activeProjectPathKeys.add(targetNorm);
+    if (hostMatchesActiveWt && activeWt?.repoRoot) {
+      const ar = normalizeWorktreePath(activeWt.repoRoot);
+      if (ar) activeProjectPathKeys.add(ar);
+    }
+    const activeVerifiedSlugs = new Set<string>();
+    for (const p of projectPipelines) {
+      const wn = normalizeWorktreePath(p.worktreePath);
+      if (wn) {
+        activeProjectPathKeys.add(wn);
+        const mapped = verifiedSlugByRoot.get(wn);
+        if (mapped) activeVerifiedSlugs.add(mapped);
+      }
+      if (isVerifiedSlug(p.repo)) {
+        activeVerifiedSlugs.add(p.repo.toLowerCase());
+      } else if (p.repo && !/^local\//i.test(p.repo)) {
+        const rn = normalizeWorktreePath(p.repo);
+        if (rn) {
+          activeProjectPathKeys.add(rn);
+          const mapped = verifiedSlugByRoot.get(rn);
+          if (mapped) activeVerifiedSlugs.add(mapped);
+        }
+      }
+    }
+    for (const pk of activeProjectPathKeys) {
+      const mapped = verifiedSlugByRoot.get(pk);
+      if (mapped) activeVerifiedSlugs.add(mapped);
+    }
+
+    const projectReport: ProjectQualityReportView | null = (snap.projectReports ?? []).find((r) => {
+      if (isVerifiedSlug(r.repo) && (activeVerifiedSlugs.has(r.repo.toLowerCase()) || r.repo.toLowerCase() === currentProjectInfo.key)) {
+        return true;
+      }
+      const candidates = [r.repoRoot, r.worktreePath, ...(r.worktreePaths ?? [])].filter((x): x is string => Boolean(x));
+      for (const wt of candidates) {
+        const wn = normalizeWorktreePath(wt);
+        if (wn && activeProjectPathKeys.has(wn)) return true;
+        if (resolveProjectKeyForPipeline({ worktreePath: wt, repo: r.repoRoot || r.repo }, repos, locale, verifiedSlugByRoot).key === currentProjectInfo.key) {
+          return true;
+        }
+      }
+      return false;
+    }) ?? null;
+
+    return (
       <Stack gap="sm">
-        <ScopeHeader title={currentProjectInfo.name} subtitle={m.timeline_project_subtitle({ count: projectPipelines.length }, o)} right={renderScopeHeadlineBadge(projectPipelines)} />
-        <TotalsGrid totals={computeTodayTotals(projectPipelines)} locale={locale} />
-        {staleLine}
-      </Stack>
-      <Separator />
-      {projectPipelines.length === 0 ? <Text size="xs" muted>{m.timeline_project_empty({}, o)}</Text> : (
-        <Stack gap="none">
-          {projectPipelines.map((p, idx) => {
-            const isCurrent = Boolean(targetNorm && normalizeWorktreePath(p.worktreePath) === targetNorm);
-            const pTone = pipelineStateTone(p.state), br = shortBranchLabel(p.branch);
-            return (
-              <Stack key={p.worktreePath} gap="none">
-                <List label={m.timeline_list_worktree_aria({ name: worktreeLeafLabel(p.worktreePath) }, o)}>
-                  <ListItem current={isCurrent} onPress={() => onSelectWorktree(p.worktreePath)}>
-                    <Stack gap="xs">
-                      <SplitRow>
-                        <Grow>
-                          <HRow gap="sm">
-                            <Text size="xs" tone={pTone}>●</Text>
-                            <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
-                            {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
-                            {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
-                          </HRow>
-                        </Grow>
-                        <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
-                      </SplitRow>
-                      <HRow wrap>
-                        <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
-                        {p.steps.slice(0, 4).map((st, pi) => {
-                          const pill = formatCompactStepPill(st, locale);
-                          return pill.tone === "neutral"
-                            ? <Chip key={pi} tone="neutral" background="card" pill label={pill.label} />
-                            : <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>;
-                        })}
-                      </HRow>
-                      <Text size="xs" muted truncate>{p.steps.length === 0 ? m.status_idle({}, o) : formatTotalsInline(p.totals, p.findings, p.steps, locale)}</Text>
-                    </Stack>
-                  </ListItem>
-                </List>
-                {idx < projectPipelines.length - 1 ? <Separator /> : null}
-              </Stack>
-            );
-          })}
+        <Stack gap="sm">
+          <ScopeHeader title={currentProjectInfo.name} subtitle={m.timeline_project_subtitle({ count: projectPipelines.length }, o)} right={renderScopeHeadlineBadge(projectPipelines)} />
+          <TotalsGrid totals={computeTodayTotals(projectPipelines)} locale={locale} />
+          {staleLine}
         </Stack>
-      )}
-    </Stack>
-  );
+        <Separator />
+        {projectPipelines.length === 0 ? <Text size="xs" muted>{m.timeline_project_empty({}, o)}</Text> : (
+          <Stack gap="none">
+            {projectPipelines.map((p, idx) => {
+              const isCurrent = Boolean(targetNorm && normalizeWorktreePath(p.worktreePath) === targetNorm);
+              const pTone = pipelineStateTone(p.state), br = shortBranchLabel(p.branch);
+              return (
+                <Stack key={p.worktreePath} gap="none">
+                  <List label={m.timeline_list_worktree_aria({ name: worktreeLeafLabel(p.worktreePath) }, o)}>
+                    <ListItem current={isCurrent} onPress={() => onSelectWorktree(p.worktreePath)}>
+                      <Stack gap="xs">
+                        <SplitRow>
+                          <Grow>
+                            <HRow gap="sm">
+                              <Text size="xs" tone={pTone}>●</Text>
+                              <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
+                              {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
+                              {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
+                            </HRow>
+                          </Grow>
+                          <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
+                        </SplitRow>
+                        <HRow wrap>
+                          <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
+                          {p.steps.slice(0, 4).map((st, pi) => {
+                            const pill = formatCompactStepPill(st, locale);
+                            return pill.tone === "neutral"
+                              ? <Chip key={pi} tone="neutral" background="card" pill label={pill.label} />
+                              : <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>;
+                          })}
+                        </HRow>
+                        <Text size="xs" muted truncate>{p.steps.length === 0 ? m.status_idle({}, o) : formatTotalsInline(p.totals, p.findings, p.steps, locale)}</Text>
+                      </Stack>
+                    </ListItem>
+                  </List>
+                  {idx < projectPipelines.length - 1 ? <Separator /> : null}
+                </Stack>
+              );
+            })}
+          </Stack>
+        )}
+        {projectReport && projectReport.reviewedCases > 0 ? (
+          <>
+            <Separator />
+            <Collapsible
+              title={m.timeline_project_report_title({}, o)}
+              description={m.timeline_project_report_desc({ firstPass: projectReport.firstPassCount, total: projectReport.reviewedCases }, o)}
+              defaultOpen={false}
+            >
+              <Stack gap="xs">
+                <Box columns={3} gap="sm">
+                  <Stack gap="none">
+                    <Text size="xs" muted>{m.timeline_project_kpi_reviews({}, o)}</Text>
+                    <Text size="sm" weight="semibold" truncate>{String(projectReport.reviewedCases)}</Text>
+                  </Stack>
+                  <Stack gap="none">
+                    <Text size="xs" muted>{m.timeline_project_kpi_first_pass({}, o)}</Text>
+                    <Text size="sm" weight="semibold" truncate>{`${projectReport.firstPassCount} / ${projectReport.reviewedCases}`}</Text>
+                  </Stack>
+                  <Stack gap="none">
+                    <Text size="xs" muted>{m.timeline_project_kpi_avg_rounds({}, o)}</Text>
+                    <Text size="sm" weight="semibold" truncate>{projectReport.averageRounds !== null ? String(projectReport.averageRounds) : "—"}</Text>
+                  </Stack>
+                </Box>
+                <SplitRow>
+                  <Text size="xs" muted>{m.timeline_project_median_round({}, o)}</Text>
+                  <Text size="xs" weight="medium">{formatDurationCompact(projectReport.medianRoundDurationMs)}</Text>
+                </SplitRow>
+                <SplitRow>
+                  <Text size="xs" muted>{m.timeline_project_multi_blockers({}, o)}</Text>
+                  <Text size="xs" weight="medium">{String(projectReport.multiRoundBlockers)}</Text>
+                </SplitRow>
+                {projectReport.hotspotFiles.length > 0 ? (
+                  <Stack gap="xs">
+                    <Separator />
+                    <Text size="xs" muted>{m.timeline_project_hotfiles_heading({}, o)}</Text>
+                    {projectReport.hotspotFiles.slice(0, 3).map((hf) => (
+                      <SplitRow key={hf.file}>
+                        <Grow><Text size="xs" truncate>{hf.file}</Text></Grow>
+                        <NoShrink><Text size="xs" muted>{m.timeline_project_hotfile_counts({ cases: hf.casesCount, findings: hf.findingsCount }, o)}</Text></NoShrink>
+                      </SplitRow>
+                    ))}
+                  </Stack>
+                ) : null}
+                {projectReport.rubricStats.length > 0 ? (
+                  <Stack gap="xs">
+                    <Separator />
+                    <Text size="xs" muted>{m.timeline_project_rubrics_heading({}, o)}</Text>
+                    {projectReport.rubricStats.slice(0, 4).map((rs) => (
+                      <SplitRow key={rs.rubricId}>
+                        <Grow><Text size="xs" truncate>{formatRubricTitleById(rs.rubricId, snap.rubricsCatalog, locale)}</Text></Grow>
+                        <NoShrink><Text size="xs" muted>{m.timeline_project_rubric_counts({ total: rs.total, overruled: rs.overruled }, o)}</Text></NoShrink>
+                      </SplitRow>
+                    ))}
+                    <Text size="xs" muted>{m.timeline_project_rubrics_caveat({}, o)}</Text>
+                  </Stack>
+                ) : null}
+              </Stack>
+            </Collapsible>
+          </>
+        ) : null}
+      </Stack>
+    );
+  };
 
   const renderHostScope = () => {
     const projectGroups = Array.from(pipelinesByProject.entries())

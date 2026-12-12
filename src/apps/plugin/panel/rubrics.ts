@@ -171,6 +171,19 @@ export function formatRubricDisplay(
   };
 }
 
+export function formatRubricTitleById(
+  rubricId: string,
+  catalog: readonly Pick<RubricCatalogItemView, "id" | "namespace" | "description">[] | undefined,
+  locale: SupportedLocale = DEFAULT_LOCALE,
+): string {
+  const list = catalog ?? [];
+  const dupes = findDuplicateCustomRubricSlugs(list);
+  const matched = list.find((it) => it.id === rubricId);
+  if (matched) return formatRubricDisplay(matched, locale, dupes).title;
+  const ns = rubricId.startsWith("owlgate/") ? "owlgate" : rubricId.startsWith("user/") ? "user" : "repo";
+  return formatRubricDisplay({ id: rubricId, namespace: ns, description: "" }, locale, dupes).title;
+}
+
 export interface GroupedRubricsCatalog {
   readonly reviewerBuiltin: readonly RubricCatalogItemView[];
   readonly oracleBuiltin: readonly RubricCatalogItemView[];

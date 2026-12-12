@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -268,6 +268,63 @@ export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
     const primary = dirname(linked.commonDir), norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
     return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join(primary, ".git"), primary) ? primary : null;
   } catch { return null; }
+}
+
+const canonicalDiskPath = (p: string): string => {
+  try { return realpathSync.native(p); } catch { return resolve(p); }
+};
+
+export interface CheckoutRootInspection {
+  readonly linkedPrimary: string | null;
+  readonly effectivePrimary: string | null;
+}
+
+export function inspectCheckoutRoots(checkoutPath: string): CheckoutRootInspection {
+  try {
+    const trimmed = checkoutPath.trim();
+    if (!trimmed || (process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/")))) {
+      return { linkedPrimary: null, effectivePrimary: null };
+    }
+    const dotGit = join(trimmed, ".git");
+    const st = statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return { linkedPrimary: null, effectivePrimary: null };
+    if (st.isFile()) {
+      const prim = resolvePrimaryRepoRoot(trimmed);
+      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
+    }
+    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed)) {
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) };
+    }
+    return { linkedPrimary: null, effectivePrimary: null };
+  } catch {
+    return { linkedPrimary: null, effectivePrimary: null };
+  }
+}
+
+export function resolveEffectivePrimaryRoot(checkoutPath: string): string | null {
+  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
+}
+
+export function readRegisteredLinkedWorktreePaths(primaryRoot: string): readonly string[] {
+  try {
+    const wtDir = join(primaryRoot, ".git", "worktrees");
+    if (!existsSync(wtDir) || !statSync(wtDir).isDirectory()) return [];
+    const out = new Set<string>();
+    for (const entry of readdirSync(wtDir)) {
+      const entryDir = join(wtDir, entry);
+      const gitdirFile = join(entryDir, "gitdir");
+      if (!existsSync(gitdirFile) || !statSync(gitdirFile).isFile()) continue;
+      const raw = readFileSync(gitdirFile, "utf8").trim();
+      if (!raw) continue;
+      const resolvedGit = resolve(entryDir, raw);
+      const wtPath = basename(resolvedGit) === ".git" ? dirname(resolvedGit) : resolvedGit;
+      out.add(wtPath);
+      if (existsSync(wtPath)) out.add(canonicalDiskPath(wtPath));
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
 }
 
 function stripGitDirName(dirPath: string, fallback: string): string {
