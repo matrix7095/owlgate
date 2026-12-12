@@ -5,6 +5,7 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { compareSemver, normalizeVersion as normalizeSemver } from "../../../kernel/utils.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { isPlainRecord } from "../text-format.js";
 
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/matrix7095/owlgate/releases/latest";
 const GITHUB_RELEASE_TAG_BASE = "https://github.com/matrix7095/owlgate/releases/tag";
@@ -47,8 +48,8 @@ async function resolveLatestReleaseVersion(
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return { ok: false, error: `GitHub Releases API HTTP ${res.status}` };
-    const body = (await res.json()) as { readonly tag_name?: unknown };
-    const ver = typeof body?.tag_name === "string" ? normalizeSemver(body.tag_name) : null;
+    const body: unknown = await res.json();
+    const ver = isPlainRecord(body) && typeof body["tag_name"] === "string" ? normalizeSemver(body["tag_name"]) : null;
     if (!ver) return { ok: false, error: "GitHub Releases did not return a valid version" };
     return { ok: true, version: ver };
   } catch (err) {
@@ -104,9 +105,9 @@ export async function handleV1Upgrade(
 
   const rawSource = (stringFlag(args.flags, "source") ?? "auto").trim().toLowerCase();
   if (rawSource !== "auto" && rawSource !== "github" && rawSource !== "npm") {
-    return errorOutput("upgrade", "INVALID_ARGUMENT", `Unsupported --source "${rawSource}". Expected: auto | github | npm.`, 2);
+    return errorOutput("upgrade", "INVALID_ARGUMENT", `Unsupported --source "${rawSource}". Expected: auto | github | npm.`, 2, "owlgate upgrade --check");
   }
-  const sourceMode = rawSource as "auto" | "github" | "npm";
+  const sourceMode = rawSource;
 
   const installRoot = deps.installRoot ? resolve(deps.installRoot) : resolveDefaultInstallRoot(platform, env);
   const modulePath = deps.currentModulePath ?? fileURLToPath(import.meta.url);
@@ -124,7 +125,7 @@ export async function handleV1Upgrade(
   if (requestedVersionRaw) {
     const norm = normalizeSemver(requestedVersionRaw);
     if (!norm) {
-      return errorOutput("upgrade", "INVALID_VERSION", `Invalid version "${requestedVersionRaw}" (expected x.y.z).`, 2);
+      return errorOutput("upgrade", "INVALID_VERSION", `Invalid version "${requestedVersionRaw}" (expected x.y.z).`, 2, "owlgate upgrade --check");
     }
     targetVersion = norm;
   } else {

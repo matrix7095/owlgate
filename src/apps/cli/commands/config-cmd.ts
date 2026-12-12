@@ -7,6 +7,7 @@ import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } 
 import { isSameFsPath, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { isPlainRecord } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { detectRedundantRepoKeys } from "./review-helpers.js";
 
@@ -23,15 +24,18 @@ function parseScalar(raw: string): unknown {
 
 const fmtWarn = (warnings: readonly string[]) => warnings.map((w) => `Warning: ${w}\n`).join("");
 
-function readOptFlags<const K extends string>(flags: ReadonlyMap<string, string | boolean>, names: readonly K[]) {
-  const values = {} as Record<K, string | undefined>;
+function readOptFlags<const K extends string>(
+  flags: ReadonlyMap<string, string | boolean>,
+  names: readonly K[],
+): { readonly ok: true; readonly values: Partial<Record<K, string>> } | { readonly ok: false; readonly error: string } {
+  const values: Partial<Record<K, string>> = {};
   for (const name of names) {
-    if (!flags.has(name)) { values[name] = undefined; continue; }
+    if (!flags.has(name)) continue;
     const raw = flags.get(name);
-    if (typeof raw !== "string" || !raw.trim()) return { ok: false as const, error: `Flag --${name} requires a non-empty value.` };
+    if (typeof raw !== "string" || !raw.trim()) return { ok: false, error: `Flag --${name} requires a non-empty value.` };
     values[name] = raw.trim();
   }
-  return { ok: true as const, values };
+  return { ok: true, values };
 }
 
 export async function handleConfig(
@@ -46,23 +50,23 @@ export async function handleConfig(
     try {
       const root = resolveRepoRoot(repoRootHint);
       return explicitRepoRoot && !isSameFsPath(explicitRepoRoot, root)
-        ? { ok: false as const, err: errOut("NOT_A_GIT_ROOT", `Path "${explicitRepoRoot}" is inside Git repository "${root}", not a repository root.`) }
+        ? { ok: false as const, err: errOut("NOT_A_GIT_ROOT", `Path "${explicitRepoRoot}" is inside Git repository "${root}", not a repository root.`, "owlgate config show") }
         : { ok: true as const, root };
-    } catch (err) { return { ok: false as const, err: errOut("NOT_A_GIT_REPO", err instanceof Error ? err.message : String(err)) }; }
+    } catch (err) { return { ok: false as const, err: errOut("NOT_A_GIT_REPO", err instanceof Error ? err.message : String(err), "owlgate config show --scope global") }; }
   };
 
   const resolveScope = (fallback: WritablePolicyScope | null, missingMsg: string) => {
     const sf = readOptFlags(args.flags, ["scope"]);
-    if (!sf.ok) return { ok: false as const, err: errOut("INVALID_SCOPE", sf.error) };
+    if (!sf.ok) return { ok: false as const, err: errOut("INVALID_SCOPE", sf.error, "owlgate config show") };
     const raw = sf.values.scope ?? fallback;
-    if (raw !== "global" && raw !== "repo") return { ok: false as const, err: errOut("INVALID_SCOPE", missingMsg) };
+    if (raw !== "global" && raw !== "repo") return { ok: false as const, err: errOut("INVALID_SCOPE", missingMsg, "owlgate config show") };
     if (raw === "global") return { ok: true as const, scope: "global" as const, repoRoot: null };
     const rr = tryRepoRoot();
     return rr.ok ? { ok: true as const, scope: "repo" as const, repoRoot: rr.root } : rr;
   };
 
   const finishWrite = (w: PolicyWriteResult, scope: WritablePolicyScope, extra: Record<string, unknown>, head: string) =>
-    !w.ok ? errOut(w.code, w.error) : {
+    !w.ok ? errOut(w.code, w.error, "owlgate config show") : {
       ...okOutput("config", { updated: true, scope, path: w.path, hash: w.hash, ...extra, policy: w.policy }, w.warnings),
       plainText: `${head}\n${fmtWarn(w.warnings)}`,
     };
@@ -77,9 +81,9 @@ export async function handleConfig(
 
   if (sub === "show") {
     const sf = readOptFlags(args.flags, ["scope"]);
-    if (!sf.ok) return errOut("INVALID_SCOPE", sf.error);
+    if (!sf.ok) return errOut("INVALID_SCOPE", sf.error, "owlgate config show");
     const scope = sf.values.scope ?? "effective";
-    if (scope !== "effective" && scope !== "global" && scope !== "repo") return errOut("INVALID_SCOPE", `Invalid --scope "${scope}". Expected: effective | global | repo.`);
+    if (scope !== "effective" && scope !== "global" && scope !== "repo") return errOut("INVALID_SCOPE", `Invalid --scope "${scope}". Expected: effective | global | repo.`, "owlgate config show");
     let resolvedRepoRoot: string | null = null;
     if (scope === "repo") { const rr = tryRepoRoot(); if (!rr.ok) return rr.err; resolvedRepoRoot = rr.root; }
     else { try { resolvedRepoRoot = resolveRepoRoot(repoRootHint); } catch {} }
@@ -120,11 +124,11 @@ export async function handleConfig(
 
   if (sub === "rubric-init") {
     const slug = args.positionals[2]?.trim();
-    if (!slug) return errOut("INVALID_USAGE", "Usage: owlgate config rubric-init <slug> [--repo-root <p>]");
+    if (!slug) return errOut("INVALID_USAGE", "Usage: owlgate config rubric-init <slug> [--repo-root <p>]", "owlgate config --help");
     const rr = tryRepoRoot();
     if (!rr.ok) return rr.err;
     const created = createStarterRubricFile(rr.root, slug);
-    if (!created.ok) return errOut("RUBRIC_INIT_FAILED", created.error);
+    if (!created.ok) return errOut("RUBRIC_INIT_FAILED", created.error, "owlgate config show");
     return {
       ...okOutput("config", { created: true, id: created.id, path: created.path }),
       plainText: `Created rubric template ${created.id} at ${created.path}\n`,
@@ -137,7 +141,7 @@ export async function handleConfig(
       : resolveScope(null, 'Missing or invalid --scope for `config unset`. Expected: --scope repo | --scope global.');
     if (!target.ok) return target.err;
     const opt = readOptFlags(args.flags, ["expect-hash", "expect-path"]);
-    if (!opt.ok) return errOut("INVALID_USAGE", opt.error);
+    if (!opt.ok) return errOut("INVALID_USAGE", opt.error, "owlgate config --help");
     const writeOpts = {
       repoRoot: target.repoRoot, scope: target.scope, ...envOpt,
       ...(opt.values["expect-hash"] !== undefined ? { expectHash: opt.values["expect-hash"] } : {}),
@@ -145,29 +149,29 @@ export async function handleConfig(
     };
     if (sub === "unset") {
       const keys = args.positionals.slice(2).map((k) => k.trim()).filter(Boolean);
-      if (!keys.length) return errOut("INVALID_USAGE", "Usage: owlgate config unset --scope repo|global [--expect-hash <sha256|absent>] <key...>");
+      if (!keys.length) return errOut("INVALID_USAGE", "Usage: owlgate config unset --scope repo|global [--expect-hash <sha256|absent>] <key...>", "owlgate config --help");
       const w = unsetPolicyKeys({ ...writeOpts, keys });
       return finishWrite(w, target.scope, { unsetKeys: keys }, w.ok ? `Unset ${keys.join(", ")} in ${w.path}` : "");
     }
     const patchRaw = stringFlag(args.flags, "patch");
     if (patchRaw !== undefined) {
       let patchObj: unknown;
-      try { patchObj = JSON.parse(patchRaw); } catch (err) { return errOut("INVALID_PATCH_JSON", `Invalid --patch JSON: ${err instanceof Error ? err.message : String(err)}`); }
-      if (!patchObj || typeof patchObj !== "object" || Array.isArray(patchObj)) return errOut("INVALID_PATCH_JSON", "--patch must be a JSON object.");
-      const w = applyPolicyPatch({ ...writeOpts, patch: patchObj as Record<string, unknown> });
+      try { patchObj = JSON.parse(patchRaw); } catch (err) { return errOut("INVALID_PATCH_JSON", `Invalid --patch JSON: ${err instanceof Error ? err.message : String(err)}`, "owlgate config show"); }
+      if (!isPlainRecord(patchObj)) return errOut("INVALID_PATCH_JSON", "--patch must be a JSON object.", "owlgate config show");
+      const w = applyPolicyPatch({ ...writeOpts, patch: patchObj });
       return finishWrite(w, target.scope, {}, w.ok ? `Updated ${w.path}` : "");
     }
     const key = args.positionals[2]?.trim(), rawVal = args.positionals[3];
-    if (!key || rawVal === undefined) return errOut("INVALID_USAGE", "Usage: owlgate config set [--scope global|repo] [--expect-hash <sha256|absent>] (<key> <value> | --patch '<json>')");
+    if (!key || rawVal === undefined) return errOut("INVALID_USAGE", "Usage: owlgate config set [--scope global|repo] [--expect-hash <sha256|absent>] (<key> <value> | --patch '<json>')", "owlgate config --help");
     const value = parseScalar(rawVal), w = setPolicyKey({ ...writeOpts, key, value });
     return finishWrite(w, target.scope, { key, value }, w.ok ? `Updated ${key} in ${w.path}` : "");
   }
 
   if (sub === "promote") {
     const keys = args.positionals.slice(2).map((k) => k.trim()).filter(Boolean);
-    if (!keys.length) return errOut("INVALID_USAGE", "Usage: owlgate config promote [--repo-root <p>] <key...>");
+    if (!keys.length) return errOut("INVALID_USAGE", "Usage: owlgate config promote [--repo-root <p>] <key...>", "owlgate config --help");
     const opt = readOptFlags(args.flags, ["expect-hash", "expect-repo-hash", "expect-global-hash", "expect-repo-path", "expect-path"]);
-    if (!opt.ok) return errOut("INVALID_USAGE", opt.error);
+    if (!opt.ok) return errOut("INVALID_USAGE", opt.error, "owlgate config --help");
     const rr = tryRepoRoot();
     if (!rr.ok) return rr.err;
     const expectRepoHash = opt.values["expect-repo-hash"] ?? opt.values["expect-hash"];
@@ -179,12 +183,12 @@ export async function handleConfig(
       ...(expectGlobalHash !== undefined ? { expectGlobalHash } : {}),
       ...(expectRepoPath !== undefined ? { expectRepoPath } : {}),
     });
-    if (!p.ok) return errOut(p.code, p.error);
+    if (!p.ok) return errOut(p.code, p.error, "owlgate config show");
     return {
       ...okOutput("config", { promoted: true, promotedKeys: p.promotedKeys, globalPath: p.globalPath, repoPath: p.repoPath, globalHash: p.globalHash, repoHash: p.repoHash, policy: p.policy }, p.warnings),
       plainText: `Promoted ${p.promotedKeys.join(", ")} to ${p.globalPath}\n${fmtWarn(p.warnings)}`,
     };
   }
 
-  return errOut("INVALID_SUBCOMMAND", `Unknown config subcommand "${sub}". Use: owlgate config show | set | unset | promote | path | rubric-init`);
+  return errOut("INVALID_SUBCOMMAND", `Unknown config subcommand "${sub}". Use: owlgate config show | set | unset | promote | path | rubric-init`, "owlgate config show");
 }

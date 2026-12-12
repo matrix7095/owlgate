@@ -14180,6 +14180,12 @@ function revokeBoundedDelegationLeases(store, repo, nowMs = Date.now()) {
   return { revoked, activeLease };
 }
 
+// src/apps/cli/text-format.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function isPlainRecord(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 // src/apps/cli/commands/review-helpers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash4 } from "node:crypto";
@@ -15315,12 +15321,12 @@ function parseCompensationJson(raw) {
   if (!raw || !raw.trim()) return null;
   try {
     const p = JSON.parse(raw);
-    if (p && typeof p === "object" && (p.kind === "git_revert" || p.kind === "command" || p.kind === "manual_steps") && typeof p.summary === "string") {
+    if (isPlainRecord(p) && (p["kind"] === "git_revert" || p["kind"] === "command" || p["kind"] === "manual_steps") && typeof p["summary"] === "string") {
       return {
-        kind: p.kind,
-        summary: p.summary,
-        ...typeof p.base_sha === "string" ? { base_sha: p.base_sha } : {},
-        ...typeof p.command === "string" ? { command: p.command } : {}
+        kind: p["kind"],
+        summary: p["summary"],
+        ...typeof p["base_sha"] === "string" ? { base_sha: p["base_sha"] } : {},
+        ...typeof p["command"] === "string" ? { command: p["command"] } : {}
       };
     }
   } catch {
@@ -15349,14 +15355,14 @@ function handleDecideReview(args, ctx) {
   const accept = boolFlag(args.flags, "accept");
   const rollback = boolFlag(args.flags, "rollback");
   if (!caseId || accept === rollback) {
-    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2);
+    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2, "owlgate report");
   }
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
     const decision = store.getDelegationDecision(caseId);
     const caseRec = store.getCase(caseId);
     if (!decision || !caseRec) {
-      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2);
+      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report");
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     if (accept) {
@@ -15465,7 +15471,7 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
       }
       const dirty = runGit2(["status", "--porcelain"]).trim();
       if (dirty.length > 0) {
-        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2);
+        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2, "git status");
       }
       const headSha = runGit2(["rev-parse", "HEAD"]).trim();
       if (headSha === effectiveBaseSha || headSha.startsWith(effectiveBaseSha)) {
@@ -16399,7 +16405,9 @@ async function handleGuidance(args, ctx, extraOpts) {
     let targets;
     if (explicit !== void 0) {
       const norm = normalizeGuidanceAgentId(explicit);
-      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")}.`, 2);
+      if (!isSupportedGuidanceAgent(norm)) {
+        return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")} (alias: agy).`, 2, "owlgate guidance status");
+      }
       targets = [norm];
     } else targets = getAgents().map((a) => normalizeGuidanceAgentId(a.id)).filter((id) => isSupportedGuidanceAgent(id));
     const updatedPaths = [], warnings = [];
@@ -16419,7 +16427,7 @@ async function handleGuidance(args, ctx, extraOpts) {
       [...updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `Note: ${w}`)]
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|agy|codex|opencode|pi>]`, 2, "owlgate guidance status");
 }
 
 // src/apps/cli/worktree-badge-service.ts
