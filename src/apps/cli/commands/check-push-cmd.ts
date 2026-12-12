@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
+import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickModel } from "../../../kernel/policy.js";
@@ -11,7 +11,8 @@ import { resolveQuotaConfig } from "../../../kernel/quota.js";
 import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
-import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx } from "./review-helpers.js";
+import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
+import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx, tryResolveRepoRoot } from "./review-helpers.js";
 import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
 const ZERO_SHA = "0000000000000000000000000000000000000000";
@@ -23,7 +24,9 @@ const resolveForge = (repoRoot: string, ctx: CliRuntimeContext) =>
 export function handleCheckPush(
   args: ParsedArgs, ctx: CliRuntimeContext,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
-  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!rootRes.ok) return errorOutput("check-push", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
+  const { repoRoot } = rootRes;
   const updates: PushRefUpdate[] = !ctx.stdinText ? [] : ctx.stdinText.split(/\r?\n/).map((l) => l.trim().split(/\s+/))
     .filter((p) => p.length >= 4).map((p) => ({ localRef: p[0]!, localSha: p[1]!, remoteRef: p[2]!, remoteSha: p[3]! }));
   const nonDel = updates.filter((u) => u.localSha !== ZERO_SHA);
@@ -88,7 +91,9 @@ export function handleCheckPush(
 }
 
 export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!rootRes.ok) return errorOutput("init", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
+  const { repoRoot } = rootRes;
   const defaultBranch = resolveDefaultBranch(repoRoot), ownPath = join(repoRoot, POLICY_REL_PATH);
   const primaryRoot = resolvePrimaryRepoRoot(repoRoot), primaryPath = primaryRoot ? join(primaryRoot, POLICY_REL_PATH) : null;
   let policyPath = ownPath, policyCreated = false;
@@ -115,7 +120,9 @@ export async function handleV1Init(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 }
 
 export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
-  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!rootRes.ok) return errorOutput("doctor", "NOT_A_GIT_REPO", rootRes.message, 2, "git status");
+  const { repoRoot } = rootRes;
   const warnings: string[] = [], checks: Record<string, unknown> = {};
 
   const orcaVersion = ctx.orca?.version ? await ctx.orca.version() : getOrcaVersion();
@@ -126,7 +133,7 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   const callerHandle = resolveOrcaCallerHandle(ctx.env ?? process.env);
   const inOrcaTerminal = Boolean(callerHandle);
   checks["orcaTerminal"] = { active: inOrcaTerminal, ...(callerHandle ? { kind: isOrcaSessionHandle(callerHandle) ? "chat" : "terminal" } : {}) };
-  if (!inOrcaTerminal) warnings.push("Neither ORCA_TERMINAL_HANDLE nor ORCA_AGENT_SESSION_ID is set: `owlgate review` must run inside an Orca terminal or chat session (or pass `--from <handle>`).");
+  if (!inOrcaTerminal) warnings.push(`Neither ORCA_TERMINAL_HANDLE nor ORCA_AGENT_SESSION_ID is set: ${ORCA_TERMINAL_REQUIRED_MSG}`);
 
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loaded.ok
