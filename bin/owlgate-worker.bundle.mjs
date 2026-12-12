@@ -11927,6 +11927,30 @@ var SqliteV1Store = class {
     const limit = filter.limit ? `LIMIT ${Math.max(1, Math.floor(filter.limit))}` : "";
     return this.allRows(`SELECT * FROM cases ${where} ORDER BY updated_at DESC, rowid DESC ${limit}`, ...params).map(mapCaseRow);
   }
+  readStatusHistory(repo) {
+    this.db.exec("BEGIN");
+    try {
+      const entries = this.listCases({ ...repo ? { repo } : {}, limit: 100 }).map((c) => ({ c, rounds: [], findings: [] }));
+      if (entries.length) {
+        const byId = new Map(entries.map((entry) => [entry.c.caseId, entry]));
+        const ids = [...byId.keys()];
+        const filter = `WHERE case_id IN (${ids.map(() => "?").join(",")})`;
+        for (const row of this.allRows(`SELECT * FROM rounds ${filter} ORDER BY case_id, round`, ...ids)) {
+          const round = mapRoundRow(row);
+          byId.get(round.caseId).rounds.push(round);
+        }
+        for (const row of this.allRows(`SELECT * FROM findings ${filter} ORDER BY case_id, finding_id`, ...ids)) {
+          const finding = mapFindingRow(row);
+          byId.get(finding.caseId).findings.push(finding);
+        }
+      }
+      this.db.exec("COMMIT");
+      return entries;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   findByShaOrCaseId(ref) {
     const direct = this.getCase(ref);
     if (direct) return { caseRecord: direct, round: this.listRounds(ref).at(-1) ?? null };
@@ -19138,6 +19162,19 @@ async function listPairedEnvWorktreesAsync(envName, orcaBin = resolveOrcaCliBin(
   const refresh = Boolean(opts.force) || envReposStale.delete(envName);
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
 }
+function canOverlapPairedStatus(envName, ctx) {
+  const { hostApi, envId, runtimeId } = ctx;
+  if (hostApi && hasHostMethod(hostApi, "workspace.list") && hostApiNoPairedWorkspaces.get(hostApi)?.epoch !== hostApiWorkspaceCacheEpoch) {
+    const cached2 = hostApiWorkspaceCache.get(hostApi);
+    if (!cached2 || cached2.epoch !== hostApiWorkspaceCacheEpoch || Date.now() - cached2.atMs >= HOST_API_WORKSPACES_TTL_MS) return false;
+    return cached2.rows.some((row) => envId || runtimeId ? matchesPairedHostIdByExactId(row.hostId, envId, runtimeId) : matchesPairedHostIdByName(row.hostId, envName));
+  }
+  if (envReposStale.has(envName)) return false;
+  const cached = envWorktreeCache.get(envName);
+  if (!cached?.selector) return false;
+  const stamp = environmentsConfigFingerprint();
+  return stamp === null || stamp === cached.stamp;
+}
 async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync, hostCtx = {}) {
   if (hostCtx.hostApi) {
     const viaProjects = await listPairedEnvProjectsViaHostApi(hostCtx.hostApi, envName, hostCtx.envId, 1e4, { runtimeId: hostCtx.runtimeId ?? null });
@@ -21122,26 +21159,27 @@ var emptyPolicySummary = (source, path, error) => ({
   reviewerCandidates: [],
   rules: []
 });
-var buildPolicySummary = (repoRoot, locale = DEFAULT_LOCALE) => {
-  if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
-  const loaded = loadPolicy(repoRoot);
+var buildPolicySummary = (loaded, locale) => {
   return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale) : emptyPolicySummary("error", loaded.path, loaded.error);
 };
 async function buildV1PanelSnapshot(orca, options = {}) {
   const sessions = await listOrcaSessionsSafe(orca);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
   try {
-    const allCases = store.listCases({ limit: 100 });
+    const history = store.readStatusHistory();
+    const primaryRoots = /* @__PURE__ */ new Map();
+    const primaryRoot = (path) => {
+      const key = canonicalLocalPathKey(path);
+      if (!primaryRoots.has(key)) primaryRoots.set(key, resolvePrimaryRepoRoot(path));
+      return primaryRoots.get(key) ?? null;
+    };
     const paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
-    const casesWithLast = allCases.map((c) => {
-      const rounds = store.listRounds(c.caseId);
-      return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null };
-    });
+    const casesWithLast = history.map((entry) => ({ ...entry, lastRound: entry.rounds.at(-1) ?? null }));
     const tokenResolver = new LocalTranscriptTokenResolver();
     const needsWs = options.repos === void 0 || casesWithLast.some(({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId));
     const wsScan = needsWs ? await listLocalWorkspacesSafe(orca) : { pathsById: /* @__PURE__ */ new Map(), repos: [], coveredPaths: /* @__PURE__ */ new Set(), hiddenPaths: /* @__PURE__ */ new Set(), hiddenRawPaths: [], ambiguousNames: /* @__PURE__ */ new Set() };
-    const pipelineInputs = casesWithLast.map(({ c, rounds, lastRound }) => {
+    const pipelineInputs = casesWithLast.map(({ c, rounds, lastRound, findings }) => {
       const matched = matchOrcaSession(sessions, { sessionId: lastRound?.sessionId ?? null, worktreePath: c.worktreePath, agent: lastRound?.agent ?? null, startedAt: lastRound?.startedAt ?? c.createdAt }, wsScan.pathsById);
       const running = matched?.running ?? c.status === "running";
       const tokInfo = c.status === "skipped" ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) } : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
@@ -21149,18 +21187,18 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       return {
         caseRecord: c,
         rounds,
-        findings: store.listFindings(c.caseId),
+        findings,
         caseTokens: c.status === "skipped" ? null : matched?.totalTokens ?? tokInfo.caseTokens,
         roundTokens: tokInfo.roundTokens,
         sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || idx === rounds.length - 1 && running && !r.endedAt)),
         matchedSessionIdByRound: roundMatches.map((m2, idx) => m2?.sessionId ?? tokInfo.roundSessionIds[idx] ?? rounds[idx]?.sessionId ?? null),
-        repoRoot: resolvePrimaryRepoRoot(c.worktreePath)
+        repoRoot: primaryRoot(c.worktreePath)
       };
     });
     const rawBaseRepos = options.repos ?? wsScan.repos;
-    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? history[0]?.c.worktreePath ?? null;
     const activeWorkspace = options.activeWorkspaceRepo !== void 0 ? options.activeWorkspaceRepo : repoRoot;
-    const primaryOfActive = activeWorkspace ? resolvePrimaryRepoRoot(activeWorkspace) : null;
+    const primaryOfActive = activeWorkspace ? primaryRoot(activeWorkspace) : null;
     const normPrimary = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
     const [effectiveHidden, effectiveHiddenRaw] = [new Set(wsScan.hiddenPaths), [...wsScan.hiddenRawPaths]];
     const hidePath = (p) => {
@@ -21187,7 +21225,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local", reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
-    const repoSlugForDelegation = repoRoot ? allCases.find((c) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.repo ?? null : null;
+    const repoSlugForDelegation = repoRoot ? history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null : null;
     const delegation = syncAndResolveDelegationSync({
       store,
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
@@ -21216,7 +21254,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs),
       ...worktreeDiff ? { worktreeDiff } : {},
-      policy: buildPolicySummary(repoRoot, locale),
+      policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
       rubricsCatalog,
       ...rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {},
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString()
@@ -21825,20 +21863,27 @@ function parseRemoteRubricsCatalog(raw) {
 async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = { repos: [], hiddenPaths: [], ambiguousNames: [], fromWorkspaceFallback: false };
-  const repoDiscovery = await (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, {
+  const selected = options.repoRoot ?? options.activeWorkspaceRepo;
+  const hostCtx = {
     ...options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {},
     ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {},
     ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {},
     ...options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}
-  })).catch((err) => {
+  };
+  const overlap = selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, hostCtx));
+  const discovery = (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, hostCtx)).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
     return emptyDiscovery;
   });
+  const readStatus = (repo) => runRemote(envName, [...PANEL_STATUS_ARGS, ...repo ? ["--repo-root", repo] : []]);
+  const [repoDiscovery, statusRes] = await Promise.all([
+    discovery,
+    overlap && selected ? readStatus(selected) : discovery.then(({ repos: repos2 }) => readStatus(selected ?? repos2[0]?.path ?? null))
+  ]);
   const { repos, hiddenPaths: hiddenPathsRaw } = repoDiscovery;
   const hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean));
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
-  const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
-  const statusRes = await runRemote(envName, [...PANEL_STATUS_ARGS, ...targetRepo ? ["--repo-root", targetRepo] : []]);
+  const targetRepo = selected ?? repos[0]?.path ?? null;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const baseSnap = (hostPatch) => ({
     hostId: options.hostId,

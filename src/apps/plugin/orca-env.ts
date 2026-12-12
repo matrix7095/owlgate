@@ -1040,6 +1040,22 @@ export async function listPairedEnvWorktreesAsync(
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
 }
 
+export function canOverlapPairedStatus(envName: string, ctx: HostApiRemoteContext): boolean {
+  const { hostApi, envId, runtimeId } = ctx;
+  if (hostApi && hasHostMethod(hostApi, "workspace.list") && hostApiNoPairedWorkspaces.get(hostApi)?.epoch !== hostApiWorkspaceCacheEpoch) {
+    const cached = hostApiWorkspaceCache.get(hostApi);
+    if (!cached || cached.epoch !== hostApiWorkspaceCacheEpoch || Date.now() - cached.atMs >= HOST_API_WORKSPACES_TTL_MS) return false;
+    return cached.rows.some((row) => envId || runtimeId
+      ? matchesPairedHostIdByExactId(row.hostId, envId, runtimeId)
+      : matchesPairedHostIdByName(row.hostId, envName));
+  }
+  if (envReposStale.has(envName)) return false;
+  const cached = envWorktreeCache.get(envName);
+  if (!cached?.selector) return false;
+  const stamp = environmentsConfigFingerprint();
+  return stamp === null || stamp === cached.stamp;
+}
+
 export async function listPairedEnvReposWithMetaAsync(
   envName: string, orcaBin = resolveOrcaCliBin(), runJson: RunOrcaJsonFn = runOrcaJsonAsync, hostCtx: HostApiRemoteContext = {},
 ): Promise<{ readonly repos: readonly RepoOptionView[]; readonly hiddenPaths: readonly string[]; readonly ambiguousNames: readonly string[]; readonly fromWorkspaceFallback: boolean }> {

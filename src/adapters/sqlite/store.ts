@@ -147,6 +147,32 @@ export class SqliteV1Store implements StorePort {
     return this.allRows(`SELECT * FROM cases ${where} ORDER BY updated_at DESC, rowid DESC ${limit}`, ...params).map(mapCaseRow);
   }
 
+  readStatusHistory(repo?: string | null) {
+    this.db.exec("BEGIN");
+    try {
+      const entries = this.listCases({ ...(repo ? { repo } : {}), limit: 100 })
+        .map((c) => ({ c, rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
+      if (entries.length) {
+        const byId = new Map(entries.map((entry) => [entry.c.caseId, entry]));
+        const ids = [...byId.keys()];
+        const filter = `WHERE case_id IN (${ids.map(() => "?").join(",")})`;
+        for (const row of this.allRows(`SELECT * FROM rounds ${filter} ORDER BY case_id, round`, ...ids)) {
+          const round = mapRoundRow(row);
+          byId.get(round.caseId)!.rounds.push(round);
+        }
+        for (const row of this.allRows(`SELECT * FROM findings ${filter} ORDER BY case_id, finding_id`, ...ids)) {
+          const finding = mapFindingRow(row);
+          byId.get(finding.caseId)!.findings.push(finding);
+        }
+      }
+      this.db.exec("COMMIT");
+      return entries;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   findByShaOrCaseId(ref: string) {
     const direct = this.getCase(ref);
     if (direct) return { caseRecord: direct, round: this.listRounds(ref).at(-1) ?? null };
