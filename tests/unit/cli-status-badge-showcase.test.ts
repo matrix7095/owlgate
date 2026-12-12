@@ -7,6 +7,8 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { CLI_COMMAND_SPECS, getCommandKnownFlags } from "../../src/apps/cli/command-spec.js";
 import { handleBadge } from "../../src/apps/cli/commands/badge-cmd.js";
+import { handleV1Report, handleV1StatusAsync } from "../../src/apps/cli/commands/status-report-cmd.js";
+import { wrapReportLine } from "../../src/apps/cli/commands/status-report-format.js";
 import {
   leaseKeyForWorktree, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded,
 } from "../../src/apps/cli/worktree-badge-service.js";
@@ -250,6 +252,77 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
       expect(briefJson.docsCheck.errors.some((e) => e.includes("target-only"))).toBe(false);
       const defChk = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" });
       expect(defChk.status).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("status-report-cmd single store open, report grouping, and line wrapping", () => {
+  it("opens SqliteV1Store once in handleV1StatusAsync and computes worktreeDiff via runGitRaw", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-status-single-db-"));
+    const repo = join(tmp, "repo"), dbPath = join(tmp, "state.sqlite");
+    try {
+      for (const g of [["init", "-b", "main", repo], ["-C", repo, "config", "user.email", "t@e.com"], ["-C", repo, "config", "user.name", "T"]]) {
+        execFileSync("git", g, { stdio: "ignore" });
+      }
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      execFileSync("git", ["-C", repo, "add", "."], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "ignore" });
+      writeFileSync(join(repo, "a.ts"), "export const a = 2;\n");
+
+      const closeSpy = vi.spyOn(SqliteV1Store.prototype, "close");
+      const res = await handleV1StatusAsync(parseCliArgs(["status"]), { cwd: repo, v1DbPath: dbPath, env: { OWLGATE_GLOBAL_POLICY_PATH: join(tmp, "g.yaml") } });
+      expect(res.exitCode).toBe(0);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(res.output.data?.["worktreeDiff"]).toMatchObject({ scope: "working", files: 1 });
+      expect(res.plainText).toContain("Worktree diff: working (1 file(s), +1/-1)");
+      closeSpy.mockRestore();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("groups plan coverage, skips, and soft-landed plans under their own sections and wraps >120-char lines", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-report-fmt-"));
+    const dbPath = join(tmp, "report.sqlite");
+    try {
+      const store = new SqliteV1Store(dbPath);
+      const now = new Date().toISOString();
+      const earlier = new Date(Date.now() - 60_000).toISOString();
+      const baseRound = { trigger: "manual" as const, ruleIndex: 1, effort: null, orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null };
+      try {
+        store.upsertCase(makeCase({ caseId: "plan-1", role: "oracle", kind: "plan", round: 2, branch: "feat/a", worktreePath: tmp, status: "approve", planPath: "/tmp/p.md", planHash: "h1", createdAt: earlier, updatedAt: now }));
+        store.upsertRound({ ...baseRound, caseId: "plan-1", round: 2, headSha: null, reason: "soft", agent: "claude", model: "opus", family: "claude", result: JSON.stringify({ result: "APPROVE", plan_hash: "h1", soft_landed: true, plan_max_rounds: 2 }), startedAt: earlier, endedAt: earlier });
+        store.upsertFinding({ caseId: "plan-1", findingId: "P1", firstRound: 1, lastRound: 2, severity: "blocker", file: "Design", line: null, claim: "Watchpoint claim detail", status: "open", dispute: null, rulingReason: null });
+        store.upsertCase(makeCase({ caseId: "rev-pass", branch: "feat/a", worktreePath: tmp, status: "pass", planPath: "/tmp/p.md", planHash: "h1", createdAt: now, updatedAt: now }));
+        store.upsertRound({ ...baseRound, caseId: "rev-pass", round: 1, headSha: "bbb", reason: "ok", agent: "codex", model: "gpt-6", family: "openai", result: JSON.stringify({ verdict: "PASS" }), startedAt: now, endedAt: now });
+        store.upsertCase(makeCase({ caseId: "rev-skip", branch: "feat/skip", worktreePath: tmp, status: "skipped", createdAt: now, updatedAt: now }));
+        store.upsertRound({ ...baseRound, caseId: "rev-skip", round: 1, headSha: "ccc", reason: "User skipped: urgent", agent: null, model: null, family: null, result: JSON.stringify({ skipped: true }), startedAt: now, endedAt: now });
+        store.upsertCase(makeCase({ caseId: "rev-hum", branch: "feat/hum", worktreePath: tmp, status: "human", createdAt: now, updatedAt: now }));
+      } finally {
+        store.close();
+      }
+      const res = handleV1Report(parseCliArgs(["report"]), { cwd: tmp, v1DbPath: dbPath });
+      expect(res.exitCode).toBe(0);
+      const text = res.plainText ?? "";
+      const lines = text.trimEnd().split("\n");
+      expect(lines[1]).toContain("Needs attention");
+      expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(120);
+      const revIdx = text.indexOf("- Reviewer:");
+      const planIdx = text.indexOf("- Plan coverage:");
+      const oracleIdx = text.indexOf("- Oracle:");
+      const humanIdx = text.indexOf("- Human attention needed: 1");
+      expect(text.indexOf("Skipped feat/skip")).toBeGreaterThan(revIdx);
+      expect(text.indexOf("Skipped feat/skip")).toBeLessThan(planIdx);
+      expect(text.indexOf("feat/a: planned plan-1")).toBeGreaterThan(planIdx);
+      expect(text.indexOf("feat/a: planned plan-1")).toBeLessThan(oracleIdx);
+      expect(text.indexOf("Soft-landed plan plan-1")).toBeGreaterThan(oracleIdx);
+      expect(text.indexOf("Soft-landed plan plan-1")).toBeLessThan(humanIdx);
+      expect(text.slice(humanIdx)).toContain("Human needed [reviewer/review] feat/hum (rev-hum)");
+      expect(text.slice(humanIdx)).not.toContain("planned plan-1");
+      expect(text.slice(humanIdx)).not.toContain("Skipped feat/skip");
+      expect(wrapReportLine("  · " + "x".repeat(130))).toHaveLength(1);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
