@@ -1,10 +1,12 @@
 import { errorOutput } from "../args.js";
+import { sanitizeTerminalLine } from "../text-format.js";
 
 export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<reason>"';
 export const FIX_BLOCKERS = "Fix the blocking findings, commit the fixes, then run `owlgate review` again.";
 
 const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   PAUSED: ["Check why dispatch is paused. Run `owlgate resume` when ready.", "owlgate status"],
+  NOT_A_GIT_REPO: ["Run inside a Git checkout or pass --repo-root <dir>.", "git status"],
   DIRTY_WORKTREE: ["Inspect the changes and commit or stash them before reviewing.", "git status"],
   WORKTREE_TAMPERED: ["Inspect HEAD and local changes. Review again on a stable, clean checkout.", "git status"],
   BASE_UNRESOLVABLE: ["Check the target branch and supply an existing commit with --base.", "git branch --all"],
@@ -15,8 +17,24 @@ const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   NO_ORCA_TERMINAL: ["Run inside an Orca terminal or chat session in this worktree and check the connection.", "owlgate doctor"],
   ORCA_DISPATCH_FAILED: ["Check the Orca connection and agent availability.", "owlgate doctor"],
   REVIEW_TIMEOUT: ["Check the last round and the reviewer terminal before retrying.", "owlgate status"],
+  ORACLE_TIMEOUT: ["Check the last Oracle round and worker terminal before retrying.", "owlgate status"],
   INVALID_CONCLUSION: ["Inspect the invalid reviewer response and the validation errors.", "owlgate status"],
+  INVALID_ORACLE_CONCLUSION: ["Inspect the invalid Oracle response and the validation errors.", "owlgate status"],
   REVIEWER_QUESTION: ["Answer the question in the reviewer terminal.", "owlgate status"],
+  ORACLE_QUESTION: ["Add the requested clarification to the plan, --note, or options file and re-run the command.", "owlgate status"],
+  UNCHANGED_PLAN: ['Revise the plan to address blockers or pass `--note "<rationale>"`.', "owlgate oracle plan --help"],
+  MISSING_PLAN_FILE: ["Pass the path to the design plan Markdown file.", "owlgate oracle plan --help"],
+  PLAN_NOT_FOUND: ["Verify the plan file path exists and retry.", "owlgate oracle plan --help"],
+  MISSING_OPTIONS_FILE: ["Pass the path to the YAML or JSON options file.", "owlgate oracle decide --help"],
+  OPTIONS_NOT_FOUND: ["Verify the options file path exists and retry.", "owlgate oracle decide --help"],
+  INVALID_OPTIONS_FILE: ["Check the YAML or JSON syntax of the options file.", "owlgate oracle decide --help"],
+  INSUFFICIENT_OPTIONS: ["Provide at least two distinct reversible options with non-empty ids.", "owlgate oracle decide --help"],
+  INVALID_OPTIONS_METADATA: ["Fix affected_paths, commands, or change_types in the options file.", "owlgate oracle decide --help"],
+  MISSING_CASE_ID: ["Pass the blocked review case ID from `owlgate status`.", "owlgate status"],
+  ARBITRATION_ERROR: ["Inspect active review cases and open findings.", "owlgate status"],
+  INVALID_SUBCOMMAND: ["Choose `plan`, `decide`, or `arbitrate`.", "owlgate oracle --help"],
+  INVALID_DISPUTE_ARGS: ["Pass `<case_id> <finding_id> --reason <text>`.", "owlgate dispute --help"],
+  FINDING_NOT_FOUND: ["Check active case IDs and finding IDs.", "owlgate status"],
   ESCALATE_HUMAN: ["Ask a maintainer to review the change and the policy decision.", "owlgate why HEAD"],
   ARBITRATION_ESCALATE_HUMAN: ["Ask a maintainer to resolve the disputed findings.", "owlgate status"],
   MAX_ROUNDS_REACHED: ["Ask a maintainer to review the remaining findings.", "owlgate status"],
@@ -36,18 +54,24 @@ export function failReview(code: string, message: string, exitCode: number, deta
   };
 }
 
+export function failOracle(command: string, code: string, message: string, exitCode: number, details?: Record<string, unknown>) {
+  const [recovery, defaultCmd] = RECOVERY[code] ?? ["Check the repository and the Orca environment.", "owlgate doctor"];
+  const nextCmd = code === "INVALID_TIMEOUT" ? `owlgate ${command} --help` : defaultCmd;
+  return errorOutput(command, code, message, exitCode, nextCmd, { ...details, recovery });
+}
+
 export function reviewProgress(write: ((line: string) => void) | undefined) {
   return (line: string) => {
-    try { write?.(line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")); }
+    try { write?.(sanitizeTerminalLine(line)); }
     catch { /* A detached terminal must not change the review result. */ }
   };
 }
 
-export function waitingProgress(write: (line: string) => void) {
+export function waitingProgress(write: (line: string) => void, workerLabel = "reviewer") {
   let lastUpdate = 0;
   return (elapsedMs: number, remainingMs: number) => {
     if (elapsedMs - lastUpdate < 30_000) return;
     lastUpdate = elapsedMs;
-    write(`Waiting for reviewer · ${Math.floor(elapsedMs / 1000)}s elapsed · ${Math.ceil(remainingMs / 1000)}s until timeout`);
+    write(`Waiting for ${workerLabel} · ${Math.floor(elapsedMs / 1000)}s elapsed · ${Math.ceil(remainingMs / 1000)}s until timeout`);
   };
 }
