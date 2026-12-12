@@ -17,6 +17,8 @@ import {
 const KNOWN_SCENARIO_NAMES = [
   "timeline_worktree",
   "timeline_worktree_en",
+  "timeline_question",
+  "timeline_question_en",
   "timeline_worktree_empty",
   "timeline_worktree_empty_en",
   "timeline_project",
@@ -66,7 +68,7 @@ function mustFind(tree: unknown, pred: (n: VNode) => boolean, description: strin
 }
 
 describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenarios (R-21)", () => {
-  it("exports a superset of all 15 known panel.check.ts scenarios", () => {
+  it("exports all known panel.check.ts scenarios", () => {
     const exportedNames = new Set(Object.keys(scenarios));
     for (const expected of KNOWN_SCENARIO_NAMES) {
       expect(exportedNames.has(expected), `missing scenario "${expected}" in panel.check.ts`).toBe(true);
@@ -96,6 +98,70 @@ describe("Orca 1.4.304 declarative layout regression — panel.check.ts scenario
 });
 
 describe("Orca 1.4.304 declarative layout regression — interactive click-through (R-21)", () => {
+  it.each(["zh-CN", "en"] as const)("shows remote sync and opens a reviewer question without resuming (%s)", async (locale) => {
+    const nowMs = Date.UTC(2026, 10, 19, 12);
+    const scenario = loadPanelCheckScenarios({ nowMs })[locale === "en" ? "timeline_question_en" : "timeline_question"]!;
+    const calls: unknown[] = [];
+    vi.useFakeTimers();
+    vi.setSystemTime(nowMs);
+    const h = mountScenario(scenario, { requests: {
+      "v1.jump": (req: unknown) => { calls.push(req); return { ok: true, mode: "focused" }; },
+    } });
+    try {
+      h.setup();
+      await h.flush();
+      const lo = { locale };
+      const opening = (tree: unknown) => findNodes(tree, (n) => n.type === "Button" && collectText(n) === m.timeline_btn_open({}, lo));
+      const collapsed = h.render("timeline:question");
+      expect(collectText(collapsed)).toContain(m.timeline_last_sync({}, lo));
+      expect(collectText(collapsed)).toContain(m.timeline_sync_seconds({ seconds: 12 }, lo));
+      expect(collectText(collapsed)).toContain(m.timeline_next_question({}, lo));
+      expect(opening(collapsed)).toHaveLength(1);
+      const row = mustFind(collapsed, (n) => n.type === "ListItem" && collectText(n).includes("R3"), "question step");
+      h.press(row);
+      await h.flush();
+      const expanded = h.render("timeline:question:expanded");
+      expect(collectText(expanded)).toContain(m.timeline_next_question({}, lo));
+      expect(opening(expanded)).toHaveLength(1);
+      expect(collectText(expanded)).not.toContain(m.timeline_btn_resume({}, lo));
+      expect(calls).toHaveLength(0);
+      h.press(opening(expanded)[0]!);
+      await h.flush();
+      expect(calls).toEqual([expect.objectContaining({ hostId: "env:Gcp", terminalHandle: "term-rev-3", allowResume: false, running: true })]);
+    } finally { h.dispose(); vi.useRealTimers(); }
+  });
+
+  it("does not turn historical, stale or ambiguous steps into a live request to reply", async () => {
+    const scenario = scenarios["timeline_question_en"]!;
+    const snap = scenario.requests!["v1.snapshot"] as V1PanelSnapshot;
+    const pipe = snap.pipelines[0]!, question = pipe.steps[0]!;
+    const { attention: _attention, ...legacy } = question;
+    const lo = { locale: "en" as const };
+    for (const [step, stale, expected] of [
+      [legacy, false, m.timeline_next_review({}, lo)],
+      [{ ...question, attention: "invalid_conclusion", sessionAlive: true }, false, m.timeline_next_invalid({}, lo)],
+      [{ ...question, terminalHandle: null }, false, m.timeline_next_question_no_handle({}, lo)],
+      [{ ...legacy, role: "oracle", kind: "decide" }, false, m.timeline_next_decide({}, lo)],
+      [{ ...legacy, conclusion: "BLOCK" }, false, m.timeline_next_blockers({}, lo)],
+      [question, true, m.status_human({}, lo)],
+      [pipe.steps[1]!, false, m.status_human({}, lo)],
+    ] as const) {
+      const next = { ...snap, dataStale: stale, timelineSyncedAt: "bad-clock",
+        pipelines: [{ ...pipe, steps: [step, { ...question, key: "older" }] }] };
+      const h = mountScenario(scenario, { requests: { "v1.snapshot": next } });
+      try {
+        h.setup();
+        await h.flush();
+        const text = collectText(h.render("timeline:attention:guard"));
+        expect(text).toContain(expected);
+        expect(text).not.toContain(m.timeline_next_question({}, lo));
+        expect(text).not.toContain(m.timeline_btn_open({}, lo));
+        if (!stale) expect(text).toContain(m.timeline_sync_unknown({}, lo));
+        else expect(text).not.toContain(m.timeline_last_sync({}, lo));
+      } finally { h.dispose(); }
+    }
+  });
+
   for (const locale of ["zh-CN", "en"] as const) {
     for (const colorScheme of ["dark", "light"] as const) {
       it(`validates Timeline scopes & step details (${locale}, ${colorScheme})`, async () => {

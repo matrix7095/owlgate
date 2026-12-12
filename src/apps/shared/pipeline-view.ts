@@ -13,6 +13,7 @@ export interface FindingView {
 export interface PipelineStepTriggerView { readonly kind: string; readonly ruleIndex: number | null; readonly reason: string; readonly headSha: string | null; }
 export interface PipelineStepRulingView { readonly findingId: string; readonly ruling: string; readonly reason: string; }
 export interface PipelineStepView {
+  readonly attention?: "reviewer_question" | "invalid_conclusion";
   readonly key: string; readonly caseId: string; readonly role: "reviewer" | "oracle"; readonly kind: string;
   readonly label: string; readonly round: number; readonly agent: string | null; readonly model: string | null;
   readonly effort: string | null; readonly family: string | null; readonly startedAt: string; readonly endedAt: string | null;
@@ -197,6 +198,8 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
   return rounds.map((r, idx) => {
     const isLast = idx === rounds.length - 1, sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
     const parsed = parseRoundResultJson(r.result), verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArb);
+    const attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review"
+      ? parsed?.["attention"] : null;
     const startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN;
     const durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;
     const targetCaseId = extractArbTarget(c, r.reason, parsed);
@@ -206,6 +209,7 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
       key: `${c.caseId}#${r.round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, r.round), round: r.round,
       agent: r.agent, model: r.model, effort: r.effort, family: r.family, startedAt: r.startedAt, endedAt: r.endedAt,
       durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(parsed, c.status),
+      ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
       summary: c.role === "reviewer" ? (extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null)) : extractOracleSummary(r, isLast ? findings : []),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
       raised: findings.filter((f) => f.firstRound === r.round).map((f) => f.findingId),

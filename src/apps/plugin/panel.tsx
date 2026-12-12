@@ -2287,7 +2287,7 @@ export default function Panel() {
       snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={requestedScope}
       activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={expandedStepKey}
       jumpingStepKey={jumpingStepKey} reviewingCaseId={reviewingCaseId} models={models} isStaleSnapshot={isStaleSnapshot}
-      lastSuccessClock={snap?.lastSuccessAt ? formatClockTime(snap.lastSuccessAt, locale) : null}
+      lastSuccessClock={snap?.timelineSyncedAt || snap?.lastSuccessAt ? formatClockTime(snap.timelineSyncedAt ?? snap.lastSuccessAt, locale) : null}
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
       locale={locale}
       localePref={localePref}

@@ -403,7 +403,11 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           invalid: { status: "human" as const, reason: session.roundRecord.reason, close: true, code: "INVALID_CONCLUSION", message: `Reviewer conclusion invalid after retry: ${session.kind === "invalid" ? session.errors.join("; ") : ""}`, exitCode: 3, details: { caseId, round, errors: session.kind === "invalid" ? session.errors : [] }, forgeState: "pending" as const, forgeDesc: "Invalid review conclusion; human required" },
         }[session.kind];
         store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
-        store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
+        const attention = session.kind === "question" ? "reviewer_question" : session.kind === "invalid" ? "invalid_conclusion" : null;
+        store.upsertRound({
+          ...session.roundRecord, endedAt: endIso, reason: fail.reason,
+          ...(attention ? { result: JSON.stringify({ attention }) } : {}),
+        });
         if (!fail.close) await retainReviewer(session.dispatchId);
         await settleWorktreeBadge(store, orca, {
           repoRoot, worktreePath, caseId, outcome: fail.status === "human" ? "human" : "clear", round,
