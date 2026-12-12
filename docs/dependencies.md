@@ -1,6 +1,6 @@
 # Dependencies Policy & Inventory
 
-Runtime dependencies are strictly capped at `<= 3` pinned packages (bundled into single-file `dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, and `bin/owlgate-worker.bundle.mjs` by `esbuild`), with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `npm run check:deps`.
+Runtime dependencies are strictly capped at `<= 3` pinned packages (bundled into single-file `dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, and `bin/owlgate-worker.bundle.mjs` by `esbuild`), with zero lifecycle install scripts (`preinstall`/`install`/`postinstall`). Enforced by `pnpm run check:deps`.
 
 ## Runtime Dependencies (2 / 3)
 

@@ -56,7 +56,7 @@ async function main(): Promise<void> {
       outfile: join(outDir, "owlgate.mjs"),
     }),
 
-    // Ship a compact minified zero-dep bundle inside bin/ so Orca plugin Git installs work without npm install.
+    // Ship a compact minified zero-dep bundle inside bin/ so Orca plugin Git installs work without installing dependencies.
     esbuild.build({
       ...common,
       minify: true,
@@ -64,7 +64,7 @@ async function main(): Promise<void> {
     }),
 
     // Ship an unminified zero-dep Orca plugin worker bundle inside bin/
-    // so Orca GitHub plugin installs (which do not run npm install) start with zero node_modules
+    // so Orca GitHub plugin installs (which do not install dependencies) start with zero node_modules
     // while remaining directly auditable for plugin directory review.
     esbuild.build({
       entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
@@ -76,6 +76,7 @@ async function main(): Promise<void> {
       mainFields: ["module", "main"],
       sourcemap: false,
       minify: false,
+      preserveSymlinks: true, // Keep pnpm store paths out of the checked-in worker.
       define,
       banner: { js: WORKER_BANNER },
       outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),

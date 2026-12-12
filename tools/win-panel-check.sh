@@ -175,7 +175,7 @@ for rel in "${REQUIRED_PATHS[@]}"; do
   if [[ ! -e "${REPO_ROOT}/${rel}" ]]; then
     echo "ERROR: Required path missing in working tree: ${rel}" >&2
     if [[ "$rel" == "bin/owlgate-worker.bundle.mjs" ]]; then
-      echo "Hint: Run 'npm run build' before running win-panel-check.sh." >&2
+      echo "Hint: Run 'pnpm run build' before running win-panel-check.sh." >&2
     fi
     exit 1
   fi

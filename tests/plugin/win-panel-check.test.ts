@@ -120,7 +120,7 @@ function makeFixtureTarball(files: Record<string, string>): { readonly dir: stri
 }
 
 describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and transfer safety", () => {
-  it("refuses a non-empty --out directory before transfer via shell entrypoint and npm alias, preserving existing files", () => {
+  it("refuses a non-empty --out directory before transfer via shell entrypoint and pnpm alias, preserving existing files", () => {
     const outDir = mkdtempSync(join(tmpdir(), "owlgate-existing-out-"));
     const fake = makeFakeSshBin({ mode: "forbid" });
     try {
@@ -145,13 +145,13 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
       expect(readFileSync(join(outDir, "settings_policy-dark-360.png"), "utf8")).toBe(origPng);
       expect(readFileSync(join(outDir, "shots.tar.gz"), "utf8")).toBe(origTar);
 
-      const viaNpm = spawnSync(
-        "npm",
-        ["run", "--silent", "plugin:check:win", "--", "--shots", "--views", "settings_policy", "--out", outDir],
+      const viaPnpm = spawnSync(
+        "pnpm",
+        ["run", "--silent", "plugin:check:win", "--shots", "--views", "settings_policy", "--out", outDir],
         { cwd: REPO_ROOT, env, encoding: "utf8" },
       );
-      expect(viaNpm.status).not.toBe(0);
-      expect(viaNpm.stderr).toMatch(/--out directory is not empty/);
+      expect(viaPnpm.status).not.toBe(0);
+      expect(viaPnpm.stderr).toMatch(/--out directory is not empty/);
       expect(existsSync(fake.callLog)).toBe(false);
       expect(readFileSync(join(outDir, "run.log"), "utf8")).toBe(origLog);
       expect(readFileSync(join(outDir, "settings_policy-dark-360.png"), "utf8")).toBe(origPng);
@@ -216,7 +216,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     }
   });
 
-  it("refuses a symlinked non-empty --out directory before transfer via shell entrypoint and npm alias", () => {
+  it("refuses a symlinked non-empty --out directory before transfer via shell entrypoint and pnpm alias", () => {
     const parent = mkdtempSync(join(tmpdir(), "owlgate-symlink-out-"));
     const targetDir = join(parent, "real-out");
     const linkDir = join(parent, "out-link");
@@ -245,13 +245,13 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
       expect(readFileSync(join(targetDir, "settings_policy-dark-360.png"), "utf8")).toBe(origPng);
       expect(readFileSync(join(targetDir, "shots.tar.gz"), "utf8")).toBe(origTar);
 
-      const viaNpm = spawnSync(
-        "npm",
-        ["run", "--silent", "plugin:check:win", "--", "--shots", "--views", "settings_policy", "--out", linkDir],
+      const viaPnpm = spawnSync(
+        "pnpm",
+        ["run", "--silent", "plugin:check:win", "--shots", "--views", "settings_policy", "--out", linkDir],
         { cwd: REPO_ROOT, env, encoding: "utf8" },
       );
-      expect(viaNpm.status).not.toBe(0);
-      expect(viaNpm.stderr).toMatch(/--out directory is not empty/);
+      expect(viaPnpm.status).not.toBe(0);
+      expect(viaPnpm.stderr).toMatch(/--out directory is not empty/);
       expect(existsSync(fake.callLog)).toBe(false);
       expect(readFileSync(join(targetDir, "run.log"), "utf8")).toBe(origLog);
       expect(readFileSync(join(targetDir, "settings_policy-dark-360.png"), "utf8")).toBe(origPng);

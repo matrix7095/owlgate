@@ -1,5 +1,5 @@
 // AUTO-GENERATED FROM contracts/schemas/*.schema.json
-// DO NOT EDIT BY HAND. Run `npm run contracts:generate` instead.
+// DO NOT EDIT BY HAND. Run `pnpm run contracts:generate` instead.
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const esc = (s) => String(s).replace(/~/g, "~0").replace(/\//g, "~1");
