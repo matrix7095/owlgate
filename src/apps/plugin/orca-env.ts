@@ -1039,12 +1039,16 @@ export async function listPairedEnvWorktreesAsync(
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
 }
 
-export function canOverlapPairedStatus(envName: string, hostApi?: HostApiBridge): boolean {
-  if (envReposStale.has(envName)) return false;
-  if (hostApi) {
+export function canOverlapPairedStatus(envName: string, ctx: HostApiRemoteContext): boolean {
+  const { hostApi, envId, runtimeId } = ctx;
+  if (hostApi && hasHostMethod(hostApi, "workspace.list") && hostApiNoPairedWorkspaces.get(hostApi)?.epoch !== hostApiWorkspaceCacheEpoch) {
     const cached = hostApiWorkspaceCache.get(hostApi);
-    return Boolean(cached && cached.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS);
+    if (!cached || cached.epoch !== hostApiWorkspaceCacheEpoch || Date.now() - cached.atMs >= HOST_API_WORKSPACES_TTL_MS) return false;
+    return cached.rows.some((row) => envId || runtimeId
+      ? matchesPairedHostIdByExactId(row.hostId, envId, runtimeId)
+      : matchesPairedHostIdByName(row.hostId, envName));
   }
+  if (envReposStale.has(envName)) return false;
   const cached = envWorktreeCache.get(envName);
   if (!cached?.selector) return false;
   const stamp = environmentsConfigFingerprint();

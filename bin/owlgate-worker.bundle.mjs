@@ -19017,12 +19017,14 @@ async function listPairedEnvWorktreesAsync(envName, orcaBin = resolveOrcaCliBin(
   const refresh = Boolean(opts.force) || envReposStale.delete(envName);
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
 }
-function canOverlapPairedStatus(envName, hostApi) {
-  if (envReposStale.has(envName)) return false;
-  if (hostApi) {
+function canOverlapPairedStatus(envName, ctx) {
+  const { hostApi, envId, runtimeId } = ctx;
+  if (hostApi && hasHostMethod(hostApi, "workspace.list") && hostApiNoPairedWorkspaces.get(hostApi)?.epoch !== hostApiWorkspaceCacheEpoch) {
     const cached2 = hostApiWorkspaceCache.get(hostApi);
-    return Boolean(cached2 && cached2.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached2.atMs < HOST_API_WORKSPACES_TTL_MS);
+    if (!cached2 || cached2.epoch !== hostApiWorkspaceCacheEpoch || Date.now() - cached2.atMs >= HOST_API_WORKSPACES_TTL_MS) return false;
+    return cached2.rows.some((row) => envId || runtimeId ? matchesPairedHostIdByExactId(row.hostId, envId, runtimeId) : matchesPairedHostIdByName(row.hostId, envName));
   }
+  if (envReposStale.has(envName)) return false;
   const cached = envWorktreeCache.get(envName);
   if (!cached?.selector) return false;
   const stamp = environmentsConfigFingerprint();
@@ -21838,13 +21840,14 @@ async function buildPairedEnvSnapshot(envName, options) {
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = { repos: [], hiddenPaths: [], ambiguousNames: [], fromWorkspaceFallback: false };
   const selected = options.repoRoot ?? options.activeWorkspaceRepo;
-  const overlap = Boolean(selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, options.ops?.hostApi)));
-  const discovery = (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, {
+  const hostCtx = {
     ...options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {},
     ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {},
     ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {},
     ...options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}
-  })).catch((err) => {
+  };
+  const overlap = selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, hostCtx));
+  const discovery = (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, hostCtx)).catch((err) => {
     options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`);
     return emptyDiscovery;
   });

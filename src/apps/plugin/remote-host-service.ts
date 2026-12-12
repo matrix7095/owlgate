@@ -296,13 +296,14 @@ export async function buildPairedEnvSnapshot(
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = { repos: [] as readonly RepoOptionView[], hiddenPaths: [] as readonly string[], ambiguousNames: [] as readonly string[], fromWorkspaceFallback: false };
   const selected = options.repoRoot ?? options.activeWorkspaceRepo;
-  const overlap = Boolean(selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, options.ops?.hostApi)));
+  const hostCtx = {
+    ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}), ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {}),
+    ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {}), ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
+  };
+  const overlap = selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, hostCtx));
   const discovery = (options.ops?.listRepos
     ? options.ops.listRepos(envName).then((repos) => ({ ...emptyDiscovery, repos }))
-    : listPairedEnvReposWithMetaAsync(envName, undefined, undefined, {
-        ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}), ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {}),
-        ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {}), ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
-      })
+    : listPairedEnvReposWithMetaAsync(envName, undefined, undefined, hostCtx)
   ).catch((err) => { options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`); return emptyDiscovery; });
   const readStatus = (repo: string | null) => runRemote(envName, [...PANEL_STATUS_ARGS, ...(repo ? ["--repo-root", repo] : [])]);
   const [repoDiscovery, statusRes] = await Promise.all([
