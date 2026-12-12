@@ -1,5 +1,6 @@
 import type { OwlGatePolicy, PolicyRule } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
+import { normalizeRepoPath } from "./utils.js";
 
 export type RiskTier = "L0" | "L1" | "L2";
 export type RiskChangeType = "schema_change" | "data_deletion" | "external_send" | "secret_file" | "gate_relaxation" | "regular";
@@ -161,16 +162,29 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
   return reasons;
 }
 
+const MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = new Map<string, RegExp>();
+function getCompiledCommandRegex(pattern: string): RegExp {
+  let re = cmdRegexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern, "i");
+    if (cmdRegexCache.size >= MAX_CMD_REGEX_CACHE) { const k = cmdRegexCache.keys().next().value; if (k !== undefined) cmdRegexCache.delete(k); }
+    cmdRegexCache.set(pattern, re);
+  }
+  return re;
+}
+
 export function assessRisk(input: RiskAssessmentInput, rules: L2RuleSet, glob: GlobMatcher): RiskAssessment {
   const matchedRuleIds: string[] = [], reasons: string[] = [];
   for (const r of rules.path_globs) {
-    const hit = input.changedPaths.find((p) => glob.match(r.pattern, p.replace(/^\/+/, "").replace(/\\/g, "/")));
+    const hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
     if (hit) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason} (${hit})`); }
   }
   const commands = input.commands ?? [];
-  for (const r of rules.command_patterns) {
-    const re = new RegExp(r.regex, "i");
-    if (commands.some((c) => re.test(c))) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason}`); }
+  if (commands.length > 0) {
+    for (const r of rules.command_patterns) {
+      const re = getCompiledCommandRegex(r.regex);
+      if (commands.some((c) => re.test(c))) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason}`); }
+    }
   }
   const changeTypes = input.changeTypes ?? [];
   for (const r of rules.change_types) {

@@ -1,10 +1,12 @@
 import type {
   DelegationPolicy, DelegationQuietWindow, OwlGatePolicy, OwlGatePolicyOverlay,
 } from "../contracts/index.js";
+import { isWithinQuietWindow, type AvailabilityScriptState } from "./delegation-time.js";
 import {
   assessRisk, detectDelegationRelaxation, type GlobMatcher, type L2RuleSet, type RiskAssessment, type RiskChangeType,
 } from "./risk.js";
 
+export * from "./delegation-time.js";
 export { detectDelegationRelaxation };
 
 export type EffectivePresenceMode = "online" | "resting";
@@ -46,13 +48,6 @@ export function isValidDelegationRouteState(
     case "pep_blocked":
       return presence === "online" || hasActiveLease;
   }
-}
-
-export type AvailabilityScriptState = "online" | "resting" | "default";
-
-export interface ParsedScriptAvailability {
-  readonly state: AvailabilityScriptState;
-  readonly reason: string | null;
 }
 
 export interface DelegationScriptProbeResult {
@@ -167,88 +162,6 @@ export function findForbiddenRepoDelegationKeys(overlay: OwlGatePolicyOverlay | 
     if (d[key] !== undefined) found.push(`delegation.${key}`);
   }
   return found;
-}
-
-export function parseDurationMs(spec: string): number | null {
-  const m = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
-  if (!m) return null;
-  const value = Number.parseInt(m[1]!, 10);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = m[2]!.toLowerCase();
-  const mult = unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
-  return value * mult;
-}
-
-export function isValidIanaTimezone(timezone: string): boolean {
-  const tz = timezone.trim();
-  if (!tz) return false;
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function parseClockMinutes(hhmm: string): number | null {
-  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
-  if (!m) return null;
-  return Number.parseInt(m[1]!, 10) * 60 + Number.parseInt(m[2]!, 10);
-}
-
-export function getMinutesInTimezone(nowMs: number, timezone: string): number {
-  const safeTz = isValidIanaTimezone(timezone) ? timezone.trim() : "UTC";
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: safeTz, hour: "2-digit", minute: "2-digit", hour12: false,
-  }).formatToParts(new Date(nowMs));
-  const hour = Number.parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10) % 24;
-  const minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
-  return hour * 60 + minute;
-}
-
-export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow | null | undefined): boolean {
-  if (!window) return false;
-  const start = parseClockMinutes(window.start);
-  const end = parseClockMinutes(window.end);
-  if (start === null || end === null || start === end) return false;
-  const current = getMinutesInTimezone(nowMs, window.timezone);
-  return start < end ? current >= start && current < end : current >= start || current < end;
-}
-
-export function parseUntilMs(hhmm: string, timezone: string, nowMs: number): number | null {
-  const targetMin = parseClockMinutes(hhmm);
-  if (targetMin === null || !isValidIanaTimezone(timezone)) return null;
-  const safeTz = timezone.trim();
-  const baseMin = getMinutesInTimezone(nowMs, safeTz);
-  const approxDeltaMin = targetMin > baseMin ? targetMin - baseMin : 24 * 60 - baseMin + targetMin;
-  const approxMs = Math.floor(nowMs / 60_000) * 60_000 + approxDeltaMin * 60_000;
-  for (let offsetMin = -180; offsetMin <= 180; offsetMin += 1) {
-    const cand = approxMs + offsetMin * 60_000;
-    if (cand <= nowMs) continue;
-    if (getMinutesInTimezone(cand, safeTz) === targetMin) return cand;
-  }
-  return approxMs > nowMs ? approxMs : nowMs + 60_000;
-}
-
-export function parseAvailabilityScriptOutput(stdout: string): ParsedScriptAvailability | null {
-  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const last = lines.at(-1);
-  if (!last) return null;
-  const lower = last.toLowerCase();
-  if (lower === "online" || lower === "resting" || lower === "default") {
-    return { state: lower, reason: null };
-  }
-  try {
-    const parsed = JSON.parse(last) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const obj = parsed as Record<string, unknown>;
-    const rawState = typeof obj["state"] === "string" ? obj["state"].trim().toLowerCase() : "";
-    if (rawState !== "online" && rawState !== "resting" && rawState !== "default") return null;
-    const reason = typeof obj["reason"] === "string" && obj["reason"].trim() ? obj["reason"].trim() : null;
-    return { state: rawState, reason };
-  } catch {
-    return null;
-  }
 }
 
 export function isLeaseLive(lease: ActiveDelegationLeaseView | null | undefined, nowMs: number): lease is ActiveDelegationLeaseView {
