@@ -290,8 +290,16 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const policyTestCache = new Map<string, { readonly atMs: number; readonly result: PolicyTestView }>();
     const policyTestCacheGenByHost = new Map<string, number>();
     const hostFetchSeq = new Map<string, number>(), hostPlatformById = new Map<string, string>(), execDiagSeqByHost = new Map<string, number>();
+    let workspaceChangedSeq = 0, localWorkspaceSeq = 0;
+    const isObsoleteWsReq = (wsSeq?: number): boolean => wsSeq !== undefined && wsSeq !== workspaceChangedSeq;
+    const bumpLocalFetchSeq = (): void => { hostFetchSeq.set("local", (hostFetchSeq.get("local") ?? 0) + 1); };
     const hostBackoff = new Map<string, { consecutiveFailures: number; nextRetryAtMs: number; lastError: string; reachableOutdatedCli?: boolean }>();
-    const persistChains = new Map<string, Promise<void>>();
+    interface CoalescedPersistSlot { pendingBuilder: (() => unknown) | null; scheduled: boolean; inFlight: Promise<void> | null; }
+    const persistSlots = new Map<string, CoalescedPersistSlot>(), workerDisposables: Array<{ dispose(): void }> = [];
+    let workerDisposed = false;
+    const trackDisposable = (d: unknown): void => {
+      if (d && typeof d === "object" && typeof (d as { dispose?: unknown }).dispose === "function") workerDisposables.push(d as { dispose(): void });
+    };
     const liveTerminalBySessionId = new Map<string, { readonly terminalId: string; readonly workspaceId?: string }>();
     const diagBuffer = new DiagnosticRingBuffer(150), timingTracker = new HostTimingTracker(20);
 
@@ -355,11 +363,41 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return targetHost;
     };
 
+    const drainPersistSlot = (key: string, slot: CoalescedPersistSlot): void => {
+      if (slot.inFlight || !slot.pendingBuilder) return;
+      const builder = slot.pendingBuilder;
+      slot.pendingBuilder = null;
+      const task = ensureCacheHydrated()
+        .then(() => orca.storage.set(key, builder()))
+        .catch(() => {})
+        .finally(() => {
+          slot.inFlight = null;
+          if (slot.pendingBuilder && !workerDisposed) drainPersistSlot(key, slot);
+        });
+      slot.inFlight = task;
+    };
+
     const enqueuePersist = (key: string, buildPayload: () => unknown): void => {
-      persistChains.set(
-        key,
-        (persistChains.get(key) ?? Promise.resolve()).then(() => ensureCacheHydrated()).then(() => orca.storage.set(key, buildPayload())).catch(() => {}),
-      );
+      if (workerDisposed) return;
+      let slot = persistSlots.get(key);
+      if (!slot) persistSlots.set(key, (slot = { pendingBuilder: null, scheduled: false, inFlight: null }));
+      slot.pendingBuilder = buildPayload;
+      if (slot.scheduled || slot.inFlight) return;
+      slot.scheduled = true;
+      void Promise.resolve().then(() => {
+        slot!.scheduled = false;
+        if (!workerDisposed) drainPersistSlot(key, slot!);
+      });
+    };
+
+    const flushPendingPersists = async (): Promise<void> => {
+      for (const [key, slot] of persistSlots) {
+        slot.scheduled = false;
+        drainPersistSlot(key, slot);
+      }
+      while ([...persistSlots.values()].some((s) => s.inFlight !== null)) {
+        await Promise.allSettled([...persistSlots.values()].map((s) => s.inFlight).filter((p): p is Promise<void> => p !== null));
+      }
     };
 
     const boundedRecord = <V, O>(map: Map<string, V>, mapVal: (v: V) => O | null): Record<string, O> => {
@@ -534,7 +572,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       for (const timer of remoteBgRefreshTimers.values()) clearTimeout(timer);
       remoteBgRefreshTimers.clear();
       pendingRemoteBgRefreshHosts.clear();
-      await flushDiagToStorage();
+      while (workerDisposables.length > 0) {
+        try { workerDisposables.pop()!.dispose(); } catch {}
+      }
+      await Promise.all([flushDiagToStorage(), flushPendingPersists()]);
+      workerDisposed = true;
     });
 
     const describeHostConnection = (hostId: string): string => { const p = parseHostKey(hostId); return p.kind === "paired" ? m.common_paired_env({ envName: p.envName }, lo()) : m.common_local_cli({}, lo()); };
@@ -627,7 +669,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     const isCliOutdated = (cliVersion: string | null | undefined, cliMissing?: boolean): boolean =>
       Boolean(!cliMissing && cliVersion && compareSemver(PLUGIN_VERSION, cliVersion) > 0);
 
-    const decorateSnapshot = (snap: V1PanelSnapshot, persist = true): V1PanelSnapshot => {
+    const decorateSnapshot = (snap: V1PanelSnapshot, persist = true, updateStatusBar = persist): V1PanelSnapshot => {
       recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
       const ovMap = repoOverrideByHost.get(snap.hostId), cm = modelCacheByHost.get(snap.hostId);
       const decorated: V1PanelSnapshot = {
@@ -676,7 +718,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           persistSnapshotCache();
         }
       }
-      if (decorated.hostId === activeHostId) syncStatusBar(decorated);
+      if (updateStatusBar && decorated.hostId === activeHostId) syncStatusBar(decorated);
       return decorated;
     };
 
@@ -890,25 +932,28 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     };
 
     const fetchSnapshotForHost = async (
-      targetHost: string, parsed: ReturnType<typeof parseHostKey>, req: { readonly repoRoot?: string | null }, fetchSeq: number,
+      targetHost: string,
+      parsed: ReturnType<typeof parseHostKey>,
+      req: { readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number },
+      fetchSeq: number,
     ): Promise<V1PanelSnapshot> => {
+      const originLocalWs = req.originLocalWsSeq ?? localWorkspaceSeq;
+      const isLocalWsStale = () => isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && localWorkspaceSeq !== originLocalWs);
       const { hosts, entries: hostEntries } = await loadHostsWithEntries(false);
       const startedAt = nowFn();
-      const wsHost = await resolveActiveWorkspaceHost({ preloadedHosts: hostEntries });
-      const isLatest = () => hostFetchSeq.get(targetHost) === fetchSeq;
-      const liveWsRepo = wsHost.hostId === targetHost ? wsHost.repoRoot : null;
+      const wsHost = req.preloadedWsHost ?? await resolveActiveWorkspaceHost({ preloadedHosts: hostEntries });
+      const isLatest = () => fetchSeq > 0 && hostFetchSeq.get(targetHost) === fetchSeq;
+      const liveWsRepo = wsHost.hostId === targetHost && !isLocalWsStale() ? wsHost.repoRoot : null;
       if (liveWsRepo) activeWorkspaceByHost.set(targetHost, liveWsRepo);
       else if (parsed.kind === "paired" && !activeWorkspaceByHost.has(targetHost) && req.repoRoot) activeWorkspaceByHost.set(targetHost, req.repoRoot);
-      const activeWorkspaceRepo = liveWsRepo ?? activeWorkspaceByHost.get(targetHost) ?? req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
+      const activeWorkspaceRepo = liveWsRepo ?? activeWorkspaceByHost.get(targetHost) ?? (!isLocalWsStale() ? req.repoRoot : null) ?? selectedRepoByHost.get(targetHost) ?? null;
       const repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? selectedRepoByHost.get(targetHost) ?? null;
 
       if (parsed.kind === "local") {
         const rawLocal = await buildV1PanelSnapshot(orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: nowFn(), locale: currentLocale, ...localDbOpts });
-        const snap = decorateSnapshot({
-          ...rawLocal,
-          policy: loadLocalScopedPolicy(rawLocal.repoRoot ? "repo" : "global", rawLocal.repoRoot, { locale: currentLocale }),
-          globalPolicy: loadLocalScopedPolicy("global", null, { locale: currentLocale }),
-        }, isLatest());
+        const authLocalRepo = activeWorkspaceByHost.get(targetHost) ?? selectedRepoByHost.get(targetHost) ?? null;
+        const canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo));
+        const snap = decorateSnapshot(rawLocal, canCommitLocal);
         logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
         return snap;
       }
@@ -951,25 +996,44 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       return snap;
     };
 
-    const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number }): Promise<V1PanelSnapshot> => {
-      const targetHost = setActiveHost(req.hostId, req.repoRoot);
+    const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number }): Promise<V1PanelSnapshot> => {
+      if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
+      const entryLocalWsSeq = localWorkspaceSeq;
+      const targetHost = req.updateActiveHost ? setActiveHost(req.hostId, req.repoRoot) : resolveTargetHost(req.hostId);
+      if (!req.updateActiveHost && req.repoRoot && req.rememberRepo !== false) selectedRepoByHost.set(targetHost, req.repoRoot);
       if (req.force) invalidatePolicyTestCache(targetHost);
       if (!cacheHydrated) await ensureCacheHydrated();
-      const parsed = parseHostKey(targetHost), effectiveRepo = req.repoRoot ?? selectedRepoByHost.get(targetHost) ?? null;
-      const dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
+      if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
+      const parsed = parseHostKey(targetHost);
+      const resolveEffectiveRepo = (): string | null => {
+        if (req.repoRoot) return req.repoRoot;
+        if (parsed.kind === "local" && req.workspaceSeq === undefined && localWorkspaceSeq !== entryLocalWsSeq) {
+          return activeWorkspaceByHost.get(targetHost) ?? selectedRepoByHost.get(targetHost) ?? null;
+        }
+        if (req.preloadedWsHost?.hostId === targetHost && req.preloadedWsHost.repoRoot) return req.preloadedWsHost.repoRoot;
+        return selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? activeWorkspaceByHost.get(targetHost) ?? null : null);
+      };
+      const adoptLocalSnap = (snap: V1PanelSnapshot): V1PanelSnapshot => {
+        if (parsed.kind !== "local" || isObsoleteWsReq(req.workspaceSeq) || localWorkspaceSeq !== entryLocalWsSeq) return snap;
+        const authRepo = activeWorkspaceByHost.get(targetHost) ?? selectedRepoByHost.get(targetHost) ?? null;
+        if (authRepo && normRepoPathKey(snap.repoRoot ?? "") !== normRepoPathKey(authRepo)) return snap;
+        return lastSnapshotByHost.get(targetHost) === snap ? snap : decorateSnapshot(snap, true);
+      };
+      let effectiveRepo = resolveEffectiveRepo(), dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
       const isUsable = (e: GoodSnapEntry | undefined, maxAgeMs: number): e is GoodSnapEntry =>
         Boolean(e && !e.snap.dataStale && !e.snap.cliMissing && !e.snap.hostError && isFresh(e.liveAt, maxAgeMs));
 
       if (!req.force && typeof req.maxAgeMs === "number" && req.maxAgeMs > 0) {
         const exact = effectiveRepo ? goodRepoSnap.get(dedupeKey) : goodHostSnap.get(targetHost);
-        if (isUsable(exact, req.maxAgeMs)) return exact.snap;
+        if (isUsable(exact, req.maxAgeMs)) return adoptLocalSnap(exact.snap);
         if (effectiveRepo) {
           const hostCached = goodHostSnap.get(targetHost);
           if (isUsable(hostCached, req.maxAgeMs)) {
             const overlaid = applyCachedRepoOverlay(targetHost, hostCached.snap, effectiveRepo, { maxPolicyAgeMs: req.maxAgeMs });
-            if (overlaid.exact) return overlaid.snapshot;
+            if (overlaid.exact) return adoptLocalSnap(overlaid.snapshot);
             const resolved = await resolveOverlayPolicyForRepo(targetHost, parsed, hostCached.snap, effectiveRepo);
-            if (resolved) return resolved;
+            if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
+            if (resolved) return adoptLocalSnap(resolved);
           }
         }
       }
@@ -989,14 +1053,15 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             hosts: cached.hosts.map((h) => (h.hostId === targetHost ? { ...h, reachable: liveOutdated, stale: !liveOutdated, errorMessage: bo.lastError } : h)),
             hostError: bo.lastError, dataStale: true,
             lastSuccessAt: prevGood ? (prevGood.lastSuccessAt ?? prevGood.refreshedAt) : (cached.lastSuccessAt ?? null),
-          }, false);
+          }, false, true);
         }
       }
 
-      const runFetch = (key: string, force: boolean) => dedupeInFlight(inFlightSnapshot, key, force, () => {
-        const fetchSeq = (hostFetchSeq.get(targetHost) ?? 0) + 1;
-        hostFetchSeq.set(targetHost, fetchSeq);
-        return fetchSnapshotForHost(targetHost, parsed, req, fetchSeq);
+      const runFetch = (key: string, force: boolean, originLocalWsSeq = entryLocalWsSeq) => dedupeInFlight(inFlightSnapshot, key, force, () => {
+        const supersededLocal = isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && localWorkspaceSeq !== originLocalWsSeq);
+        const fetchSeq = supersededLocal ? -1 : (hostFetchSeq.get(targetHost) ?? 0) + 1;
+        if (fetchSeq > 0) hostFetchSeq.set(targetHost, fetchSeq);
+        return fetchSnapshotForHost(targetHost, parsed, { ...req, originLocalWsSeq }, fetchSeq);
       });
 
       if (parsed.kind === "paired") {
@@ -1012,6 +1077,29 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         }
         return runFetch(targetHost, Boolean(req.force));
       }
+      if (!req.force) {
+        const existingLocal = findInFlightSnapshotForHost(targetHost);
+        if (existingLocal) {
+          const baseSnap = await existingLocal;
+          if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
+          const currentLocalWsSeq = !req.repoRoot && req.workspaceSeq === undefined ? localWorkspaceSeq : entryLocalWsSeq;
+          effectiveRepo = resolveEffectiveRepo();
+          dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
+          const targetDiffWt = req.preloadedWsHost?.hostId === targetHost ? (req.preloadedWsHost.worktreePath ?? req.preloadedWsHost.repoRoot) : effectiveRepo;
+          const baseDiffWt = baseSnap.worktreeDiff?.worktreePath ?? baseSnap.repoRoot;
+          if ((!effectiveRepo || normRepoPathKey(baseSnap.repoRoot ?? "") === normRepoPathKey(effectiveRepo)) && (!req.preloadedWsHost || !targetDiffWt || normRepoPathKey(baseDiffWt ?? "") === normRepoPathKey(targetDiffWt))) {
+            if (currentLocalWsSeq === localWorkspaceSeq) {
+              const authRepo = activeWorkspaceByHost.get(targetHost) ?? selectedRepoByHost.get(targetHost) ?? null;
+              if (!authRepo || normRepoPathKey(baseSnap.repoRoot ?? "") === normRepoPathKey(authRepo)) {
+                return lastSnapshotByHost.get(targetHost) === baseSnap ? baseSnap : decorateSnapshot(baseSnap, true);
+              }
+            }
+            return baseSnap;
+          }
+          return runFetch(dedupeKey, false, currentLocalWsSeq);
+        }
+      }
+      if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
       return runFetch(dedupeKey, Boolean(req.force));
     };
 
@@ -1075,11 +1163,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         });
     };
 
-    const pushSnapshotUpdate = async (): Promise<void> => {
-      if (activeHostId !== "local") return;
+    const pushSnapshotUpdate = async (opts: { readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly maxAgeMs?: number; readonly workspaceSeq?: number } = {}): Promise<void> => {
+      if (workerDisposed || activeHostId !== "local" || isObsoleteWsReq(opts.workspaceSeq)) return;
+      const localWsSeqAtPush = localWorkspaceSeq;
+      if (!opts.maxAgeMs && agentStatusTimer !== null) { clearTimeout(agentStatusTimer); agentStatusTimer = null; }
       try {
-        const snap = await buildSnapshotForHost({ hostId: "local" });
-        if (activeHostId === "local") orca.panels.post("v1.snapshot.updated", snap);
+        const snap = await buildSnapshotForHost({
+          hostId: "local",
+          ...(opts.preloadedWsHost ? { preloadedWsHost: opts.preloadedWsHost } : {}),
+          ...(opts.maxAgeMs !== undefined ? { maxAgeMs: opts.maxAgeMs } : {}),
+          ...(opts.workspaceSeq !== undefined ? { workspaceSeq: opts.workspaceSeq } : {}),
+        });
+        if (!workerDisposed && activeHostId === "local" && !isObsoleteWsReq(opts.workspaceSeq) && (opts.workspaceSeq !== undefined || localWorkspaceSeq === localWsSeqAtPush)) {
+          orca.panels.post("v1.snapshot.updated", snap);
+        }
       } catch {}
     };
 
@@ -1107,12 +1204,14 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     }).catch(() => {});
     if (orca.host.has?.("statusBar.update")) {
       void Promise.all([activeHostReady, localeReady, ensureCacheHydrated()]).then(async () => {
+        if (workerDisposed) return;
         syncStatusBar(lastSnapshotByHost.get(activeHostId) ?? goodHostSnap.get(activeHostId)?.snap ?? null);
-        if (activeHostId === "local") await buildSnapshotForHost({}).catch(() => {});
+        if (activeHostId === "local") await buildSnapshotForHost({ maxAgeMs: 1_500 }).catch(() => {});
       });
     }
 
-    orca.hooks.on("agent.tool.before", (event: OrcaToolBeforeEvent) => {
+    trackDisposable(orca.hooks.on("agent.tool.before", (event: OrcaToolBeforeEvent) => {
+      if (workerDisposed) return undefined;
       const res = evaluateToolBeforeHook(event, {
         ...localDbOpts,
         locale: currentLocale,
@@ -1121,7 +1220,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       });
       if (res?.deny) logDiag({ level: "warn", event: "agent.tool.before", hostId: "local", detail: `denied ${event.tool ?? event.toolName ?? "tool"}: ${res.deny}` });
       return res;
-    });
+    }));
 
     const on = orca.panels.handle.bind(orca.panels);
 
@@ -1144,7 +1243,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly cachedOnly?: boolean; readonly maxAgeMs?: number }, V1PanelSnapshot | null>(
       "v1.snapshot",
       async (req) => {
-        if (!req?.cachedOnly) return buildSnapshotForHost(req ?? {});
+        if (!req?.cachedOnly) return buildSnapshotForHost({ ...(req ?? {}), updateActiveHost: true });
         await ensureCacheHydrated();
         const targetHost = resolveTargetHost(req.hostId);
         if (req.repoRoot) {
@@ -1685,8 +1784,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       hk: string, repoRootArg: string | null | undefined,
       patchFn?: (snap: V1PanelSnapshot) => { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig },
       swallowError = false,
+      rememberRepo = true,
     ): Promise<V1PanelSnapshot | undefined> => {
-      const p = buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true });
+      const p = buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true, rememberRepo });
       const snapshot = swallowError ? await p.catch(() => undefined) : await p;
       if (snapshot) {
         if (patchFn) syncHostSwitchInRepoCaches(hk, patchFn(snapshot), snapshot.refreshedAt);
@@ -1714,7 +1814,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const liveEntry = goodHostSnap.get(hk);
       const liveSnap = typeof liveEntry?.liveAt === "number" && lastSnapshotByHost.get(hk) === liveEntry.snap ? liveEntry.snap : null;
       if (isDelegationCapableSnapshot(liveSnap)) return { supported: true, label };
-      const fresh = await buildSnapshotForHost({ hostId: hk, force: true }).catch(() => null);
+      const fresh = await buildSnapshotForHost({ hostId: hk, force: true, rememberRepo: false }).catch(() => null);
       if (isDelegationCapableSnapshot(fresh)) return { supported: true, label };
       const ver = fresh?.cliVersion ?? liveSnap?.cliVersion ?? null;
       const error = fresh?.hostError
@@ -1737,7 +1837,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const scopeType = req?.scopeType === "repo" ? "repo" : "global";
       const skippedHosts: Array<{ readonly hostId: string; readonly label: string; readonly reason: string }> = [];
 
-      const grantOneHost = async (hk: string, sType: "repo" | "global", repoRootArg: string | null | undefined) => {
+      const grantOneHost = async (hk: string, sType: "repo" | "global", repoRootArg: string | null | undefined, rememberRepo = true) => {
         const p = parseHostKey(hk);
         if (p.kind === "local") {
           const loadedPol = repoRootArg ? loadPolicy(repoRootArg) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
@@ -1754,7 +1854,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             nowMs: nowFn(),
           }));
           if (!res.ok) return { ok: false as const, error: res.error };
-          const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }));
+          const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), false, rememberRepo);
           return { ok: true as const, lease: res.lease, snapshot: snapshot! };
         }
         if (!cacheHydrated) await ensureCacheHydrated();
@@ -1769,7 +1869,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           maxDecisions: req?.maxDecisions ?? null,
         }, remoteOpsFor(locale));
         if (!remoteRes.ok || !remoteRes.lease) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, lo(locale)) };
-        const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), true);
+        const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), true, rememberRepo);
         return { ok: true as const, lease: remoteRes.lease, ...(snapshot ? { snapshot } : {}) };
       };
 
@@ -1817,23 +1917,17 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           seenRemoteLower.add(low);
           allRemoteHostIds.push(rawHk);
         }
-        for (const remoteHk of allRemoteHostIds) {
+        const syncOneRemote = async (remoteHk: string) => {
           const parsedRemote = parseHostKey(remoteHk);
           const lbl = knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
           let remoteRepoRoot: string | null = null;
           if (scopeType === "repo") {
-            if (!primaryRepoSlug) {
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, lo(locale)) });
-              continue;
-            }
+            if (!primaryRepoSlug) return { hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, lo(locale)) };
             if (parsedRemote.kind === "paired") {
               if (!cacheHydrated) await ensureCacheHydrated();
               await ensurePairedHostIdentity(parsedRemote);
               const cap = await ensureRemoteDelegationCapable(remoteHk, parsedRemote.envName);
-              if (!cap.supported) {
-                skippedHosts.push({ hostId: remoteHk, label: lbl, reason: cap.error });
-                continue;
-              }
+              if (!cap.supported) return { hostId: remoteHk, label: lbl, reason: cap.error };
             }
             const existingSnap = lastSnapshotByHost.get(remoteHk) ?? goodHostSnap.get(remoteHk)?.snap ?? null;
             let remoteRepos = existingSnap?.repos ?? [];
@@ -1853,16 +1947,19 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               const detail = matches.length === 0
                 ? m.worker_lease_remote_missing_repo({ label: lbl, slug: primaryRepoSlug }, lo(locale))
                 : m.worker_lease_remote_ambiguous({ label: lbl, slug: primaryRepoSlug }, lo(locale));
-              skippedHosts.push({ hostId: remoteHk, label: lbl, reason: detail });
-              continue;
+              return { hostId: remoteHk, label: lbl, reason: detail };
             }
             remoteRepoRoot = matches[0]!;
           }
-          const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null);
-          if (!synced.ok) {
-            skippedHosts.push({ hostId: remoteHk, label: lbl, reason: synced.error });
-          }
-        }
+          const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null, false);
+          return synced.ok ? null : { hostId: remoteHk, label: lbl, reason: synced.error };
+        };
+        const remoteSkips = await Promise.all(
+          allRemoteHostIds.map((remoteHk) => syncOneRemote(remoteHk).catch((err) => ({
+            hostId: remoteHk, label: knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, ""), reason: errText(err),
+          }))),
+        );
+        for (const skipped of remoteSkips) if (skipped) skippedHosts.push(skipped);
       }
 
       const sep = locale === "zh-CN" ? "、" : ", ";
@@ -2388,8 +2485,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       unrefTimer(wsIndexRefreshTimer);
     };
 
-    let workspaceChangedSeq = 0;
-    orca.events?.on("agent.status.changed", (raw) => {
+    trackDisposable(orca.events?.on("agent.status.changed", (raw) => {
+      if (workerDisposed) return;
       const ev = isObj(raw) ? (raw as Partial<OrcaAgentStatusChangedEvent>) : null;
       const evWsId = nonEmptyStr(ev?.workspaceId);
       const evWsListId = nonEmptyStr(ev?.workspaceListId);
@@ -2410,6 +2507,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (agentStatusTimer !== null) clearTimeout(agentStatusTimer);
       agentStatusTimer = setTimeout(() => {
         agentStatusTimer = null;
+        if (workerDisposed) return;
         if (activeHostId === "local") {
           void pushSnapshotUpdate();
         } else {
@@ -2430,8 +2528,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         }
       }, deps.agentDebounceMs ?? AGENT_DEBOUNCE_MS);
       unrefTimer(agentStatusTimer);
-    });
-    orca.events?.on("workspace.created", (raw) => {
+    }));
+    trackDisposable(orca.events?.on("workspace.created", (raw) => {
+      if (workerDisposed) return;
       invalidateHostApiWorkspaceCache();
       const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceCreatedEvent>) : null;
       const wsPath = nonEmptyStr(ev?.path);
@@ -2443,8 +2542,9 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (wsHost) wtIdx.workspaceHostById.set(id, wsHost);
       }
       scheduleWorkspaceIndexRefresh();
-    });
-    orca.events?.on("workspace.removed", (raw) => {
+    }));
+    trackDisposable(orca.events?.on("workspace.removed", (raw) => {
+      if (workerDisposed) return;
       invalidateHostApiWorkspaceCache();
       const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceRemovedEvent>) : null;
       const removedIds = new Set([nonEmptyStr(ev?.workspaceListId), nonEmptyStr(ev?.workspaceId)].filter((x): x is string => Boolean(x)));
@@ -2459,20 +2559,28 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (lastFocusedWorkspaceId && removedIds.has(lastFocusedWorkspaceId)) lastFocusedWorkspaceId = null;
       }
       scheduleWorkspaceIndexRefresh();
-    });
-    orca.events?.on("workspace.changed", async (raw) => {
+    }));
+    trackDisposable(orca.events?.on("workspace.changed", async (raw) => {
+      if (workerDisposed) return;
       const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceChangedEvent>) : null;
       if (ev && "context" in ev) lastFocusedWorkspaceId = nonEmptyStr(ev.context?.workspaceId);
       const seq = ++workspaceChangedSeq;
       await refreshWorkspaceIndex();
-      if (seq !== workspaceChangedSeq) return;
+      if (workerDisposed || seq !== workspaceChangedSeq) return;
       const wsHost = await resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: true });
-      if (seq !== workspaceChangedSeq) return;
+      if (workerDisposed || seq !== workspaceChangedSeq) return;
       if (wsHost.workspaceId) lastFocusedWorkspaceId = wsHost.workspaceId;
+      if (wsHost.hostId === "local") { localWorkspaceSeq += 1; bumpLocalFetchSeq(); }
       if (wsHost.hostId && wsHost.repoRoot) { activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot); selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot); }
       if (wsHost.workspaceId) orca.panels.post("v1.workspaceHost.changed", wsHost);
-      if (wsHost.hostId === "local" && activeHostId === "local") await pushSnapshotUpdate();
-    });
+      if (wsHost.hostId === "local" && activeHostId === "local") {
+        const targetWtNorm = normalizeWorktreePath(wsHost.worktreePath ?? wsHost.repoRoot);
+        const cachedLocal = goodHostSnap.get("local")?.snap;
+        const cachedDiffNorm = normalizeWorktreePath(cachedLocal?.worktreeDiff?.worktreePath ?? cachedLocal?.repoRoot);
+        const sameFreshTarget = !findInFlightSnapshotForHost("local") && Boolean(targetWtNorm && cachedDiffNorm === targetWtNorm);
+        await pushSnapshotUpdate({ preloadedWsHost: wsHost, workspaceSeq: seq, ...(sameFreshTarget ? { maxAgeMs: 1_500 } : {}) });
+      }
+    }));
   };
 }
 
