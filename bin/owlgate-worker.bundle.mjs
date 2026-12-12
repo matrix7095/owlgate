@@ -6847,7 +6847,7 @@ import { join as join18 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
-import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync3, readFileSync as readFileSync4, statSync as statSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join3, posix, win32 } from "node:path";
 
@@ -8155,12 +8155,17 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
 // src/adapters/fs/l2-rules.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml = __toESM(require_dist(), 1);
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+var MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64, COMPILED_GLOB_CACHE = /* @__PURE__ */ new Map(), L2_FILE_CACHE = /* @__PURE__ */ new Map();
+function compileGlob(pattern) {
+  let fn = COMPILED_GLOB_CACHE.get(pattern);
+  return fn || (fn = (0, import_picomatch.default)(pattern, { dot: !0, posixSlashes: !0 }), COMPILED_GLOB_CACHE.size >= MAX_COMPILED_GLOBS && COMPILED_GLOB_CACHE.delete(COMPILED_GLOB_CACHE.keys().next().value), COMPILED_GLOB_CACHE.set(pattern, fn)), fn;
+}
 var PicomatchGlobMatcher = class {
   match(pattern, path) {
-    return (0, import_picomatch.default)(pattern, { dot: !0, posixSlashes: !0 })(path);
+    return compileGlob(pattern)(path);
   }
-}, VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
+}, cloneL2RuleSet = (r) => ({ version: 1, path_globs: [...r.path_globs], command_patterns: [...r.command_patterns], change_types: [...r.change_types] }), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
 function parseL2RulesYaml(raw, sourceLabel) {
   let parsed = (0, import_yaml.parse)(raw);
   if (typeof parsed != "object" || parsed === null || parsed.version !== 1)
@@ -8173,14 +8178,21 @@ function parseL2RulesYaml(raw, sourceLabel) {
       let e = rawEntry;
       if (!e || typeof e != "object" || !nonEmptyStr(e.id) || !nonEmptyStr(e[key]) || typeof e.reason != "string")
         throw new Error(`Invalid ${section} entry in L2 rules: ${sourceLabel}`);
-      extra(e[key]);
+      extra(e[key]), Object.freeze(e);
     }
   };
-  return check("path_globs", rules.path_globs, "pattern", (p) => (0, import_picomatch.default)(p, { dot: !0, posixSlashes: !0 })), check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i")), check("change_types", rules.change_types, "type", (t) => {
+  return check("path_globs", rules.path_globs, "pattern", (p) => {
+    compileGlob(p);
+  }), check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i")), check("change_types", rules.change_types, "type", (t) => {
     if (!VALID_TYPES.has(t)) throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
-  }), rules;
+  }), cloneL2RuleSet(rules);
 }
-var loadL2RulesFromYaml = (filePath) => parseL2RulesYaml(readFileSync2(filePath, "utf8"), filePath);
+function loadL2RulesFromYaml(filePath) {
+  let st = statSync2(filePath), cached = L2_FILE_CACHE.get(filePath);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cloneL2RuleSet(cached.rules);
+  let rules = parseL2RulesYaml(readFileSync2(filePath, "utf8"), filePath);
+  return L2_FILE_CACHE.size >= MAX_L2_FILE_CACHE && L2_FILE_CACHE.delete(L2_FILE_CACHE.keys().next().value), L2_FILE_CACHE.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, rules }), cloneL2RuleSet(rules);
+}
 
 // src/adapters/fs/package-asset.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -8205,15 +8217,17 @@ function resolvePackagedAsset(...segments) {
   let candidate = join2(PACKAGE_ROOT, ...segments);
   return existsSync2(candidate) ? candidate : null;
 }
+var cachedDiskAssets = null;
 function getEmbeddedPackagedAssets() {
   if (typeof define_OWLGATE_EMBEDDED_ASSETS_default < "u" && define_OWLGATE_EMBEDDED_ASSETS_default)
     return define_OWLGATE_EMBEDDED_ASSETS_default;
+  if (cachedDiskAssets) return cachedDiskAssets;
   let assets = {};
   for (let rel of PACKAGED_ASSET_REL_PATHS) {
     let abs = join2(PACKAGE_ROOT, ...rel.split("/"));
     existsSync2(abs) && (assets[rel] = readFileSync3(abs, "utf8"));
   }
-  return assets;
+  return cachedDiskAssets = Object.freeze(assets);
 }
 
 // src/adapters/fs/policy.ts
@@ -8333,24 +8347,34 @@ function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
   }
   Array.isArray(layer.rules) && (acc.rules = structuredClone(layer.rules), fieldSources.rules = source);
 }
+var DEFAULT_POLICY_CACHE = /* @__PURE__ */ new Map(), cachedEmbeddedDefaultPolicy = null, cachedBaselineL2 = null;
 function loadPolicy(repoRoot, options) {
-  let defaultPath, defYaml;
+  let defaultPath, base = null, defYaml = null, cacheSt = null;
   if (options?.defaultPolicyOverride)
     defaultPath = options.defaultPolicyOverride.path, defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
   else {
     let resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (resolvedDefault)
-      defaultPath = resolvedDefault, defYaml = readYaml(defaultPath, "default");
-    else {
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      try {
+        cacheSt = statSync3(defaultPath);
+      } catch {
+      }
+      let hit = cacheSt ? DEFAULT_POLICY_CACHE.get(defaultPath) : void 0;
+      cacheSt && hit && hit.size === cacheSt.size && hit.mtimeMs === cacheSt.mtimeMs ? base = hit.policy : defYaml = readYaml(defaultPath, "default");
+    } else {
       let embedded = getEmbeddedDefaultPolicyRaw();
       if (embedded === null) return failLoad("default", join3(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
-      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH, defYaml = parseYamlRaw(embedded, defaultPath, "default");
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH, cachedEmbeddedDefaultPolicy ? base = cachedEmbeddedDefaultPolicy : defYaml = parseYamlRaw(embedded, defaultPath, "default");
     }
   }
-  if (!defYaml.ok) return defYaml.err;
-  let defChecked = validateOwlGatePolicy2(defYaml.parsed);
-  if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
-  let base = defChecked.value, baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
+  if (!base) {
+    if (!defYaml.ok) return defYaml.err;
+    let defChecked = validateOwlGatePolicy2(defYaml.parsed);
+    if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
+    base = Object.freeze(defChecked.value), defaultPath === EMBEDDED_DEFAULT_POLICY_PATH ? cachedEmbeddedDefaultPolicy = base : cacheSt && (DEFAULT_POLICY_CACHE.size >= 32 && DEFAULT_POLICY_CACHE.clear(), DEFAULT_POLICY_CACHE.set(defaultPath, { size: cacheSt.size, mtimeMs: cacheSt.mtimeMs, policy: base }));
+  }
+  let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
     version: 1,
     cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
@@ -8481,8 +8505,9 @@ function mergeL2RuleSetsMonotonic(baseline, extra) {
 function loadTrustedBaselineL2Rules() {
   let packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   if (packaged) return loadL2RulesFromYaml(packaged);
+  if (cachedBaselineL2) return cloneL2RuleSet(cachedBaselineL2);
   let embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
-  if (embedded) return parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>");
+  if (embedded) return cloneL2RuleSet(cachedBaselineL2 = parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>"));
   throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
 }
 var isDelegationRelaxationOnlyError = (issues) => issues.length > 0 && issues.every((i) => i.path === "/delegation" && i.keyword === "gate_relaxation");
@@ -8496,7 +8521,8 @@ function loadBundledL2Rules(repoRoot) {
 // src/adapters/fs/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync4, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname3, join as join4, posix as posix2, sep, win32 as win322 } from "node:path";
 
 // src/kernel/rubrics.ts
@@ -8630,7 +8656,9 @@ function parseRubricMarkdown(raw, expectedNamespace, sourcePath) {
   }
   return validateRubricDocument(frontmatter, match[2] ?? "", expectedNamespace, sourcePath);
 }
+var cachedBuiltinRubrics = null;
 function loadBuiltinRubrics() {
+  if (cachedBuiltinRubrics) return { docs: [...cachedBuiltinRubrics.docs], warnings: [...cachedBuiltinRubrics.warnings] };
   let docs = [], warnings = [], embedded = getEmbeddedPackagedAssets();
   for (let rel of BUILTIN_RUBRIC_ASSET_REL_PATHS) {
     let raw = null, packaged = resolvePackagedAsset(...rel.split("/"));
@@ -8644,9 +8672,9 @@ function loadBuiltinRubrics() {
       continue;
     }
     let parsed = parseRubricMarkdown(raw, "owlgate", rel);
-    parsed.ok ? docs.push(parsed.doc) : warnings.push(parsed.error);
+    parsed.ok ? docs.push(Object.freeze(parsed.doc)) : warnings.push(parsed.error);
   }
-  return { docs, warnings };
+  return cachedBuiltinRubrics = { docs, warnings }, { docs: [...docs], warnings: [...warnings] };
 }
 function isRealPathInsideRoot(rootReal, fileReal) {
   let normRoot = process.platform === "win32" ? rootReal.toLowerCase() : rootReal, normFile = process.platform === "win32" ? fileReal.toLowerCase() : fileReal, prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
@@ -8657,7 +8685,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   if (!existsSync4(dirPath)) return { docs, warnings };
   let dirReal;
   try {
-    if (!statSync2(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
+    if (!statSync4(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
     dirReal = realpathSync2.native(dirPath);
   } catch (err) {
     return { docs, warnings: [`Failed to inspect rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
@@ -8676,7 +8704,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
         warnings.push(`Rejected rubric outside allowed directory (symlink escape): ${abs}`);
         continue;
       }
-      if (!statSync2(fileReal).isFile()) continue;
+      if (!statSync4(fileReal).isFile()) continue;
     } catch (err) {
       warnings.push(`Failed to resolve rubric ${abs}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
@@ -8698,6 +8726,39 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   }
   return { docs, warnings };
 }
+function readGitBlobsBatched(repoRoot, shas) {
+  let out = /* @__PURE__ */ new Map(), buf;
+  try {
+    buf = execFileSync2("git", ["cat-file", "--batch"], { cwd: repoRoot, input: `${shas.join(`
+`)}
+`, maxBuffer: 64 * 1024 * 1024, windowsHide: !0, timeout: 15e3, stdio: ["pipe", "pipe", "pipe"] });
+  } catch (err) {
+    let msg = err instanceof Error ? err.message : String(err);
+    for (let sha of shas) out.set(sha, { ok: !1, err: msg });
+    return out;
+  }
+  let offset = 0;
+  for (let sha of shas) {
+    let nl = buf.indexOf(10, offset);
+    if (nl < 0) {
+      out.set(sha, { ok: !1, err: "truncated cat-file --batch stream" });
+      continue;
+    }
+    let hdr = buf.subarray(offset, nl).toString("utf8").trim();
+    if (hdr.endsWith(" missing")) {
+      out.set(sha, { ok: !1, err: `missing object ${sha}` }), offset = nl + 1;
+      continue;
+    }
+    let size = Number.parseInt(hdr.split(/\s+/)[2] ?? "", 10);
+    if (!Number.isInteger(size) || size < 0 || nl + 1 + size > buf.length) {
+      out.set(sha, { ok: !1, err: `malformed cat-file header "${hdr}"` });
+      break;
+    }
+    out.set(sha, { ok: !0, raw: buf.subarray(nl + 1, nl + 1 + size).toString("utf8") }), offset = nl + 1 + size + (buf[nl + 1 + size] === 13 && buf[nl + 2 + size] === 10 ? 2 : 1);
+  }
+  for (let sha of shas) out.has(sha) || out.set(sha, { ok: !1, err: "missing from cat-file --batch response" });
+  return out;
+}
 function loadRepoRubricsAtRef(repoRoot, gitRef) {
   let docs = [], warnings = [], rawTree = "";
   try {
@@ -8705,34 +8766,31 @@ function loadRepoRubricsAtRef(repoRoot, gitRef) {
   } catch {
     return { docs, warnings };
   }
-  let seenIds = /* @__PURE__ */ new Set();
+  let steps = [], uniqueShas = [], seenShas = /* @__PURE__ */ new Set();
   for (let entry of rawTree.split("\0").filter(Boolean)) {
     let tab = entry.indexOf("	");
     if (tab < 0) continue;
-    let mode = entry.slice(0, tab).trim().split(/\s+/)[0] ?? "", relPath = entry.slice(tab + 1).trim();
-    if (!relPath.toLowerCase().endsWith(".md")) continue;
-    if (mode !== "100644" && mode !== "100755") {
-      warnings.push(`Rejected non-regular rubric entry (${mode}) at ${gitRef}:${relPath}`);
+    let meta = entry.slice(0, tab).trim().split(/\s+/), mode = meta[0] ?? "", sha = meta[2] ?? "", relPath = entry.slice(tab + 1).trim();
+    relPath.toLowerCase().endsWith(".md") && (mode !== "100644" && mode !== "100755" ? steps.push({ warn: `Rejected non-regular rubric entry (${mode}) at ${gitRef}:${relPath}` }) : relPath.includes("..") || !relPath.startsWith(`${REPO_RUBRICS_REL_DIR}/`) ? steps.push({ warn: `Rejected unsafe rubric path at ${gitRef}:${relPath}` }) : sha ? (seenShas.has(sha) || (seenShas.add(sha), uniqueShas.push(sha)), steps.push({ relPath, sha })) : steps.push({ warn: `Failed to read ${gitRef}:${relPath}: missing object id` }));
+  }
+  let blobs = uniqueShas.length > 0 ? readGitBlobsBatched(repoRoot, uniqueShas) : null, seenIds = /* @__PURE__ */ new Set();
+  for (let step of steps) {
+    if (step.warn) {
+      warnings.push(step.warn);
       continue;
     }
-    if (relPath.includes("..") || !relPath.startsWith(`${REPO_RUBRICS_REL_DIR}/`)) {
-      warnings.push(`Rejected unsafe rubric path at ${gitRef}:${relPath}`);
+    let blob = blobs?.get(step.sha);
+    if (!blob?.ok) {
+      warnings.push(`Failed to read ${gitRef}:${step.relPath}: ${blob?.err ?? "unknown error"}`);
       continue;
     }
-    let raw;
-    try {
-      raw = runGitRaw(repoRoot, ["show", `${gitRef}:${relPath}`]);
-    } catch (err) {
-      warnings.push(`Failed to read ${gitRef}:${relPath}: ${err instanceof Error ? err.message : String(err)}`);
-      continue;
-    }
-    let parsed = parseRubricMarkdown(raw, "repo", `${gitRef}:${relPath}`);
+    let parsed = parseRubricMarkdown(blob.raw, "repo", `${gitRef}:${step.relPath}`);
     if (!parsed.ok) {
       warnings.push(parsed.error);
       continue;
     }
     if (seenIds.has(parsed.doc.id)) {
-      warnings.push(`Duplicate rubric id "${parsed.doc.id}" at ${gitRef}:${relPath}; ignored.`);
+      warnings.push(`Duplicate rubric id "${parsed.doc.id}" at ${gitRef}:${step.relPath}; ignored.`);
       continue;
     }
     seenIds.add(parsed.doc.id), docs.push(parsed.doc);
@@ -8814,7 +8872,7 @@ function formatRubricCatalogViews(docs) {
 
 // src/adapters/probe/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFile, execFileSync as execFileSync2 } from "node:child_process";
+import { execFile, execFileSync as execFileSync3 } from "node:child_process";
 import { existsSync as existsSync5 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { dirname as dirname4, isAbsolute, join as join5, relative, resolve as resolve3 } from "node:path";
@@ -8880,7 +8938,7 @@ function runDelegationScriptProbeSync(opts) {
   if (prep.hit) return prep.hit;
   let startedAt = Date.now();
   try {
-    let stdout = execFileSync2(prep.cmd, prep.args, {
+    let stdout = execFileSync3(prep.cmd, prep.args, {
       timeout: prep.timeoutMs,
       maxBuffer: 65536,
       encoding: "utf8",
@@ -10852,7 +10910,7 @@ var okOutput = (command, data, warnings) => checkedOutput({ schema_version: 1, o
 
 // src/apps/cli/commands/delegation-cmd.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync as execFileSync5 } from "node:child_process";
+import { execFileSync as execFileSync6 } from "node:child_process";
 
 // src/apps/shared/delegation-state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10974,14 +11032,14 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/adapters/forge/http.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 
 // src/adapters/fs/policy-writer.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml4 = __toESM(require_dist(), 1);
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync5 } from "node:child_process";
 import { createHash as createHash4, randomBytes } from "node:crypto";
-import { chmodSync as chmodSync2, closeSync, copyFileSync, existsSync as existsSync7, mkdirSync as mkdirSync4, openSync, readFileSync as readFileSync6, realpathSync as realpathSync4, renameSync, rmSync, statSync as statSync3, writeFileSync as writeFileSync3, writeSync } from "node:fs";
+import { chmodSync as chmodSync2, closeSync, copyFileSync, existsSync as existsSync7, mkdirSync as mkdirSync4, openSync, readFileSync as readFileSync6, realpathSync as realpathSync4, renameSync, rmSync, statSync as statSync5, writeFileSync as writeFileSync3, writeSync } from "node:fs";
 import { basename as basename2, dirname as dirname6, join as join9, resolve as resolve4 } from "node:path";
 var errMsg = (err) => err instanceof Error ? err.message : String(err), fail = (code, error) => ({ ok: !1, code, error }), tryChmod = (p, mode) => {
   if (mode !== null) try {
@@ -11032,7 +11090,7 @@ function readLockOwner(lockPath) {
 }
 function ensureRepoBackupExcluded(repoRoot) {
   try {
-    let excludePath = resolve4(repoRoot, execFileSync4("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
+    let excludePath = resolve4(repoRoot, execFileSync5("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
     mkdirSync4(dirname6(excludePath), { recursive: !0 });
     let existing = existsSync7(excludePath) ? readFileSync6(excludePath, "utf8") : "", lines = new Set(existing.split(/\r?\n/).map((l) => l.trim())), missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
     missing.length > 0 && writeFileSync3(excludePath, `${existing && !existing.endsWith(`
@@ -11070,7 +11128,7 @@ function withPolicyFileLocks(targetPaths, repoRootForExclude, fn) {
           }
           if (err?.code !== "EEXIST") return { ok: !1, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
           try {
-            if (Date.now() - statSync3(lockPath).mtimeMs > LOCK_STALE_MS) {
+            if (Date.now() - statSync5(lockPath).mtimeMs > LOCK_STALE_MS) {
               let owner = readLockOwner(lockPath);
               if (owner?.pid === void 0 || !isPidAlive(owner.pid)) {
                 rmSync(lockPath, { force: !0 });
@@ -11106,7 +11164,7 @@ function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
   let mode = null;
   if (existsSync7(filePath)) {
     if (process.platform !== "win32") try {
-      mode = statSync3(filePath).mode & 511;
+      mode = statSync5(filePath).mode & 511;
     } catch {
     }
     copyFileSync(filePath, `${filePath}.bak`), tryChmod(`${filePath}.bak`, mode), repoRootForExclude && ensureRepoBackupExcluded(repoRootForExclude);
@@ -11386,13 +11444,17 @@ function promotePolicyKeys(input) {
 
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { closeSync as closeSync2, existsSync as existsSync8, openSync as openSync2, readdirSync as readdirSync3, readFileSync as readFileSync7, readSync, statSync as statSync4 } from "node:fs";
+import { existsSync as existsSync8, readdirSync as readdirSync3, statSync as statSync6 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join10, resolve as resolve5 } from "node:path";
-var canonicalSessionCwd = (raw) => {
+
+// src/adapters/fs/session-token-parsers.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync7, readSync } from "node:fs";
+var CODEX_TAIL_BYTES = 131072, canonicalSessionCwd = (raw) => {
   let norm = normalizeWorktreePath(raw);
   return /^[A-Za-z]:(\/|$)/.test(norm) || norm.startsWith("//") ? norm.toLowerCase() : norm;
-}, MATCH_WINDOW_MS = 12e4, HEAD_BYTES = 16384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32768, CLAUDE_NEEDLE_BYTES = 65536, PI_NEEDLE_BYTES = 65536, CODEX_NEEDLE_BYTES = 262144, CODEX_TAIL_BYTES = 131072, MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40, UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+};
 function readSliceUtf8(filePath, offset, len) {
   if (len <= 0) return "";
   let fd = openSync2(filePath, "r");
@@ -11402,16 +11464,6 @@ function readSliceUtf8(filePath, offset, len) {
   } finally {
     closeSync2(fd);
   }
-}
-function extractClaudeSessionId(fp, head) {
-  let m2 = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
-  if (m2?.[1]?.trim()) return m2[1].trim();
-  let base = fp.split(/[\\/]/).pop() ?? "";
-  return base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : void 0;
-}
-function extractCodexSessionId(fp, head) {
-  let m2 = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
-  return m2?.[1]?.trim() ? m2[1].trim() : UUID_TAIL_RE.exec(fp)?.[1];
 }
 function parsePiHeader(fp, head) {
   let firstLine = head.split(/\r?\n/, 1)[0]?.trim() ?? "";
@@ -11457,50 +11509,16 @@ function sumJsonlUsageById(filePath, extract) {
 }
 function parsePiUsageTokens(filePath) {
   return sumJsonlUsageById(filePath, (p) => {
-    let msg = p.message, tokens = p.type === "message" ? msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0 : p.type === "usage" || p.type === "compaction" || p.type === "branch_summary" ? sumPiUsageObj(p.usage) : 0, id = typeof p.id == "string" && p.id.trim() ? p.id.trim() : null;
-    return tokens > 0 ? { id, tokens } : null;
+    let msg = p.message, tokens = p.type === "message" ? msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0 : p.type === "usage" || p.type === "compaction" || p.type === "branch_summary" ? sumPiUsageObj(p.usage) : 0;
+    return tokens > 0 ? { id: typeof p.id == "string" && p.id.trim() ? p.id.trim() : null, tokens } : null;
   });
-}
-function collectRoundNeedles(r) {
-  let out = [];
-  for (let v of [r.orcaTaskId, r.terminalHandle, r.orcaDispatchId]) {
-    let t = typeof v == "string" ? v.trim() : "";
-    t && !out.includes(t) && out.push(t);
-  }
-  return out;
-}
-function scanJsonlDir(dir, parse) {
-  if (!existsSync8(dir)) return [];
-  let out = [];
-  try {
-    for (let name of readdirSync3(dir)) {
-      if (!name.endsWith(".jsonl")) continue;
-      let fp = join10(dir, name);
-      try {
-        let item = parse(fp, statSync4(fp), readSliceUtf8(fp, 0, HEAD_BYTES));
-        item && out.push(item);
-      } catch {
-      }
-    }
-  } catch {
-  }
-  return out;
-}
-function pickClosest(items, startedMs, accept) {
-  let best = null, bestDelta = MATCH_WINDOW_MS;
-  for (let f of items) {
-    if (!accept(f)) continue;
-    let delta = Math.abs(f.startMs - startedMs);
-    delta < bestDelta && (bestDelta = delta, best = f);
-  }
-  return best;
 }
 function parseClaudeUsageTokens(filePath) {
   return sumJsonlUsageById(filePath, (p) => {
     let msg = p.message, u = msg?.usage;
     if (!u) return null;
-    let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] == "number" ? u[k] : 0), 0), id = typeof msg?.id == "string" && msg.id ? msg.id : null;
-    return tokens > 0 ? { id, tokens } : null;
+    let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] == "number" ? u[k] : 0), 0);
+    return tokens > 0 ? { id: typeof msg?.id == "string" && msg.id ? msg.id : null, tokens } : null;
   });
 }
 function parseCodexUsageTokens(filePath, size) {
@@ -11518,55 +11536,102 @@ function parseCodexUsageTokens(filePath, size) {
   }
   return null;
 }
+
+// src/adapters/fs/session-tokens.ts
+var MATCH_WINDOW_MS = 12e4, HEAD_BYTES = 16384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32768, CLAUDE_NEEDLE_BYTES = 65536, PI_NEEDLE_BYTES = 65536, CODEX_NEEDLE_BYTES = 262144, MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40, DIR_CACHE_TTL_MS = 2e3, MAX_FILE_CACHE = 2048, MAX_DIR_CACHE = 128, UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+function extractClaudeSessionId(fp, head) {
+  let m2 = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
+  if (m2?.[1]?.trim()) return m2[1].trim();
+  let base = fp.split(/[\\/]/).pop() ?? "";
+  return base.endsWith(".jsonl") && base.length > 6 ? base.slice(0, -6) : void 0;
+}
+function extractCodexSessionId(fp, head) {
+  let m2 = /"(?:session_id|id)"\s*:\s*"([^"]+)"/.exec(head);
+  return m2?.[1]?.trim() ? m2[1].trim() : UUID_TAIL_RE.exec(fp)?.[1];
+}
+var setBounded = (map, max, key, val) => (!map.has(key) && map.size >= max && map.delete(map.keys().next().value), map.set(key, val), val), SHARED_TOKEN_CACHE = /* @__PURE__ */ new Map(), SHARED_PREFIX_CACHE = /* @__PURE__ */ new Map(), SHARED_HEADER_CACHE = /* @__PURE__ */ new Map(), SHARED_AGY_ENTRY_CACHE = /* @__PURE__ */ new Map(), SHARED_JSONL_DIR_CACHE = /* @__PURE__ */ new Map(), SHARED_AGY_ROOT_CACHE = /* @__PURE__ */ new Map();
+function collectRoundNeedles(r) {
+  let out = [];
+  for (let v of [r.orcaTaskId, r.terminalHandle, r.orcaDispatchId]) {
+    let t = typeof v == "string" ? v.trim() : "";
+    t && !out.includes(t) && out.push(t);
+  }
+  return out;
+}
+function scanJsonlDirCached(kind, dir, state, parse) {
+  let dirSt = statSync6(dir, { throwIfNoEntry: !1 });
+  if (!dirSt?.isDirectory()) return [];
+  let dirKey = `${kind}\0${dir}`, now = Date.now(), cached = SHARED_JSONL_DIR_CACHE.get(dirKey);
+  if (!state.force && cached && cached.dirMtimeMs === dirSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS)
+    return state.usedCache = !0, cached.items;
+  let out = [];
+  try {
+    for (let name of readdirSync3(dir)) {
+      if (!name.endsWith(".jsonl")) continue;
+      let fp = join10(dir, name);
+      try {
+        let st = statSync6(fp), hKey = `${kind}\0${fp}`, prev = SHARED_HEADER_CACHE.get(hKey);
+        if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) {
+          prev.item && out.push(prev.item);
+          continue;
+        }
+        let item = parse(fp, st, readSliceUtf8(fp, 0, HEAD_BYTES));
+        setBounded(SHARED_HEADER_CACHE, MAX_FILE_CACHE, hKey, { size: st.size, mtimeMs: st.mtimeMs, item }), item && out.push(item);
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return setBounded(SHARED_JSONL_DIR_CACHE, MAX_DIR_CACHE, dirKey, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, items: out }), out;
+}
+function pickClosest(items, startedMs, accept) {
+  let best = null, bestDelta = MATCH_WINDOW_MS;
+  for (let f of items) {
+    if (!accept(f)) continue;
+    let delta = Math.abs(f.startMs - startedMs);
+    delta < bestDelta && (bestDelta = delta, best = f);
+  }
+  return best;
+}
 var LocalTranscriptTokenResolver = class {
   homeDir;
   env;
-  claudeDirCache = /* @__PURE__ */ new Map();
-  codexDateCache = /* @__PURE__ */ new Map();
-  piDirCache = /* @__PURE__ */ new Map();
-  tokenCache = /* @__PURE__ */ new Map();
-  prefixCache = /* @__PURE__ */ new Map();
-  agyDirsCache = null;
   constructor(homeDir = homedir6(), env = process.env) {
     this.homeDir = homeDir, this.env = env;
   }
   readPrefixCached(filePath, maxBytes) {
-    let key = `${filePath}\0${maxBytes}`, cached = this.prefixCache.get(key);
-    if (cached !== void 0) return cached;
+    let st = statSync6(filePath, { throwIfNoEntry: !1 });
+    if (!st?.isFile()) return "";
+    let key = `${filePath}\0${maxBytes}`, cached = SHARED_PREFIX_CACHE.get(key);
+    if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.text;
     let text = "";
     try {
       text = readSliceUtf8(filePath, 0, maxBytes);
     } catch {
     }
-    return this.prefixCache.set(key, text), text;
+    return setBounded(SHARED_PREFIX_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, text }), text;
   }
   hasNeedle(filePath, maxBytes, needles) {
     if (needles.length === 0) return !1;
     let text = this.readPrefixCached(filePath, maxBytes);
     return needles.some((n) => text.includes(n));
   }
-  listClaudeFiles(worktreePath) {
-    let encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-"), cached = this.claudeDirCache.get(encoded);
-    if (cached) return cached;
-    let out = scanJsonlDir(join10(this.homeDir, ".claude", "projects", encoded), (path, st, head) => {
+  listClaudeFiles(worktreePath, state) {
+    let encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
+    return scanJsonlDirCached("claude", join10(this.homeDir, ".claude", "projects", encoded), state, (path, st, head) => {
       let m2 = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), ts = m2 ? Date.parse(m2[1]) : st.birthtimeMs, sessionId = extractClaudeSessionId(path, head);
       return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
     });
-    return this.claudeDirCache.set(encoded, out), out;
   }
-  listCodexFilesForDate(d) {
-    let pad = (n) => String(n).padStart(2, "0"), key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`, cached = this.codexDateCache.get(key);
-    if (cached) return cached;
-    let out = scanJsonlDir(join10(this.homeDir, ".codex", "sessions", key), (path, st, head) => {
+  listCodexFilesForDate(d, state) {
+    let pad = (n) => String(n).padStart(2, "0"), key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+    return scanJsonlDirCached("codex", join10(this.homeDir, ".codex", "sessions", key), state, (path, st, head) => {
       let tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head), ts = tsM ? Date.parse(tsM[1]) : Number.NaN, sessionId = extractCodexSessionId(path, head);
       return cwdM && Number.isFinite(ts) ? { path, cwdNorm: canonicalSessionCwd(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
     });
-    return this.codexDateCache.set(key, out), out;
   }
-  listPiFiles(worktreePath) {
-    let encoded = `--${(/^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/") ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve5(worktreePath)).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`, cached = this.piDirCache.get(encoded);
-    if (cached) return cached;
-    let dirs = [], seenDirs = /* @__PURE__ */ new Set(), addDir = (d, requireCwdMatch) => {
+  listPiFiles(worktreePath, state) {
+    let encoded = `--${(/^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/") ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve5(worktreePath)).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`, dirs = [], seenDirs = /* @__PURE__ */ new Set(), addDir = (d, requireCwdMatch) => {
       let t = d?.trim();
       !t || seenDirs.has(t) || (seenDirs.add(t), dirs.push({ dir: t, requireCwdMatch }));
     }, rawSessionDir = this.env.PI_CODING_AGENT_SESSION_DIR?.trim(), rawAgentDir = this.env.PI_CODING_AGENT_DIR?.trim(), envSessionDir = rawSessionDir ? expandLeadingTilde(rawSessionDir, this.homeDir) : void 0, envAgentDir = rawAgentDir ? expandLeadingTilde(rawAgentDir, this.homeDir) : void 0, defaultDirs = /* @__PURE__ */ new Set([
@@ -11576,36 +11641,41 @@ var LocalTranscriptTokenResolver = class {
     envSessionDir && addDir(envSessionDir, !defaultDirs.has(envSessionDir)), envAgentDir && addDir(join10(envAgentDir, "sessions", encoded), !1), addDir(join10(this.homeDir, ".pi", "agent", "sessions", encoded), !1);
     let seenFiles = /* @__PURE__ */ new Set(), out = [];
     for (let { dir, requireCwdMatch } of dirs) {
-      let items = scanJsonlDir(dir, (path, st, head) => {
-        if (seenFiles.has(path)) return null;
-        seenFiles.add(path);
+      let items = scanJsonlDirCached(requireCwdMatch ? "pi:req" : "pi:opt", dir, state, (path, st, head) => {
         let hdr = parsePiHeader(path, head), ts = Number.isFinite(hdr.timestampMs) ? hdr.timestampMs : st.birthtimeMs;
         return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...hdr.cwdNorm ? { cwdNorm: hdr.cwdNorm } : {}, ...requireCwdMatch ? { requireCwdMatch: !0 } : {}, ...hdr.sessionId ? { sessionId: hdr.sessionId } : {} } : null;
       });
-      out.push(...items);
+      for (let it of items) seenFiles.has(it.path) || (seenFiles.add(it.path), out.push(it));
     }
-    return this.piDirCache.set(encoded, out), out;
+    return out;
   }
-  listAgyBrainDirs() {
-    if (this.agyDirsCache !== null) return this.agyDirsCache;
-    let brainRoot = join10(this.homeDir, ".gemini", "antigravity-cli", "brain");
-    if (!existsSync8(brainRoot)) return this.agyDirsCache = [];
+  listAgyBrainDirs(state) {
+    let brainRoot = join10(this.homeDir, ".gemini", "antigravity-cli", "brain"), rootSt = statSync6(brainRoot, { throwIfNoEntry: !1 });
+    if (!rootSt?.isDirectory()) return [];
+    let now = Date.now(), cached = SHARED_AGY_ROOT_CACHE.get(brainRoot);
+    if (!state.force && cached && cached.dirMtimeMs === rootSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS)
+      return state.usedCache = !0, cached.items;
     let out = [];
     try {
       for (let convId of readdirSync3(brainRoot)) {
         if (!convId || convId.startsWith(".")) continue;
         let transcriptPath = join10(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
         try {
-          let st = statSync4(transcriptPath);
+          let st = statSync6(transcriptPath);
           if (!st.isFile()) continue;
-          let metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES), createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead), parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN, createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs;
-          out.push({ convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs });
+          let prev = SHARED_AGY_ENTRY_CACHE.get(transcriptPath);
+          if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) {
+            out.push(prev.entry);
+            continue;
+          }
+          let metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES), createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead), parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN, createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs, entry = { convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs, size: st.size };
+          setBounded(SHARED_AGY_ENTRY_CACHE, MAX_FILE_CACHE, transcriptPath, { size: st.size, mtimeMs: st.mtimeMs, entry }), out.push(entry);
         } catch {
         }
       }
     } catch {
     }
-    return out.sort((a, b) => b.createdMs - a.createdMs), this.agyDirsCache = out;
+    return out.sort((a, b) => b.createdMs - a.createdMs), setBounded(SHARED_AGY_ROOT_CACHE, MAX_DIR_CACHE, brainRoot, { dirMtimeMs: rootSt.mtimeMs, checkedAt: now, items: out }), out;
   }
   matchAgySessionId(r, startMs, endMs, needles) {
     let stored = r.sessionId?.trim() || "";
@@ -11614,17 +11684,24 @@ var LocalTranscriptTokenResolver = class {
       if (existsSync8(directPath)) return stored;
     }
     if (needles.length === 0) return null;
-    let minMs = startMs - 12e4, maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY, candidates = this.listAgyBrainDirs().filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
-    for (let c of candidates) {
-      let prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
-      if (needles.some((n) => prefix.includes(n))) return c.convId;
+    let minMs = startMs - 12e4, maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY;
+    for (let force of [!1, !0]) {
+      let scanState = { force, usedCache: !1 }, candidates = this.listAgyBrainDirs(scanState).filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
+      for (let c of candidates) {
+        let prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+        if (needles.some((n) => prefix.includes(n))) return c.convId;
+      }
+      if (!scanState.usedCache) break;
     }
     return null;
   }
-  getFileTokens(agent, filePath, size = 0) {
-    if (this.tokenCache.has(filePath)) return this.tokenCache.get(filePath) ?? null;
-    let val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, size) : parsePiUsageTokens(filePath);
-    return this.tokenCache.set(filePath, val), val;
+  getFileTokens(agent, filePath) {
+    let st = statSync6(filePath, { throwIfNoEntry: !1 });
+    if (!st?.isFile()) return null;
+    let key = `${agent}\0${filePath}`, hit = SHARED_TOKEN_CACHE.get(key);
+    if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.tokens;
+    let val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, st.size) : parsePiUsageTokens(filePath);
+    return setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val }), val;
   }
   matchTranscriptFile(agent, files, r, startMs, endMs, accept) {
     let stored = r.sessionId?.trim() || "";
@@ -11666,13 +11743,15 @@ var LocalTranscriptTokenResolver = class {
         roundTokens.push(null), roundSessionIds.push(null);
         continue;
       }
-      let files = ag === "claude" ? this.listClaudeFiles(worktreePath) : ag === "pi" ? this.listPiFiles(worktreePath) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt))), accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : ag === "pi" ? (f) => (f.requireCwdMatch || f.cwdNorm ? f.cwdNorm === targetNorm : !0) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm, { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, files, r, startMs, endMs, accept), resolvedSid = verifiedSessionId;
+      let listFiles = (st) => ag === "claude" ? this.listClaudeFiles(worktreePath, st) : ag === "pi" ? this.listPiFiles(worktreePath, st) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt), st)), accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : ag === "pi" ? (f) => (f.requireCwdMatch || f.cwdNorm ? f.cwdNorm === targetNorm : !0) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm, scanState = { force: !1, usedCache: !1 }, { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles(scanState), r, startMs, endMs, accept);
+      !matched && scanState.usedCache && ({ file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles({ force: !0, usedCache: !1 }), r, startMs, endMs, accept));
+      let resolvedSid = verifiedSessionId;
       if (resolvedSid && handle && sessionByTerminal.set(handle, resolvedSid), roundSessionIds.push(resolvedSid), !matched || seen.has(matched.path)) {
         roundTokens.push(null);
         continue;
       }
       seen.add(matched.path);
-      let tok = this.getFileTokens(ag, matched.path, matched.size);
+      let tok = this.getFileTokens(ag, matched.path);
       roundTokens.push(tok), tok !== null && (total += tok, found = !0);
     }
     return { caseTokens: found ? total : null, roundTokens, roundSessionIds };
@@ -12015,7 +12094,7 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
           "base_sha_mismatch",
           { recorded: compBaseSha.slice(0, 7), baseline: trustedBaseSha.slice(0, 7) }
         );
-      let wt = caseRec.worktreePath, runGit2 = (gitArgs) => execFileSync5("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
+      let wt = caseRec.worktreePath, runGit2 = (gitArgs) => execFileSync6("git", gitArgs, { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15e3 });
       if (caseRec.repo)
         try {
           let curCtx = resolveRepoContext(wt);
@@ -12109,7 +12188,7 @@ import { existsSync as existsSync13 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync6, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync8, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:path";
 
@@ -12117,7 +12196,7 @@ import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:p
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash6 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync5 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash6("sha256").update(identity).digest("hex")}`;
@@ -12131,7 +12210,7 @@ function canonicalCodexHooksJsonPath(hooksJsonPath) {
 function realFile(p) {
   try {
     let r = realpathSync5(p);
-    return statSync5(r).isFile() ? r : null;
+    return statSync7(r).isFile() ? r : null;
   } catch {
     return null;
   }
@@ -12248,7 +12327,7 @@ function resolveExecutable(trustedPath, name, opts) {
     let candidate = join12(dir, name), real = realFile(candidate);
     if (!(!real || findUntrustedGitRoot(dir, trustedRoots) || findUntrustedGitRoot(dirname7(real), trustedRoots)))
       try {
-        if ((statSync5(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
+        if ((statSync7(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
       } catch {
       }
   }
@@ -12297,7 +12376,7 @@ function findSkippedCodexGitRoot(pathValue, trustedRoots) {
     let real = realFile(join12(entry, "codex"));
     if (!real) continue;
     try {
-      if ((statSync5(real).mode & 73) === 0) continue;
+      if ((statSync7(real).mode & 73) === 0) continue;
     } catch {
       continue;
     }
@@ -12324,7 +12403,7 @@ function hasUntrustedBinary(dir, name, trustedRoots) {
   let real = realFile(join12(dir, name));
   if (!real) return !1;
   try {
-    if ((statSync5(real).mode & 73) === 0) return !1;
+    if ((statSync7(real).mode & 73) === 0) return !1;
   } catch {
     return !1;
   }
@@ -12547,7 +12626,7 @@ function writeTextAtomic(filePath, content) {
   mkdirSync6(dir, { recursive: !0 });
   let prevMode = null;
   if (existsSync11(filePath)) try {
-    prevMode = statSync6(filePath).mode & 511;
+    prevMode = statSync8(filePath).mode & 511;
   } catch {
   }
   let tmpPath = join13(dir, `.owlgate-tmp-${process.pid}-${randomBytes2(4).toString("hex")}`);
@@ -14626,7 +14705,7 @@ function evaluateToolBeforeHook(event, options) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash7, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync7, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync9, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -14972,7 +15051,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
           return delete cleanEnv.NODE_OPTIONS, delete cleanEnv.NODE_REPL_EXTERNAL_MODULE, delete cleanEnv.BUN_OPTIONS, useHelper || (cleanEnv.ELECTRON_RUN_AS_NODE = "1"), { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
       }
-      let st = statSync7(resolvedFile);
+      let st = statSync9(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
         let script = readFileSync11(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync16(execMatch[1]) && existsSync16(execMatch[2])) {
