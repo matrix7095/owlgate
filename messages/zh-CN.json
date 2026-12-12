@@ -749,5 +749,11 @@
   "rubrics_builtin_plan_sharpen_title": "确保方案精简可测",
   "rubrics_builtin_plan_sharpen_desc": "核对是否范围最小、依据真实代码且有明确验证",
   "rubrics_builtin_decide_premortem_title": "确保决策可回滚",
-  "rubrics_builtin_decide_premortem_desc": "代为决策前确认意图，优先最小可逆方案并演练回滚"
+  "rubrics_builtin_decide_premortem_desc": "代为决策前确认意图，优先最小可逆方案并演练回滚",
+  "panel_no_snapshot_body": "暂未获取到状态快照，请点顶栏刷新重试。",
+  "timeline_empty_open_policy": "查看策略 ›",
+  "timeline_why_label": "排查：",
+  "timeline_why_remote_label": "在 {host} 运行：",
+  "timeline_why_copied": "已复制 {cmd}",
+  "delegation_rollback_tip": "将该决策标为已回滚，并执行已记录的回滚步骤"
 }

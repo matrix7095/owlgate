@@ -11,6 +11,7 @@ import {
 import { buildPairedEnvSnapshot, reviewRemoteDelegationDecision } from "../../src/apps/plugin/remote-host-service.js";
 import type { PolicySummaryView, V1DelegationLeaseActionResult, V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
+import { m } from "../../src/apps/plugin/i18n/index.js";
 import { collectText, findNodes, flushMicrotasks as flush, mountPanel as mountSharedPanel } from "./helpers/panel-harness.js";
 
 function mountPanel(
@@ -148,7 +149,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     const filledCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
     expect(findNodes(filledCol, (n) => n.type === "Input" && n.props["label"] === "自定义脚本路径")[0]!.props["value"]).toBe("~/.config/owlgate/probes/holiday-cn.mjs");
 
-    const undoBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!;
+    const undoBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === m.common_undo({}, { locale: "zh-CN" }))[0]!;
     (undoBtn.props["onPress"] as () => void)();
 
     const cleanCol = findNodes(h.Panel(), (n) => n.type === "Collapsible" && n.props["title"] === "托管")[0]!;
@@ -156,7 +157,12 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     (testBtn.props["onPress"] as () => void)();
     await flush();
     expect(testScriptCalls).toHaveLength(1);
-    expect(collectText(h.Panel())).toContain("脚本正常 · 当前托管（周末）");
+    expect(collectText(h.Panel())).toContain(
+      m.delegation_script_ok_reason(
+        { state: m.delegation_script_state_resting({}, { locale: "zh-CN" }), reason: "周末" },
+        { locale: "zh-CN" },
+      ),
+    );
 
     const repoSegBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n).startsWith("本仓库"))[0]!;
     (repoSegBtn.props["onPress"] as () => void)();

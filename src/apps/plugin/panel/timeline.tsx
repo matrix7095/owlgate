@@ -40,6 +40,8 @@ export interface TimelineViewProps {
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
   readonly onOpenPolicySettings?: () => void;
+  readonly onCopyCommand?: (cmd: string) => void;
+  readonly hideInlineStale?: boolean;
   readonly reviewingCaseId?: string | null;
   readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }
@@ -77,7 +79,7 @@ export function Chip(p: { readonly tone?: PanelTone; readonly label: string; rea
   );
 }
 export const Segmented = (p: {
-  readonly columns?: 2 | 3;
+  readonly columns?: 2 | 3 | 4;
   readonly items: readonly { readonly id: string; readonly label: string; readonly active: boolean; readonly disabled?: boolean; readonly onPress: () => void }[];
 }) => (
   <Box columns={p.columns ?? 2} gap="xs" padding="xs" radius="md" background="muted">
@@ -114,23 +116,23 @@ const TotalsGrid = ({
   const issueCell = bc.open > 0
     ? bc.resolved > 0
       ? (
-        <HRow wrap>
+        <HRow>
           <NoShrink><Text size="sm" weight="semibold">{m.timeline_totals_issues_left_sep({ count: bc.open }, o)}</Text></NoShrink>
-          <NoShrink><Text size="sm" weight="semibold" tone="success">{m.timeline_totals_issues_fixed({ count: bc.resolved }, o)}</Text></NoShrink>
+          <Grow><Text size="sm" weight="semibold" tone="success" truncate>{m.timeline_totals_issues_fixed({ count: bc.resolved }, o)}</Text></Grow>
         </HRow>
       )
-      : <Text size="sm" weight="semibold">{m.timeline_totals_issues_left({ count: bc.open }, o)}</Text>
+      : <Text size="sm" weight="semibold" truncate>{m.timeline_totals_issues_left({ count: bc.open }, o)}</Text>
     : bc.blockers > 0
-      ? <Text size="sm" weight="semibold" tone="success">{m.timeline_totals_issues_fixed({ count: bc.resolved }, o)}</Text>
+      ? <Text size="sm" weight="semibold" tone="success" truncate>{m.timeline_totals_issues_fixed({ count: bc.resolved }, o)}</Text>
       : bc.advisories > 0
         ? (
-          <HRow wrap>
+          <HRow>
             <NoShrink><Text size="sm" weight="semibold" tone="success">{m.timeline_totals_issues_clean({}, o)}</Text></NoShrink>
-            <NoShrink><Text size="xs" muted>{m.timeline_totals_issues_tips({ count: bc.advisories }, o)}</Text></NoShrink>
+            <Grow><Text size="xs" muted truncate>{m.timeline_totals_issues_tips({ count: bc.advisories }, o)}</Text></Grow>
           </HRow>
         )
         : state === "pass"
-          ? <Text size="sm" weight="semibold" tone="success">{m.common_none({}, o)}</Text>
+          ? <Text size="sm" weight="semibold" tone="success" truncate>{m.common_none({}, o)}</Text>
           : <Text size="sm" weight="semibold">—</Text>;
   return (
     <Box columns={3} gap="sm">
@@ -220,19 +222,44 @@ function resolveProjectKeyForPipeline(
   return { key: wtNorm || leaf, name: leaf };
 }
 
-const DecisionReviewActions = ({ caseId, reviewingCaseId, locale, onReviewDecision }: {
-  readonly caseId: string; readonly reviewingCaseId?: string | null | undefined; readonly locale: SupportedLocale;
-  readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
+const DecisionReviewActions = ({ caseId, reviewingCaseId, consequenceTip, locale, onReviewDecision }: {
+  readonly caseId: string; readonly reviewingCaseId?: string | null | undefined; readonly consequenceTip?: string | undefined;
+  readonly locale: SupportedLocale; readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }) => !onReviewDecision ? null : (
   <HRow wrap>
     <Button variant="outline" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(caseId, "accept")}>
       {reviewingCaseId === caseId ? m.common_submitting({}, { locale }) : m.delegation_accept({}, { locale })}
     </Button>
-    <Button variant="outline" tone="danger" size="xs" disabled={Boolean(reviewingCaseId)} onPress={() => onReviewDecision(caseId, "rollback")}>
+    <Button
+      variant="outline"
+      size="xs"
+      tooltip={consequenceTip ?? m.delegation_rollback_tip({}, { locale })}
+      disabled={Boolean(reviewingCaseId)}
+      onPress={() => onReviewDecision(caseId, "rollback")}
+    >
       {m.delegation_rollback({}, { locale })}
     </Button>
   </HRow>
 );
+
+const WhyCommandRow = ({ caseId, hostId, hostLabel, locale, onCopyCommand }: {
+  readonly caseId: string; readonly hostId: string; readonly hostLabel: string;
+  readonly locale: SupportedLocale; readonly onCopyCommand?: (cmd: string) => void;
+}) => {
+  const o = { locale }, cmd = `owlgate why ${caseId}`;
+  const prefix = hostId === "local" ? m.timeline_why_label({}, o) : m.timeline_why_remote_label({ host: hostLabel }, o);
+  return (
+    <HRow wrap>
+      <Text size="xs" muted>{prefix}</Text>
+      <Code>{cmd}</Code>
+      {onCopyCommand ? (
+        <Button variant="ghost" size="xs" icon="copy" onPress={() => onCopyCommand(cmd)}>
+          {m.common_copy({}, o)}
+        </Button>
+      ) : null}
+    </HRow>
+  );
+};
 
 const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, locale, onJumpStep }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly alive: boolean;
@@ -269,14 +296,21 @@ function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string 
   return m.timeline_next_review({}, o);
 }
 
-function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, locale, onJumpStep, onOpenFile, onReviewDecision }: {
+function StepDetailBox({
+  step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, hostId, hostLabel, cliMissing, locale,
+  onJumpStep, onOpenFile, onCopyCommand, onReviewDecision,
+}: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
   readonly decision?: DelegationDecisionRecord | null;
   readonly reviewingCaseId?: string | null;
   readonly jumpingStepKey?: string | null;
+  readonly hostId: string;
+  readonly hostLabel: string;
+  readonly cliMissing?: boolean;
   readonly locale: SupportedLocale;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
+  readonly onCopyCommand?: (cmd: string) => void;
   readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }) {
   const o = { locale };
@@ -365,15 +399,26 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
         </Stack>
       ) : null}
       {step.summary && raisedItems.length === 0 && remainingItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
+      {!cliMissing && step.caseId && (step.verdict === "block" || step.verdict === "revise" || step.verdict === "human" || step.verdict === "error" || step.verdict === "tampered") ? (
+        <WhyCommandRow caseId={step.caseId} hostId={hostId} hostLabel={hostLabel} locale={locale} {...(onCopyCommand ? { onCopyCommand } : {})} />
+      ) : null}
       {step.kind === "decide" && decision ? (() => {
         const comp = parseCompensationSummary(decision.compensationJson, locale);
         return (
           <Stack gap="xs">
             {decision.rationale && decision.rationale !== step.summary ? <Text size="xs" muted>{decision.rationale}</Text> : null}
-            {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
+            {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : <Text size="xs" muted>{m.delegation_rollback_tip({}, o)}</Text>}
             {decision.reviewStatus === "accepted" ? <Text size="xs" tone="success">{m.delegation_accepted({}, o)}</Text>
               : decision.reviewStatus === "rolled_back" ? <Text size="xs" tone="warning">{m.delegation_rolled_back({}, o)}</Text>
-                : <DecisionReviewActions caseId={decision.caseId} reviewingCaseId={reviewingCaseId} locale={locale} {...(onReviewDecision ? { onReviewDecision } : {})} />}
+                : (
+                  <DecisionReviewActions
+                    caseId={decision.caseId}
+                    reviewingCaseId={reviewingCaseId}
+                    consequenceTip={comp ? `${comp.label} ${comp.detail}` : undefined}
+                    locale={locale}
+                    {...(onReviewDecision ? { onReviewDecision } : {})}
+                  />
+                )}
           </Stack>
         );
       })() : null}
@@ -393,13 +438,21 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
 
 export function TimelineView({
   locale = DEFAULT_LOCALE, localePref = "auto", snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
-  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, lastSuccessClock, emptyPreview,
-  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, reviewingCaseId = null, onReviewDecision,
+  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, lastSuccessClock, emptyPreview,
+  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, onOpenPolicySettings, onCopyCommand,
+  reviewingCaseId = null, onReviewDecision,
 }: TimelineViewProps) {
   const o = { locale };
   if (!snap) {
     const showWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.displayName);
-    if (!isLoading) return showWt ? <Text size="sm" weight="semibold" truncate>{activeWt!.displayName}</Text> : <Box />;
+    if (!isLoading) {
+      return (
+        <Stack gap="xs">
+          <Text size="sm" weight="semibold" truncate>{showWt ? activeWt!.displayName : hostLabel}</Text>
+          <Text size="xs" muted>{m.panel_no_snapshot_body({}, o)}</Text>
+        </Stack>
+      );
+    }
     return (
       <Stack gap="md">
         {showWt ? <Text size="sm" weight="semibold" truncate>{activeWt!.displayName}</Text> : null}
@@ -460,7 +513,7 @@ export function TimelineView({
   }
   projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
 
-  const staleLine = isStaleSnapshot
+  const staleLine = isStaleSnapshot && !hideInlineStale
     ? <Text size="xs" tone="warning">{lastSuccessClock ? m.timeline_stale_prior({ clock: lastSuccessClock }, o) : m.timeline_stale_never({}, o)}</Text> : null;
   const current = snap.hostId === hostId && !isStaleSnapshot && !snap.hostError && !snap.cliMissing;
   const syncedAt = snap.timelineSyncedAt;
@@ -534,73 +587,116 @@ export function TimelineView({
                 </Text>
               </Box>
             ) : null}
-            <HRow wrap><Text size="xs" muted>{m.timeline_empty_hint_plan({}, o)}</Text><Code>owlgate oracle plan</Code></HRow>
+            {!snap.cliMissing ? (
+              <HRow wrap><Text size="xs" muted>{m.timeline_empty_hint_plan({}, o)}</Text><Code>owlgate oracle plan</Code></HRow>
+            ) : null}
+            {!snap.cliMissing && onOpenPolicySettings ? (
+              <Row>
+                <Button variant="ghost" tone="accent" size="xs" onPress={onOpenPolicySettings}>{m.timeline_empty_open_policy({}, o)}</Button>
+              </Row>
+            ) : null}
           </Stack>
-        ) : (
-          <Stack gap="none">
-            {currentPipeline!.steps.map((step, index) => {
-              const needsHuman = current && index === 0 && wtState === "human" && step.verdict === "human";
-              const openQuestion = needsHuman && step.attention === "reviewer_question" && !!step.terminalHandle;
-              const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
-              const vTone = stepVerdictTone(step.verdict), agentModel = formatStepAgentModel(step, models);
-              const stepLbl = formatStepLabel(step, locale);
-              const metaLine = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), formatStepResultSnippet(step, locale)].filter((x) => x && x !== "—").join(" · ") || "—";
-              return (
-                <Stack key={step.key} gap="xs">
-                  <Box direction="column" gap="xs" background={isRunning ? "card" : "none"} radius="sm" paddingX={isRunning ? "xs" : "none"} paddingY={isRunning ? "xs" : "none"}>
-                    <List label={m.timeline_list_step_aria({ label: stepLbl }, o)}>
-                      <ListItem current={isExpanded} onPress={() => onToggleStep(step.key)}>
-                        <Stack gap="none">
-                          <SplitRow>
-                            <Grow>
-                              <HRow>
-                                <Text size="xs" tone={vTone}>●</Text>
-                                <NoShrink><Text size="sm" weight="semibold">{`${isExpanded ? "▾" : "▸"} ${stepLbl}`}</Text></NoShrink>
-                                {agentModel ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
-                              </HRow>
-                            </Grow>
-                            <NoShrink><StateIndicator running={isRunning} tone={vTone} label={stepVerdictLabel(step.verdict, step.conclusion, locale)} pillForDanger /></NoShrink>
-                          </SplitRow>
-                          <SplitRow>
-                            <Grow><Text size="xs" muted truncate>{metaLine}</Text></Grow>
-                            <NoShrink><RelTime at={step.endedAt || step.startedAt} locale={locale} localePref={localePref} /></NoShrink>
-                          </SplitRow>
-                        </Stack>
-                      </ListItem>
-                    </List>
-                    {needsHuman ? <Box paddingX="xs"><Text size="xs">{humanNextStep(step, locale)}</Text></Box> : null}
-                    {(isRunning && !isExpanded) || openQuestion ? (
-                      <Box paddingX="xs">
-                        <StepJumpControl
-                          step={step}
-                          worktreePath={currentPipeline!.worktreePath}
-                          alive
-                          jumpingStepKey={jumpingStepKey}
-                          locale={locale}
-                          onJumpStep={onJumpStep}
-                        />
-                      </Box>
-                    ) : null}
-                  </Box>
-                  {isExpanded ? (
-                    <StepDetailBox
-                      step={step}
-                      worktreePath={currentPipeline!.worktreePath}
-                      findings={currentPipeline!.findings}
-                      decision={decisionByCaseId.get(step.caseId) ?? null}
-                      reviewingCaseId={reviewingCaseId}
-                      jumpingStepKey={jumpingStepKey}
-                      locale={locale}
-                      onJumpStep={onJumpStep}
-                      {...(onOpenFile ? { onOpenFile } : {})}
-                      {...(onReviewDecision ? { onReviewDecision } : {})}
-                    />
-                  ) : null}
+        ) : (() => {
+          const renderStepItem = (step: PipelineStepView) => {
+            const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
+            const vTone = stepVerdictTone(step.verdict), agentModel = formatStepAgentModel(step, models);
+            const stepLbl = formatStepLabel(step, locale);
+            const metaLine = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), formatStepResultSnippet(step, locale)].filter((x) => x && x !== "—").join(" · ") || "—";
+            return (
+              <ListItem key={step.key} current={isExpanded} onPress={() => onToggleStep(step.key)}>
+                <Stack gap="none">
+                  <SplitRow>
+                    <Grow>
+                      <HRow>
+                        <Text size="xs" tone={vTone}>●</Text>
+                        <NoShrink><Text size="sm" weight="semibold">{`${isExpanded ? "▾" : "▸"} ${stepLbl}`}</Text></NoShrink>
+                        {agentModel ? <Grow><Text size="xs" muted truncate>{agentModel}</Text></Grow> : null}
+                      </HRow>
+                    </Grow>
+                    <NoShrink><StateIndicator running={isRunning} tone={vTone} label={stepVerdictLabel(step.verdict, step.conclusion, locale)} pillForDanger /></NoShrink>
+                  </SplitRow>
+                  <SplitRow>
+                    <Grow><Text size="xs" muted truncate>{metaLine}</Text></Grow>
+                    <NoShrink><RelTime at={step.endedAt || step.startedAt} locale={locale} localePref={localePref} /></NoShrink>
+                  </SplitRow>
                 </Stack>
-              );
-            })}
-          </Stack>
-        )}
+              </ListItem>
+            );
+          };
+          const blocks: OrcaNode[] = [];
+          let plainBatch: PipelineStepView[] = [];
+          const flushPlainBatch = () => {
+            if (plainBatch.length === 0) return;
+            const batch = plainBatch;
+            plainBatch = [];
+            blocks.push(
+              <List key={`steps-${batch[0]!.key}`} label={m.timeline_list_step_aria({ label: displayWtName }, o)}>
+                {batch.map(renderStepItem)}
+              </List>,
+            );
+          };
+          currentPipeline!.steps.forEach((step, index) => {
+            const needsHuman = current && index === 0 && wtState === "human" && step.verdict === "human";
+            const openQuestion = needsHuman && step.attention === "reviewer_question" && Boolean(step.terminalHandle);
+            const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
+            const showCollapsedWhy = current && index === 0 && !isExpanded && !snap.cliMissing && Boolean(step.caseId) && (wtState === "human" || wtState === "blocked");
+            const showInlineJump = (current && isRunning && !isExpanded) || openQuestion;
+            const highlightRunning = current && isRunning;
+            if (!needsHuman && !showCollapsedWhy && !showInlineJump && !isExpanded && !highlightRunning) {
+              plainBatch.push(step);
+              return;
+            }
+            flushPlainBatch();
+            const stepLbl = formatStepLabel(step, locale);
+            blocks.push(
+              <Stack key={step.key} gap="xs">
+                <Box direction="column" gap="xs" background={highlightRunning ? "card" : "none"} radius="sm" paddingX={highlightRunning ? "xs" : "none"} paddingY={highlightRunning ? "xs" : "none"}>
+                  <List label={m.timeline_list_step_aria({ label: stepLbl }, o)}>
+                    {renderStepItem(step)}
+                  </List>
+                  {needsHuman ? <Box paddingX="xs"><Text size="xs">{humanNextStep(step, locale)}</Text></Box> : null}
+                  {showCollapsedWhy ? (
+                    <Box paddingX="xs">
+                      <WhyCommandRow caseId={step.caseId} hostId={hostId} hostLabel={hostLabel} locale={locale} {...(onCopyCommand ? { onCopyCommand } : {})} />
+                    </Box>
+                  ) : null}
+                  {showInlineJump ? (
+                    <Box paddingX="xs">
+                      <StepJumpControl
+                        step={step}
+                        worktreePath={currentPipeline!.worktreePath}
+                        alive
+                        jumpingStepKey={jumpingStepKey}
+                        locale={locale}
+                        onJumpStep={onJumpStep}
+                      />
+                    </Box>
+                  ) : null}
+                </Box>
+                {isExpanded ? (
+                  <StepDetailBox
+                    step={step}
+                    worktreePath={currentPipeline!.worktreePath}
+                    findings={currentPipeline!.findings}
+                    decision={decisionByCaseId.get(step.caseId) ?? null}
+                    reviewingCaseId={reviewingCaseId}
+                    jumpingStepKey={jumpingStepKey}
+                    hostId={hostId}
+                    hostLabel={hostLabel}
+                    cliMissing={snap.cliMissing}
+                    locale={locale}
+                    onJumpStep={onJumpStep}
+                    {...(onOpenFile ? { onOpenFile } : {})}
+                    {...(onCopyCommand ? { onCopyCommand } : {})}
+                    {...(onReviewDecision ? { onReviewDecision } : {})}
+                  />
+                ) : null}
+              </Stack>,
+            );
+          });
+          flushPlainBatch();
+          return <Stack gap="none">{blocks}</Stack>;
+        })()}
       </Stack>
     );
   };
@@ -660,44 +756,41 @@ export function TimelineView({
         </Stack>
         <Separator />
         {projectPipelines.length === 0 ? <Text size="xs" muted>{m.timeline_project_empty({}, o)}</Text> : (
-          <Stack gap="none">
-            {projectPipelines.map((p, idx) => {
+          <List label={m.timeline_list_project_aria({ name: currentProjectInfo.name }, o)}>
+            {projectPipelines.map((p) => {
               const isCurrent = Boolean(targetNorm && normalizeWorktreePath(p.worktreePath) === targetNorm);
               const pTone = pipelineStateTone(p.state), br = shortBranchLabel(p.branch);
               return (
-                <Stack key={p.worktreePath} gap="none">
-                  <List label={m.timeline_list_worktree_aria({ name: worktreeLeafLabel(p.worktreePath) }, o)}>
-                    <ListItem current={isCurrent} onPress={() => onSelectWorktree(p.worktreePath)}>
-                      <Stack gap="xs">
-                        <SplitRow>
-                          <Grow>
-                            <HRow gap="sm">
-                              <Text size="xs" tone={pTone}>●</Text>
-                              <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
-                              {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
-                              {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
-                            </HRow>
-                          </Grow>
-                          <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
-                        </SplitRow>
-                        <HRow wrap>
-                          <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
-                          {p.steps.slice(0, 4).map((st, pi) => {
-                            const pill = formatCompactStepPill(st, locale);
-                            return pill.tone === "neutral"
-                              ? <Chip key={pi} tone="neutral" background="card" pill label={pill.label} />
-                              : <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>;
-                          })}
+                <ListItem key={p.worktreePath} current={isCurrent} onPress={() => onSelectWorktree(p.worktreePath)}>
+                  <Stack gap="xs">
+                    <SplitRow>
+                      <Grow>
+                        <HRow gap="sm">
+                          <Text size="xs" tone={pTone}>●</Text>
+                          <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
+                          {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
+                          {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
                         </HRow>
-                        <Text size="xs" muted truncate>{p.steps.length === 0 ? m.status_idle({}, o) : formatTotalsInline(p.totals, p.findings, p.steps, locale)}</Text>
-                      </Stack>
-                    </ListItem>
-                  </List>
-                  {idx < projectPipelines.length - 1 ? <Separator /> : null}
-                </Stack>
+                      </Grow>
+                      <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
+                    </SplitRow>
+                    <HRow wrap>
+                      <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
+                      {p.steps.slice(0, 4).map((st, pi) => {
+                        const pill = formatCompactStepPill(st, locale);
+                        return pill.tone === "neutral"
+                          ? <Chip key={pi} tone="neutral" background="card" pill label={pill.label} />
+                          : pill.tone === "success"
+                            ? <Text key={pi} size="xs" weight="medium" tone="success">{pill.label}</Text>
+                            : <Badge key={pi} tone={pill.tone}>{pill.label}</Badge>;
+                      })}
+                    </HRow>
+                    <Text size="xs" muted truncate>{p.steps.length === 0 ? m.status_idle({}, o) : formatTotalsInline(p.totals, p.findings, p.steps, locale)}</Text>
+                  </Stack>
+                </ListItem>
               );
             })}
-          </Stack>
+          </List>
         )}
         {projectReport && projectReport.reviewedCases > 0 ? (
           <>
@@ -768,6 +861,10 @@ export function TimelineView({
       .map(([key, b]) => ({ key, name: b.name, items: b.items, latestMs: Math.max(0, ...b.items.map((p) => Date.parse(p.updatedAt || "0") || 0)) }))
       .sort((a, b) => b.latestMs - a.latestMs || a.name.localeCompare(b.name));
     const c = countStates(pipelines);
+    const hostCountItems: OrcaNode[] = [];
+    if (c.running > 0) hostCountItems.push(<Text key="running" size="xs" muted>{m.timeline_count_running({ count: c.running }, o)}</Text>);
+    if (c.blocked > 0) hostCountItems.push(<Text key="blocked" size="xs" muted>{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>);
+    if (c.pass > 0) hostCountItems.push(<Text key="pass" size="xs" weight="medium" tone="success">{m.timeline_count_passed({ count: c.pass }, o)}</Text>);
     return (
       <Stack gap="sm">
         <Stack gap="sm">
@@ -775,12 +872,7 @@ export function TimelineView({
           <TotalsGrid totals={computeTodayTotals(pipelines)} locale={locale} />
           {staleLine}
         </Stack>
-        <Row gap="xs" wrap>
-          <Badge tone={c.human > 0 ? "danger" : "neutral"}>{m.timeline_count_human({ count: c.human }, o)}</Badge>
-          <Badge tone="neutral">{m.timeline_count_running({ count: c.running }, o)}</Badge>
-          {c.blocked > 0 ? <Badge tone="neutral">{m.timeline_count_blocked({ count: c.blocked }, o)}</Badge> : null}
-          <Badge tone="success">{m.timeline_count_passed({ count: c.pass }, o)}</Badge>
-        </Row>
+        {hostCountItems.length > 0 ? <Row gap="sm" wrap>{hostCountItems}</Row> : null}
         {pendingDecisions.length > 0 ? (
           <Stack gap="xs">
             <Separator />
@@ -798,10 +890,11 @@ export function TimelineView({
                     <NoShrink><RelTime at={d.createdAt} locale={locale} localePref={localePref} /></NoShrink>
                   </SplitRow>
                   {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
-                  {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : null}
+                  {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : <Text size="xs" muted>{m.delegation_rollback_tip({}, o)}</Text>}
                   <DecisionReviewActions
                     caseId={d.caseId}
                     reviewingCaseId={reviewingCaseId}
+                    consequenceTip={comp ? `${comp.label} ${comp.detail}` : undefined}
                     locale={locale}
                     {...(onReviewDecision ? { onReviewDecision } : {})}
                   />

@@ -246,7 +246,6 @@ export function formatStepResultSnippet(step: PipelineStepView, locale: Supporte
 export function formatCompactStepPill(step: PipelineStepView, locale: SupportedLocale = DEFAULT_LOCALE): { readonly label: string; readonly tone: PanelTone } {
   const o = { locale };
   const shortKind = step.role === "reviewer" ? `R${Math.max(1, step.round)}` : formatStepLabel(step, locale);
-  if (step.verdict === "pass" || step.verdict === "approve") return { label: `${shortKind} ✓`, tone: "success" };
   if (step.verdict === "block") {
     return {
       label: step.raised.length > 0 ? m.timeline_pill_block_count({ short: shortKind, count: step.raised.length }, o) : m.timeline_pill_block({ short: shortKind }, o),
