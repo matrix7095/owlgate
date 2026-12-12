@@ -3,6 +3,7 @@ import type { OrcaPort } from "../../ports/orca.js";
 
 export interface CliRuntimeContext {
   readonly interactive?: boolean;
+  readonly progress?: (line: string) => void;
   readonly reviewProgress?: (line: string) => void;
   readonly cwd: string; readonly cliVersion?: string; readonly v1DbPath?: string; readonly stateDir?: string;
   readonly pollIntervalMs?: number; readonly stdinText?: string; readonly orca?: Partial<OrcaPort>;

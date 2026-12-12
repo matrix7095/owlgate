@@ -11711,15 +11711,12 @@ function withV1Store(dbPathOrCtx, fn) {
     store.close();
   }
 }
-function resolveRepoContext(dir) {
-  let repoRoot = resolveRepoRoot(dir);
-  return {
-    repoRoot,
-    worktreePath: normalizeWorktreePath(repoRoot),
-    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
-    branch: resolveCurrentBranch(repoRoot)
-  };
-}
+var buildRepoContext = (repoRoot) => ({
+  repoRoot,
+  worktreePath: normalizeWorktreePath(repoRoot),
+  repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
+  branch: resolveCurrentBranch(repoRoot)
+}), resolveRepoContext = (dir) => buildRepoContext(resolveRepoRoot(dir));
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   let tryBase = (ref) => {
     try {

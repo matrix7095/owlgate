@@ -18,7 +18,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 |---|---|
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
 | `1` | `BLOCK` or `REVISE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
-| `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
+| `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, `INVALID_TIMEOUT`, `NOT_A_GIT_REPO`, `NO_ORCA_TERMINAL`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
 | `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN`) |
 | `4` | No available model matched candidate chain |
 | `5` | Post-review worktree or `HEAD` tamper detected (round voided) |
@@ -28,6 +28,7 @@ stdout formatting rules:
 - `--json` always emits a single-line JSON envelope conforming to `cli-output.schema.json`.
 - `owlgate help` and `--help` / `-h` render grouped or per-command/subcommand text by default, and emit the JSON help envelope when `--json` is passed.
 - Non-TTY invocations without `--json` preserve existing JSON envelopes for structured error responses so piped callers (`| jq`, `| cat`) stay compatible, while interactive TTY sessions render scannable `owlgate <command> [<CODE>]: ...` + `Next:` guidance.
+- Interactive TTY `review` and `oracle` dispatches stream `[owlgate] ...` stage and 30 s heartbeat lines to `stderr` only (suppressed when `--json` or non-TTY).
 
 ## SQLite Store (`~/.local/state/owlgate/owlgate.v1.sqlite`)
 
