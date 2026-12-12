@@ -109,6 +109,9 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           h.setup();
           await h.flush();
           let tree = h.render(`timeline:${locale}:${colorScheme}:worktree:initial`);
+          const ordinaryStatus = mustFind(tree, (n) => n.type === "Box" && n.props["radius"] === "full" &&
+            collectText(n) === m.header_status_active({}, lo), "normal header status");
+          expect(ordinaryStatus.props["shrink"]).toBe(false);
 
           for (const labelPart of stepLabels) {
             const stepRow = mustFind(
@@ -131,6 +134,9 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           await h.flush();
           tree = h.render(`timeline:${locale}:${colorScheme}:project`);
           expect(collectText(tree)).toContain("amphipod");
+          const steps = findNodes(tree, (n) => n.type === "Box" && n.props["radius"] === "full" && /^R\d/.test(collectText(n)));
+          expect(steps.length).toBeGreaterThan(0);
+          expect(steps.every((n) => n.props["shrink"] === false)).toBe(true);
 
           const amphipodRow = mustFind(
             tree,
@@ -179,6 +185,13 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           hDel.setup();
           await hDel.flush();
           let tree = hDel.render(`timeline:${locale}:${colorScheme}:delegation_active:initial`);
+          const lease = locale === "zh-CN" ? "托管中 2h30m" : "Auto 2h30m";
+          const title = mustFind(tree, (n) => n.type === "Row" && n.props["wrap"] === true &&
+            collectText(n).includes("OwlGate") && collectText(n).includes(lease), "wrapping title and lease");
+          mustFind(title, (n) => n.type === "Text" && n.props["truncate"] === true && collectText(n) === lease, "bounded lease text");
+          mustFind(tree, (n) => n.type === "Box" && n.props["shrink"] === false && !collectText(n).includes("OwlGate") &&
+            findNodes(n.props["children"], (child) => child.type === "Select" && child.props["label"] === m.header_host_select_label({}, lo)).length === 1 &&
+            findNodes(n.props["children"], (child) => child.type === "IconButton").length >= 2, "nonshrinking host controls");
           const acceptBtn = mustFind(
             tree,
             (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === m.delegation_accept({}, lo),
@@ -920,6 +933,12 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     const baseSnap = scenarios["timeline_worktree_en"]!.requests!["v1.snapshot"] as V1PanelSnapshot;
     const expandedSnap: V1PanelSnapshot = {
       ...baseSnap,
+      presence: "resting",
+      hosts: baseSnap.hosts.map((host) => ({ ...host, label: expand40(host.label.repeat(6)) })),
+      delegation: {
+        ...(scenarios["delegation_active_en"]!.requests!["v1.snapshot"] as V1PanelSnapshot).delegation!,
+        remainingLeaseMs: (999 * 60 + 59) * 60_000,
+      },
       pipelines: (baseSnap.pipelines ?? []).map((p) => ({
         ...p,
         branch: expand40(p.branch ?? "feature/long-branch-name"),
@@ -945,6 +964,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       const tree = h.render("pseudoloc:timeline_worktree");
       assertDesignSystemInvariants(tree, "pseudoloc:timeline_worktree", { locale: "en" });
       const truncatedTexts = findNodes(tree, (n) => n.type === "Text" && n.props["truncate"] === true);
+      expect(truncatedTexts.some((n) => collectText(n) === "Auto 999h59m")).toBe(true);
       expect(truncatedTexts.length).toBeGreaterThanOrEqual(4);
     } finally {
       h.dispose();

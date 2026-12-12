@@ -55,20 +55,21 @@ const SplitRow = ({ children }: { readonly children?: OrcaNode }) => <Row align=
 const HRow = ({ gap = "xs", wrap, children }: { readonly gap?: "xs" | "sm"; readonly wrap?: boolean; readonly children?: OrcaNode }) => (
   <Row align="center" gap={gap} {...(wrap ? { wrap: true } : {})}>{children}</Row>
 );
-export function Chip(p: { readonly tone?: PanelTone; readonly label: string; readonly pill?: boolean; readonly background?: "muted" | "card" }) {
+export function Chip(p: { readonly tone?: PanelTone; readonly label: string; readonly pill?: boolean; readonly background?: "muted" | "card"; readonly fit?: boolean }) {
   const tone = p.tone ?? "neutral", isNeutral = tone === "neutral";
   return (
     <Box
       direction="row"
       align="center"
       shrink={false}
+      {...(p.fit ? { minWidth: 0, maxWidth: "100%" as const } : {})}
       paddingX={p.pill ? "sm" : "xs"}
       paddingY="none"
       radius={p.pill ? "full" : "sm"}
       border={isNeutral ? true : tone}
       background={isNeutral ? (p.background ?? "muted") : tone}
     >
-      <Text size="xs" weight="medium" tone={tone} {...(!p.pill ? { muted: isNeutral } : {})}>
+      <Text size="xs" weight="medium" tone={tone} {...(p.fit ? { truncate: true } : {})} {...(!p.pill ? { muted: isNeutral } : {})}>
         {p.label}
       </Text>
     </Box>

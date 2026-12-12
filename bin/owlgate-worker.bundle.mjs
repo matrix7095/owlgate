@@ -16782,7 +16782,7 @@ var CATALOG = {
   header_status_active: ["Active", "\u8FD0\u884C\u4E2D"],
   header_status_connecting: ["Connecting", "\u8FDE\u63A5\u4E2D"],
   header_status_delegated: ["Delegated", "\u6258\u7BA1\u4E2D"],
-  header_status_delegated_rem: ["Auto {rem}", "\u6258\u7BA1\u4E2D \xB7 \u5269 {rem}"],
+  header_status_delegated_rem: ["Auto {rem}", "\u6258\u7BA1\u4E2D {rem}"],
   header_status_disconnected: ["Disconnected", "\u672A\u8FDE\u63A5"],
   header_status_offline: ["Offline", "\u5DF2\u79BB\u7EBF"],
   header_status_paused: ["Paused", "\u5DF2\u6682\u505C"],
