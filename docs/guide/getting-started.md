@@ -81,4 +81,10 @@ owlgate config unset --scope repo review.max_rounds
 
 # Promote a repo override into the global layer
 owlgate config promote review.max_rounds
+
+# Print the resolved repo or global policy file path
+owlgate config path --scope repo
+
+# Scaffold a custom repository rubric under .owlgate/rubrics/<slug>.md
+owlgate config rubric-init my-rubric
 ```

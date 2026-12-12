@@ -10945,6 +10945,12 @@ function revokeBoundedDelegationLeases(store, repo, nowMs = Date.now()) {
   return { revoked, activeLease };
 }
 
+// src/apps/cli/text-format.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function isPlainRecord(value) {
+  return !!value && typeof value == "object" && !Array.isArray(value);
+}
+
 // src/apps/cli/commands/review-helpers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash5 } from "node:crypto";
@@ -11906,7 +11912,7 @@ function parseCompensationJson(raw) {
   if (!raw || !raw.trim()) return null;
   try {
     let p = JSON.parse(raw);
-    if (p && typeof p == "object" && (p.kind === "git_revert" || p.kind === "command" || p.kind === "manual_steps") && typeof p.summary == "string")
+    if (isPlainRecord(p) && (p.kind === "git_revert" || p.kind === "command" || p.kind === "manual_steps") && typeof p.summary == "string")
       return {
         kind: p.kind,
         summary: p.summary,
@@ -11931,12 +11937,12 @@ function findVerifiedCaseCommits(runGit2, baseSha, caseId) {
 function handleDecideReview(args, ctx) {
   let caseId = args.positionals[1]?.trim(), accept = boolFlag(args.flags, "accept"), rollback = boolFlag(args.flags, "rollback");
   if (!caseId || accept === rollback)
-    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2);
+    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2, "owlgate report");
   let store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
     let decision = store.getDelegationDecision(caseId), caseRec = store.getCase(caseId);
     if (!decision || !caseRec)
-      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2);
+      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report");
     let nowIso = (/* @__PURE__ */ new Date()).toISOString();
     if (accept) {
       if (decision.reviewStatus === "accepted")
@@ -12031,7 +12037,7 @@ After completing, run: owlgate decide-review ${caseId} --rollback --confirm-manu
           { current: curBranch || "detached", expected: caseRec.branch }
         );
       if (runGit2(["status", "--porcelain"]).trim().length > 0)
-        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2);
+        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2, "git status");
       let headSha = runGit2(["rev-parse", "HEAD"]).trim();
       if (headSha === effectiveBaseSha || headSha.startsWith(effectiveBaseSha))
         return errorOutput("decide-review", "NOTHING_TO_REVERT", `HEAD (${headSha.slice(0, 7)}) matches pre-decision base_sha (${effectiveBaseSha.slice(0, 7)}); no delegated commits to revert.`, 2);
@@ -12835,7 +12841,8 @@ async function handleGuidance(args, ctx, extraOpts) {
     let explicit = stringFlag(args.flags, "agent"), targets;
     if (explicit !== void 0) {
       let norm = normalizeGuidanceAgentId(explicit);
-      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")}.`, 2);
+      if (!isSupportedGuidanceAgent(norm))
+        return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")} (alias: agy).`, 2, "owlgate guidance status");
       targets = [norm];
     } else targets = getAgents().map((a) => normalizeGuidanceAgentId(a.id)).filter((id) => isSupportedGuidanceAgent(id));
     let updatedPaths = [], warnings = [], preservedInertSlots = 0, codexTrust;
@@ -12849,7 +12856,7 @@ async function handleGuidance(args, ctx, extraOpts) {
       [...updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `Note: ${w}`)]
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub2}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub2}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|agy|codex|opencode|pi>]`, 2, "owlgate guidance status");
 }
 
 // src/apps/cli/worktree-badge-service.ts
@@ -14785,7 +14792,7 @@ function mergePolicySavePatch(base, next) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.1.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, ""), DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4], [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40], [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384], LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"], [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/], ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
+var DEFAULT_RELEASE_TAG = "v4.1.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, ""), DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4], [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40], [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384], LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"], [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/], ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
   "prompts/reviewer.md",
   "prompts/oracle-plan.md",
   "prompts/oracle-decide.md",
