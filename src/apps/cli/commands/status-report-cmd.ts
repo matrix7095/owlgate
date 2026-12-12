@@ -6,8 +6,8 @@ import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffec
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
-  getMergeBase, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
-  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolvePrimaryRepoRoot, resolveRepoRoot,
+  getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
+  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot,
 } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
@@ -111,11 +111,14 @@ export function handleV1Status(
     const history = store.readStatusHistory(repoFilter);
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
     const arbReviewIds = new Set(history.filter(({ c }) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map(({ c }) => c.planPath!));
-    const linkedPrimaryCache = new Map<string, string | null>();
-    const cachedLinkedPrimary = (wt: string): string | null => {
-      const k = canonicalProjectPathKey(wt);
-      if (!linkedPrimaryCache.has(k)) linkedPrimaryCache.set(k, resolvePrimaryRepoRoot(wt));
-      return linkedPrimaryCache.get(k) ?? null;
+    const checkoutRootsCache = new Map<string, ReturnType<typeof inspectCheckoutRoots>>();
+    const cachedCheckoutRoots = (wt: string) => {
+      let hit = checkoutRootsCache.get(wt);
+      if (!hit) {
+        hit = inspectCheckoutRoots(wt);
+        checkoutRootsCache.set(wt, hit);
+      }
+      return hit;
     };
     const pipelineInputs: PipelineCaseInput[] = [], reviewers: Array<Record<string, unknown>> = [], oracles: Array<Record<string, unknown>> = [];
 
@@ -131,7 +134,7 @@ export function handleV1Status(
         caseRecord: c, rounds, findings, caseTokens: tok.caseTokens, roundTokens: tok.roundTokens,
         sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !r.endedAt),
         matchedSessionIdByRound: tok.roundSessionIds,
-        repoRoot: cachedLinkedPrimary(c.worktreePath),
+        repoRoot: cachedCheckoutRoots(c.worktreePath).linkedPrimary,
       });
       const common = {
         caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
@@ -189,12 +192,7 @@ export function handleV1Status(
     for (const warning of warnings) lines.push(`Warning: ${warning}`);
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
-    const effectivePrimaryCache = new Map<string, string | null>();
-    const cachedEffectivePrimary = (wt: string): string | null => {
-      const k = canonicalProjectPathKey(wt);
-      if (!effectivePrimaryCache.has(k)) effectivePrimaryCache.set(k, resolveEffectivePrimaryRoot(wt));
-      return effectivePrimaryCache.get(k) ?? null;
-    };
+    const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
     const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
     const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });
     const livePrimarySet = new Set<string>();

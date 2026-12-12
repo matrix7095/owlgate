@@ -274,23 +274,35 @@ const canonicalDiskPath = (p: string): string => {
   try { return realpathSync.native(p); } catch { return resolve(p); }
 };
 
-export function resolveEffectivePrimaryRoot(checkoutPath: string): string | null {
+export interface CheckoutRootInspection {
+  readonly linkedPrimary: string | null;
+  readonly effectivePrimary: string | null;
+}
+
+export function inspectCheckoutRoots(checkoutPath: string): CheckoutRootInspection {
   try {
-    if (!checkoutPath.trim() || !existsSync(checkoutPath)) return null;
-    const dotGit = join(checkoutPath, ".git");
-    if (!existsSync(dotGit)) return null;
-    const st = statSync(dotGit);
+    const trimmed = checkoutPath.trim();
+    if (!trimmed || (process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/")))) {
+      return { linkedPrimary: null, effectivePrimary: null };
+    }
+    const dotGit = join(trimmed, ".git");
+    const st = statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return { linkedPrimary: null, effectivePrimary: null };
     if (st.isFile()) {
-      const prim = resolvePrimaryRepoRoot(checkoutPath);
-      return prim ? canonicalDiskPath(prim) : null;
+      const prim = resolvePrimaryRepoRoot(trimmed);
+      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
     }
-    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, checkoutPath)) {
-      return canonicalDiskPath(checkoutPath);
+    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed)) {
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) };
     }
-    return null;
+    return { linkedPrimary: null, effectivePrimary: null };
   } catch {
-    return null;
+    return { linkedPrimary: null, effectivePrimary: null };
   }
+}
+
+export function resolveEffectivePrimaryRoot(checkoutPath: string): string | null {
+  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
 }
 
 export function readRegisteredLinkedWorktreePaths(primaryRoot: string): readonly string[] {

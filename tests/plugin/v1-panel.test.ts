@@ -11282,9 +11282,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("unifies verified project quality reports across primary, linked, and removed worktrees in both input orders while keeping same-name local/* roots separate", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-unify-"));
+    const rawTmpDir = mkdtempSync(join(tmpdir(), "owlgate-f3-unify-"));
+    const tmpDir = realpathSync.native(rawTmpDir);
     const primaryDir = join(tmpDir, "work", "demo");
     const linkedDir = join(tmpDir, "work", "demo-link");
+    const aliasBaseDir = join(tmpDir, "symlink-alias");
     const localA = join(tmpDir, "loc-a", "sandbox");
     const localB = join(tmpDir, "loc-b", "sandbox");
     try {
@@ -11299,6 +11301,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
       runGit(primaryDir, ["remote", "add", "origin", "https://github.com/owner/demo.git"]);
       runGit(primaryDir, ["worktree", "add", "-b", "feat/link", linkedDir]);
+      let symlinkPrimaryDir: string | null = null;
+      if (process.platform !== "win32") {
+        symlinkSync(join(tmpDir, "work"), aliasBaseDir, "dir");
+        symlinkPrimaryDir = join(aliasBaseDir, "demo");
+      }
 
       const runOrderScenario = async (order: "primary-first" | "linked-first") => {
         const dbPath = join(tmpDir, `owlgate-${order}.sqlite`);
@@ -11398,11 +11405,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(cliProjectReport.output.data?.["quality"]).toEqual(expectedQuality);
 
         const fakeOrca = makeFakeOrcaApi(async () => ({ workspaces: [], projects: [], sessions: [] }));
+        const localPrimaryInput = symlinkPrimaryDir ?? primaryDir;
         const localSnap = await buildV1PanelSnapshot(fakeOrca, {
           v1DbPath: dbPath,
-          repoRoot: primaryDir,
+          repoRoot: localPrimaryInput,
           repos: [
-            { path: primaryDir, name: "demo" },
+            { path: localPrimaryInput, name: "demo" },
             { path: localA, name: "sandbox-a" },
             { path: localB, name: "sandbox-b" },
           ],
@@ -11435,13 +11443,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         expect(pairedOwnerReports[0]).toMatchObject(expectedQuality);
         expect((pairedSnap.projectReports ?? []).filter((r) => r.repo === "local/sandbox")).toHaveLength(2);
 
-        for (const snap of [localSnap, pairedSnap]) {
-          for (const activePath of [primaryDir, linkedDir]) {
+        for (const [snap, hostPrimary] of [[localSnap, localPrimaryInput], [pairedSnap, primaryDir]] as const) {
+          for (const activePath of [hostPrimary, linkedDir]) {
             const h = loadV1PanelHarness({
               "v1.workspaceHost": () => ({
                 hostId: snap.hostId,
                 workspaceId: `ws::${activePath}`,
-                repoRoot: primaryDir,
+                repoRoot: hostPrimary,
                 worktreePath: activePath,
                 displayName: "demo",
               }),
@@ -11493,7 +11501,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
   });
 
   it("counts the full 30-day reviewer window beyond 300 cases in buildV1PanelSnapshot, handleV1Status, and buildPairedEnvSnapshot", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4-window-"));
+    const tmpDir = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-f4-window-")));
     const projADir = join(tmpDir, "proj-a");
     const projBDir = join(tmpDir, "proj-b");
     const dbPath = join(tmpDir, "owlgate.sqlite");

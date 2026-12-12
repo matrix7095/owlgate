@@ -409,7 +409,22 @@ export async function buildV1PanelSnapshot(
     const repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
       activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null, activeRepoOverride: activeWorkspace ? activeHasPolicy : undefined,
       coveredPaths: wsScan.coveredPaths, hiddenPaths: effectiveHidden, ambiguousNames: wsScan.ambiguousNames,
-    }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)) }));
+    }).map((r) => {
+      const extraAliases: string[] = [...(r.aliasPaths ?? [])];
+      try {
+        const realR = realpathSync.native(r.path);
+        if (realR && realR !== r.path) extraAliases.push(realR);
+        for (const lw of readRegisteredLinkedWorktreePaths(realR || r.path)) {
+          if (lw && lw !== r.path) extraAliases.push(lw);
+        }
+      } catch {}
+      const uniqueAliases = Array.from(new Set(extraAliases));
+      return {
+        ...r,
+        ...(uniqueAliases.length > 0 ? { aliasPaths: uniqueAliases } : {}),
+        hasOverride: r.hasOverride ?? existsSync(resolveEffectiveRepoPolicyPath(r.path)),
+      };
+    });
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local" as const, reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });

@@ -1,21 +1,50 @@
 import { realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { nonEmptyString, parseRoundResultJson } from "../../kernel/case-summary.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePath } from "../plugin/worktree-path.js";
+
+const CANONICAL_PATH_CACHE_LIMIT = 2048;
+const canonicalPathCache = new Map<string, string>();
+
+function resolvePathWithExistingAncestor(input: string): string {
+  if (process.platform === "darwin" && (input === "/home" || input.startsWith("/home/"))) {
+    return input;
+  }
+  if (process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(input) || input.startsWith("\\\\"))) {
+    return input;
+  }
+  try {
+    return realpathSync.native(input);
+  } catch {
+    const segments: string[] = [];
+    let cur = input;
+    for (let depth = 0; depth < 8; depth += 1) {
+      const parent = dirname(cur);
+      const base = basename(cur);
+      if (!parent || parent === cur || !base) break;
+      if (process.platform === "darwin" && parent === "/home") break;
+      segments.unshift(base);
+      cur = parent;
+      try {
+        const realParent = realpathSync.native(cur);
+        return join(realParent, ...segments);
+      } catch {}
+    }
+    return input;
+  }
+}
 
 export function canonicalProjectPathKey(raw: string | null | undefined): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  let resolved = trimmed;
-  if (!(process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")))) {
-    try {
-      resolved = realpathSync.native(trimmed);
-    } catch {
-      resolved = trimmed;
-    }
-  }
-  return normalizeWorktreePath(resolved);
+  const cached = canonicalPathCache.get(trimmed);
+  if (cached !== undefined) return cached;
+  const normalized = normalizeWorktreePath(resolvePathWithExistingAncestor(trimmed));
+  if (canonicalPathCache.size >= CANONICAL_PATH_CACHE_LIMIT) canonicalPathCache.clear();
+  canonicalPathCache.set(trimmed, normalized);
+  return normalized;
 }
 
 export const isVerifiedRepoSlug = (repo: string | null | undefined): boolean =>

@@ -9241,7 +9241,7 @@ var require_picomatch2 = __commonJS({
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync18, mkdirSync as mkdirSync8, realpathSync as realpathSync10, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
-import { join as join17 } from "node:path";
+import { join as join18 } from "node:path";
 
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10605,23 +10605,29 @@ var canonicalDiskPath = (p) => {
     return resolve(p);
   }
 };
-function resolveEffectivePrimaryRoot(checkoutPath) {
+function inspectCheckoutRoots(checkoutPath) {
   try {
-    if (!checkoutPath.trim() || !existsSync(checkoutPath)) return null;
-    const dotGit = join(checkoutPath, ".git");
-    if (!existsSync(dotGit)) return null;
-    const st = statSync(dotGit);
+    const trimmed = checkoutPath.trim();
+    if (!trimmed || process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/"))) {
+      return { linkedPrimary: null, effectivePrimary: null };
+    }
+    const dotGit = join(trimmed, ".git");
+    const st = statSync(dotGit, { throwIfNoEntry: false });
+    if (!st) return { linkedPrimary: null, effectivePrimary: null };
     if (st.isFile()) {
-      const prim = resolvePrimaryRepoRoot(checkoutPath);
-      return prim ? canonicalDiskPath(prim) : null;
+      const prim = resolvePrimaryRepoRoot(trimmed);
+      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
     }
-    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, checkoutPath)) {
-      return canonicalDiskPath(checkoutPath);
+    if (st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed)) {
+      return { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) };
     }
-    return null;
+    return { linkedPrimary: null, effectivePrimary: null };
   } catch {
-    return null;
+    return { linkedPrimary: null, effectivePrimary: null };
   }
+}
+function resolveEffectivePrimaryRoot(checkoutPath) {
+  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
 }
 function readRegisteredLinkedWorktreePaths(primaryRoot) {
   try {
@@ -20846,14 +20852,14 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 // src/apps/plugin/policy-scope-store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { tmpdir } from "node:os";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 
 // src/apps/plugin/v1-panel-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4 } from "node:child_process";
 import { existsSync as existsSync17, realpathSync as realpathSync9 } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 
 // src/apps/plugin/policy-format.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -21347,19 +21353,47 @@ function buildWorktreePipelines(inputs, options = {}) {
 // src/apps/shared/project-report.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { realpathSync as realpathSync8 } from "node:fs";
+import { basename as basename4, dirname as dirname10, join as join15 } from "node:path";
+var CANONICAL_PATH_CACHE_LIMIT = 2048;
+var canonicalPathCache = /* @__PURE__ */ new Map();
+function resolvePathWithExistingAncestor(input) {
+  if (process.platform === "darwin" && (input === "/home" || input.startsWith("/home/"))) {
+    return input;
+  }
+  if (process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(input) || input.startsWith("\\\\"))) {
+    return input;
+  }
+  try {
+    return realpathSync8.native(input);
+  } catch {
+    const segments = [];
+    let cur = input;
+    for (let depth = 0; depth < 8; depth += 1) {
+      const parent = dirname10(cur);
+      const base = basename4(cur);
+      if (!parent || parent === cur || !base) break;
+      if (process.platform === "darwin" && parent === "/home") break;
+      segments.unshift(base);
+      cur = parent;
+      try {
+        const realParent = realpathSync8.native(cur);
+        return join15(realParent, ...segments);
+      } catch {
+      }
+    }
+    return input;
+  }
+}
 function canonicalProjectPathKey(raw) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  let resolved = trimmed;
-  if (!(process.platform !== "win32" && (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")))) {
-    try {
-      resolved = realpathSync8.native(trimmed);
-    } catch {
-      resolved = trimmed;
-    }
-  }
-  return normalizeWorktreePath2(resolved);
+  const cached = canonicalPathCache.get(trimmed);
+  if (cached !== void 0) return cached;
+  const normalized = normalizeWorktreePath2(resolvePathWithExistingAncestor(trimmed));
+  if (canonicalPathCache.size >= CANONICAL_PATH_CACHE_LIMIT) canonicalPathCache.clear();
+  canonicalPathCache.set(trimmed, normalized);
+  return normalized;
 }
 var isVerifiedRepoSlug = (repo) => Boolean(repo && /^[^/\\:\s]+\/[^/\\:\s]+$/.test(repo) && !/^local\//i.test(repo));
 var isExplicitFilesystemRoot = (repo) => Boolean(repo && (repo.startsWith("/") || repo.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(repo)));
@@ -21787,7 +21821,23 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       coveredPaths: wsScan.coveredPaths,
       hiddenPaths: effectiveHidden,
       ambiguousNames: wsScan.ambiguousNames
-    }).map((r) => ({ ...r, hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path)) }));
+    }).map((r) => {
+      const extraAliases = [...r.aliasPaths ?? []];
+      try {
+        const realR = realpathSync9.native(r.path);
+        if (realR && realR !== r.path) extraAliases.push(realR);
+        for (const lw of readRegisteredLinkedWorktreePaths(realR || r.path)) {
+          if (lw && lw !== r.path) extraAliases.push(lw);
+        }
+      } catch {
+      }
+      const uniqueAliases = Array.from(new Set(extraAliases));
+      return {
+        ...r,
+        ...uniqueAliases.length > 0 ? { aliasPaths: uniqueAliases } : {},
+        hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path))
+      };
+    });
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local", reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
@@ -22029,7 +22079,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) 
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
     for (const rel of (await execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"])).split("\0").filter(Boolean)) {
-      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join15(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
+      if (!byPath.has(rel)) byPath.set(rel, { added: countBufferLines(await readFile(join16(repoRoot, rel)).catch(() => Buffer.alloc(0))), deleted: 0 });
     }
     return { changedFiles: Array.from(byPath.entries(), ([path, s]) => ({ path, added: s.added, deleted: s.deleted })), baseRef: hasHead ? "HEAD" : null, targetRef: "WORKING" };
   }
@@ -22065,7 +22115,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) 
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
-  if (!worktreePath || !existsSync17(join15(worktreePath, ".git"))) return null;
+  if (!worktreePath || !existsSync17(join16(worktreePath, ".git"))) return null;
   try {
     const stats = await collectChangedFileStatsAsync(worktreePath, true);
     if (!stats.targetRef) return null;
@@ -22124,7 +22174,7 @@ function parsePolicyObject(raw, source, path, meta = {}) {
   };
 }
 function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
-  const def = loadPolicy(join16(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
+  const def = loadPolicy(join17(tmpdir(), "owlgate-default-only-nonexistent"), { ignoreGlobal: true, repoPolicyOverride: null });
   const merged = def.ok ? structuredClone(def.policy) : { version: 1, review: { ...DEFAULT_REVIEW_CONFIG }, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] };
   const fieldSources = {
     "cross_family.reviewer": "default",
@@ -22142,7 +22192,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
   return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...meta.locale ? { locale: meta.locale } : {} }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
 }
 function loadLocalScopedPolicy(scope, repoPath, opts = {}) {
-  let resolvedRepo = join16(tmpdir(), "owlgate-global-only-nonexistent");
+  let resolvedRepo = join17(tmpdir(), "owlgate-global-only-nonexistent");
   if (scope === "repo" && repoPath) {
     try {
       resolvedRepo = resolveRepoRoot(repoPath);
@@ -25125,9 +25175,9 @@ function createPluginWorker(deps = {}) {
       try {
         const targetHost = resolveTargetHost(req?.hostId);
         const content = typeof req?.text === "string" && req.text.trim() ? redactSecrets(req.text) : buildHostDiagReport(targetHost).reportText;
-        const logsDir = deps.exportLogsDir ?? join17(homedir9(), ".local", "state", "owlgate", "logs");
+        const logsDir = deps.exportLogsDir ?? join18(homedir9(), ".local", "state", "owlgate", "logs");
         mkdirSync8(logsDir, { recursive: true });
-        const filePath = join17(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+        const filePath = join18(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
         writeFileSync7(filePath, content, "utf8");
         logDiag({ level: "info", event: "diagnostics.export", hostId: targetHost, detail: `exported to ${filePath}` });
         return { ok: true, path: filePath };
