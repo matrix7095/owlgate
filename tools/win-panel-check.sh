@@ -503,7 +503,7 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
       Write-Host "[WinNAS] 4/4 tools/panel-shots.ps1 -Mode scenario -Locale $Locale"
       $panelShotsScript = Join-Path $pluginDir 'tools\panel-shots.ps1'
       $mySession = (Get-Process -Id $PID).SessionId
-      $orcaSessions = @(Get-Process -Name Orca -ErrorAction SilentlyContinue | Select-Object -ExpandProperty SessionId -Unique)
+      $orcaSessions = @(Get-Process -Name Orca -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 } | Select-Object -ExpandProperty SessionId -Unique)
 
       if ($orcaSessions.Count -gt 0 -and -not ($orcaSessions -contains $mySession)) {
         Write-Host "[WinNAS] Dispatching panel-shots.ps1 into Orca desktop session (session $($orcaSessions[0]) from session $mySession)..."
