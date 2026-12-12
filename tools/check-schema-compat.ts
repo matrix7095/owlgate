@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -43,31 +44,60 @@ function resolveLocalRef(node: JsonObj, root: JsonObj): JsonObj | null {
   return isObj(target) ? target : null;
 }
 
-export function diffSchemas(
-  schemaName: string,
-  rawPrev: JsonObj,
-  rawNext: JsonObj,
-  path = "#",
-  rootPrev: JsonObj = rawPrev,
-  rootNext: JsonObj = rawNext,
-  seenPairs: Set<string> = new Set(),
-): SchemaBreakingChange[] {
-  const issues: SchemaBreakingChange[] = [];
-  const prevRef = typeof rawPrev["$ref"] === "string" ? rawPrev["$ref"] : null;
-  const nextRef = typeof rawNext["$ref"] === "string" ? rawNext["$ref"] : null;
-  if (prevRef && prevRef === nextRef) return issues;
-  if (prevRef || nextRef) {
-    const key = `${path}|${prevRef ?? ""}->${nextRef ?? ""}`;
-    if (seenPairs.has(key)) return issues;
-    seenPairs.add(key);
+function matchJsonType(v: unknown, t: string): boolean {
+  return (t === "null" && v === null) || (t === "boolean" && typeof v === "boolean") || (t === "string" && typeof v === "string") || (t === "number" && typeof v === "number" && Number.isFinite(v)) || (t === "integer" && typeof v === "number" && Number.isInteger(v)) || (t === "array" && Array.isArray(v)) || (t === "object" && isObj(v));
+}
+
+function schemaAcceptsValue(val: unknown, rawNode: JsonObj, root: JsonObj, seen: Set<JsonObj> = new Set()): boolean {
+  const s = resolveLocalRef(rawNode, root);
+  if (!s) return false;
+  if (seen.has(s)) return true;
+  seen.add(s);
+  const types = s["type"] === undefined ? null : normalizeSchemaTypes(s["type"]);
+  if ((s["type"] !== undefined && (!types || !types.some((t) => matchJsonType(val, t)))) || (s["const"] !== undefined && !isDeepStrictEqual(s["const"], val)) || (Array.isArray(s["enum"]) && !s["enum"].some((x) => isDeepStrictEqual(x, val)))) return false;
+  if (typeof val === "number" && ((typeof s["minimum"] === "number" && val < s["minimum"]) || (typeof s["maximum"] === "number" && val > s["maximum"]))) return false;
+  if (typeof val === "string" && ((typeof s["minLength"] === "number" && [...val].length < s["minLength"]) || (typeof s["maxLength"] === "number" && [...val].length > s["maxLength"]) || (typeof s["pattern"] === "string" && !new RegExp(s["pattern"], "u").test(val)))) return false;
+  if (Array.isArray(val) && ((typeof s["minItems"] === "number" && val.length < s["minItems"]) || (isObj(s["items"]) && !val.every((item) => schemaAcceptsValue(item, s["items"] as JsonObj, root))))) return false;
+  if (isObj(val)) {
+    const keys = Object.keys(val), props = isObj(s["properties"]) ? s["properties"] : {};
+    if ((typeof s["minProperties"] === "number" && keys.length < s["minProperties"]) || (Array.isArray(s["required"]) && s["required"].some((k) => typeof k === "string" && !Object.hasOwn(val, k))) || (isObj(s["propertyNames"]) && !keys.every((k) => schemaAcceptsValue(k, s["propertyNames"] as JsonObj, root)))) return false;
+    for (const k of keys) if (isObj(props[k]) ? !schemaAcceptsValue(val[k], props[k] as JsonObj, root) : s["additionalProperties"] === false || (isObj(s["additionalProperties"]) && !schemaAcceptsValue(val[k], s["additionalProperties"] as JsonObj, root))) return false;
   }
-  const prev = resolveLocalRef(rawPrev, rootPrev);
-  const next = resolveLocalRef(rawNext, rootNext);
+  return (!Array.isArray(s["anyOf"]) || s["anyOf"].some((b) => isObj(b) && schemaAcceptsValue(val, b, root, new Set(seen)))) && (!Array.isArray(s["oneOf"]) || s["oneOf"].filter((b) => isObj(b) && schemaAcceptsValue(val, b, root, new Set(seen))).length === 1);
+}
+
+export function diffSchemas(schemaName: string, rawPrev: JsonObj, rawNext: JsonObj, path = "#", rootPrev: JsonObj = rawPrev, rootNext: JsonObj = rawNext, seen: WeakMap<JsonObj, WeakSet<JsonObj>> = new WeakMap()): SchemaBreakingChange[] {
+  const issues: SchemaBreakingChange[] = [];
+  const sub = (p: JsonObj, n: JsonObj, sp: string) => issues.push(...diffSchemas(schemaName, p, n, sp, rootPrev, rootNext, seen));
+  let defsChecked = false;
+  const checkRootDefs = (): void => {
+    if (defsChecked || path !== "#" || !isObj(rawPrev["definitions"])) return;
+    defsChecked = true;
+    const nextDefs = isObj(rawNext["definitions"]) ? rawNext["definitions"] : {};
+    for (const [defName, prevDef] of Object.entries(rawPrev["definitions"])) {
+      const nextDef = nextDefs[defName];
+      if (!isObj(nextDef)) issues.push({ schema: schemaName, path: `${path}.definitions.${defName}`, reason: `definition "${defName}" deleted` });
+      else if (isObj(prevDef)) sub(prevDef, nextDef, `${path}.definitions.${defName}`);
+    }
+  };
+  const prevRef = typeof rawPrev["$ref"] === "string" ? rawPrev["$ref"] : null, nextRef = typeof rawNext["$ref"] === "string" ? rawNext["$ref"] : null;
+  const prev = resolveLocalRef(rawPrev, rootPrev), next = resolveLocalRef(rawNext, rootNext);
   if (!next || !prev) {
     if (prevRef !== nextRef) issues.push({ schema: schemaName, path, reason: `$ref changed from ${JSON.stringify(prevRef)} to ${JSON.stringify(nextRef)}` });
+    checkRootDefs();
     return issues;
   }
-  const sub = (p: JsonObj, n: JsonObj, sp: string) => issues.push(...diffSchemas(schemaName, p, n, sp, rootPrev, rootNext, seenPairs));
+  let seenNext = seen.get(prev);
+  if (seenNext?.has(next)) { checkRootDefs(); return issues; }
+  if (!seenNext) { seenNext = new WeakSet(); seen.set(prev, seenNext); }
+  seenNext.add(next);
+
+  if (prev["const"] !== undefined) {
+    if (next["const"] !== undefined && !isDeepStrictEqual(prev["const"], next["const"])) issues.push({ schema: schemaName, path, reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}` });
+    else if (next["const"] === undefined && !schemaAcceptsValue(prev["const"], next, rootNext)) issues.push({ schema: schemaName, path, reason: `const ${JSON.stringify(prev["const"])} excluded by replacement schema` });
+    checkRootDefs();
+    return issues;
+  }
 
   if (prev["type"] !== undefined && next["type"] !== undefined && !schemaTypesEqual(prev["type"], next["type"])) {
     const pN = normalizeSchemaTypes(prev["type"]), nN = normalizeSchemaTypes(next["type"]);
@@ -82,13 +112,7 @@ export function diffSchemas(
     issues.push({ schema: schemaName, path, reason: `type constraint ${JSON.stringify(next["type"])} added` });
   }
 
-  if (prev["const"] !== undefined && next["const"] !== undefined && JSON.stringify(prev["const"]) !== JSON.stringify(next["const"])) {
-    issues.push({
-      schema: schemaName,
-      path,
-      reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}`,
-    });
-  } else if (prev["const"] === undefined && next["const"] !== undefined) {
+  if (prev["const"] === undefined && next["const"] !== undefined) {
     issues.push({ schema: schemaName, path, reason: `const constraint ${JSON.stringify(next["const"])} added` });
   }
 
@@ -123,20 +147,20 @@ export function diffSchemas(
     sub(prev["additionalProperties"], next["additionalProperties"], `${path}.additionalProperties`);
   }
 
-  for (const kw of ["minLength", "minimum", "minItems", "minProperties"] as const) {
-    if (typeof prev[kw] === "number" && typeof next[kw] === "number" && next[kw] > prev[kw]) {
-      issues.push({ schema: schemaName, path, reason: `${kw} increased (${prev[kw]} -> ${next[kw]})` });
-    } else if (prev[kw] === undefined && typeof next[kw] === "number" && (kw === "minimum" || next[kw] > 0)) {
-      issues.push({ schema: schemaName, path, reason: `${kw} constraint added (${next[kw]})` });
-    }
+  if (typeof prev["minLength"] === "number" && typeof next["minLength"] === "number" && next["minLength"] > prev["minLength"]) {
+    issues.push({ schema: schemaName, path, reason: `minLength increased (${prev["minLength"]} -> ${next["minLength"]})` });
   }
-  for (const kw of ["maxLength", "maximum"] as const) {
-    if (typeof prev[kw] === "number" && typeof next[kw] === "number" && next[kw] < prev[kw]) {
-      issues.push({ schema: schemaName, path, reason: `${kw} decreased (${prev[kw]} -> ${next[kw]})` });
-    } else if (prev[kw] === undefined && typeof next[kw] === "number") {
-      issues.push({ schema: schemaName, path, reason: `${kw} constraint added (${next[kw]})` });
-    }
+  if (typeof prev["maxLength"] === "number" && typeof next["maxLength"] === "number" && next["maxLength"] < prev["maxLength"]) {
+    issues.push({ schema: schemaName, path, reason: `maxLength decreased (${prev["maxLength"]} -> ${next["maxLength"]})` });
   }
+  if (typeof prev["minimum"] === "number" && typeof next["minimum"] === "number" && next["minimum"] > prev["minimum"]) {
+    issues.push({ schema: schemaName, path, reason: `minimum increased (${prev["minimum"]} -> ${next["minimum"]})` });
+  }
+  if (typeof prev["maximum"] === "number" && typeof next["maximum"] === "number" && next["maximum"] < prev["maximum"]) {
+    issues.push({ schema: schemaName, path, reason: `maximum decreased (${prev["maximum"]} -> ${next["maximum"]})` });
+  }
+  for (const kw of ["minItems", "minProperties"] as const) if (typeof prev[kw] === "number" && typeof next[kw] === "number" && next[kw] > prev[kw]) issues.push({ schema: schemaName, path, reason: `${kw} increased (${prev[kw]} -> ${next[kw]})` });
+  for (const kw of ["minLength", "minimum", "minItems", "minProperties", "maxLength", "maximum"] as const) if (prev[kw] === undefined && typeof next[kw] === "number" && (kw === "minimum" || kw === "maxLength" || kw === "maximum" || next[kw] > 0)) issues.push({ schema: schemaName, path, reason: `${kw} constraint added (${next[kw]})` });
   if (typeof prev["pattern"] === "string" && typeof next["pattern"] === "string" && next["pattern"] !== prev["pattern"]) {
     issues.push({
       schema: schemaName,
@@ -188,20 +212,7 @@ export function diffSchemas(
     }
   }
 
-  if (path === "#" && isObj(prev["definitions"]) && isObj(next["definitions"])) {
-    for (const [defName, prevDef] of Object.entries(prev["definitions"])) {
-      const nextDef = next["definitions"][defName];
-      if (!isObj(nextDef)) {
-        issues.push({
-          schema: schemaName,
-          path: `${path}.definitions.${defName}`,
-          reason: `definition "${defName}" deleted`,
-        });
-      } else if (isObj(prevDef)) {
-        sub(prevDef, nextDef, `${path}.definitions.${defName}`);
-      }
-    }
-  }
+  checkRootDefs();
 
   if (isObj(prev["items"]) && isObj(next["items"])) {
     sub(prev["items"], next["items"], `${path}.items`);

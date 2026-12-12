@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -185,6 +185,12 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     }
     const compatible = diffSchemas("compat.schema.json", { type: "object", properties: { mode: { type: "string", enum: ["a", "b"], minLength: 2 }, nested: { type: "object", properties: { k: { type: "string" } } } } }, { type: "object", properties: { mode: { type: "string", enum: ["a", "b", "c"], minLength: 1 }, nested: { $ref: "#/definitions/N" }, opt: { type: "boolean" } }, definitions: { N: { type: "object", properties: { k: { type: "string" } } } } });
     expect(compatible).toEqual([]);
+    for (const badNext of [{ enum: [2, 3] }, { type: "string" }]) expect(diffSchemas("const.schema.json", { properties: { v: { const: 1 } } }, { properties: { v: badNext } })).toHaveLength(1);
+    expect(diffSchemas("const-widen.schema.json", { properties: { v: { const: 1 } } }, { properties: { v: { enum: [1, 2] } } })).toEqual([]);
+    const rootRefPrev = { $ref: "#/definitions/Root", definitions: { Root: { type: "object", properties: { s: { type: "string", minLength: 1 }, leaf: { $ref: "#/definitions/Leaf" } } }, Keep: { type: "boolean" }, Leaf: { type: "string", maxLength: 8 } } };
+    const rootRefDiff = diffSchemas("root-ref.schema.json", rootRefPrev, { $ref: "#/definitions/Root", definitions: { Root: { type: "object", properties: { s: { type: "string", minLength: 2 }, leaf: { $ref: "#/definitions/Leaf" } } }, Keep: { type: "boolean" }, Leaf: { type: "string", maxLength: 4 } } });
+    expect([rootRefDiff.some((b) => b.reason.includes("minLength increased")), rootRefDiff.some((b) => b.reason.includes("maxLength decreased")), rootRefDiff.some((b) => b.path.includes("Keep"))]).toEqual([true, true, false]);
+    expect(diffSchemas("root-ref.schema.json", rootRefPrev, structuredClone(rootRefPrev))).toEqual([]);
   });
 
   it("isBreakingSchemaChangeCovered permits major changeset or consumed major bump, and rejects same-major changes", () => {
@@ -325,8 +331,9 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-plugin-deps-"));
     try {
       mkdirSync(join(dir, "src"), { recursive: true });
-      const mjsSample = 'import fs from "node:fs";\nimport a from "bad-static";\nexport { x } from "bad-reexport";\nconst d = () => import("bad-dyn");\nconst r = () => require("bad-req");\nconst s = "require(\\"ignored\\")";\nexport default [fs, a, d, r, s];\n';
+      const mjsSample = 'import fs from "node:fs";\nimport a from "bad-static";\nexport { x } from "bad-reexport";\nexport * as ns from "bad-ns";\nexport * as relNs from "./rel-ns.mjs";\nconst d = () => import("bad-dyn");\nconst rx = (s) => { if (/"/.test(s)) return import("bad-after-regex"); return null; };\nconst r = () => require("bad-req");\nconst s = "require(\\"ignored\\")";\nexport default [fs, a, ns, relNs, d, rx, r, s];\n';
       writeFileSync(join(dir, "src", "bundle.mjs"), mjsSample, "utf8");
+      writeFileSync(join(dir, "src", "rel-ns.mjs"), 'import ext from "bad-via-rel-ns";\nexport default ext;\n', "utf8");
       writeFileSync(
         join(dir, "orca-plugin.json"),
         JSON.stringify({
@@ -343,11 +350,13 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.ok).toBe(false);
       expect(res.violations.some((v) => v.specifier === "picomatch" && v.entry === "src/worker.ts")).toBe(true);
       expect(res.violations.some((v) => v.specifier === "yaml" && v.entry === "src/panel.tsx")).toBe(true);
-      for (const bad of ["bad-static", "bad-reexport", "bad-dyn", "bad-req"]) {
+      for (const bad of ["bad-static", "bad-reexport", "bad-ns", "bad-via-rel-ns", "bad-dyn", "bad-after-regex", "bad-req"]) {
         expect(res.violations.some((v) => v.specifier === bad && v.entry === "src/bundle.mjs"), bad).toBe(true);
       }
       expect(res.violations.some((v) => v.specifier === "ignored")).toBe(false);
       expect(extractLexicalJsSpecifiers(mjsSample).map((x) => x.specifier)).toEqual(findExternalImports(mjsSample));
+      const workerBundle = readFileSync(join(process.cwd(), "bin", "owlgate-worker.bundle.mjs"), "utf8");
+      expect(extractLexicalJsSpecifiers(workerBundle).map((x) => x.specifier)).toEqual(findExternalImports(workerBundle));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

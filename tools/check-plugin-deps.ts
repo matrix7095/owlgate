@@ -21,15 +21,15 @@ export interface PluginDepCheckResult {
 }
 
 export function extractLexicalJsSpecifiers(text: string): readonly { readonly specifier: string; readonly pos: number }[] {
-  return ts.preProcessFile(text, true, true).importedFiles.map((r) => ({ specifier: r.fileName, pos: r.pos }));
-}
-
-function lineAtOffset(text: string, offset: number): number {
-  let line = 1;
-  for (let i = 0, end = Math.min(Math.max(0, offset), text.length); i < end; i += 1) {
-    if (text.charCodeAt(i) === 10) line += 1;
-  }
-  return line;
+  const sf = ts.createSourceFile("module.mjs", text, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS);
+  const out: { readonly specifier: string; readonly pos: number }[] = [];
+  const visit = (n: ts.Node): void => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push({ specifier: n.moduleSpecifier.text, pos: n.moduleSpecifier.getStart(sf) });
+    else if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) out.push({ specifier: n.arguments[0].text, pos: n.arguments[0].getStart(sf) });
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
 }
 
 function isAllowedExternalSpecifier(spec: string): boolean {
@@ -134,15 +134,24 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
 
       const relFile = relative(root, filePath).replace(/\\/g, "/");
       const text = readFileSync(filePath, "utf8");
+      const kind = filePath.endsWith(".tsx")
+        ? ts.ScriptKind.TSX
+        : filePath.endsWith(".ts") || filePath.endsWith(".mts")
+          ? ts.ScriptKind.TS
+          : ts.ScriptKind.JS;
+      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, false, kind);
 
-      const checkSpecAt = (spec: string, getLine: () => number): void => {
+      const lineOf = (node: ts.Node): number =>
+        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+      const checkSpecifier = (spec: string, node: ts.Node): void => {
         if (spec.startsWith(".")) {
           const target = resolveRelativeModule(filePath, spec);
           if (!target) {
             violations.push({
               entry: entryRel,
               file: relFile,
-              line: getLine(),
+              line: lineOf(node),
               specifier: spec,
               reason: `Unresolved relative import "${spec}" from plugin entrypoint graph.`,
             });
@@ -155,28 +164,12 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
           violations.push({
             entry: entryRel,
             file: relFile,
-            line: getLine(),
+            line: lineOf(node),
             specifier: spec,
             reason: `External package "${spec}" is forbidden in Orca plugin runtime graph (installed plugins have no node_modules/). Bundle it or use only node:* / orca.`,
           });
         }
       };
-
-      if (/\.(?:mjs|cjs|js)$/.test(filePath)) {
-        for (const ref of extractLexicalJsSpecifiers(text)) {
-          checkSpecAt(ref.specifier, () => lineAtOffset(text, ref.pos));
-        }
-        return;
-      }
-
-      const kind = filePath.endsWith(".tsx")
-        ? ts.ScriptKind.TSX
-        : filePath.endsWith(".ts") || filePath.endsWith(".mts")
-          ? ts.ScriptKind.TS
-          : ts.ScriptKind.JS;
-      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, false, kind);
-      const checkSpecifier = (spec: string, node: ts.Node): void =>
-        checkSpecAt(spec, () => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
 
       const visit = (node: ts.Node): void => {
         if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
