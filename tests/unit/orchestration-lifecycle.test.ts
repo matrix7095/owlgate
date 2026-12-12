@@ -85,6 +85,24 @@ describe("orchestration lifecycle & prompt loading", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("preserves a completion once Orca has sent its pointer, including on a late drain", async () => {
+    const own = { type: "worker_done", id: "m", dispatchId: "d", body: "report" };
+    for (const deliveredAt of ["2026-12-12T02:58:31Z", undefined, null]) {
+      let consumed = false;
+      const orca = {
+        checkMessages: async (req: OrcaCheckMessagesRequest) => {
+          const messages = consumed ? [] : [own];
+          if (!req.peek) consumed = true;
+          return { ok: true, messages };
+        },
+        readInbox: async () => [{ ...own, deliveredAt }],
+      } as unknown as OrcaPort;
+      await watchCompletion(orca, "r", "t", new Set(["d"]), new AbortController().signal, 1000);
+      await drainOwnedRunInbox(orca, { runId: "r", fromTerminal: "t", ownedDispatchIds: new Set(["d"]) });
+      expect(consumed).toBe(deliveredAt === null);
+    }
+  });
+
   it("uses the approved snapshot after the temporary plan disappears and rejects changed content", () => {
     const dir = makeTempDir("owlgate-approved-");
     const roundDir = join(dir, "cases", "plan-a", "round-2");

@@ -32,8 +32,6 @@ export function parseNumstatZ(raw: string): Array<{ readonly path: string; reado
   return out;
 }
 
-export const resolveGitDir = (cwd: string): string => runGit(cwd, ["rev-parse", "--absolute-git-dir"]);
-
 const hasGitConfigEnv = (includeWorkTree = false): boolean => {
   if (
     process.env["GIT_DIR"] ||
@@ -436,7 +434,7 @@ export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEA
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
 }
 
-export const resolvePrePushHook = (repoRoot: string): string =>
+const resolvePrePushHook = (repoRoot: string): string =>
   resolve(repoRoot, runGit(repoRoot, ["rev-parse", "--git-path", "hooks/pre-push"]));
 
 const OWLGATE_HOOK = '#!/bin/sh\nexec owlgate check-push --stdin "$@"\n';

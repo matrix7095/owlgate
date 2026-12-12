@@ -327,8 +327,14 @@ export async function drainOwnedRunInbox(
   const drainPass = async (): Promise<number> => {
     let count = 0;
     for (let b = 0; b < 10; b++) {
+      const started = Date.now();
       const peek = await orca.checkMessages!({ runId, terminal, peek: true });
       if (!peek.ok || peek.messages.length === 0 || !peek.messages.every(isOwned)) break;
+      if (orca.readInbox) {
+        const history = await orca.readInbox(`run:${runId}`);
+        const undelivered = new Set(history.filter((m) => m.deliveredAt === null && isOwned(m)).map((m) => m.id));
+        if (Date.now() - started >= 900 || !peek.messages.every((m) => undelivered.has(m.id))) break;
+      }
       const consumed = await orca.checkMessages!({ runId, terminal, peek: false });
       if (!consumed.ok) break;
       const foreignIds = consumed.messages.filter((m) => !isOwned(m)).map((m) => m.id);

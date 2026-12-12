@@ -699,6 +699,7 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
   try {
+    store.recoverInterruptedCases();
     const reviewCase = store.getCase(caseId), finding = store.getFinding(caseId, findingId);
     if (!reviewCase || !finding) return errorOutput("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
     store.upsertFinding({ ...finding, dispute: reason });
