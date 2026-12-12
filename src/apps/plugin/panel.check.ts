@@ -256,6 +256,23 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     delegation: { ...populatedSnapshot.delegation!, reason: "Within online working hours" },
     pipelines: mkSamplePipelines(true, todayIso),
   };
+  const mkQuestionScenario = (en: boolean) => {
+    const source = en ? populatedSnapshotEn : populatedSnapshot;
+    const first = source.pipelines[0]!;
+    const syncedAt = new Date(nowMs - 12_000).toISOString();
+    const step: PipelineStepView = {
+      ...first.steps[0]!, verdict: "human", conclusion: "HUMAN", attention: "reviewer_question",
+      endedAt: syncedAt, sessionAlive: false, summary: en ? "Waiting for a reply" : "等待回复",
+    };
+    return mkScenario(
+      { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" },
+      {
+        ...source, hostId: "env:Gcp", lastSuccessAt: syncedAt, timelineSyncedAt: syncedAt, refreshedAt: syncedAt,
+        connection: en ? "Paired Gcp" : "配对环境 Gcp",
+        pipelines: [{ ...first, state: "human", steps: [step, ...first.steps.slice(1)] }],
+      },
+    );
+  };
   const cliMissingSnapshot: V1PanelSnapshot = {
     ...populatedSnapshot, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
     connection: "配对环境 WinNas", hostError: "远端主机 WinNas 尚未安装 owlgate CLI。", pipelines: [],
@@ -325,6 +342,8 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshot),
     settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshotEn),
     cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshot),
+    timeline_question: mkQuestionScenario(false),
+    timeline_question_en: mkQuestionScenario(true),
     offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),
     delegation_active: mkDelegationActiveScenario(false),
     delegation_active_en: mkDelegationActiveScenario(true),
@@ -347,6 +366,8 @@ export default defineCheck({
   settings_system: DEFAULT_SCENARIOS.settings_system,
   settings_system_en: DEFAULT_SCENARIOS.settings_system_en,
   cli_missing: DEFAULT_SCENARIOS.cli_missing,
+  timeline_question: DEFAULT_SCENARIOS.timeline_question,
+  timeline_question_en: DEFAULT_SCENARIOS.timeline_question_en,
   offline: DEFAULT_SCENARIOS.offline,
   delegation_active: DEFAULT_SCENARIOS.delegation_active,
   delegation_active_en: DEFAULT_SCENARIOS.delegation_active_en,

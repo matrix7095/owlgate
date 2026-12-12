@@ -8598,6 +8598,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         },
       });
       expect(remoteWithPipelines.hostError).toBeNull();
+      expect(remoteWithPipelines.timelineSyncedAt).toBe(remoteWithPipelines.lastSuccessAt);
       expect(remoteWithPipelines.pipelines).toHaveLength(1);
       expect(remoteWithPipelines.pipelines[0]!.steps).toHaveLength(3);
       expect(remoteWithPipelines.pipelines[0]!.findings[0]).toMatchObject({
@@ -8631,6 +8632,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         },
       });
       expect(remoteOutdated.pipelines).toEqual([]);
+      expect(remoteOutdated.timelineSyncedAt).toBeUndefined();
       expect(remoteOutdated.hostError).toContain("v1.9.0");
       expect(remoteOutdated.hostError).toContain("upgrade");
 

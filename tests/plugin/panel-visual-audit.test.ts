@@ -12,6 +12,8 @@ const REQUIRE_ORCA_CHECK = process.env["OWLGATE_REQUIRE_ORCA_CHECK"] === "1";
 const KNOWN_BASELINE_SCENARIOS: readonly string[] = [
   "timeline_worktree",
   "timeline_worktree_en",
+  "timeline_question",
+  "timeline_question_en",
   "timeline_worktree_empty",
   "timeline_worktree_empty_en",
   "timeline_project",

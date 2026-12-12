@@ -125,6 +125,7 @@ Use `owlgate report --usage` to estimate whole-session token totals from local t
 The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):
 
 - **Timeline view (3 scopes: `Worktree` / `Project` / `Host`)**:
+  - **Sync and next steps**. Paired worktrees show when the timeline last synced. Saving settings does not reset that time. When the latest step needs human input, the worktree view suggests what to do. For recorded reviewer questions, Open terminal attempts to focus the existing terminal without restarting the agent. Older records use general guidance.
   - **Worktree**: reverse-chronological pipeline of Oracle plan reviews, Reviewer rounds, findings raised/resolved, disputes/arbitrations, model, duration, and `totalTokens`. Clicking a step expands details in place with direct session jump (`agent.resume` or terminal focus) and file links (`editor.open`).
   - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host.
   - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**.

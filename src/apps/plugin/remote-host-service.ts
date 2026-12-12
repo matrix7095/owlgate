@@ -98,7 +98,9 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     return findingId ? { findingId, ruling: asStr(r["ruling"]) ?? "", reason: asStr(r["reason"]) ?? "" } : null;
   });
   const [ruledIds, remaining, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), strArr(raw["remaining"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
+  const attention = raw["role"] === "reviewer" && raw["kind"] === "review" && vRaw === "human" ? raw["attention"] : null;
   return {
+    ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
     key, caseId, role, round, kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
     label: asStr(raw["label"]) ?? (role === "reviewer" ? `Review R${round}` : "Plan"),
     agent: asStr(raw["agent"]), model: asStr(raw["model"]), effort: asStr(raw["effort"]), family: asStr(raw["family"]),
@@ -434,6 +436,7 @@ export async function buildPairedEnvSnapshot(
   const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w): w is string => typeof w === "string") : undefined;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
+    ...(!hostError && Array.isArray(data["pipelines"]) && data["pipelines"].length === pipelines.length ? { timelineSyncedAt: nowIso } : {}),
     ...(statusRes.statusSessionMs !== undefined && !hostError ? { statusSessionMs: statusRes.statusSessionMs } : {}),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,

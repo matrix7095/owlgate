@@ -17202,9 +17202,18 @@ var CATALOG = {
   timeline_inline_all_fixed: ["{count} fixed", "{count} \u963B\u65AD\u5168\u4FEE"],
   timeline_inline_open: ["{open} left", "\u5269 {open} \u963B\u65AD"],
   timeline_inline_open_fixed: ["{open} left \xB7 {resolved} fixed", "\u5269 {open} \u963B\u65AD \xB7 \u4FEE {resolved}"],
+  timeline_last_sync: ["Last sync", "\u4E0A\u6B21\u540C\u6B65"],
   timeline_list_project_aria: ["Project {name}", "\u9879\u76EE {name}"],
   timeline_list_step_aria: ["Step {label}", "\u6B65\u9AA4 {label}"],
   timeline_list_worktree_aria: ["Worktree {name}", "\u5DE5\u4F5C\u533A {name}"],
+  timeline_next_arbitrate: ["Review the rulings and resolve remaining disputes.", "\u8BF7\u67E5\u770B\u88C1\u51B3\uFF0C\u786E\u8BA4\u4ECD\u6709\u4E89\u8BAE\u7684\u95EE\u9898\u3002"],
+  timeline_next_blockers: ["Review the remaining findings and decide how to fix them.", "\u8BF7\u6838\u5BF9\u5269\u4F59\u95EE\u9898\uFF0C\u51B3\u5B9A\u5982\u4F55\u4FEE\u590D\u3002"],
+  timeline_next_decide: ["Review the options and choose one manually.", "\u8BF7\u67E5\u770B\u5019\u9009\u65B9\u6848\uFF0C\u518D\u624B\u52A8\u9009\u62E9\u3002"],
+  timeline_next_invalid: ["Check the review log for an invalid response.", "\u672C\u8F6E\u7ED3\u8BBA\u65E0\u6548\uFF0C\u8BF7\u68C0\u67E5\u5BA1\u67E5\u8BB0\u5F55\u3002"],
+  timeline_next_plan: ["Read the plan and feedback before revising.", "\u8BF7\u67E5\u770B\u65B9\u6848\u548C\u8BC4\u5BA1\u610F\u89C1\uFF0C\u518D\u51B3\u5B9A\u5982\u4F55\u4FEE\u6539\u3002"],
+  timeline_next_question: ["Reply to the reviewer\u2019s question in the terminal.", "\u5BA1\u67E5\u5458\u6709\u95EE\u9898\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u56DE\u590D\u3002"],
+  timeline_next_question_no_handle: ["Check the reviewer\u2019s question in Orca.", "\u8BF7\u5728 Orca \u4E2D\u67E5\u770B\u5BA1\u67E5\u5458\u7684\u95EE\u9898\u3002"],
+  timeline_next_review: ["Review this round\u2019s details and decide how to proceed.", "\u8BF7\u67E5\u770B\u672C\u8F6E\u8BE6\u60C5\uFF0C\u786E\u8BA4\u5982\u4F55\u5904\u7406\u3002"],
   timeline_open_file_line_tip: ["Open {loc} (line {line}) in editor", "\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 {loc}\uFF08\u7B2C {line} \u884C\uFF09"],
   timeline_open_file_tip: ["Open {loc} in editor", "\u5728\u7F16\u8F91\u5668\u4E2D\u6253\u5F00 {loc}"],
   timeline_pill_block: ["{short} Block", "{short} \u62E6\u622A"],
@@ -17225,6 +17234,8 @@ var CATALOG = {
   timeline_snippet_found: ["{count} found", "\u53D1\u73B0 {count}"],
   timeline_stale_never: ["Host offline \xB7 no prior successful sync", "\u4E3B\u673A\u79BB\u7EBF \xB7 \u6682\u65E0\u5386\u53F2\u6210\u529F\u8BB0\u5F55"],
   timeline_stale_prior: ["Stale \xB7 last OK {clock}", "\u6570\u636E\u5DF2\u8FC7\u671F \xB7 \u6700\u540E\u6210\u529F {clock}"],
+  timeline_sync_seconds: ["{seconds}s ago", "{seconds} \u79D2\u524D"],
+  timeline_sync_unknown: ["Sync time unavailable", "\u540C\u6B65\u65F6\u95F4\u672A\u77E5"],
   timeline_totals_issues: ["Issues", "\u95EE\u9898"],
   timeline_totals_issues_clean: ["Clean", "\u65E0\u963B\u65AD"],
   timeline_totals_issues_fixed: ["{count} fixed", "\u4FEE {count}"],
@@ -21065,6 +21076,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
   return rounds.map((r, idx) => {
     const isLast = idx === rounds.length - 1, sessionAlive = Boolean(input.sessionAliveByRound?.[idx]);
     const parsed = parseRoundResultJson(r.result), verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArb);
+    const attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review" ? parsed?.["attention"] : null;
     const startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN;
     const durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;
     const targetCaseId = extractArbTarget(c, r.reason, parsed);
@@ -21088,6 +21100,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
       tokens: isSkipped ? null : input.roundTokens?.[idx] ?? null,
       verdict,
       conclusion: extractConclusion(parsed, c.status),
+      ...attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {},
       summary: c.role === "reviewer" ? extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null) : extractOracleSummary(r, isLast ? findings : []),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
       raised: checklist.raised,
@@ -21897,7 +21910,9 @@ function mapRemotePipelineStep(raw) {
     return findingId ? { findingId, ruling: asStr(r["ruling"]) ?? "", reason: asStr(r["reason"]) ?? "" } : null;
   });
   const [ruledIds, remaining, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), strArr(raw["remaining"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
+  const attention = raw["role"] === "reviewer" && raw["kind"] === "review" && vRaw === "human" ? raw["attention"] : null;
   return {
+    ...attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {},
     key,
     caseId,
     role,
@@ -22241,6 +22256,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w) => typeof w === "string") : void 0;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
+    ...!hostError && Array.isArray(data["pipelines"]) && data["pipelines"].length === pipelines.length ? { timelineSyncedAt: nowIso } : {},
     ...statusRes.statusSessionMs !== void 0 && !hostError ? { statusSessionMs: statusRes.statusSessionMs } : {},
     repos: effectiveRepos,
     ...effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {},
