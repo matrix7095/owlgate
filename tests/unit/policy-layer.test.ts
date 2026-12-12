@@ -679,6 +679,8 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       };
 
       writeFileSync(join(repo, "README.md"), "# updated\n", "utf8");
+      const preview = (args: string[], orca = fakeOrca) =>
+        runCli(["policy", "test", "--explain", ...args], { cwd: repo, env: {}, orca });
       const mdRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(mdRes.exitCode).toBe(0);
       expect(mdRes.output.data).toEqual(
@@ -691,6 +693,26 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       mkdirSync(join(repo, "src", "kernel"), { recursive: true });
       writeFileSync(join(repo, "src", "kernel", "foo.ts"), "export const a = 1;\n", "utf8");
       const codeRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
+      const working = await preview([]);
+      expect(working.plainText).toMatch(/working tree.*2 files.*risk L0/is);
+      expect(working.plainText).toContain("Quota: unknown");
+      expect(working.plainText).toContain("cross-family");
+      expect(working.plainText).toContain("Review scope is determined at dispatch");
+      expect(codeRes.plainText).toBeUndefined();
+      expect(codeRes.output.data?.["explanation"]).toBeUndefined();
+      const quotas = { ...fakeOrca, listRateLimits: async () => [
+        { agent: "codex", status: "ok" as const, session: { usedPercent: 25, remainingPct: 75 } },
+      ] };
+      const paths = await preview(["--json", "--paths", "src/kernel/foo.ts"], quotas);
+      expect(paths.plainText).toBeUndefined();
+      expect(paths.output.data?.["explanation"]).toEqual(expect.stringMatching(/explicit paths.*lines unknown.*session 75%/is));
+      expect(paths.output.data?.["quota"]).toMatchObject({ sessionRemainingPct: 75 });
+      const exhausted = { ...fakeOrca, listRateLimits: async () => [
+        { agent: "codex", status: "ok" as const, session: { usedPercent: 100, remainingPct: 0 } },
+      ] };
+      const limited = await preview(["--paths", "src/kernel/foo.ts"], exhausted);
+      expect(limited.plainText).toMatch(/exhausted/i);
+      expect(limited.output.data?.["model"]).not.toBe("gpt-6.2-astra");
       expect(codeRes.exitCode).toBe(0);
       expect(codeRes.output.data).toEqual(
         expect.objectContaining({
@@ -721,6 +743,10 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
       const whyDirect = await runCli(["why", "--json"], { cwd: repo, orca: fakeOrca });
       expect(whyDirect.exitCode).toBe(0);
       expect(whyDirect.output.data?.["action"]).toBe("review");
+
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "preview"], { cwd: repo, stdio: "ignore" });
+      expect((await preview([])).plainText).toContain("committed changes");
 
       mkdirSync(join(repo, ".owlgate"), { recursive: true });
       writeFileSync(

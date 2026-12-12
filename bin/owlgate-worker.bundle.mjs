@@ -13787,7 +13787,7 @@ function evaluateMergeTreeCleanSync(input) {
 var PROTOCOL_VERSION = 1;
 
 // src/apps/cli/args.ts
-var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
+var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "explain", "compact", "all", "include-policy", "check", "force"]);
 function parseCliArgs(argv) {
   const positionals = [], flags = /* @__PURE__ */ new Map();
   let json = false;
