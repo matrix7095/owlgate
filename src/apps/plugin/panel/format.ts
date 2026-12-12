@@ -1,5 +1,6 @@
 import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
+import { AGENT_LABELS } from "../policy-utils.js";
 import type {
   FindingView, GuidanceAgentStatus, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, StepVerdict, WorktreePipelineView,
 } from "../v1-panel-service.js";
@@ -309,3 +310,19 @@ export function formatTotalsInline(
   else if (bc.advisories > 0) parts.push(m.timeline_inline_advisories({ count: bc.advisories }, o));
   return parts.join(" · ") || "—";
 }
+
+export const agentLabel = (agent: string): string =>
+  Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent;
+
+export function formatClockTime(iso: string | null | undefined, locale: SupportedLocale = DEFAULT_LOCALE): string {
+  const ms = iso ? Date.parse(iso) : Number.NaN;
+  if (!Number.isFinite(ms)) return m.common_unknown_time({}, { locale });
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export const formatLatencySec = (ms: number | null | undefined): string =>
+  ms == null || !Number.isFinite(ms) ? "—" : ms < 1_000 ? `${Math.round(ms)} ms` : `${(ms / 1_000).toFixed(1)} s`;
+
+export const abbreviateHomePath = (p: string): string =>
+  p.replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+)(?=\/|$)/, "~").replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");

@@ -1,4 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createStarterRubricFile, formatRubricCatalogViews, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
 import {
   computeRubricsBudgetSummary, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay,
   formatRubricsSectionSummary, groupRubricsCatalog, normalizeRubricsDraft, rebaseRubricsDraft,
@@ -251,6 +256,175 @@ describe("Orca panel rubrics helpers & bilingual formatting", () => {
       expect(collectText(remoteRubrics)).toContain("Available on local host only");
     } finally {
       remote.dispose();
+    }
+  });
+
+  it("routes local rubric template creation and open-file actions through the scope-resolved repository across primary-bound, child-bound, and distinct repo selections (F1)", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-panel-rubrics-f1-"));
+    try {
+      const primaryRoot = join(tmp, "repos", "app");
+      const childWorktree = join(tmp, "worktrees", "app-fix");
+      const otherRoot = join(tmp, "repos", "other");
+      const otherAlias = join(tmp, "worktrees", "other-wt");
+      mkdirSync(primaryRoot, { recursive: true });
+      mkdirSync(otherRoot, { recursive: true });
+      mkdirSync(otherAlias, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: primaryRoot });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: primaryRoot });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: primaryRoot });
+      writeFileSync(join(primaryRoot, "README.md"), "hi\n", "utf8");
+      execFileSync("git", ["add", "README.md"], { cwd: primaryRoot });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: primaryRoot });
+      execFileSync("git", ["worktree", "add", "-q", "-b", "fix", childWorktree], { cwd: primaryRoot });
+      const realPrimary = realpathSync(primaryRoot);
+      const realChild = realpathSync(childWorktree);
+      const inherited = createStarterRubricFile(realPrimary, "adr-discipline");
+      expect(inherited.ok).toBe(true);
+      expect(existsSync(join(realChild, ".owlgate", "rubrics"))).toBe(false);
+
+      const loadViews = (repoRoot: string): readonly RubricCatalogItemView[] =>
+        formatRubricCatalogViews(loadRubricCatalog({ repoRoot, repoMode: "worktree", ignoreGlobal: true }).docs);
+
+      const runCase = async (cfg: {
+        readonly label: string;
+        readonly repos: V1PanelSnapshot["repos"];
+        readonly settingsScope: string;
+        readonly slug: string;
+        readonly realCreate?: boolean;
+        readonly followWorkspace?: boolean;
+      }) => {
+        let currentCatalog = loadViews(realChild);
+        const makeSnap = (): V1PanelSnapshot => ({
+          ...makeSnapshot("local"),
+          repos: cfg.repos,
+          repoRoot: realChild,
+          rubricsCatalog: currentCatalog,
+        });
+        const openCalls: Array<{ readonly worktreePath?: string; readonly file?: string }> = [];
+        const createCalls: Array<{ readonly repoRoot?: string; readonly slug?: string }> = [];
+        const h = mountPanel({
+          requests: {
+            "v1.workspaceHost": () => ({ hostId: "local", workspaceId: "ws-1", repoRoot: realChild, worktreePath: realChild, displayName: "app-fix", branch: "fix" }),
+            "v1.snapshot": () => makeSnap(),
+            "v1.config.show": (p: unknown) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: BASE_POLICY, rubricsCatalog: currentCatalog }),
+            "v1.models.list": () => ({ ok: true, hostId: "local", models: [] }),
+            "v1.quotas.list": () => ({ ok: true, hostId: "local", agents: [] }),
+            "v1.openFile": (p: unknown) => {
+              openCalls.push(p as { worktreePath?: string; file?: string });
+              return { ok: true };
+            },
+            "v1.rubrics.createTemplate": (p: unknown) => {
+              const req = p as { repoRoot?: string; slug?: string };
+              createCalls.push(req);
+              if (cfg.realCreate && req.repoRoot && req.slug) {
+                const created = createStarterRubricFile(req.repoRoot, req.slug);
+                expect(created.ok).toBe(true);
+                currentCatalog = loadViews(realChild);
+              }
+              return { ok: true, id: `repo/${req.slug ?? cfg.slug}`, snapshot: makeSnap() };
+            },
+          },
+          locale: "en",
+          initialStorage: {
+            panelTab: "settings",
+            settingsTab: "review",
+            settingsScope: cfg.settingsScope,
+            activeHost: "local",
+            ...(cfg.followWorkspace !== undefined ? { followWorkspace: cfg.followWorkspace } : {}),
+          },
+        });
+        try {
+          h.setup();
+          await flush();
+          let tree = h.render(`f1:${cfg.label}:init`);
+          const rubricsSection = findNodes(tree, (n) => n.type === "Collapsible" && n.props["title"] === "Rubrics")[0]!;
+          const customRow = findNodes(
+            rubricsSection,
+            (n) => n.type === "ListItem" && typeof n.props["onPress"] === "function" && collectText(n).includes("adr-discipline"),
+          )[0]!;
+          expect(customRow).toBeDefined();
+          h.press(customRow);
+          await flush();
+
+          tree = h.render(`f1:${cfg.label}:expanded`);
+          const openBtn = findNodes(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === "Open file",
+          )[0]!;
+          expect(openBtn).toBeDefined();
+          h.press(openBtn);
+          await flush();
+
+          const newBtn = findNodes(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === "+ New rubric template",
+          )[0]!;
+          expect(newBtn).toBeDefined();
+          h.press(newBtn);
+          await flush();
+
+          tree = h.render(`f1:${cfg.label}:new-open`);
+          const slugInput = findNodes(
+            tree,
+            (n) => n.type === "Input" && typeof n.props["onChange"] === "function" && String(n.props["placeholder"] ?? "").includes("sql-safety"),
+          )[0]!;
+          expect(slugInput).toBeDefined();
+          (slugInput.props["onChange"] as (v: string) => void)(cfg.slug);
+          await flush();
+
+          tree = h.render(`f1:${cfg.label}:slug-typed`);
+          const createBtn = findNodes(
+            tree,
+            (n) => n.type === "Button" && typeof n.props["onPress"] === "function" && collectText(n) === "Create",
+          )[0]!;
+          expect(createBtn).toBeDefined();
+          h.press(createBtn);
+          await flush();
+
+          const finalTree = h.render(`f1:${cfg.label}:after-create`);
+          return { openCalls, createCalls, finalText: collectText(finalTree) };
+        } finally {
+          h.dispose();
+        }
+      };
+
+      const primaryBound = await runCase({
+        label: "primary-bound-global",
+        repos: [{ path: realPrimary, name: "app", aliasPaths: [realChild], hasOverride: false }],
+        settingsScope: "__global__",
+        slug: "sql-safety",
+        realCreate: true,
+      });
+      expect(primaryBound.openCalls[0]?.worktreePath).toBe(realPrimary);
+      expect(primaryBound.createCalls[0]?.repoRoot).toBe(realPrimary);
+      expect(existsSync(join(realChild, ".owlgate", "rubrics"))).toBe(false);
+      expect(existsSync(join(realPrimary, ".owlgate", "rubrics", "sql-safety.md"))).toBe(true);
+      expect(primaryBound.finalText).toContain("adr-discipline");
+      expect(primaryBound.finalText).toContain("sql-safety");
+
+      const childBound = await runCase({
+        label: "child-bound-global",
+        repos: [{ path: realChild, name: "app-fix", aliasPaths: [realPrimary], hasOverride: false }],
+        settingsScope: "__global__",
+        slug: "child-check",
+      });
+      expect(childBound.openCalls[0]?.worktreePath).toBe(realChild);
+      expect(childBound.createCalls[0]?.repoRoot).toBe(realChild);
+
+      const distinctSelected = await runCase({
+        label: "distinct-selected-repo",
+        repos: [
+          { path: realPrimary, name: "app", aliasPaths: [realChild], hasOverride: false },
+          { path: otherRoot, name: "other", aliasPaths: [otherAlias], hasOverride: false },
+        ],
+        settingsScope: otherAlias,
+        slug: "other-check",
+        followWorkspace: false,
+      });
+      expect(distinctSelected.openCalls[0]?.worktreePath).toBe(otherRoot);
+      expect(distinctSelected.createCalls[0]?.repoRoot).toBe(otherRoot);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
