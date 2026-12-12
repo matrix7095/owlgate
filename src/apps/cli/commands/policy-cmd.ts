@@ -2,18 +2,19 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { getMergeBase, resolveDefaultBranchAndTarget, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
+import { getMergeBase, resolveHeadSha, resolveDefaultBranchAndTarget, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
 import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
+import { parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import {
-  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, withV1Store,
+  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
 } from "./review-helpers.js";
 
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
@@ -189,17 +190,47 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
   }
 
   if (target) {
-    const found = withV1Store(ctx, (s) => s.findByShaOrCaseId(target));
+    const root = stringFlag(args.flags, "repo-root");
+    const found = withV1Store(ctx, (s) => {
+      const direct = s.getCase(target);
+      if (direct) return { caseRecord: direct, round: s.listRounds(target).at(-1) ?? null, byId: true };
+      let repo: string | undefined, ref = target;
+      try {
+        const resolved = resolveRepoContext(root ?? ctx.cwd);
+        repo = resolved.repo;
+        if (target === "HEAD") ref = resolveHeadSha(resolved.repoRoot);
+      } catch {
+        if (target === "HEAD" || root) return "unresolved" as const;
+      }
+      const hit = s.findByCommit(ref, repo);
+      return hit && hit !== "ambiguous" ? { ...hit, byId: false } : hit;
+    });
+    if (found === "unresolved") return errorOutput("why", "UNRESOLVED_REF", `Cannot resolve "${target}" in this repository.`, 2);
+    if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2);
     if (found) {
-      const { caseRecord: c, round: r } = found;
+      const { caseRecord: c, round: r, byId } = found;
+      const result = parseRoundResultJson(r?.result);
+      const verdict = result?.["verdict"];
+      const skipped = result?.["skipped"] === true;
+      const planResult = result?.["effective_result"] ?? result?.["result"];
+      let status: string = c.status;
+      if (!byId && c.role === "reviewer") {
+        status = skipped ? "skipped" : verdict === "PASS" || verdict === "BLOCK" ? verdict.toLowerCase() : "unknown";
+      } else if (!byId && c.kind === "plan") {
+        status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : "unknown";
+      }
       const payload: Record<string, unknown> = {
-        source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status: c.status,
-        round: r?.round ?? c.round, headSha: r?.headSha ?? c.lastReviewedSha, action: c.status,
+        source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
+        round: r?.round ?? (byId ? c.round : null), headSha: r?.headSha ?? c.lastReviewedSha, action: status,
+        ...(!byId ? { caseStatus: c.status } : {}),
+        ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(r?.agent ? { agent: r.agent } : {}), ...(r?.model ? { model: r.model } : {}),
         ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
       };
-      return okOutput("why", { ...payload, summary: buildHumanSummary(payload) });
+      const current = status !== c.status ? ` | Current case: ${c.status}` : "";
+      return okOutput("why", { ...payload, summary: buildHumanSummary(payload) + current },
+        status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined);
     }
   }
 

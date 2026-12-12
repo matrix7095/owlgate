@@ -55,7 +55,11 @@ owlgate why HEAD
   ```
 - If `.owlgate/policy.yaml` has a syntax/schema error (other than a retired key), `git push` is **not** blocked; Orca notifies you to fix the config.
 
+For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the matching round. An earlier commit can show `block` while `caseStatus` is now `pass`. Missing verdicts show `unknown`. For skipped rounds, `policySkip` identifies policy skips. Query by case ID for current status. Check `source` for a policy preview when no record matches.
+
 ## CLI Reference (v1)
+
+Use `owlgate --help` or `owlgate <command> --help` to inspect commands without running them. Use `owlgate --version` to check the CLI version.
 
 | Command | Description |
 |---|---|
@@ -88,6 +92,8 @@ owlgate why HEAD
 `0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
 
 `owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
+
+Reports count all cases updated and delegated decisions created since the cutoff. Plan coverage uses recorded approvals available when the review began. `reviews.unconfirmed` is a subset of `withoutApprovedPlan`. See `planCoverage[].unconfirmed` for missing evidence.
 
 ## Orca Plugin Panel
 

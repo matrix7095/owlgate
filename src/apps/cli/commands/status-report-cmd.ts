@@ -9,6 +9,7 @@ import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, reso
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
@@ -210,32 +211,56 @@ export function handleV1Report(
   const sinceIso = new Date(sinceMs).toISOString();
 
   return withV1Store(ctx, (store) => {
-    const cases = store.listCases({ limit: 500 }).filter((c) => Date.parse(c.updatedAt) >= sinceMs);
+    const cases = store.listCases({ sinceIso });
+    const rounds = store.reportRounds(sinceIso);
+    const priorVerdicts = store.reportPriorVerdicts(sinceIso);
+    const watchpoints = store.reportWatchpoints(sinceIso);
     const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
     const passed = reviews.filter((c) => c.status === "pass"), blocked = reviews.filter((c) => c.status === "block");
     const skipped = reviews.filter((c) => c.status === "skipped"), tampered = reviews.filter((c) => c.status === "tampered");
     const humanNeeded = cases.filter((c) => c.status === "human");
 
-    const approvedPlanByBranch = new Map<string, string>();
-    for (const c of store.listCases({ role: "oracle", kind: "plan", limit: 500 })) {
-      if (c.status === "approve" && c.branch && !approvedPlanByBranch.has(`${c.repo}::${c.branch}`)) approvedPlanByBranch.set(`${c.repo}::${c.branch}`, c.caseId);
+    const planKey = (c: CaseRecord) => JSON.stringify([c.repo, c.planPath, c.planHash]);
+    const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
+    for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" })) {
+      const last = rounds.get(c.caseId);
+      if (!c.planHash || !c.planPath || !last?.endedAt) continue;
+      const result = parseRoundResultJson(last.result);
+      if ((result?.["effective_result"] ?? result?.["result"]) !== "APPROVE" || result?.["plan_hash"] !== c.planHash) continue;
+      const key = planKey(c), list = plans.get(key) ?? [];
+      list.push({ plan: c, approvedAt: Date.parse(last.endedAt) });
+      plans.set(key, list);
     }
+    for (const list of plans.values()) list.sort((a, b) => b.approvedAt - a.approvedAt);
 
     const sameFamilyCases: string[] = [], skipDetails: Array<{ readonly caseId: string; readonly branch: string | null; readonly reason: string }> = [];
     const reviewPlanCoverage = reviews.map((c) => {
-      const last = store.listRounds(c.caseId).at(-1) ?? null;
+      const last = rounds.get(c.caseId) ?? null;
       if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
       if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
-      return { caseId: c.caseId, branch: c.branch, planCaseId: c.branch ? (approvedPlanByBranch.get(`${c.repo}::${c.branch}`) ?? null) : null };
+      const result = parseRoundResultJson(last?.result);
+      const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
+        (c.status === "human" && last.result === null && !last.agent));
+      const evidence = retained ? priorVerdicts.get(c.caseId) :
+        last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
+      const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;
+      const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
+      const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
+      const approval = sameBranch ?? eligible?.find(({ plan }) =>
+        plan.worktreePath === c.worktreePath && isRenamedWorktreeLineage(c.worktreePath, plan, evidence?.headSha ?? null));
+      const planCaseId = approval?.plan.caseId ?? null;
+      const unconfirmed = !planCaseId && Boolean(c.planHash || c.planPath || !last);
+      return { caseId: c.caseId, branch: c.branch, planCaseId, unconfirmed };
     });
     const plannedCount = reviewPlanCoverage.filter((r) => r.planCaseId !== null).length;
 
+    const unconfirmed = reviewPlanCoverage.filter((r) => r.unconfirmed).length;
     const oracleSummary = oracles.map((c) => {
-      const last = store.listRounds(c.caseId).at(-1) ?? null, parsed = parseRoundResultJson(last?.result);
+      const last = rounds.get(c.caseId) ?? null, parsed = parseRoundResultJson(last?.result);
       const softLanded = parsed?.["soft_landed"] === true, rawMax = parsed?.["plan_max_rounds"];
       const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;
       const wp = c.kind === "plan" && softLanded
-        ? store.listFindings(c.caseId, "open").filter((f) => f.severity === "blocker").map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
+        ? (watchpoints.get(c.caseId) ?? []).map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
       return {
         caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds, softLanded,
         advisoryWatchpointIds: wp.map((w) => w.id), advisoryWatchpoints: wp, target: c.planPath ?? c.branch ?? c.caseId,
@@ -243,8 +268,9 @@ export function handleV1Report(
       };
     });
 
-    const delegationDecisions = store.listDelegationDecisions({ sinceIso, limit: 100 }).map((d) => {
-      const c = store.getCase(d.caseId);
+    const decisionCases = store.reportDecisionCases(sinceIso);
+    const delegationDecisions = store.listDelegationDecisions({ sinceIso }).map((d) => {
+      const c = decisionCases.get(d.caseId);
       let compensation: Record<string, unknown> | null = null;
       if (d.compensationJson) try { compensation = JSON.parse(d.compensationJson) as Record<string, unknown>; } catch {}
       return {
@@ -258,7 +284,7 @@ export function handleV1Report(
 
     const summary = {
       since: sinceIso, totalCases: cases.length,
-      reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount },
+      reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
       planCoverage: reviewPlanCoverage,
       oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
       delegationDecisions,
@@ -270,7 +296,7 @@ export function handleV1Report(
     const lines = [
       `OwlGate Report (since ${sinceIso})`,
       `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
-      `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount}`,
+      `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount} (including ${unconfirmed} unconfirmed)`,
       `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
       ...(rubricStats.length > 0 ? [
         `- Rubric effectiveness: ${rubricStats.length} active rubric(s)`,
@@ -292,7 +318,7 @@ export function handleV1Report(
         ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),
       ]),
       `- Human attention needed: ${humanNeeded.length}`,
-      ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : "unplanned"}`),
+      ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : r.unconfirmed ? "unconfirmed" : "unplanned"}`),
       ...skipDetails.map((s) => `  · Skipped ${s.branch ?? s.caseId}: ${s.reason}`),
       ...humanNeeded.map((h) => `  · Human needed [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
     ];

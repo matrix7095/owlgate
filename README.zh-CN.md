@@ -55,7 +55,11 @@ owlgate why HEAD
   ```
 - `.owlgate/policy.yaml` 写错时（已移除的旧配置键除外），钩子与 `check-push` **不会**阻断 `git push`，只发通知提醒修复配置。
 
+用 `owlgate why HEAD` 或提交号查询审查时，`status` 和 `action` 表示该轮结论。例如旧提交为 `block`，当前任务的 `caseStatus` 为 `pass`。缺少结论时显示 `unknown`。跳过审查时，`policySkip` 标明是否由策略跳过。用任务编号查询当前状态。查不到记录时，检查 `source` 是否为策略试跑。
+
 ## v1 全部 CLI 命令
+
+用 `owlgate --help` 或 `owlgate <command> --help` 查看帮助。查看帮助不会执行命令。用 `owlgate --version` 查看版本。
 
 | 命令 | 说明 |
 |---|---|
@@ -88,6 +92,8 @@ owlgate why HEAD
 `0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
 
 `owlgate status --repo-root <path>` 在仓库无效时返回错误。指定 `--all` 时仍返回主机汇总并提示路径无效。Git 无法确定比较基点时，命令行省略改动统计并说明原因。
+
+晨报统计起始时刻以来更新的所有任务和创建的托管决定。方案覆盖率只计入审查开始时有批准依据的方案。`reviews.unconfirmed` 是 `withoutApprovedPlan` 中缺少证据的数量，明细见 `planCoverage[].unconfirmed`。
 
 ## Orca 插件面板
 

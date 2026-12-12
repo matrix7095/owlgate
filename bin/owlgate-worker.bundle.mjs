@@ -11918,7 +11918,7 @@ var SqliteV1Store = class {
       ["branch = ?", filter.branch],
       ["worktree_path = ?", filter.worktreePath ? normalizeWorktreePath(filter.worktreePath) : void 0],
       ["status = ?", filter.status],
-      ["updated_at >= ?", filter.sinceIso]
+      ["julianday(updated_at) >= julianday(?)", filter.sinceIso]
     ]) if (val) {
       clauses.push(clause);
       params.push(val);
@@ -11929,18 +11929,33 @@ var SqliteV1Store = class {
   }
   findByShaOrCaseId(ref) {
     const direct = this.getCase(ref);
-    if (direct) return { caseRecord: direct, round: this.listRounds(direct.caseId).at(-1) ?? null };
-    const roundRow = this.getRow("SELECT * FROM rounds WHERE head_sha = ? OR head_sha LIKE ? ORDER BY started_at DESC, round DESC LIMIT 1", ref, `${ref}%`);
-    if (roundRow) {
-      const r = mapRoundRow(roundRow), c = this.getCase(r.caseId);
-      if (c) return { caseRecord: c, round: r };
-    }
-    const caseRow = this.getRow("SELECT * FROM cases WHERE last_reviewed_sha = ? OR last_reviewed_sha LIKE ? ORDER BY updated_at DESC LIMIT 1", ref, `${ref}%`);
-    if (caseRow) {
-      const c = mapCaseRow(caseRow);
-      return { caseRecord: c, round: this.listRounds(c.caseId).at(-1) ?? null };
-    }
-    return null;
+    if (direct) return { caseRecord: direct, round: this.listRounds(ref).at(-1) ?? null };
+    const match = this.findByCommit(ref);
+    return match === "ambiguous" ? null : match;
+  }
+  findByCommit(ref, repo) {
+    if (!/^[a-f0-9]{4,64}$/i.test(ref)) return null;
+    const pattern = ref.toLowerCase() + "%";
+    const scope = repo ? " AND c.repo = ?" : "";
+    const params = repo ? [pattern, repo] : [pattern];
+    const matches = this.allRows(`
+      WITH candidates AS (
+        SELECT c.case_id, c.role, r.round, r.head_sha AS sha, r.started_at AS ts
+        FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE r.head_sha LIKE ?${scope}
+        UNION ALL
+        SELECT c.case_id, c.role, NULL, c.last_reviewed_sha, c.updated_at
+        FROM cases c WHERE c.last_reviewed_sha LIKE ?${scope}
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (
+          PARTITION BY lower(sha) ORDER BY (role = 'reviewer') DESC, (round IS NOT NULL) DESC, ts DESC, round DESC, case_id DESC
+        ) AS priority FROM candidates
+      ) SELECT case_id, round FROM ranked WHERE priority = 1 LIMIT 2`, ...params, ...params);
+    if (matches.length > 1) return "ambiguous";
+    const row = matches[0];
+    if (!row) return null;
+    const caseRecord = this.getCase(String(row["case_id"]));
+    const round = optNum(row, "round");
+    return caseRecord ? { caseRecord, round: round === null ? null : this.getRound(caseRecord.caseId, round) } : null;
   }
   upsertRound(r) {
     this.db.prepare(
@@ -11967,8 +11982,44 @@ var SqliteV1Store = class {
     const rows = status ? this.allRows("SELECT * FROM findings WHERE case_id = ? AND status = ? ORDER BY finding_id ASC", caseId, status) : this.allRows("SELECT * FROM findings WHERE case_id = ? ORDER BY finding_id ASC", caseId);
     return rows.map(mapFindingRow);
   }
+  reportPriorVerdicts(sinceIso) {
+    const rows = this.allRows(`
+      WITH evidence AS (
+        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority
+        FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round
+        WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human')
+          AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')
+      ) SELECT * FROM evidence WHERE priority = 1`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapRoundRow(row)]));
+  }
+  reportRounds(sinceIso) {
+    const rows = this.allRows(`
+      SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+      WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapRoundRow(row)]));
+  }
+  reportDecisionCases(sinceIso) {
+    const rows = this.allRows(`
+      SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id
+      WHERE julianday(d.created_at) >= julianday(?)`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapCaseRow(row)]));
+  }
+  reportWatchpoints(sinceIso) {
+    const rows = this.allRows(`
+      SELECT f.* FROM findings f JOIN cases c ON f.case_id = c.case_id
+      WHERE julianday(c.updated_at) >= julianday(?) AND c.kind = 'plan' AND f.status = 'open' AND f.severity = 'blocker'
+      ORDER BY f.finding_id`, sinceIso);
+    const byCase = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const finding = mapFindingRow(row);
+      const list = byCase.get(finding.caseId) ?? [];
+      list.push(finding);
+      byCase.set(finding.caseId, list);
+    }
+    return byCase;
+  }
   listRubricStats(sinceIso) {
-    const sql = sinceIso ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND c.updated_at >= ? GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC" : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
+    const sql = sinceIso ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND julianday(c.updated_at) >= julianday(?) GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC" : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
     const rows = sinceIso ? this.allRows(sql, sinceIso) : this.allRows(sql);
     return rows.map((r) => {
       const total = Number(r["total"] ?? 0);
@@ -12065,7 +12116,7 @@ var SqliteV1Store = class {
   listDelegationDecisions(filter = {}) {
     const clauses = [], params = [];
     if (filter.sinceIso) {
-      clauses.push("created_at >= ?");
+      clauses.push("julianday(created_at) >= julianday(?)");
       params.push(filter.sinceIso);
     }
     if (filter.reviewStatus) {

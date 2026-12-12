@@ -8,8 +8,120 @@ import { runGit } from "../../src/adapters/git/index.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
 
 describe("CLI unknown commands, status/report/config", () => {
+  it("keeps approval lineage and the last reviewed round across skips and escalation", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-lineage-"));
+    const v1DbPath = join(cwd, "report.sqlite"), store = new SqliteV1Store(v1DbPath);
+    const since = "2026-10-01T00:00:00Z";
+    try {
+      runGit(cwd, ["init", "-b", "old"]);
+      runGit(cwd, ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial"]);
+      const head = runGit(cwd, ["rev-parse", "HEAD"]);
+      runGit(cwd, ["branch", "-m", "renamed"]);
+      const base = { repo: "test/project", worktreePath: cwd, baseSha: null, lastReviewedSha: head,
+        planHash: "shared", planPath: "/shared", createdAt: since, updatedAt: since };
+      const insert = store.db.prepare("INSERT INTO rounds(case_id,round,head_sha,trigger,reason,result,started_at,ended_at) VALUES (?,?,?,'manual',?,?,?,?)");
+      for (const [branch, minute] of [["old", 0], ["A", 1], ["B", 2], ["A", 4]] as const) {
+        const caseId = "plan-" + minute, ts = "2026-10-01T00:0" + minute + ":00Z";
+        store.upsertCase({ ...base, caseId, role: "oracle", kind: "plan", status: "approve", branch, round: 1,
+          worktreePath: branch === "old" ? cwd : join(cwd, branch), updatedAt: ts });
+        insert.run(caseId, 1, head, "plan", '{"result":"APPROVE","plan_hash":"shared"}', ts, ts);
+      }
+      for (const [branch, status] of [["A", "skipped"], ["A", "human"], ["renamed", "pass"], ["other", "block"]] as const) {
+        const extra = status === "skipped" || status === "human";
+        const ts = "2026-10-01T00:03:00Z", end = "2026-10-01T00:05:00Z";
+        store.upsertCase({ ...base, caseId: status, role: "reviewer", kind: "review", status, branch, round: extra ? 2 : 1,
+          worktreePath: branch === "renamed" ? cwd : join(cwd, branch), updatedAt: end });
+        insert.run(status, 1, head, "review", status === "pass" ? '{"verdict":"PASS"}' : '{"verdict":"BLOCK"}', ts, ts);
+        if (extra) insert.run(status, 2, head, "later action", status === "skipped" ? '{"skipped":true}' : null, end, end);
+      }
+      const report = await runCli(["report", "--since", since], { cwd, v1DbPath });
+      expect(report.output.data?.["reviews"]).toMatchObject({ total: 4, withApprovedPlan: 3, unconfirmed: 1, skipped: 1 });
+      expect(report.output.data?.["skips"]).toEqual([expect.objectContaining({ reason: "later action" })]);
+      expect(report.output.data?.["planCoverage"]).toEqual(expect.arrayContaining([
+        ...["skipped", "human"].map((caseId) => expect.objectContaining({ caseId, planCaseId: "plan-1" })),
+        expect.objectContaining({ caseId: "pass", planCaseId: "plan-0" }),
+        expect.objectContaining({ caseId: "block", planCaseId: null }),
+      ]));
+      expect(report.plainText?.match(/A: planned plan-1/g)).toHaveLength(2);
+      expect(report.plainText).toContain("renamed: planned plan-0");
+      expect(report.plainText).toContain("other: unconfirmed");
+    } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it("counts all in-window cases and decisions and uses only plans approved when the review began", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-period-"));
+    const v1DbPath = join(cwd, "report.db");
+    const store = new SqliteV1Store(v1DbPath);
+    const since = "2026-10-01T00:00:00.000Z";
+    try {
+      const base = {
+        role: "reviewer", kind: "review", repo: "local/demo", branch: "feature", worktreePath: cwd,
+        status: "pass", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null,
+        createdAt: since, updatedAt: since,
+      } as const;
+      const addRound = store.db.prepare("INSERT INTO rounds(case_id, round, trigger, reason, result, started_at, ended_at) VALUES (?, 1, 'manual', 'test', ?, ?, ?)");
+      store.db.exec("BEGIN");
+      for (let i = 0; i < 501; i++) {
+        const caseId = "r-" + i;
+        store.upsertCase({ ...base, caseId, ...(i < 4 ? { planHash: "abc", planPath: "/p" } : {}), ...(i === 3 ? { round: 2 } : {}) });
+        addRound.run(caseId, '{"verdict":"PASS"}', i === 1 ? "2026-09-01T00:00:00Z" : since, since);
+      }
+      for (const [caseId, hash, ended] of [
+        ["earlier", "abc", "2026-09-30T23:59:59Z"],
+        ["different", "def", "2026-09-30T23:59:59.900Z"],
+        ["future", "abc", "2026-10-02T00:00:00Z"],
+      ] as const) {
+        store.upsertCase({ ...base, caseId, kind: "plan", role: "oracle", status: "approve", planHash: hash, planPath: "/p", updatedAt: ended });
+        addRound.run(caseId, JSON.stringify({ result: "APPROVE", plan_hash: hash }), ended, ended);
+      }
+      store.upsertCase({ ...base, caseId: "offset", updatedAt: "2026-10-01T00:30:00+01:00" });
+      for (let i = 0; i < 101; i++) {
+        const caseId = "d-" + i;
+        store.upsertCase({ ...base, caseId, role: "oracle", kind: "decide", status: "decided" });
+        store.upsertDelegationDecision({ caseId, leaseId: null, route: "oracle", optionId: "A", confidence: null, rationale: null,
+          compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: since });
+      }
+      store.db.exec("COMMIT");
+      const report = await runCli(["report", "--since", since], { cwd, v1DbPath });
+      expect(report.output.data?.["totalCases"]).toBe(603);
+      expect(report.output.data?.["delegationDecisions"]).toHaveLength(101);
+      expect(report.output.data?.["reviews"]).toMatchObject({ total: 501, withApprovedPlan: 2, withoutApprovedPlan: 499, unconfirmed: 2 });
+      expect(report.output.data?.["planCoverage"]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ caseId: "r-0", planCaseId: "earlier" }),
+        expect.objectContaining({ caseId: "r-1", planCaseId: null }),
+        expect.objectContaining({ caseId: "r-3", planCaseId: null }),
+      ]));
+      expect(report.plainText).toContain("101 total (101 pending review)");
+    } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it("shows help before dispatch and validates pause, resume and report before opening the ledger", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-help-"));
+    const ctx = { cwd, v1DbPath: join(cwd, "test.sqlite") };
+    try {
+      for (const args of [["pause", "--help"], ["resume", "-h"], ["init", "--help"], ["review", "-h"],
+        ["policy", "test", "--help"], ["oracle", "plan", "--help"], ["report", "--since", "--help"]]) {
+        expect((await runCli(args, ctx)).output, args.join(" ")).toMatchObject({ command: "help", ok: true });
+      }
+      for (const args of [["pause", "--typo"], ["resume", "now"], ["report", "--sinc", "today"],
+        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"]]) {
+        expect((await runCli(args, ctx)).exitCode, args.join(" ")).toBe(2);
+      }
+      expect(existsSync(ctx.v1DbPath)).toBe(false);
+      expect(existsSync(join(cwd, ".owlgate"))).toBe(false);
+      expect(parseCliArgs(["review", "--reason=-h"]).flags.get("reason")).toBe("-h");
+      expect((await runCli(["--version"], ctx)).output).toEqual((await runCli(["version"], ctx)).output);
+      expect((await runCli(["report", "--since=2026-10-01"], ctx)).exitCode).toBe(0);
+      await runCli(["pause"], ctx);
+      await runCli(["resume", "--help"], ctx);
+      const store = new SqliteV1Store(ctx.v1DbPath);
+      try { expect(store.getSetting("paused")).toBe("1"); } finally { store.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it("rejects unknown commands with exit code 1 and UNKNOWN_COMMAND", async () => {
     expect(typeof runCliMain).toBe("function");
 
@@ -193,11 +305,11 @@ describe("CLI unknown commands, status/report/config", () => {
     }
   });
 
-  it("does not read stdin or hang on non-stdin commands when stdin is an open non-TTY pipe", async () => {
+  it.each(["version", "why", "check-push", "remind"])("does not wait for an open pipe on %s version/help", async (cmd) => {
     const cliEntry = join(process.cwd(), "src", "apps", "cli", "index.ts");
     const result = await new Promise<{ readonly code: number | null; readonly stdout: string; readonly timedOut: boolean }>(
       (resolvePromise) => {
-        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, "version", "--json"], {
+        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, cmd, ...(cmd === "version" ? [] : ["--help"]), "--json"], {
           cwd: process.cwd(),
           stdio: ["pipe", "pipe", "pipe"],
         });
@@ -213,7 +325,7 @@ describe("CLI unknown commands, status/report/config", () => {
           child.kill("SIGKILL");
           resolvePromise({ code: null, stdout, timedOut: true });
         }, 5_000);
-        child.once("exit", (code) => {
+        child.once("close", (code) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -225,7 +337,7 @@ describe("CLI unknown commands, status/report/config", () => {
     expect(result.code).toBe(0);
     const parsed = JSON.parse(result.stdout) as { ok?: boolean; command?: string };
     expect(parsed.ok).toBe(true);
-    expect(parsed.command).toBe("version");
+    expect(parsed.command).toBe(cmd === "version" ? "version" : "help");
   });
 
   it("supports config show/set/unset/promote, --expect-hash conflict, OWLGATE_ACTIVE block, and minimal init inheritance", async () => {
