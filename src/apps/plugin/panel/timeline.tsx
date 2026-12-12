@@ -61,7 +61,7 @@ export function Chip(p: { readonly tone?: PanelTone; readonly label: string; rea
     <Box
       direction="row"
       align="center"
-      shrink={!p.fit}
+      shrink={false}
       {...(p.fit ? { minWidth: 0, maxWidth: "100%" as const } : {})}
       paddingX={p.pill ? "sm" : "xs"}
       paddingY="none"
