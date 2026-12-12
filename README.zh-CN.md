@@ -92,14 +92,14 @@ owlgate why HEAD
 | `owlgate dispute <case_id> <finding_id> --reason <text>` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值自动进入 Oracle 仲裁 |
 | `owlgate policy test [--event <e>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
-| `owlgate status [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
-| `owlgate report [--since <iso>] [--usage] [--json]` | 周期/晨间简报，供 Orca automation 定时调用（含各准则撤销误报率统计） |
+| `owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
+| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | 周期/晨间简报或 30 天项目质量汇总（含各准则撤销误报率统计） |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
 | `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
-| `owlgate config show\|set\|unset\|promote\|path` | 查看或修改全局与仓库两层策略配置 |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity`、`codex`、`opencode`、`pi`） |
+| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
 | `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
 | `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
