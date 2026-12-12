@@ -212,9 +212,13 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       const result = parseRoundResultJson(r?.result);
       const verdict = result?.["verdict"];
       const skipped = result?.["skipped"] === true;
-      const historical = !byId && c.role === "reviewer";
-      const status = !historical ? c.status : skipped ? "skipped"
-        : verdict === "PASS" || verdict === "BLOCK" ? verdict.toLowerCase() : "unknown";
+      const planResult = result?.["effective_result"] ?? result?.["result"];
+      let status: string = c.status;
+      if (!byId && c.role === "reviewer") {
+        status = skipped ? "skipped" : verdict === "PASS" || verdict === "BLOCK" ? verdict.toLowerCase() : "unknown";
+      } else if (!byId && c.kind === "plan") {
+        status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : "unknown";
+      }
       const payload: Record<string, unknown> = {
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
         round: r?.round ?? (byId ? c.round : null), headSha: r?.headSha ?? c.lastReviewedSha, action: status,

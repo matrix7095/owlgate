@@ -1472,6 +1472,15 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
       expect((await runCli(["why", "HEAD"], ctx)).output.error?.code).toBe("UNRESOLVED_REF");
       expect(store.findByCommit("%")).toBeNull();
       expect(store.findByCommit(SHA2, "another/repo")).toBeNull();
+      const plan = { ...existing, caseId: "plan-history", role: "oracle", kind: "plan", status: "approve", round: 2, lastReviewedSha: SHA1 } as const;
+      const prior = "a".repeat(40);
+      store.upsertCase(plan);
+      store.upsertRound({ ...round, caseId: plan.caseId, headSha: prior, result: '{"result":"REVISE"}' });
+      store.upsertRound({ ...round, caseId: plan.caseId, round: 2, headSha: SHA1, result: '{"result":"REVISE","effective_result":"APPROVE"}' });
+      expect((await runCli(["why", prior], ctx)).output.data).toMatchObject({ status: "revise", action: "revise", caseStatus: "approve" });
+      expect((await runCli(["why", SHA1], ctx)).output.data).toMatchObject({ status: "approve", round: 2 });
+      store.upsertRound({ ...round, caseId: plan.caseId, headSha: prior, result: null });
+      expect((await runCli(["why", prior], ctx)).output.data).toMatchObject({ status: "unknown" });
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
