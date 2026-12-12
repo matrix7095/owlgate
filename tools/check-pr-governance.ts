@@ -86,6 +86,7 @@ function main(): void {
       file.startsWith("src/apps/plugin/i18n/generated/") ||
       file.includes("__snapshots__") ||
       file === "package-lock.json" ||
+      file === "pnpm-lock.yaml" ||
       file === "bin/owlgate.bundle.mjs" ||
       file === "bin/owlgate-worker.bundle.mjs"
     ) {

@@ -11,7 +11,7 @@ An Orca scheduled automation runs daily at `04:30` (`Asia/Shanghai`) with a zero
 - **`patch` bump (`0.0.X`) or no change**: skips (`skipped_precheck`, zero agent tokens).
 - **Open sync PR dedup**: skips if an open PR with head branch `chore/sync-showcase-*` already exists (or if `gh pr list` fails).
 
-The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.md` records the version last synced. `npm run docs:check` checks that this watermark exists and is valid SemVer, and never requires it to equal `package.json` `version` so rolling `Version Packages` PRs stay green.
+The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.md` records the version last synced. `pnpm run docs:check` checks that this watermark exists and is valid SemVer, and never requires it to equal `package.json` `version` so rolling `Version Packages` PRs stay green.
 
 ## Agent Sync Procedure
 
@@ -38,6 +38,6 @@ The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.
    - Update `orca-plugin.json` `cover.alt` to match the refreshed cover and add a `patch` changeset in `.changeset/`.
 
 4. **Verify, review, open PR, and merge**:
-   - Run `npm run verify` (includes `npm run docs:check`) and `orca plugin validate .` if `orca` is available.
+   - Run `pnpm run verify` (includes `pnpm run docs:check`) and `orca plugin validate .` if `orca` is available.
    - Run `owlgate review` and ensure `PASS` (re-run after pushing if needed to sync the `owlgate/review` commit status).
    - Push branch `chore/sync-showcase-<version>`, open a PR summarizing updated sections (and refreshed cover changes when `assets/cover.png` changed), and merge into `main` once required checks pass.

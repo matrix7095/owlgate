@@ -71,7 +71,7 @@ function handleMissingOrcaTestRuntime(context: string, detail: string): boolean 
   }
   if (REQUIRE_ORCA_CHECK) {
     throw new Error(
-      `OWLGATE_REQUIRE_ORCA_CHECK=1 requires Orca Desktop test runtime hooks (orca-test-register.mjs / orca-test-hooks.mjs), which are missing on this host during ${context}. Run on WinNAS or via "npm run plugin:check:win".`,
+      `OWLGATE_REQUIRE_ORCA_CHECK=1 requires Orca Desktop test runtime hooks (orca-test-register.mjs / orca-test-hooks.mjs), which are missing on this host during ${context}. Run on WinNAS or via "pnpm run plugin:check:win".`,
     );
   }
   return true;

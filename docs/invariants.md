@@ -1,6 +1,6 @@
 # Security & Correctness Invariants
 
-Every active (non-retired) invariant below maps 1:1 to `tests/invariants/INV-xx.test.ts` (enforced by `npm run check:invariants`).
+Every active (non-retired) invariant below maps 1:1 to `tests/invariants/INV-xx.test.ts` (enforced by `pnpm run check:invariants`).
 Rows marked `v1 已废止` were formally retired in [ADR-0003](./adr/0003-oracle-reviewer-policy-layer.md) and are skipped by `check:invariants`.
 Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` and maintainer review.
 

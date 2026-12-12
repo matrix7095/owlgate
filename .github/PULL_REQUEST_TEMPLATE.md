@@ -4,7 +4,7 @@
 
 ## Verification
 
-- [ ] `npm run verify` passed locally
+- [ ] `pnpm run verify` passed locally
 - [ ] Every new check/rule includes a failing negative sample in `tests/meta/` or `tests/policy/l2/`
 
 ## Changeset
