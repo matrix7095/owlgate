@@ -18293,7 +18293,7 @@ function mergePolicySavePatch(base, next) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.0.4";
+var DEFAULT_RELEASE_TAG = "v4.0.5";
 var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
