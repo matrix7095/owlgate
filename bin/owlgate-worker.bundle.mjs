@@ -18063,7 +18063,128 @@ import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSy
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
+
+// src/apps/plugin/terminal-frames.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { gunzipSync } from "node:zlib";
+var ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
+var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
+var cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
+var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function tryExtractJsonObject(rawText) {
+  const [start, end] = [rawText.indexOf("{"), rawText.lastIndexOf("}")];
+  if (start >= 0 && end > start) {
+    const s = rawText.slice(start, end + 1);
+    try {
+      JSON.parse(s);
+      return s;
+    } catch {
+    }
+  }
+  return null;
+}
+function isMarkedCommandDone(rawLines, nonce) {
+  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
+  const [endRe, errRe] = [new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`), new RegExp(`^@@OG-ERR${suffix}\\b`)];
+  return rawLines.some((raw) => {
+    const t = cleanTerminalLine(raw).trim();
+    return endRe.test(t) || errRe.test(t);
+  });
+}
+function extractChunkedManifest(rawLines, opts = {}) {
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const m2 = re.exec(lines[i].trim());
+    if (!m2) continue;
+    const [totalChars, exitCode, encoding, token] = [Number.parseInt(m2[1], 10), Number.parseInt(m2[2], 10), m2[3], m2[4]];
+    if (Number.isSafeInteger(totalChars) && totalChars > 0 && CHUNK_TOKEN_RE.test(token)) return { totalChars, exitCode, encoding, token };
+  }
+  return null;
+}
+function extractChunkSlice(rawLines, opts = {}) {
+  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc2 = escapeRegExp(suffix);
+  const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc2}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc2}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "Remote paginated temp file was lost; cannot read chunk." };
+  let endIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i].trim())) {
+    endIdx = i;
+    break;
+  }
+  if (endIdx < 0) return { ok: false, error: "Remote chunk end marker not received." };
+  let startIdx = -1;
+  for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i].trim() === sliceMarker) {
+    startIdx = i;
+    break;
+  }
+  if (startIdx < 0) return { ok: false, error: "Remote chunk start marker not received." };
+  return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
+}
+function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
+  const b64 = rawB64.replace(/[^A-Za-z0-9+/=]/g, "");
+  if (b64.length > 0) {
+    try {
+      const buf = Buffer.from(b64, "base64");
+      const jsonText = tryExtractJsonObject((encoding === "gzb64" ? gunzipSync(buf) : buf).toString("utf8").trim());
+      if (jsonText) return { ok: true, jsonText, exitCode };
+    } catch {
+    }
+  }
+  return {
+    ok: false,
+    ...truncated ? { truncated: true } : {},
+    error: truncated ? `Remote output exceeded the 2000-line cap and was truncated; unable to parse full JSON (exit=${exitCode}).` : encoding === "gzb64" ? `Failed to decompress or parse remote CLI compressed output (exit=${exitCode}).` : `Remote CLI Base64 output did not contain valid JSON (exit=${exitCode}).`
+  };
+}
+function extractMarkedCliJson(rawLines, opts = {}) {
+  const lines = rawLines.map(cleanTerminalLine);
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const esc2 = escapeRegExp(suffix);
+  const [errRe, reinitRe, endRe, beginGzB64, beginB64, beginPlain] = [
+    new RegExp(`^@@OG-ERR${esc2}\\s+127\\b`),
+    new RegExp(`^@@OG-REINIT${esc2}\\b`),
+    new RegExp(`^@@OG-END${esc2}\\s+(-?\\d+)\\b`),
+    `@@OG-BEGIN-GZB64${suffix}`,
+    `@@OG-BEGIN-B64${suffix}`,
+    `@@OG-BEGIN${suffix}`
+  ];
+  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "owlgate CLI is not installed on the remote host." };
+  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "Remote sync script expired; terminal must be recreated." };
+  let [endIdx, exitCode] = [-1, 0];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const m2 = endRe.exec(lines[i].trim());
+    if (m2) {
+      endIdx = i;
+      exitCode = Number.parseInt(m2[1], 10);
+      break;
+    }
+  }
+  if (endIdx < 0) {
+    const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
+    return { ok: false, ...notFound ? { cliMissing: true } : {}, error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
+  }
+  let beginIdx = -1;
+  let mode = "plain";
+  for (let i = endIdx - 1; i >= 0; i -= 1) {
+    const t = lines[i].trim();
+    if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
+      beginIdx = i;
+      mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";
+      break;
+    }
+  }
+  if (beginIdx < 0) {
+    return { ok: false, ...opts.truncated ? { truncated: true } : {}, error: opts.truncated ? "Remote output exceeded the 2000-line cap and lost the start marker; unable to parse JSON." : "Remote CLI start marker not received (output may have been truncated)." };
+  }
+  const bodyLines = lines.slice(beginIdx + 1, endIdx);
+  if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
+  for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) {
+    const jsonText = tryExtractJsonObject(cand);
+    if (jsonText) return { ok: true, jsonText, exitCode };
+  }
+  return { ok: false, error: `Remote CLI did not return valid JSON (exit=${exitCode}).` };
+}
 
 // src/apps/shared/panel-status.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -18148,13 +18269,11 @@ var PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 var HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
 var RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
-var ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 var GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
 var FALLBACK_GATE_AGENTS = ["claude", "codex"];
 var [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4];
 var [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [STATUS_FRAME_LIMIT, 9e4, 40];
 var [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384];
-var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 var LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]);
 var STATUS_TITLE = "[owlgate \xB7 status]";
 var MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]);
@@ -18200,8 +18319,6 @@ var inFlightClosePromises = /* @__PURE__ */ new Set();
 var envCommandQueues = /* @__PURE__ */ new Map();
 var sweptOrphanEpochs = /* @__PURE__ */ new Map();
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
-var escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 var pathSegments = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
 var normalizeWinPath = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 var trimOpt = (v) => typeof v === "string" && v.trim() ? v.trim() : void 0;
@@ -19539,119 +19656,6 @@ function buildChunkCleanupCommand(token, isWindows, opts = {}) {
   if (!CHUNK_TOKEN_RE.test(token)) throw new Error(`Invalid chunk token: ${token}`);
   const endSuffix = `-END${opts.nonce ? `:${opts.nonce}` : ""}`;
   return isWindows ? `Remove-Item "$env:TEMP\\og-c-${token}.b64" -Force -EA 0;"@@OG"+"${endSuffix} 0"` : `rm -f "\${TMPDIR:-/tmp}/og-c-${token}.b64"; printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'`;
-}
-function tryExtractJsonObject(rawText) {
-  const [start, end] = [rawText.indexOf("{"), rawText.lastIndexOf("}")];
-  if (start >= 0 && end > start) {
-    const s = rawText.slice(start, end + 1);
-    try {
-      JSON.parse(s);
-      return s;
-    } catch {
-    }
-  }
-  return null;
-}
-function isMarkedCommandDone(rawLines, nonce) {
-  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
-  const [endRe, errRe] = [new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`), new RegExp(`^@@OG-ERR${suffix}\\b`)];
-  return rawLines.some((raw) => {
-    const t = cleanTerminalLine(raw).trim();
-    return endRe.test(t) || errRe.test(t);
-  });
-}
-function extractChunkedManifest(rawLines, opts = {}) {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const m2 = re.exec(lines[i].trim());
-    if (!m2) continue;
-    const [totalChars, exitCode, encoding, token] = [Number.parseInt(m2[1], 10), Number.parseInt(m2[2], 10), m2[3], m2[4]];
-    if (Number.isSafeInteger(totalChars) && totalChars > 0 && CHUNK_TOKEN_RE.test(token)) return { totalChars, exitCode, encoding, token };
-  }
-  return null;
-}
-function extractChunkSlice(rawLines, opts = {}) {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc2 = escapeRegExp(suffix);
-  const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc2}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc2}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "Remote paginated temp file was lost; cannot read chunk." };
-  let endIdx = -1;
-  for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i].trim())) {
-    endIdx = i;
-    break;
-  }
-  if (endIdx < 0) return { ok: false, error: "Remote chunk end marker not received." };
-  let startIdx = -1;
-  for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i].trim() === sliceMarker) {
-    startIdx = i;
-    break;
-  }
-  if (startIdx < 0) return { ok: false, error: "Remote chunk start marker not received." };
-  return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
-}
-function decodeEncodedCliJson(rawB64, encoding, exitCode, truncated = false) {
-  const b64 = rawB64.replace(/[^A-Za-z0-9+/=]/g, "");
-  if (b64.length > 0) {
-    try {
-      const buf = Buffer.from(b64, "base64");
-      const jsonText = tryExtractJsonObject((encoding === "gzb64" ? gunzipSync(buf) : buf).toString("utf8").trim());
-      if (jsonText) return { ok: true, jsonText, exitCode };
-    } catch {
-    }
-  }
-  return {
-    ok: false,
-    ...truncated ? { truncated: true } : {},
-    error: truncated ? `Remote output exceeded the 2000-line cap and was truncated; unable to parse full JSON (exit=${exitCode}).` : encoding === "gzb64" ? `Failed to decompress or parse remote CLI compressed output (exit=${exitCode}).` : `Remote CLI Base64 output did not contain valid JSON (exit=${exitCode}).`
-  };
-}
-function extractMarkedCliJson(rawLines, opts = {}) {
-  const lines = rawLines.map(cleanTerminalLine);
-  const suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const esc2 = escapeRegExp(suffix);
-  const [errRe, reinitRe, endRe, beginGzB64, beginB64, beginPlain] = [
-    new RegExp(`^@@OG-ERR${esc2}\\s+127\\b`),
-    new RegExp(`^@@OG-REINIT${esc2}\\b`),
-    new RegExp(`^@@OG-END${esc2}\\s+(-?\\d+)\\b`),
-    `@@OG-BEGIN-GZB64${suffix}`,
-    `@@OG-BEGIN-B64${suffix}`,
-    `@@OG-BEGIN${suffix}`
-  ];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "owlgate CLI is not installed on the remote host." };
-  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "Remote sync script expired; terminal must be recreated." };
-  let [endIdx, exitCode] = [-1, 0];
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const m2 = endRe.exec(lines[i].trim());
-    if (m2) {
-      endIdx = i;
-      exitCode = Number.parseInt(m2[1], 10);
-      break;
-    }
-  }
-  if (endIdx < 0) {
-    const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
-    return { ok: false, ...notFound ? { cliMissing: true } : {}, error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
-  }
-  let beginIdx = -1;
-  let mode = "plain";
-  for (let i = endIdx - 1; i >= 0; i -= 1) {
-    const t = lines[i].trim();
-    if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
-      beginIdx = i;
-      mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";
-      break;
-    }
-  }
-  if (beginIdx < 0) {
-    return { ok: false, ...opts.truncated ? { truncated: true } : {}, error: opts.truncated ? "Remote output exceeded the 2000-line cap and lost the start marker; unable to parse JSON." : "Remote CLI start marker not received (output may have been truncated)." };
-  }
-  const bodyLines = lines.slice(beginIdx + 1, endIdx);
-  if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
-  for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) {
-    const jsonText = tryExtractJsonObject(cand);
-    if (jsonText) return { ok: true, jsonText, exitCode };
-  }
-  return { ok: false, error: `Remote CLI did not return valid JSON (exit=${exitCode}).` };
 }
 var parseTerminalCursor = (v) => {
   if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return v;
@@ -22398,6 +22402,107 @@ async function runRemoteGuidanceAction(envName, action, agent, ops = {}) {
   return { ok: true, ...parsed ? { status: parsed } : {}, ...warnings.length > 0 ? { warnings } : {}, ...codexTrust ? { codexTrust } : {} };
 }
 
+// src/apps/plugin/worktree-index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function createWorktreeIndex(onPersist) {
+  const workspacePathById = /* @__PURE__ */ new Map(), workspaceHostById = /* @__PURE__ */ new Map();
+  const localRepoIdSet = /* @__PURE__ */ new Set(), byWorktreeId = /* @__PURE__ */ new Map(), pathByWorktreeId = /* @__PURE__ */ new Map();
+  const byRepoId = /* @__PURE__ */ new Map(), byPath = /* @__PURE__ */ new Map();
+  const pathOwnersByNorm = /* @__PURE__ */ new Map(), hostPathsTracked = /* @__PURE__ */ new Map();
+  const indexedPairedHosts = /* @__PURE__ */ new Set(), warmingPairedHosts = /* @__PURE__ */ new Set(), unresolvedRefreshInFlight = /* @__PURE__ */ new Map();
+  const replaceHostPaths = (hostId, normPaths) => {
+    const prev = hostPathsTracked.get(hostId), nextSet = new Set(normPaths.filter(Boolean));
+    if (prev && prev.size === nextSet.size && [...nextSet].every((p) => prev.has(p))) return false;
+    if (prev) for (const p of prev) {
+      const owners = pathOwnersByNorm.get(p);
+      if (owners) {
+        owners.delete(hostId);
+        if (owners.size === 0) pathOwnersByNorm.delete(p);
+      }
+    }
+    for (const norm of nextSet) (pathOwnersByNorm.get(norm) ?? pathOwnersByNorm.set(norm, /* @__PURE__ */ new Set()).get(norm)).add(hostId);
+    hostPathsTracked.set(hostId, nextSet);
+    byPath.clear();
+    for (const [norm, owners] of pathOwnersByNorm) if (owners.size === 1) {
+      const [only] = owners;
+      if (only) byPath.set(norm, only);
+    }
+    return true;
+  };
+  const recordPairedWorktrees = (hostId, worktrees) => {
+    if (!hostId || hostId === "local" || worktrees.length === 0) return;
+    indexedPairedHosts.add(hostId);
+    let changed = false;
+    const normPaths = [];
+    for (const wt of worktrees) {
+      if (wt.id) {
+        if (byWorktreeId.get(wt.id) !== hostId) {
+          byWorktreeId.set(wt.id, hostId);
+          changed = true;
+        }
+        if (wt.path) pathByWorktreeId.set(wt.id, wt.path);
+      }
+      for (const repoId of [extractRepoIdFromWorktreeId(wt.id), wt.repoId]) {
+        if (repoId && byRepoId.get(repoId) !== hostId) {
+          byRepoId.set(repoId, hostId);
+          changed = true;
+        }
+      }
+      const norm = normalizeWorktreePath2(wt.path);
+      if (norm) normPaths.push(norm);
+    }
+    if (replaceHostPaths(hostId, normPaths) || changed) onPersist();
+  };
+  const hydrate = (raw) => {
+    if (!isPlainObject(raw)) return;
+    const idx = raw;
+    const seed = (src, dest) => {
+      if (!isPlainObject(src)) return;
+      for (const [k, v] of Object.entries(src)) {
+        if (typeof v !== "string" || !v.trim() || dest.has(k)) continue;
+        const hk = toHostKey(v);
+        dest.set(k, hk);
+        if (hk !== "local") indexedPairedHosts.add(hk);
+      }
+    };
+    seed(idx.byWorktreeId, byWorktreeId);
+    seed(idx.byRepoId, byRepoId);
+    if (isPlainObject(idx.byPath)) {
+      const byHost = /* @__PURE__ */ new Map();
+      for (const [rawP, v] of Object.entries(idx.byPath)) {
+        if (typeof v !== "string" || !v.trim()) continue;
+        const hk = toHostKey(v), norm = hk === "local" ? null : normalizeWorktreePath2(rawP);
+        if (!norm) continue;
+        indexedPairedHosts.add(hk);
+        (byHost.get(hk) ?? byHost.set(hk, []).get(hk)).push(norm);
+      }
+      for (const [hk, paths] of byHost) if (!hostPathsTracked.has(hk)) replaceHostPaths(hk, paths);
+    }
+  };
+  return {
+    workspacePathById,
+    workspaceHostById,
+    localRepoIdSet,
+    byWorktreeId,
+    pathByWorktreeId,
+    byRepoId,
+    byPath,
+    pathOwnersByNorm,
+    indexedPairedHosts,
+    warmingPairedHosts,
+    unresolvedRefreshInFlight,
+    workspaceLoaded: false,
+    replaceHostPaths,
+    recordPairedWorktrees,
+    hydrate,
+    toPayload: () => ({
+      byWorktreeId: Object.fromEntries(byWorktreeId),
+      byRepoId: Object.fromEntries(byRepoId),
+      byPath: Object.fromEntries([...byPath].filter(([, v]) => v !== "local"))
+    })
+  };
+}
+
 // src/apps/plugin/panel/quota.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
@@ -22589,104 +22694,6 @@ function mergeGlobalIntoRepoPolicy(repoPol, globalPol) {
     oracleCandidates: pick("roles.oracle", repoPol.oracleCandidates, globalPol.oracleCandidates),
     reviewerCandidates: pick("roles.reviewer", repoPol.reviewerCandidates, globalPol.reviewerCandidates),
     rules: pick("rules", repoPol.rules, globalPol.rules)
-  };
-}
-function createWorktreeIndex(onPersist) {
-  const workspacePathById = /* @__PURE__ */ new Map(), workspaceHostById = /* @__PURE__ */ new Map();
-  const localRepoIdSet = /* @__PURE__ */ new Set(), byWorktreeId = /* @__PURE__ */ new Map(), pathByWorktreeId = /* @__PURE__ */ new Map();
-  const byRepoId = /* @__PURE__ */ new Map(), byPath = /* @__PURE__ */ new Map();
-  const pathOwnersByNorm = /* @__PURE__ */ new Map(), hostPathsTracked = /* @__PURE__ */ new Map();
-  const indexedPairedHosts = /* @__PURE__ */ new Set(), warmingPairedHosts = /* @__PURE__ */ new Set(), unresolvedRefreshInFlight = /* @__PURE__ */ new Map();
-  const replaceHostPaths = (hostId, normPaths) => {
-    const prev = hostPathsTracked.get(hostId), nextSet = new Set(normPaths.filter(Boolean));
-    if (prev && prev.size === nextSet.size && [...nextSet].every((p) => prev.has(p))) return false;
-    if (prev) for (const p of prev) {
-      const owners = pathOwnersByNorm.get(p);
-      if (owners) {
-        owners.delete(hostId);
-        if (owners.size === 0) pathOwnersByNorm.delete(p);
-      }
-    }
-    for (const norm of nextSet) (pathOwnersByNorm.get(norm) ?? pathOwnersByNorm.set(norm, /* @__PURE__ */ new Set()).get(norm)).add(hostId);
-    hostPathsTracked.set(hostId, nextSet);
-    byPath.clear();
-    for (const [norm, owners] of pathOwnersByNorm) if (owners.size === 1) {
-      const [only] = owners;
-      if (only) byPath.set(norm, only);
-    }
-    return true;
-  };
-  const recordPairedWorktrees = (hostId, worktrees) => {
-    if (!hostId || hostId === "local" || worktrees.length === 0) return;
-    indexedPairedHosts.add(hostId);
-    let changed = false;
-    const normPaths = [];
-    for (const wt of worktrees) {
-      if (wt.id) {
-        if (byWorktreeId.get(wt.id) !== hostId) {
-          byWorktreeId.set(wt.id, hostId);
-          changed = true;
-        }
-        if (wt.path) pathByWorktreeId.set(wt.id, wt.path);
-      }
-      for (const repoId of [extractRepoIdFromWorktreeId(wt.id), wt.repoId]) {
-        if (repoId && byRepoId.get(repoId) !== hostId) {
-          byRepoId.set(repoId, hostId);
-          changed = true;
-        }
-      }
-      const norm = normalizeWorktreePath2(wt.path);
-      if (norm) normPaths.push(norm);
-    }
-    if (replaceHostPaths(hostId, normPaths) || changed) onPersist();
-  };
-  const hydrate = (raw) => {
-    if (!isPlainObject(raw)) return;
-    const idx = raw;
-    const seed = (src, dest) => {
-      if (!isPlainObject(src)) return;
-      for (const [k, v] of Object.entries(src)) {
-        if (typeof v !== "string" || !v.trim() || dest.has(k)) continue;
-        const hk = toHostKey(v);
-        dest.set(k, hk);
-        if (hk !== "local") indexedPairedHosts.add(hk);
-      }
-    };
-    seed(idx.byWorktreeId, byWorktreeId);
-    seed(idx.byRepoId, byRepoId);
-    if (isPlainObject(idx.byPath)) {
-      const byHost = /* @__PURE__ */ new Map();
-      for (const [rawP, v] of Object.entries(idx.byPath)) {
-        if (typeof v !== "string" || !v.trim()) continue;
-        const hk = toHostKey(v), norm = hk === "local" ? null : normalizeWorktreePath2(rawP);
-        if (!norm) continue;
-        indexedPairedHosts.add(hk);
-        (byHost.get(hk) ?? byHost.set(hk, []).get(hk)).push(norm);
-      }
-      for (const [hk, paths] of byHost) if (!hostPathsTracked.has(hk)) replaceHostPaths(hk, paths);
-    }
-  };
-  return {
-    workspacePathById,
-    workspaceHostById,
-    localRepoIdSet,
-    byWorktreeId,
-    pathByWorktreeId,
-    byRepoId,
-    byPath,
-    pathOwnersByNorm,
-    indexedPairedHosts,
-    warmingPairedHosts,
-    unresolvedRefreshInFlight,
-    workspaceLoaded: false,
-    replaceHostPaths,
-    recordPairedWorktrees,
-    hydrate,
-    toPayload: () => ({
-      byWorktreeId: Object.fromEntries(byWorktreeId),
-      byRepoId: Object.fromEntries(byRepoId),
-      byPath: Object.fromEntries([...byPath].filter(([, v]) => v !== "local"))
-    })
   };
 }
 function createPluginWorker(deps = {}) {

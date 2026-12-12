@@ -4,7 +4,12 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gzipSync } from "node:zlib";
+import {
+  CHUNK_TOKEN_RE, cleanTerminalLine, decodeEncodedCliJson, escapeRegExp, extractChunkedManifest,
+  extractChunkSlice, extractMarkedCliJson, isMarkedCommandDone, type RemoteChunkManifest,
+} from "./terminal-frames.js";
+export { decodeEncodedCliJson, extractChunkedManifest, extractChunkSlice, extractMarkedCliJson, type RemoteChunkManifest };
 import { parseWorktreeAgents, resolveOrcaCliBin } from "../../adapters/orca-cli/index.js";
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
@@ -26,13 +31,11 @@ export const DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first";
 export const HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000";
 
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/;
-const ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 const GATE_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 const FALLBACK_GATE_AGENTS = ["claude", "codex"] as const;
 const [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [120_000, 60_000, 1_800, 3_500, 20_000];
 const [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [STATUS_FRAME_LIMIT, 90_000, 40];
 const [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384];
-const CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 const LARGE_OUTPUT_COMMANDS = new Set(["status", "report"]);
 const STATUS_TITLE = "[owlgate · status]";
 const MANAGED_SYNC_TITLES = new Set(["[owlgate · sync]", "[owlgate · models]", STATUS_TITLE]);
@@ -116,8 +119,6 @@ const envCommandQueues = new Map<string, EnvQueueState>();
 const sweptOrphanEpochs = new Map<string, number>();
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const cleanTerminalLine = (line: string): string => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, "");
-const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const pathSegments = (p: string): string[] => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
 const normalizeWinPath = (p: string): string => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 const trimOpt = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
@@ -1482,103 +1483,6 @@ export function buildChunkCleanupCommand(token: string, isWindows: boolean, opts
   return isWindows
     ? `Remove-Item "$env:TEMP\\og-c-${token}.b64" -Force -EA 0;"@@OG"+"${endSuffix} 0"`
     : `rm -f "\${TMPDIR:-/tmp}/og-c-${token}.b64"; printf '\\n%s%s 0\\n' '@@OG' '${endSuffix}'`;
-}
-
-function tryExtractJsonObject(rawText: string): string | null {
-  const [start, end] = [rawText.indexOf("{"), rawText.lastIndexOf("}")];
-  if (start >= 0 && end > start) { const s = rawText.slice(start, end + 1); try { JSON.parse(s); return s; } catch {} }
-  return null;
-}
-
-function isMarkedCommandDone(rawLines: readonly string[], nonce?: string): boolean {
-  const suffix = nonce ? `:${escapeRegExp(nonce)}` : "";
-  const [endRe, errRe] = [new RegExp(`^@@OG-END${suffix}\\s+-?\\d+\\b`), new RegExp(`^@@OG-ERR${suffix}\\b`)];
-  return rawLines.some((raw) => { const t = cleanTerminalLine(raw).trim(); return endRe.test(t) || errRe.test(t); });
-}
-
-export interface RemoteChunkManifest { readonly totalChars: number; readonly exitCode: number; readonly encoding: "gzb64" | "b64"; readonly token: string; }
-
-export function extractChunkedManifest(rawLines: readonly string[], opts: { readonly nonce?: string } = {}): RemoteChunkManifest | null {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const re = new RegExp(`^@@OG-CHUNKED${escapeRegExp(suffix)}\\s+(\\d+)\\s+(-?\\d+)\\s+(gzb64|b64)\\s+([a-f0-9]{16,32})\\b`);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const m = re.exec(lines[i]!.trim());
-    if (!m) continue;
-    const [totalChars, exitCode, encoding, token] = [Number.parseInt(m[1]!, 10), Number.parseInt(m[2]!, 10), m[3] as "gzb64" | "b64", m[4]!];
-    if (Number.isSafeInteger(totalChars) && totalChars > 0 && CHUNK_TOKEN_RE.test(token)) return { totalChars, exitCode, encoding, token };
-  }
-  return null;
-}
-
-export function extractChunkSlice(rawLines: readonly string[], opts: { readonly nonce?: string } = {}): { readonly ok: true; readonly data: string } | { readonly ok: false; readonly error: string } {
-  const lines = rawLines.map(cleanTerminalLine), suffix = opts.nonce ? `:${opts.nonce}` : "", esc = escapeRegExp(suffix);
-  const [errRe, endRe, sliceMarker] = [new RegExp(`^@@OG-ERR${esc}\\s+(\\d+)\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`), `@@OG-SLICE${suffix}`];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, error: "Remote paginated temp file was lost; cannot read chunk." };
-  let endIdx = -1;
-  for (let i = lines.length - 1; i >= 0; i -= 1) if (endRe.test(lines[i]!.trim())) { endIdx = i; break; }
-  if (endIdx < 0) return { ok: false, error: "Remote chunk end marker not received." };
-  let startIdx = -1;
-  for (let i = endIdx - 1; i >= 0; i -= 1) if (lines[i]!.trim() === sliceMarker) { startIdx = i; break; }
-  if (startIdx < 0) return { ok: false, error: "Remote chunk start marker not received." };
-  return { ok: true, data: lines.slice(startIdx + 1, endIdx).join("").replace(/[^A-Za-z0-9+/=]/g, "") };
-}
-
-export function decodeEncodedCliJson(
-  rawB64: string, encoding: "gzb64" | "b64", exitCode: number, truncated = false,
-): { readonly ok: true; readonly jsonText: string; readonly exitCode: number } | { readonly ok: false; readonly truncated?: boolean; readonly error: string } {
-  const b64 = rawB64.replace(/[^A-Za-z0-9+/=]/g, "");
-  if (b64.length > 0) {
-    try {
-      const buf = Buffer.from(b64, "base64");
-      const jsonText = tryExtractJsonObject((encoding === "gzb64" ? gunzipSync(buf) : buf).toString("utf8").trim());
-      if (jsonText) return { ok: true, jsonText, exitCode };
-    } catch {}
-  }
-  return {
-    ok: false, ...(truncated ? { truncated: true } : {}),
-    error: truncated
-      ? `Remote output exceeded the 2000-line cap and was truncated; unable to parse full JSON (exit=${exitCode}).`
-      : encoding === "gzb64" ? `Failed to decompress or parse remote CLI compressed output (exit=${exitCode}).` : `Remote CLI Base64 output did not contain valid JSON (exit=${exitCode}).`,
-  };
-}
-
-export function extractMarkedCliJson(
-  rawLines: readonly string[], opts: { readonly nonce?: string; readonly truncated?: boolean } = {},
-):
-  | { readonly ok: true; readonly jsonText: string; readonly exitCode: number }
-  | { readonly ok: false; readonly cliMissing?: boolean; readonly reinitRequired?: boolean; readonly truncated?: boolean; readonly error: string } {
-  const lines = rawLines.map(cleanTerminalLine);
-  const suffix = opts.nonce ? `:${opts.nonce}` : "";
-  const esc = escapeRegExp(suffix);
-  const [errRe, reinitRe, endRe, beginGzB64, beginB64, beginPlain] = [
-    new RegExp(`^@@OG-ERR${esc}\\s+127\\b`), new RegExp(`^@@OG-REINIT${esc}\\b`), new RegExp(`^@@OG-END${esc}\\s+(-?\\d+)\\b`),
-    `@@OG-BEGIN-GZB64${suffix}`, `@@OG-BEGIN-B64${suffix}`, `@@OG-BEGIN${suffix}`,
-  ];
-  if (lines.some((l) => errRe.test(l.trim()))) return { ok: false, cliMissing: true, error: "owlgate CLI is not installed on the remote host." };
-  if (lines.some((l) => reinitRe.test(l.trim()))) return { ok: false, reinitRequired: true, error: "Remote sync script expired; terminal must be recreated." };
-  let [endIdx, exitCode] = [-1, 0];
-  for (let i = lines.length - 1; i >= 0; i -= 1) { const m = endRe.exec(lines[i]!.trim()); if (m) { endIdx = i; exitCode = Number.parseInt(m[1]!, 10); break; } }
-  if (endIdx < 0) {
-    const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
-    return { ok: false, ...(notFound ? { cliMissing: true } : {}), error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
-  }
-  let beginIdx = -1;
-  let mode: "gzb64" | "b64" | "plain" = "plain";
-  for (let i = endIdx - 1; i >= 0; i -= 1) {
-    const t = lines[i]!.trim();
-    if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
-      beginIdx = i;
-      mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";
-      break;
-    }
-  }
-  if (beginIdx < 0) {
-    return { ok: false, ...(opts.truncated ? { truncated: true } : {}), error: opts.truncated ? "Remote output exceeded the 2000-line cap and lost the start marker; unable to parse JSON." : "Remote CLI start marker not received (output may have been truncated)." };
-  }
-  const bodyLines = lines.slice(beginIdx + 1, endIdx);
-  if (mode === "gzb64" || mode === "b64") return decodeEncodedCliJson(bodyLines.join(""), mode, exitCode, Boolean(opts.truncated));
-  for (const cand of [bodyLines.join("\n").trim(), bodyLines.join("").trim()]) { const jsonText = tryExtractJsonObject(cand); if (jsonText) return { ok: true, jsonText, exitCode }; }
-  return { ok: false, error: `Remote CLI did not return valid JSON (exit=${exitCode}).` };
 }
 
 const parseTerminalCursor = (v: unknown): number | null => {

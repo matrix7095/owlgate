@@ -7,7 +7,7 @@ import { compareSemver } from "../../kernel/utils.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type {
   GuidanceAgentState, GuidanceStatusPayload, HostOptionView, ModelOptionView, PipelineStepView,
-  PolicyCandidateView, PolicyFieldSource, PolicySavePatch, PolicySummaryView, PolicyTestView,
+  PolicyFieldSource, PolicySavePatch, PolicySummaryView, PolicyTestView,
   V1ActionResult, V1ConfigShowResponse, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse,
   V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1JumpResult, V1ModelsListResponse,
@@ -20,17 +20,17 @@ import {
   buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, DEFAULT_DELEGATION_DRAFT,
   DEFAULT_DELEGATION_TIMEZONE, detectSystemTimezone, diffDelegationPatch,
   formatDelegationSectionSummary, formatRemainingLeaseMs, getDelegationScriptDemos, getLeaseTtlPresets,
-  normalizeDelegationDraft, rebaseDelegationDraft, validateDelegationDraft,
-  type DelegationDraftState, type DelegationScriptDemo, type DelegationScriptDemoId, type LeaseTtlPresetId,
+  normalizeDelegationDraft, validateDelegationDraft,
+  type DelegationScriptDemo, type DelegationScriptDemoId, type LeaseTtlPresetId,
 } from "./panel/delegation.js";
 import {
   buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
-  formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap, rebaseQuotaMap, type QuotaDraftMap,
+  formatQuotaSectionSummary, getQuotaRule, normalizeQuotaMap,
 } from "./panel/quota.js";
 import {
   computeRubricsBudgetSummary, DEFAULT_RUBRICS_DRAFT, diffRubricsPatch, findDuplicateCustomRubricSlugs, formatRubricDisplay, formatRubricsSectionSummary,
   getEffectiveRubricEnforcement, getEffectiveRubricPaths, groupRubricsCatalog, normalizeRubricsDraft,
-  rebaseRubricsDraft, type RubricEnforcement, type RubricsDraftState,
+  type RubricEnforcement,
 } from "./panel/rubrics.js";
 import {
   formatLocalHostLabel, formatRelativeTimeCompact, isLocalePreference, m, resolveLocale, shouldUseNativeRelativeTime,
@@ -41,6 +41,10 @@ import {
   isValidPolicySummary, KNOWN_AGENTS, mergePolicySavePatch as mergePatchForPanel, normRepoPathKey as normalizeScopePath,
   patchedPolicyKeys, subtractPolicySavePatch as subtractPatch,
 } from "./policy-utils.js";
+import {
+  buildDraftFromPolicy, normCandidates, normalizeFamilyMode, rebaseDirtyDraftOntoPolicy, sameCandidates,
+  type CandidateDraft, type DraftState, type Effort, type ReviewerFamilyMode, type ScopedPolicyEntry,
+} from "./panel/policy-draft.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
 
 export { normalizeWorktreePath };
@@ -48,23 +52,10 @@ export { normalizeWorktreePath };
 type PanelTab = "timeline" | "settings";
 type SettingsTab = "review" | "system";
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
-type Effort = "low" | "medium" | "high" | "xhigh";
-type ReviewerFamilyMode = "prefer_cross" | "require_cross" | "any";
 type RoleKey = "reviewer" | "oracle";
 type ModelKind = "model" | "alias" | "group";
 
-interface CandidateDraft { readonly agent: string; readonly model: string; readonly effort: Effort; readonly enabled?: boolean; }
 interface NoticeView { readonly tone: Tone; readonly title?: string; readonly text: string; }
-interface ScopedPolicyEntry { readonly hostId: string; readonly scopeKey: string; readonly policy: PolicySummaryView; }
-interface DraftState {
-  readonly dirty: boolean; readonly scope: string; readonly baseline: ScopedPolicyEntry | null;
-  readonly reviewerFamily: ReviewerFamilyMode; readonly oracleFamily: ReviewerFamilyMode;
-  readonly arbitrateAfter: string; readonly maxRounds: string; readonly rotateRounds: string; readonly rotateTokens: string;
-  readonly quota: QuotaDraftMap;
-  readonly delegation: DelegationDraftState;
-  readonly rubrics: RubricsDraftState;
-  readonly oracle: readonly CandidateDraft[]; readonly reviewer: readonly CandidateDraft[];
-}
 interface PickerState { readonly open: { readonly role: RoleKey; readonly index: number } | null; readonly agent: string; readonly query: string; }
 interface ModelsHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly warnings: readonly string[]; readonly error: string | null; }
 interface QuotasHostState { readonly hostId: string | null; readonly loading: boolean; readonly fetchedAt: number | null; readonly agents: readonly OrcaAgentQuotaSnapshot[]; readonly installedAgents: readonly string[]; readonly error: string | null; }
@@ -304,10 +295,6 @@ const normalizeTab = (raw: string): PanelTab => (raw === "settings" ? "settings"
 const isSettingsTabActive = (): boolean => normalizeTab(read(activeTab)) === "settings";
 const normalizeSettingsTab = (raw: string): SettingsTab => (raw === "system" ? "system" : "review");
 const normalizeListScope = (raw: unknown): TimelineScope => (raw === "project" ? "project" : raw === "host" ? "host" : "worktree");
-const normalizeEffort = (raw: string | undefined, fallback: Effort): Effort =>
-  raw === "low" || raw === "medium" || raw === "high" || raw === "xhigh" ? raw : fallback;
-const normalizeFamilyMode = (raw: string | undefined): ReviewerFamilyMode =>
-  raw === "require_cross" || raw === "any" ? raw : "prefer_cross";
 const errMsg = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
 const agentLabel = (agent: string): string => (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent);
 const isHostSnap = (s: V1PanelSnapshot | null | undefined, hostId: string): s is V1PanelSnapshot => Boolean(isValidCachedSnap(s) && (!s.hostId || s.hostId === hostId));
@@ -463,46 +450,6 @@ const sortModels = (list: readonly ModelOptionView[]): ModelOptionView[] =>
 const modelDisplayName = (m: ModelOptionView): string =>
   (m.label ?? m.model).replace(/\s*·\s*routing group$/i, "").replace(/^Group\s+/i, "").trim() || m.model;
 
-const normCandidates = (
-  list: readonly { readonly agent: string; readonly model: string; readonly effort?: string | undefined; readonly enabled?: boolean | undefined }[],
-  fallback: Effort,
-): CandidateDraft[] =>
-  list.map((c) => ({
-    agent: c.agent.trim(), model: c.model.trim(), effort: normalizeEffort(c.effort, fallback),
-    ...(c.enabled === false ? { enabled: false } : {}),
-  }));
-
-function buildDraftFromPolicy(pol: PolicySummaryView, scopeKey: string, hostId: string): DraftState {
-  return {
-    dirty: false, scope: scopeKey, baseline: { hostId, scopeKey, policy: pol },
-    reviewerFamily: normalizeFamilyMode(pol.crossFamily?.reviewer),
-    oracleFamily: normalizeFamilyMode(pol.crossFamily?.oracle),
-    arbitrateAfter: String(pol.review?.arbitrate_after ?? 3), maxRounds: String(pol.review?.max_rounds ?? 6),
-    rotateRounds: String(pol.review?.rotate_after_rounds ?? 3), rotateTokens: String(pol.review?.rotate_after_tokens ?? 400_000),
-    quota: normalizeQuotaMap(pol.quota?.agents),
-    delegation: normalizeDelegationDraft(pol.delegation),
-    rubrics: normalizeRubricsDraft(pol.rubrics),
-    oracle: normCandidates(pol.oracleCandidates ?? [], "xhigh"), reviewer: normCandidates(pol.reviewerCandidates ?? [], "high"),
-  };
-}
-
-function rebaseDirtyDraftOntoPolicy(curDraft: DraftState, nextPol: PolicySummaryView, hostId: string, scopeKey: string): DraftState {
-  const oldBase = curDraft.baseline?.policy ? buildDraftFromPolicy(curDraft.baseline.policy, scopeKey, hostId) : null;
-  const nextBase = buildDraftFromPolicy(nextPol, scopeKey, hostId);
-  const pick = <K extends keyof DraftState>(f: K): DraftState[K] => !oldBase ? curDraft[f]
-    : (f === "oracle" || f === "reviewer"
-      ? sameCandidates(curDraft[f] as readonly CandidateDraft[], oldBase[f] as readonly CandidateDraft[])
-      : curDraft[f] === oldBase[f]) ? nextBase[f] : curDraft[f];
-  return {
-    ...curDraft, dirty: true, scope: scopeKey, baseline: { hostId, scopeKey, policy: nextPol },
-    reviewerFamily: pick("reviewerFamily"), oracleFamily: pick("oracleFamily"),
-    arbitrateAfter: pick("arbitrateAfter"), maxRounds: pick("maxRounds"), rotateRounds: pick("rotateRounds"),
-    rotateTokens: pick("rotateTokens"), quota: rebaseQuotaMap(curDraft.quota, oldBase?.quota ?? null, nextBase.quota),
-    delegation: rebaseDelegationDraft(curDraft.delegation, oldBase?.delegation ?? null, nextBase.delegation),
-    rubrics: rebaseRubricsDraft(curDraft.rubrics, oldBase?.rubrics ?? null, nextBase.rubrics),
-    oracle: pick("oracle"), reviewer: pick("reviewer"),
-  };
-}
 const syncDraftFromPolicy = (pol: PolicySummaryView, scopeKey = curScopeRaw(), hostId = curHost()): void => {
   set(draftAtom, buildDraftFromPolicy(pol, scopeKey, hostId));
   set(customTzModeAtom, false);
@@ -1265,12 +1212,6 @@ function parsePositiveInt(raw: string): number | null {
   const n = Number.parseInt(t, 10);
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
-
-const sameCandidates = (a: readonly CandidateDraft[], b: readonly PolicyCandidateView[]): boolean =>
-  a.length === b.length && a.every((c, i) => {
-    const o = b[i]!;
-    return c.agent.trim() === o.agent && c.model.trim() === o.model && c.effort === (o.effort ?? "high") && (c.enabled !== false) === (o.enabled !== false);
-  });
 
 function validateConfigDraft(
   baseline: PolicySummaryView | null,
