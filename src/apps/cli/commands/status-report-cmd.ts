@@ -101,13 +101,13 @@ export function handleV1Status(
       }
     }
 
-    const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
+    const history = store.readStatusHistory(repoFilter);
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
-    const arbReviewIds = new Set(allCases.filter((c) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map((c) => c.planPath!));
+    const arbReviewIds = new Set(history.filter(({ c }) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map(({ c }) => c.planPath!));
     const pipelineInputs: PipelineCaseInput[] = [], reviewers: Array<Record<string, unknown>> = [], oracles: Array<Record<string, unknown>> = [];
 
-    for (const c of allCases) {
-      const rounds = store.listRounds(c.caseId), last = rounds.at(-1) ?? null, findings = store.listFindings(c.caseId);
+    for (const { c, rounds, findings } of history) {
+      const last = rounds.at(-1) ?? null;
       const isSkippedRev = c.role === "reviewer" && c.status === "skipped";
       const durationMs = isSkippedRev ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
       const tok = isSkippedRev
@@ -138,7 +138,7 @@ export function handleV1Status(
       }
     }
 
-    const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (allCases[0]?.worktreePath ?? null) : null);
+    const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
     const loadedForDelegation = targetRootForPolicy
       ? loadPolicy(targetRootForPolicy, ctx.env ? { env: ctx.env } : undefined)
       : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });

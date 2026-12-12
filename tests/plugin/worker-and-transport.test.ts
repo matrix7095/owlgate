@@ -32,6 +32,7 @@ import {
   HAPPY_EYEBALLS_TIMEOUT_FLAG,
   installCliOnPairedEnv,
   invalidatePairedEnvRepos,
+  canOverlapPairedStatus,
   listModelsViaOrca,
   listPairedEnvReposWithMetaAsync,
   listPairedEnvWorktreesAsync,
@@ -2042,6 +2043,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       expect(r1.ok).toBe(true);
       if (r1.ok) expect(r1.wt.workspaceId).toBe("ws-gcp");
+      const warm = { hostApi: wsHostApi, runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33" };
+      expect(canOverlapPairedStatus("Gcp", warm)).toBe(true);
+      expect(canOverlapPairedStatus("Other", { hostApi: wsHostApi, runtimeId: "other" })).toBe(false);
       const r2 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
         runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
       });
@@ -3628,6 +3632,55 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(byPrimary).toEqual([
       { path: "/repos/app", name: "app", aliasPaths: ["/tmp/custom-child"] },
     ]);
+  });
+
+  it("uses the CLI worktree cache when the host has no paired workspace support", async () => {
+    clearOrcaEnvCaches();
+    const name = "CliFallback";
+    const localOnly: HostApiBridge = {
+      has: () => true, call: async () => ({ workspaces: [{ id: "local", path: "/repo", hostId: "local" }] }),
+    };
+    const unavailable: HostApiBridge = { has: () => false, call: async () => null };
+    expect((await resolvePairedEnvViaHostApi(localOnly, name)).ok).toBe(false);
+    expect(canOverlapPairedStatus(name, { hostApi: localOnly })).toBe(false);
+    await listPairedEnvWorktreesAsync(name, "orca", async () => ({
+      ok: true, result: { worktrees: [{ id: "ws-remote", path: "/repo", displayName: "repo" }] },
+    }));
+    for (const hostApi of [unavailable, localOnly]) expect(canOverlapPairedStatus(name, { hostApi })).toBe(true);
+    invalidatePairedEnvRepos(name);
+    expect(canOverlapPairedStatus(name, { hostApi: unavailable })).toBe(false);
+    clearOrcaEnvCaches();
+  });
+
+  it("starts scoped status before discovery finishes, but waits for the default project without a target", async () => {
+    for (const scope of [{ repoRoot: "/selected" }, { activeWorkspaceRepo: "/selected" }, {}]) {
+      let finish!: (repos: { path: string; name: string }[]) => void;
+      const calls: string[] = [];
+      const snapshot = buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp", hosts: [], ...scope,
+        ops: {
+          listRepos: () => new Promise((resolve) => { finish = resolve; }),
+          runRemote: async (_name, args) => {
+            calls.push(args.at(-1)!);
+            return { ok: false, output: null, error: "unavailable" };
+          },
+        },
+      });
+      await Promise.resolve();
+      const early = calls.slice();
+      finish([{ path: "/default", name: "default" }]);
+      const snap = await snapshot;
+      const known = Object.keys(scope).length > 0;
+      expect(early).toEqual(known ? ["/selected"] : []);
+      expect(calls).toEqual([known ? "/selected" : "/default"]);
+      expect(snap.dataStale).toBe(true);
+    }
+    const failed = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp", hosts: [], repoRoot: "/selected",
+      ops: { listRepos: async () => { throw new Error("offline"); }, runRemote: async () => ({ ok: false, output: null }) },
+    });
+    expect(failed.repoRoot).toBe("/selected");
+    expect(failed.repos).toEqual([]);
   });
 
   it("F3 & F1 Case B: reconciles active child worktrees without duplicates on paired & local snapshots and binds child overrides cleanly", async () => {
