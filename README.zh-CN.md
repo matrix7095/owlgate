@@ -30,6 +30,15 @@ OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签�
 
 环境要求：**Node.js >= 24.0.0**、**Orca >= 1.4.292**（支持 `claude`、`codex`、`opencode`、`pi` 与 `antigravity` 编码 Agent）。
 
+运行 `owlgate version` 检查本机是否安装了 CLI。如果找不到命令，任选一种包管理器，从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 安装 CLI。下表以 `v4.0.3` 为例，可以换成其他发布标签。
+
+| 包管理器 | 全局安装 CLI |
+| --- | --- |
+| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
+| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
+
+安装后运行 `owlgate version` 确认版本，再在 Orca 终端中进入项目仓库。
+
 ```bash
 # 1. 生成 .owlgate/policy.yaml、安装本地 pre-push 钩子、设置平台必需检查 owlgate/review
 owlgate init
