@@ -256,6 +256,7 @@ let panelVisibleAtom: ReadonlyAtom<boolean> | null = null;
 let keepAliveIntervalMs: number | null = null;
 let lastRemoteRefreshAtMs = 0;
 let agentRefreshDeferred = false;
+let emptyPreviewInFlightKey = "";
 
 function clearTimer(key: TimerKey): void {
   const handle = timers[key];
@@ -279,7 +280,7 @@ const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); pendingAutoFoll
 const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); agentRefreshDeferred = false; };
 const clearAllTimers = () => {
   clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh();
-  clearTimer("keepAlive"); clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0;
+  clearTimer("keepAlive"); clearRemoteAgentRefresh(); lastRemoteRefreshAtMs = 0; emptyPreviewInFlightKey = "";
 };
 
 const curHost = (): string => read(selectedHostAtom) || "local";
@@ -619,6 +620,43 @@ function resolveActiveScope(rawScope: string, snap: V1PanelSnapshot | null, host
   return { scopeKey, dirtyForRawScope };
 }
 
+function computeEmptyPreviewTarget(): { readonly hostId: string; readonly targetPath: string; readonly key: string } | null {
+  if (normalizeTab(read(activeTab)) !== "timeline") return null;
+  if (normalizeListScope(read(listScopeAtom)) !== "worktree") return null;
+  const hostId = curHost(), rawSnap = readDisplayedSnapshot();
+  const snap = isHostSnap(rawSnap, hostId) ? rawSnap : null;
+  if (!snap || snap.cliMissing || snap.hostError) return null;
+  const hosts = snap.hosts?.length ? snap.hosts : read(knownHostsAtom);
+  if (read(staleSnapshotAtom) || snap.dataStale || hosts.find((h) => h.hostId === hostId)?.stale) return null;
+  const activeWt = read(activeWorktreeAtom), selectedWtPath = read(selectedWorktreeAtom);
+  const targetPath = selectedWtPath || (activeWt?.hostId === hostId ? activeWt.path : (snap.repoRoot ?? null));
+  if (!targetPath) return null;
+  const targetNorm = normalizeWorktreePath(targetPath);
+  if (snap.pipelines?.some((p) => normalizeWorktreePath(p.worktreePath) === targetNorm && p.steps.length > 0)) return null;
+  return { hostId, targetPath, key: `${hostId}::${targetNorm}` };
+}
+
+function syncEmptyWorktreePreview(opts: { readonly force?: boolean } = {}): void {
+  const target = computeEmptyPreviewTarget();
+  if (!target) return;
+  const cur = read(emptyPreviewAtom);
+  if (emptyPreviewInFlightKey === target.key) return;
+  if (!opts.force && cur.key === target.key) return;
+  emptyPreviewInFlightKey = target.key;
+  set(emptyPreviewAtom, { key: target.key, preview: !opts.force && cur.key === target.key ? cur.preview : null });
+  void plugin.request<PolicyTestView>(
+    "v1.policyTest",
+    { hostId: target.hostId, repoRoot: target.targetPath, ...(opts.force ? { force: true } : {}) },
+    { timeoutMs: target.hostId === "local" ? 8_000 : 25_000 },
+  ).then((res) => {
+    if (emptyPreviewInFlightKey === target.key) emptyPreviewInFlightKey = "";
+    if (read(emptyPreviewAtom).key === target.key) set(emptyPreviewAtom, { key: target.key, preview: res?.ok ? res : null });
+  }).catch(() => {
+    if (emptyPreviewInFlightKey === target.key) emptyPreviewInFlightKey = "";
+    if (read(emptyPreviewAtom).key === target.key) set(emptyPreviewAtom, { key: "", preview: null });
+  });
+}
+
 function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly stale?: boolean; readonly fromCache?: boolean } = {}): void {
   const nextHost = next.hostId || "local", hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
   const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
@@ -674,6 +712,7 @@ function applySnapshot(next: V1PanelSnapshot, fromPush = false, opts: { readonly
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);
   if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
+  syncEmptyWorktreePreview();
 
   const rawScope = curScopeRaw(), { scopeKey: curScope, dirtyForRawScope } = resolveActiveScope(rawScope, effectiveNext, nextHost, hostChanged);
   const scopeRebound = curScope !== rawScope;
@@ -852,6 +891,7 @@ async function refreshSnapshot(
     if (snap) {
       applySnapshot(snap, false);
       if (repoRoot && snap.repoRoot !== repoRoot) set(selectedRepoAtom, repoRoot);
+      if (force) syncEmptyWorktreePreview({ force: true });
     }
     if (force && isSettingsTabActive()) {
       const curScope = curScopeRaw();
@@ -914,7 +954,7 @@ function setActiveWorktree(
   info: { readonly workspaceId?: string | null; readonly repoRoot?: string | null; readonly displayName?: string | null; readonly branch?: string | null },
   curSnap?: V1PanelSnapshot | null,
 ): void {
-  if (!wtPath) { set(activeWorktreeAtom, null); return; }
+  if (!wtPath) { set(activeWorktreeAtom, null); syncEmptyWorktreePreview(); return; }
   const snap = curSnap !== undefined ? curSnap : readDisplayedSnapshot();
   const hintSnap = snap?.hostId === hostId ? snap : (hostCache.get(hostId)?.snapshot ?? null);
   set(activeWorktreeAtom, {
@@ -922,6 +962,7 @@ function setActiveWorktree(
     displayName: resolveWorktreeDisplayName(wtPath, info.displayName, hintSnap),
     branch: info.branch ?? null,
   });
+  syncEmptyWorktreePreview();
 }
 
 function applyPassiveWorktree(wsHost: V1WorkspaceHostResponse | null | undefined): void {
@@ -966,6 +1007,7 @@ function finishFreshCacheHit(target: string, snap: V1PanelSnapshot, repoRoot: st
   if (repoRoot) set(selectedRepoAtom, repoRoot);
   set(loadingAtom, false); set(refreshingAtom, false);
   if (inSettings) { hydrateScopeFromCache(target, curScopeRaw(), snap, { preserveDirty }); hydrateSettingsSubTab(sTab, target, false); }
+  else syncEmptyWorktreePreview();
 }
 
 async function switchHost(
@@ -1061,6 +1103,7 @@ async function switchHost(
   set(draftAtom, { ...read(draftAtom), dirty: false, baseline: null }); set(pickerAtom, CLOSED_PICKER);
   set(expandedStepAtom, null); set(selectedWorktreeAtom, null);
   set(leaseDrawerOpenAtom, false); set(scriptTestStateAtom, IDLE_SCRIPT_TEST); set(customTzModeAtom, false);
+  syncEmptyWorktreePreview();
   const { hasModels, hasDiag } = hydrateHostSubCaches(target, true);
 
   const panelCachedEntry = hostCache.get(target);
@@ -1487,8 +1530,8 @@ export function setup(ctx: PanelContext): void {
     const ev = payload as V1WorkspaceHostResponse;
     if (ev.workspaceId) seqs.workspaceLookup += 1;
     if (!ev.hostId || ev.unresolved) return;
-    applyPassiveWorktree(ev);
     set(selectedWorktreeAtom, null); set(expandedStepAtom, null);
+    applyPassiveWorktree(ev);
     if (!read(followWorkspaceAtom)) return;
     void switchHost(ev.hostId, {
       manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
@@ -2236,7 +2279,7 @@ export default function Panel() {
     const next = normalizeTab(nextRaw);
     set(activeTab, next);
     if (panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
-    if (next !== "settings") { set(pickerAtom, CLOSED_PICKER); set(pendingScopeAtom, null); return; }
+    if (next !== "settings") { set(pickerAtom, CLOSED_PICKER); set(pendingScopeAtom, null); syncEmptyWorktreePreview(); return; }
     let curScope = curScopeRaw();
     const curDraft = read(draftAtom);
     if (curScope !== GLOBAL_SCOPE && !curDraft.dirty && activeWt && activeWt.hostId === hostId && snap) {
@@ -2268,18 +2311,6 @@ export default function Panel() {
     : null;
   const previewTargetWt = selectedWtPath || (activeWtSummary?.hostId === hostId ? activeWtSummary.path : (snap?.repoRoot ?? null));
   const previewKey = previewTargetWt ? `${hostId}::${normalizeWorktreePath(previewTargetWt)}` : "";
-  const hasCurrentWtSteps = Boolean(previewTargetWt && snap?.pipelines?.some((p) => normalizeWorktreePath(p.worktreePath) === normalizeWorktreePath(previewTargetWt) && p.steps.length > 0));
-  if (tab === "timeline" && requestedScope === "worktree" && hostReady && previewTargetWt && !hasCurrentWtSteps && emptyPreviewState.key !== previewKey) {
-    const reqKey = previewKey, reqHost = hostId, reqPath = previewTargetWt;
-    void Promise.resolve().then(async () => {
-      if (read(emptyPreviewAtom).key === reqKey) return;
-      set(emptyPreviewAtom, { key: reqKey, preview: null });
-      try {
-        const res = await plugin.request<PolicyTestView>("v1.policyTest", { hostId: reqHost, repoRoot: reqPath }, { timeoutMs: reqHost === "local" ? 8_000 : 25_000 });
-        if (read(emptyPreviewAtom).key === reqKey && res?.ok) set(emptyPreviewAtom, { key: reqKey, preview: res });
-      } catch {}
-    });
-  }
 
   const reviewingCaseId = read(reviewingCaseIdAtom);
   const lastTimelineSync = snap?.timelineSyncedAt && Number.isFinite(Date.parse(snap.timelineSyncedAt))
@@ -2293,12 +2324,13 @@ export default function Panel() {
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
       locale={locale}
       localePref={localePref}
-      onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); }}
-      onSelectWorktree={(wtPath) => { set(selectedWorktreeAtom, wtPath); set(listScopeAtom, "worktree"); set(expandedStepAtom, null); }}
+      onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview(); }}
+      onSelectWorktree={(wtPath) => { set(selectedWorktreeAtom, wtPath); set(listScopeAtom, "worktree"); set(expandedStepAtom, null); syncEmptyWorktreePreview(); }}
       onToggleStep={(stepKey) => set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey)}
       onJumpStep={handleJumpPipelineStep}
       onOpenFile={(worktreePath, file, line) => void handleOpenFindingFile(worktreePath, file, line)}
       onOpenPolicySettings={() => { set(settingsTabAtom, "review"); handleTabChange("settings"); }}
+      onCopyCommand={(cmd) => copyTextWithNotice(cmd, m.timeline_why_copied({ cmd }, lo))}
       {...(hostReady ? { onReviewDecision: (caseId, action) => void handleReviewDecision(caseId, action) } : {})}
     />
   );

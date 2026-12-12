@@ -749,5 +749,11 @@
   "rubrics_builtin_plan_sharpen_title": "Keep plans lean & testable",
   "rubrics_builtin_plan_sharpen_desc": "Require minimal scope, real file citations, and concrete checks",
   "rubrics_builtin_decide_premortem_title": "Ensure decisions roll back",
-  "rubrics_builtin_decide_premortem_desc": "Verify intent, prefer reversible options, and test rollback first"
+  "rubrics_builtin_decide_premortem_desc": "Verify intent, prefer reversible options, and test rollback first",
+  "panel_no_snapshot_body": "Snapshot unavailable; click Refresh in the top bar to retry.",
+  "timeline_empty_open_policy": "View policy ›",
+  "timeline_why_label": "Inspect:",
+  "timeline_why_remote_label": "On {host}:",
+  "timeline_why_copied": "Copied {cmd}",
+  "delegation_rollback_tip": "Marks decision rolled back and runs its recorded rollback step"
 }

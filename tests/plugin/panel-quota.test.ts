@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
+import { m } from "../../src/apps/plugin/i18n/index.js";
 import {
   buildQuotaWindowOptions, classifyAgentCatalogIssue, diffQuotaPatch, evaluateCandidateQuotaHint, formatAgentQuotaLines,
   formatQuotaSectionSummary, normalizeQuotaMap, rebaseQuotaMap,
@@ -57,7 +58,7 @@ describe("panel quota helpers & remote quota transport", () => {
     const label = (a: string) => ({ claude: "Claude", antigravity: "Antigravity", codex: "Codex", opencode: "OpenCode" }[a] ?? a);
     expect(formatQuotaSectionSummary({}, label)).toBe("Unlimited");
     expect(formatQuotaSectionSummary({ claude: { session: 20, weekly: 10 }, antigravity: { session: 20, weekly: 0 } }, label, ["claude", "codex", "antigravity"])).toBe(
-      "Claude 5h<20% wk<10% · Antigravity 5h<20%",
+      `Claude 5h<20% ${m.quota_summary_weekly_short({ pct: 10 }, { locale: "en" })} · Antigravity 5h<20%`,
     );
     expect(formatQuotaSectionSummary({ claude: { session: 20, weekly: 0 }, antigravity: { session: 10, weekly: 0 }, codex: { session: 0, weekly: 10 } }, label)).toBe(
       "3 agents configured",
@@ -103,7 +104,7 @@ describe("panel quota helpers & remote quota transport", () => {
     ]);
 
     expect(formatAgentQuotaLines("opencode", SAMPLE_QUOTAS, { session: 0, weekly: 0 }, now)).toEqual([
-      { text: "No quota data (pass by default)", warning: false },
+      { text: m.quota_no_data({}, { locale: "en" }), warning: false },
     ]);
 
     expect(formatAgentQuotaLines("claude", SAMPLE_QUOTAS, { session: 20, weekly: 20 }, now, "zh-CN")).toEqual([
@@ -115,13 +116,13 @@ describe("panel quota helpers & remote quota transport", () => {
       { agent: "codex", status: "error", failureKind: "unknown" },
     ];
     expect(formatAgentQuotaLines("claude", staleQuotas, { session: 0, weekly: 0 }, now)).toEqual([
-      { text: "Login token expired — run once to refresh", warning: true },
+      { text: m.quota_stale_token({}, { locale: "en" }), warning: true },
     ]);
     expect(formatAgentQuotaLines("claude", staleQuotas, { session: 0, weekly: 0 }, now, "zh-CN")).toEqual([
-      { text: "短期登录凭证已过期，运行一次后恢复", warning: true },
+      { text: m.quota_stale_token({}, { locale: "zh-CN" }), warning: true },
     ]);
     expect(formatAgentQuotaLines("codex", staleQuotas, { session: 0, weekly: 0 }, now)).toEqual([
-      { text: "No quota data (pass by default)", warning: false },
+      { text: m.quota_no_data({}, { locale: "en" }), warning: false },
     ]);
   });
 
