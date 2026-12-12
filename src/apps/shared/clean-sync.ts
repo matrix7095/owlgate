@@ -36,8 +36,8 @@ export function findEffectiveLatestReviewCase(
 }
 
 export const runPinnedDiff = (repoRoot: string, fromRef: string, toRef: string, paths?: readonly string[]): string =>
-  runGitRaw(repoRoot, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-    "--src-prefix=a/", "--dst-prefix=b/", fromRef, toRef, ...(paths?.length ? ["--", ...paths] : [])]);
+  runGitRaw(repoRoot, ["--no-optional-locks", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+    "--src-prefix=a/", "--dst-prefix=b/", fromRef, toRef, ...(paths?.length ? ["--", ...paths] : [])], undefined, 60_000);
 
 export function parseRawDiffZ(raw: string): readonly RawDiffEntry[] {
   if (!raw) return [];
@@ -60,8 +60,36 @@ export function parseBinaryPathsFromNumstatZ(raw: string): ReadonlySet<string> {
   return out;
 }
 
+export function parseRawAndNumstatZ(raw: string): { readonly raw: readonly RawDiffEntry[]; readonly binaryPaths: ReadonlySet<string> } {
+  const entries: RawDiffEntry[] = [], binaryPaths = new Set<string>();
+  if (!raw) return { raw: entries, binaryPaths };
+  const t = raw.split("\0");
+  let inNumstat = false;
+  for (let i = 0; i < t.length; i++) {
+    const cur = t[i];
+    if (!cur) continue;
+    if (!inNumstat && cur.startsWith(":")) {
+      const path = t[i + 1];
+      if (!path) break;
+      const p = cur.slice(1).trim().split(/\s+/);
+      if (p.length >= 5) entries.push({ path, oldMode: p[0]!, newMode: p[1]!, oldBlob: p[2]!, newBlob: p[3]!, status: p[4]! });
+      i += 1;
+      continue;
+    }
+    inNumstat = true;
+    const p = cur.split("\t");
+    if (p.length >= 3 && p[0] === "-" && p[1] === "-") {
+      const f = p.slice(2).join("\t");
+      if (f) binaryPaths.add(f);
+    }
+  }
+  return { raw: entries, binaryPaths };
+}
+
 const rawDiffZ = (repoRoot: string, a: string, b: string) =>
-  parseRawDiffZ(runGitRaw(repoRoot, ["diff", "--no-renames", "--no-ext-diff", "--raw", "-z", a, b]));
+  parseRawDiffZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "-z", a, b]));
+const rawAndNumstatDiffZ = (repoRoot: string, a: string, b: string) =>
+  parseRawAndNumstatZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat", "-z", a, b]));
 
 export function computeIncrementalDeltaSinceReviewed(
   repoRoot: string, oldBaseSha: string, oldHeadSha: string, newBaseSha: string, newHeadSha: string,
@@ -96,12 +124,14 @@ export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSy
       repo: input.repo, branch: input.branch, ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}), headSha: input.headSha,
     });
     if (!latest || latest.status !== "pass" || !latest.baseSha || !latest.lastReviewedSha || latest.lastReviewedSha === input.headSha) return null;
-    if (!isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha) || !isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)) return null;
+    if ((latest.baseSha !== input.baseSha && !isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha)) ||
+      (input.baseSha !== input.headSha && !isCommitAncestor(input.repoRoot, input.baseSha, input.headSha))) return null;
 
     const gitDiff = (flags: readonly string[], a: string, b: string) =>
-      runGitRaw(input.repoRoot, ["diff", "--no-renames", "--no-ext-diff", ...flags, a, b]);
-    const prevRaw = rawDiffZ(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
-    const currRaw = rawDiffZ(input.repoRoot, input.baseSha, input.headSha);
+      runGitRaw(input.repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", ...flags, a, b]);
+    const prev = rawAndNumstatDiffZ(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
+    const curr = rawAndNumstatDiffZ(input.repoRoot, input.baseSha, input.headSha);
+    const prevRaw = prev.raw, currRaw = curr.raw;
     const upstreamRaw = latest.baseSha === input.baseSha ? [] : rawDiffZ(input.repoRoot, latest.baseSha, input.baseSha);
 
     if (latest.baseSha !== input.baseSha && isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha) &&
@@ -115,12 +145,11 @@ export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSy
         if (mc.reason !== "generated_only_requires_blob_check") return null;
       }
     }
-    const bin = (a: string, b: string) => parseBinaryPathsFromNumstatZ(gitDiff(["-z", "--numstat"], a, b));
     const check = canCarryForwardCleanSync({
       prevRaw, currRaw, upstreamRaw,
       prevUnifiedDiff: gitDiff(["-U3"], latest.baseSha, latest.lastReviewedSha),
       currUnifiedDiff: gitDiff(["-U3"], input.baseSha, input.headSha),
-      binaryPaths: new Set([...bin(latest.baseSha, latest.lastReviewedSha), ...bin(input.baseSha, input.headSha)]),
+      binaryPaths: new Set([...prev.binaryPaths, ...curr.binaryPaths]),
     });
     return check.ok ? { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason } : null;
   } catch { return null; }

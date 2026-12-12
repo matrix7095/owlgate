@@ -6,8 +6,8 @@ import {
   mergeL2RuleSetsMonotonic, resolvePolicyForHook, type PolicyFieldIssue,
 } from "../../adapters/fs/policy.js";
 import {
-  getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
-  resolvePrimaryRepoName, resolveRepoRoot, runGit,
+  getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveHeadSha,
+  resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit,
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { decide, type PolicyEvent } from "../../kernel/policy.js";
@@ -15,7 +15,7 @@ import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel
 import {
   collectRangeChangedFiles, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
   resolveReviewBaseDetails, type ResolvedReviewBase,
-} from "../cli/commands/review-helpers.js";
+} from "./git-policy-ref.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -101,10 +101,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
   let store: SqliteV1Store | null = null;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
-    const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
-    const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
+    const headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot);
     const useTarget = Boolean(input.targetHeadSha);
-    const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
+    const branch = input.targetBranch ?? resolveCurrentBranch(repoRoot);
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
     const openStore = (): SqliteV1Store | null => store ?? (dbPath !== ":memory:" && !existsSync(dbPath) ? null : (store = new SqliteV1Store(dbPath)));
