@@ -8485,7 +8485,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         terminalHandle: "term-rev",
         startedAt: "2026-12-08T08:02:00Z",
         endedAt: "2026-12-08T08:03:00Z",
-        result: JSON.stringify({ verdict: "BLOCK", summary: "发现 1 项严重问题" }),
+        result: JSON.stringify({
+          verdict: "BLOCK",
+          summary: "发现 1 项严重问题",
+          findings: [{ id: "F1", evidence: "fetch 未传 signal", repro: "pnpm test cancel" }],
+        }),
       });
       store.upsertFinding({
         caseId: "rev-pipe-1",
@@ -8597,6 +8601,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(remoteWithPipelines.timelineSyncedAt).toBe(remoteWithPipelines.lastSuccessAt);
       expect(remoteWithPipelines.pipelines).toHaveLength(1);
       expect(remoteWithPipelines.pipelines[0]!.steps).toHaveLength(3);
+      expect(remoteWithPipelines.pipelines[0]!.findings[0]).toMatchObject({
+        id: "F1",
+        acceptanceCriteria: "传入 AbortSignal",
+        evidence: "fetch 未传 signal",
+        repro: "pnpm test cancel",
+      });
 
       const remoteOutdated = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",

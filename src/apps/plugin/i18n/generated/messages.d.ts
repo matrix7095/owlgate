@@ -589,10 +589,12 @@ export declare const m: {
   readonly timeline_empty_preview_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_skip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_evidence_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_finding_advisory: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_finding_overruled: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_finding_resolved_round: (params: { readonly round: string | number }, opts?: I18nOptions) => string;
   readonly timeline_finding_upheld: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_fix_criteria_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_fixed_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_fixed_heading: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_host_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -619,6 +621,8 @@ export declare const m: {
   readonly timeline_pill_block_count: (params: { readonly count: string | number; readonly short: string | number }, opts?: I18nOptions) => string;
   readonly timeline_project_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_project_subtitle: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_remaining_heading: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_repro_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_rule_index: (params: { readonly index: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ruling_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_sev_blocker: (params?: Record<string, never>, opts?: I18nOptions) => string;

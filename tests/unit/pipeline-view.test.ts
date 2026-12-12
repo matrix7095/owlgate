@@ -626,4 +626,126 @@ describe("buildWorktreePipelines", () => {
       advisories: 0,
     });
   });
+
+  it("extracts evidence/repro (including prior_id re-reporting) and derives pairwise-disjoint raised/resolved/remaining checklists across all branches", () => {
+    const assertDisjoint = (step: { readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining?: readonly string[] }) => {
+      const raised = new Set(step.raised), resolved = new Set(step.resolved), remaining = new Set(step.remaining ?? []);
+      for (const id of raised) {
+        expect(resolved.has(id)).toBe(false);
+        expect(remaining.has(id)).toBe(false);
+      }
+      for (const id of resolved) expect(remaining.has(id)).toBe(false);
+    };
+
+    const cases: readonly {
+      readonly name: string;
+      readonly input: PipelineCaseInput;
+      readonly expectedByRound: Readonly<Record<number, { readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining?: readonly string[] }>>;
+      readonly expectedNotes?: Readonly<Record<string, { readonly evidence: string | null; readonly repro: string | null }>>;
+    }[] = [
+      {
+        name: "explicit resolved_prior_ids + prior_id alias re-report + contradictory active-and-resolved guard",
+        input: {
+          caseRecord: mkCase({ caseId: "rev-r2", role: "reviewer", kind: "review", status: "block", round: 2 }),
+          rounds: [
+            mkRound({
+              caseId: "rev-r2", round: 1, startedAt: "2026-12-08T01:00:00Z", endedAt: "2026-12-08T01:02:00Z",
+              result: JSON.stringify({
+                verdict: "BLOCK", summary: "3 blockers", resolved_prior_ids: [],
+                findings: [
+                  { id: "F1", severity: "blocker", file: "a.ts", line: 1, claim: "c1", evidence: "ev-1", repro: "pnpm test a", prior_id: null },
+                  { id: "F2", severity: "blocker", file: "b.ts", line: 2, claim: "c2", evidence: "ev-2-r1", repro: null, prior_id: null },
+                  { id: "F3", severity: "blocker", file: "c.ts", line: 3, claim: "c3", evidence: "ev-3", repro: null, prior_id: null },
+                ],
+              }),
+            }),
+            mkRound({
+              caseId: "rev-r2", round: 2, startedAt: "2026-12-08T01:05:00Z", endedAt: "2026-12-08T01:07:00Z",
+              result: JSON.stringify({
+                verdict: "BLOCK", summary: "F1 fixed, F2 & F3 still open, F4 new",
+                resolved_prior_ids: ["F1", "F3"],
+                findings: [
+                  { id: "F20", severity: "blocker", file: "b.ts", line: 2, claim: "c2 rekeyed", evidence: "ev-2-r2-via-prior", repro: "pnpm test b", prior_id: "F2" },
+                  { id: "F3", severity: "blocker", file: "c.ts", line: 3, claim: "c3 still broken", evidence: "ev-3-r2", repro: null, prior_id: "F3" },
+                  { id: "F4", severity: "blocker", file: "d.ts", line: 4, claim: "c4 new", evidence: "ev-4", repro: null, prior_id: null },
+                ],
+              }),
+            }),
+          ],
+          findings: [
+            mkFinding({ caseId: "rev-r2", findingId: "F1", severity: "blocker", claim: "c1", status: "resolved", firstRound: 1, lastRound: 2 }),
+            mkFinding({ caseId: "rev-r2", findingId: "F2", severity: "blocker", claim: "c2", status: "open", firstRound: 1, lastRound: 1 }),
+            mkFinding({ caseId: "rev-r2", findingId: "F3", severity: "blocker", claim: "c3", status: "open", firstRound: 1, lastRound: 2 }),
+            mkFinding({ caseId: "rev-r2", findingId: "F4", severity: "blocker", claim: "c4 new", status: "open", firstRound: 2, lastRound: 2 }),
+          ],
+        },
+        expectedByRound: {
+          1: { raised: ["F1", "F2", "F3"], resolved: [] },
+          2: { raised: ["F4"], resolved: ["F1"], remaining: ["F2", "F3"] },
+        },
+        expectedNotes: {
+          F1: { evidence: "ev-1", repro: "pnpm test a" },
+          F2: { evidence: "ev-2-r2-via-prior", repro: "pnpm test b" },
+          F3: { evidence: "ev-3-r2", repro: null },
+          F4: { evidence: "ev-4", repro: null },
+        },
+      },
+      {
+        name: "clean-approve plan union when resolved_prior_ids is empty + skipped round suppression",
+        input: {
+          caseRecord: mkCase({ caseId: "plan-clean", role: "oracle", kind: "plan", status: "skipped", round: 3 }),
+          rounds: [
+            mkRound({ caseId: "plan-clean", round: 1, startedAt: "2026-12-08T01:00:00Z", endedAt: "2026-12-08T01:01:00Z", result: JSON.stringify({ result: "REVISE", findings: [] }) }),
+            mkRound({ caseId: "plan-clean", round: 2, startedAt: "2026-12-08T01:02:00Z", endedAt: "2026-12-08T01:03:00Z", result: JSON.stringify({ result: "APPROVE", findings: [], resolved_prior_ids: [] }) }),
+            mkRound({ caseId: "plan-clean", round: 3, startedAt: "2026-12-08T01:04:00Z", endedAt: "2026-12-08T01:04:00Z", result: JSON.stringify({ skipped: true, reason: "manual" }) }),
+          ],
+          findings: [
+            mkFinding({ caseId: "plan-clean", findingId: "P1", severity: "blocker", claim: "missing caller", status: "resolved", firstRound: 1, lastRound: 2 }),
+          ],
+        },
+        expectedByRound: {
+          1: { raised: ["P1"], resolved: [] },
+          2: { raised: [], resolved: ["P1"] },
+          3: { raised: [], resolved: [] },
+        },
+      },
+      {
+        name: "legacy null-result fallback populates remaining on block/running and excludes pass",
+        input: {
+          caseRecord: mkCase({ caseId: "rev-leg", role: "reviewer", kind: "review", status: "pass", round: 3 }),
+          rounds: [
+            mkRound({ caseId: "rev-leg", round: 1, startedAt: "2026-12-08T01:00:00Z", endedAt: "2026-12-08T01:01:00Z", result: null }),
+            mkRound({ caseId: "rev-leg", round: 2, startedAt: "2026-12-08T01:02:00Z", endedAt: "2026-12-08T01:03:00Z", result: null }),
+            mkRound({ caseId: "rev-leg", round: 3, startedAt: "2026-12-08T01:04:00Z", endedAt: "2026-12-08T01:05:00Z", result: null }),
+          ],
+          findings: [
+            mkFinding({ caseId: "rev-leg", findingId: "B1", severity: "blocker", claim: "b1", status: "resolved", firstRound: 1, lastRound: 2 }),
+            mkFinding({ caseId: "rev-leg", findingId: "B2", severity: "blocker", claim: "b2", status: "resolved", firstRound: 1, lastRound: 3 }),
+            mkFinding({ caseId: "rev-leg", findingId: "M1", severity: "major", claim: "advisory", status: "open", firstRound: 1, lastRound: 1 }),
+          ],
+        },
+        expectedByRound: {
+          1: { raised: ["B1", "B2", "M1"], resolved: [] },
+          2: { raised: [], resolved: ["B1"], remaining: ["B2"] },
+          3: { raised: [], resolved: ["B2"] },
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      const [pipe] = buildWorktreePipelines([tc.input]);
+      expect(pipe, tc.name).toBeDefined();
+      for (const step of pipe!.steps) {
+        assertDisjoint(step);
+        const exp = tc.expectedByRound[step.round]!;
+        expect({ raised: step.raised, resolved: step.resolved, ...(step.remaining ? { remaining: step.remaining } : {}) }, `${tc.name} round ${step.round}`).toEqual(exp);
+      }
+      if (tc.expectedNotes) {
+        for (const [fid, notes] of Object.entries(tc.expectedNotes)) {
+          const fv = pipe!.findings.find((f) => f.id === fid);
+          expect({ evidence: fv?.evidence ?? null, repro: fv?.repro ?? null }, `${tc.name} finding ${fid}`).toEqual(notes);
+        }
+      }
+    }
+  });
 });

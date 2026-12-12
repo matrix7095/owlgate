@@ -270,14 +270,48 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
   for (const f of findings) if (f.caseId ? f.caseId === step.caseId : !byId.has(f.id)) byId.set(f.id, f);
   const pick = (ids: readonly string[]) => ids.map((id) => byId.get(id)).filter((f): f is FindingView => Boolean(f));
   const raisedItems = pick(step.raised), resolvedItems = pick(step.resolved);
+  const shownIds = new Set([...step.raised, ...step.resolved]);
+  const remainingItems = pick((step.remaining ?? []).filter((id) => !shownIds.has(id)));
   const targetById = step.kind === "arbitrate" && step.targetCaseId
     ? new Map(findings.filter((f) => f.caseId === step.targetCaseId).map((f) => [f.id, f])) : new Map<string, FindingView>();
   const disputedItems = step.kind === "arbitrate"
     ? (step.rulings ?? []).map((r) => ({ key: `${step.key}:${r.findingId}`, dispute: targetById.get(r.findingId)?.dispute ?? null, rulingReason: r.reason || null })).filter((x) => Boolean(x.dispute || x.rulingReason))
-    : Array.from(byId.values()).filter((f) => (step.raised.includes(f.id) || step.resolved.includes(f.id)) && Boolean(f.dispute || f.rulingReason))
+    : Array.from(byId.values()).filter((f) => (step.raised.includes(f.id) || step.resolved.includes(f.id) || (step.remaining?.includes(f.id) ?? false)) && Boolean(f.dispute || f.rulingReason))
         .map((f) => ({ key: `${f.caseId ?? step.caseId}:${f.id}`, dispute: f.dispute, rulingReason: f.rulingReason }));
   const sha = shortSha7(step.trigger.headSha);
   const triggerParts = [step.trigger.ruleIndex !== null ? m.timeline_rule_index({ index: step.trigger.ruleIndex }, o) : null, step.trigger.reason || null].filter(Boolean);
+  const renderFindingBlock = (f: FindingView, keyPrefix: string) => {
+    const st = findingStatusInfo(f, {
+      advisoryStep: step.verdict === "approve" || step.verdict === "pass",
+      approvedPlanStep: step.kind === "plan" && step.verdict === "approve",
+      locale,
+    });
+    const loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
+    const ac = f.acceptanceCriteria?.trim() || null, ev = f.evidence?.trim() || null, rp = f.repro?.trim() || null;
+    return (
+      <Stack key={`${keyPrefix}-${f.caseId ?? step.caseId}-${f.id}`} gap="none">
+        <Row gap="xs" align="center" wrap>
+          <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>{findingSeverityLabel(f.severity, locale)}</Text>
+          <Grow><Text size="xs">{f.claim}</Text></Grow>
+          {loc && f.file && onOpenFile ? (
+            <Button
+              variant="ghost"
+              tone="accent"
+              size="xs"
+              tooltip={f.line !== null ? m.timeline_open_file_line_tip({ loc, line: f.line }, o) : m.timeline_open_file_tip({ loc }, o)}
+              onPress={() => onOpenFile(worktreePath, f.file!, f.line)}
+            >
+              {loc}
+            </Button>
+          ) : loc ? <Text size="xs" muted>{loc}</Text> : null}
+          {st ? <Text size="xs" tone={st.tone} {...(st.tone === "neutral" ? { muted: true } : {})}>{st.label}</Text> : null}
+        </Row>
+        {ac ? <Text size="xs" muted>{m.timeline_fix_criteria_prefix({ text: ac }, o)}</Text> : null}
+        {ev ? <Text size="xs" muted>{m.timeline_evidence_prefix({ text: ev }, o)}</Text> : null}
+        {rp ? <HRow wrap><Text size="xs" muted>{m.timeline_repro_label({}, o)}</Text><Code>{rp}</Code></HRow> : null}
+      </Stack>
+    );
+  };
 
   return (
     <Box background="muted" radius="md" padding="sm" gap="xs">
@@ -286,32 +320,13 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
       ) : null}
       {raisedItems.length > 0 ? (
         <Stack gap="xs">
-          {raisedItems.map((f) => {
-            const st = findingStatusInfo(f, {
-              advisoryStep: step.verdict === "approve" || step.verdict === "pass",
-              approvedPlanStep: step.kind === "plan" && step.verdict === "approve",
-              locale,
-            });
-            const loc = f.file ? `${f.file}${f.line !== null ? `:${f.line}` : ""}` : null;
-            return (
-              <Row key={`raised-${f.caseId ?? step.caseId}-${f.id}`} gap="xs" align="center" wrap>
-                <Text size="xs" weight="semibold" tone={findingSeverityTone(f.severity)}>{findingSeverityLabel(f.severity, locale)}</Text>
-                <Grow><Text size="xs">{f.claim}</Text></Grow>
-                {loc && f.file && onOpenFile ? (
-                  <Button
-                    variant="ghost"
-                    tone="accent"
-                    size="xs"
-                    tooltip={f.line !== null ? m.timeline_open_file_line_tip({ loc, line: f.line }, o) : m.timeline_open_file_tip({ loc }, o)}
-                    onPress={() => onOpenFile(worktreePath, f.file!, f.line)}
-                  >
-                    {loc}
-                  </Button>
-                ) : loc ? <Text size="xs" muted>{loc}</Text> : null}
-                {st ? <Text size="xs" tone={st.tone} {...(st.tone === "neutral" ? { muted: true } : {})}>{st.label}</Text> : null}
-              </Row>
-            );
-          })}
+          {raisedItems.map((f) => renderFindingBlock(f, "raised"))}
+        </Stack>
+      ) : null}
+      {remainingItems.length > 0 ? (
+        <Stack gap="xs">
+          <Text size="xs" weight="medium" muted>{m.timeline_remaining_heading({ count: remainingItems.length }, o)}</Text>
+          {remainingItems.map((f) => renderFindingBlock(f, "rem"))}
         </Stack>
       ) : null}
       {resolvedItems.length > 0 ? (
@@ -335,7 +350,7 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
           ))}
         </Stack>
       ) : null}
-      {step.summary && raisedItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
+      {step.summary && raisedItems.length === 0 && remainingItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
       {step.kind === "decide" && decision ? (() => {
         const comp = parseCompensationSummary(decision.compensationJson, locale);
         return (
