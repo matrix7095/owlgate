@@ -122,3 +122,11 @@ Introduce a dedicated `src/ports/` layer containing pure TypeScript interfaces (
 - `owlgate` 发布 `1.0.0` 破坏性大版本（单一 `major` changeset），在单一分支 `feat/v1-oracle-reviewer` 上按阶段 1–7 顺序交付。
 - `src/ports/` 成为内核与适配器之间的唯一端口边界，所有 `orca` CLI 调用收口在 `src/adapters/orca-cli/`。
 - S5/S6 中依赖桌面 Orca `PluginService` 的交互能力（`agent.resume`、`terminal.focus`、面板截图）在阶段 6 桌面 Orca 环境完成最终实测验收。
+
+### Amendment — reviewer terminal lifetime
+
+This supersedes the unconditional reviewer retention in follow-up item 1. A coordinator can exit while the reviewer continues. New reviewer dispatches omit `--keep-open`, so Orca runtimes with `orchestration.worker-auto-release.v1` release the tab about two minutes after accepting `worker_done`, even if the CLI exits. A normal PASS still requests immediate release, including the original dispatch on a reused terminal. Oracle behavior is unchanged.
+
+For a non-closing decision, including BLOCK before arbitration or a reviewer question, the CLI requests `worker-keep-open` on the active dispatch. Unsupported or late retention can lose tab reuse on older hosts. Interactive review reports the failure and the next review can start a fresh session. Orca preserves earlier retention on reused tabs, so an interruption on an already retained terminal can still require explicit release. Automatic release neither records a verdict nor recovers an interrupted coordinator.
+
+Opening a live terminal is independent of resuming a transcript. If the handle is stale, an open-only request looks for an exact session and falls back to the workspace when the terminal cannot be identified.
