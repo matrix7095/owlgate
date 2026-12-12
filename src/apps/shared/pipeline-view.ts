@@ -1,6 +1,7 @@
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../kernel/case-summary.js";
 import type { CaseRecord, FindingRecord, FindingSeverity, FindingStatus, RoundRecord } from "../../ports/store.js";
-import { normalizeWorktreePath } from "../plugin/worktree-path.js";
+import { normalizeWorktreePathKey as normalizeWorktreePath } from "../../adapters/fs/path.js";
+export { compactWorktreePipelines, resolveBlockerCounts, type BlockerFindingCounts, type CompactPipelinesOptions } from "./pipeline-compact.js";
 
 export type StepVerdict = "running" | "block" | "pass" | "approve" | "revise" | "decided" | "ruled" | "skipped" | "human" | "error" | "tampered";
 export type PipelineGroupState = "running" | "pass" | "blocked" | "human" | "idle";
@@ -28,48 +29,6 @@ export interface PipelineTotals {
   readonly durationMs: number | null; readonly tokens: number | null;
   readonly findings: number; readonly resolved: number; readonly open: number;
   readonly blockers?: number; readonly blockersResolved?: number; readonly blockersOpen?: number; readonly advisories?: number;
-}
-export interface BlockerFindingCounts {
-  readonly blockers: number; readonly resolved: number; readonly open: number; readonly advisories: number;
-}
-function estimateLegacyBlockerCountsFromFindings(
-  findings: readonly FindingView[],
-  steps?: readonly PipelineStepView[],
-): BlockerFindingCounts {
-  const approvedPlanCases = new Set(
-    (steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId),
-  );
-  let blockers = 0, resolved = 0, open = 0, advisories = 0;
-  for (const f of findings) {
-    const isSoftLandedPlanNote = f.status === "open" && Boolean(f.caseId && approvedPlanCases.has(f.caseId));
-    if (f.severity === "blocker" && !isSoftLandedPlanNote) {
-      blockers += 1;
-      if (f.status === "resolved" || f.status === "overruled") resolved += 1;
-      else if (f.status === "open" || f.status === "upheld") open += 1;
-    } else {
-      advisories += 1;
-    }
-  }
-  return { blockers, resolved, open, advisories };
-}
-
-export function resolveBlockerCounts(
-  totals: PipelineTotals,
-  findings?: readonly FindingView[],
-  steps?: readonly PipelineStepView[],
-): BlockerFindingCounts {
-  if (typeof totals.blockers === "number") {
-    return {
-      blockers: totals.blockers,
-      resolved: totals.blockersResolved ?? 0,
-      open: totals.blockersOpen ?? 0,
-      advisories: totals.advisories ?? 0,
-    };
-  }
-  if (findings && findings.length > 0) {
-    return estimateLegacyBlockerCountsFromFindings(findings, steps);
-  }
-  return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
 export interface WorktreeDiffSummaryView { readonly worktreePath: string; readonly scope: "working" | "branch" | "clean"; readonly files: number; readonly added: number; readonly deleted: number; }
 export interface WorktreePipelineView {
@@ -411,94 +370,4 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
     });
   }
   return groups.sort((a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath));
-}
-
-const COMPACT_MAX_PIPELINES = 20;
-const COMPACT_MAX_STEPS = 16;
-const COMPACT_MAX_TEXT_CHARS = 400;
-
-function truncateCompactText(text: string | null, maxChars = COMPACT_MAX_TEXT_CHARS): string | null {
-  if (text === null) return null;
-  return text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`;
-}
-
-export interface CompactPipelinesOptions {
-  readonly activeRepoRoot?: string | null;
-  readonly maxPipelines?: number;
-  readonly maxStepsPerPipeline?: number;
-  readonly maxTextChars?: number;
-}
-
-export function compactWorktreePipelines(
-  pipelines: readonly WorktreePipelineView[],
-  options: CompactPipelinesOptions = {},
-): readonly WorktreePipelineView[] {
-  const maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES;
-  const maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS;
-  const maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
-  const activeNorm = options.activeRepoRoot ? normalizeWorktreePath(options.activeRepoRoot) : "";
-  const isPinned = (p: WorktreePipelineView): boolean => {
-    if (p.state === "running" || p.state === "human") return true;
-    if (!activeNorm) return false;
-    const wtNorm = normalizeWorktreePath(p.worktreePath), repoNorm = normalizeWorktreePath(p.repo);
-    return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
-  };
-
-  let keptPipelines: WorktreePipelineView[];
-  if (pipelines.length <= maxPipelines) {
-    keptPipelines = [...pipelines];
-  } else {
-    const pinned: WorktreePipelineView[] = [], rest: WorktreePipelineView[] = [];
-    for (const p of pipelines) (isPinned(p) ? pinned : rest).push(p);
-    const selectedSet = new Set<WorktreePipelineView>([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
-    keptPipelines = pipelines.filter((p) => selectedSet.has(p));
-  }
-
-  return keptPipelines.map((p) => {
-    let keptSteps: readonly PipelineStepView[];
-    if (p.steps.length <= maxSteps) {
-      keptSteps = p.steps;
-    } else {
-      const urgent = p.steps.filter((s) => s.verdict === "running" || s.verdict === "human");
-      const urgentSet = new Set(urgent);
-      const nonUrgent = p.steps.filter((s) => !urgentSet.has(s));
-      const selected = new Set<PipelineStepView>([...urgent, ...nonUrgent.slice(0, Math.max(0, maxSteps - urgent.length))]);
-      keptSteps = p.steps.filter((s) => selected.has(s));
-    }
-
-    const referencedFindingIds = new Set<string>();
-    const compactSteps = keptSteps.map((s) => {
-      for (const id of s.raised) referencedFindingIds.add(`${s.caseId}:${id}`);
-      for (const id of s.resolved) referencedFindingIds.add(`${s.caseId}:${id}`);
-      for (const id of s.remaining ?? []) referencedFindingIds.add(`${s.caseId}:${id}`);
-      if (s.ruledFindingIds) {
-        const targetCase = s.targetCaseId ?? s.caseId;
-        for (const id of s.ruledFindingIds) {
-          referencedFindingIds.add(`${targetCase}:${id}`);
-          referencedFindingIds.add(`${s.caseId}:${id}`);
-        }
-      }
-      const trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "";
-      return {
-        ...s,
-        summary: truncateCompactText(s.summary, maxText),
-        trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
-        ...(s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {}),
-      };
-    });
-
-    const compactFindings = p.findings
-      .filter((f) => f.status === "open" || f.status === "upheld" || Boolean(f.caseId && referencedFindingIds.has(`${f.caseId}:${f.id}`)) || referencedFindingIds.has(`:${f.id}`))
-      .map((f) => ({
-        ...f,
-        claim: truncateCompactText(f.claim, maxText) ?? f.claim,
-        acceptanceCriteria: truncateCompactText(f.acceptanceCriteria, maxText),
-        ...(f.evidence !== undefined ? { evidence: truncateCompactText(f.evidence ?? null, maxText) } : {}),
-        ...(f.repro !== undefined ? { repro: truncateCompactText(f.repro ?? null, maxText) } : {}),
-        dispute: truncateCompactText(f.dispute, maxText),
-        rulingReason: truncateCompactText(f.rulingReason, maxText),
-      }));
-
-    return { ...p, steps: compactSteps, findings: compactFindings };
-  });
 }

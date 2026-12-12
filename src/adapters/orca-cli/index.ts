@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
 import { computeRemainingPctFromUsed } from "../../kernel/quota.js";
+import { isPlainObject } from "../../kernel/utils.js";
 import type { OrcaAgentQuotaSnapshot, OrcaModelInfo, OrcaQuotaPool, OrcaQuotaWindow, OrcaWorktreeAgent } from "../../ports/orca.js";
 
 export type ModelCatalogEntry = OrcaModelInfo;
@@ -17,26 +18,40 @@ export function isOrcaVersionSupported(version: string): boolean {
   return true;
 }
 
-export function resolveOrcaCliBin(platform: NodeJS.Platform = process.platform, homeDir = homedir()): string {
+const ORCA_BIN_CACHE = new Map<string, string>();
+export function resetOrcaCliBinCache(): void { ORCA_BIN_CACHE.clear(); }
+
+export function resolveOrcaCliBin(
+  platform: NodeJS.Platform = process.platform,
+  homeDir = homedir(),
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  const dataDir = env["ORCA_USER_DATA_PATH"], appDataRaw = env["APPDATA"], localAppDataRaw = env["LOCALAPPDATA"], xdgRaw = env["XDG_CONFIG_HOME"];
+  const cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`;
+  const hit = ORCA_BIN_CACHE.get(cacheKey);
+  if (hit) return hit;
   const candidates: string[] = [];
-  const dataDir = process.env["ORCA_USER_DATA_PATH"];
   if (dataDir) candidates.push(...(platform === "win32" ? [join(dataDir, "cli", "bin", "orca.exe"), join(dataDir, "cli", "bin", "orca.cmd")] : [join(dataDir, "cli", "bin", "orca")]));
   if (platform === "darwin") {
     candidates.push(join(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join(homeDir, ".local", "bin", "orca"));
   } else if (platform === "win32") {
-    const appData = process.env["APPDATA"] ?? join(homeDir, "AppData", "Roaming");
-    const localAppData = process.env["LOCALAPPDATA"] ?? join(homeDir, "AppData", "Local");
+    const appData = appDataRaw ?? join(homeDir, "AppData", "Roaming");
+    const localAppData = localAppDataRaw ?? join(homeDir, "AppData", "Local");
     candidates.push(join(appData, "orca", "cli", "bin", "orca.exe"), join(appData, "orca", "cli", "bin", "orca.cmd"), join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else {
-    candidates.push(join(process.env["XDG_CONFIG_HOME"] ?? join(homeDir, ".config"), "orca", "cli", "bin", "orca"), join(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+    candidates.push(join(xdgRaw ?? join(homeDir, ".config"), "orca", "cli", "bin", "orca"), join(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
   }
-  return candidates.find((p) => existsSync(p)) ?? "orca";
+  const found = candidates.find((p) => existsSync(p));
+  if (!found) return "orca";
+  if (ORCA_BIN_CACHE.size >= 32) ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value!);
+  ORCA_BIN_CACHE.set(cacheKey, found);
+  return found;
 }
 
 export interface OrcaExecFn { (args: readonly string[]): string | null; }
 
 function defaultOrcaExec(args: readonly string[]): string | null {
-  const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 10_000 });
+  const res = spawnSync(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   return res.status === 0 && res.stdout ? res.stdout.trim() : null;
 }
 
@@ -76,21 +91,29 @@ export function discoverOrcaModelCatalog(environment?: string, execFn: OrcaExecF
   for (const agent of listInstalledOrcaAgents(environment, execFn)) {
     if (!isSupportedGateAgent(agent.id)) continue;
     const raw = execFn(["agent", "models", "--agent", agent.id, ...envArgs, "--json"]);
-    if (raw) catalog.push(...parseAgentModels(agent.id, raw));
+    if (raw) { try { catalog.push(...parseAgentModels(agent.id, raw)); } catch {} }
   }
   return catalog;
 }
 
 export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {
   try {
-    const parsed = JSON.parse(jsonRaw) as { ok?: boolean; result?: { agents?: Record<string, unknown>[] } };
-    if (!parsed.ok || !Array.isArray(parsed.result?.agents)) return [];
+    const parsed: unknown = JSON.parse(jsonRaw);
+    const result = isPlainObject(parsed) && parsed["ok"] === true && isPlainObject(parsed["result"]) ? parsed["result"] : null;
+    const agents = result?.["agents"];
+    if (!Array.isArray(agents)) return [];
     const out: OrcaWorktreeAgent[] = [];
-    for (const a of parsed.result.agents) {
-      if (typeof a["agent"] !== "string" || !a["agent"].trim()) continue;
-      const item: Record<string, string> = { agent: a["agent"] };
-      for (const k of ["model", "state", "paneKey", "title", "orcaSessionId", "sessionId"] as const) if (typeof a[k] === "string") item[k] = a[k];
-      out.push(item as unknown as OrcaWorktreeAgent);
+    for (const a of agents) {
+      if (!isPlainObject(a) || typeof a["agent"] !== "string" || !a["agent"].trim()) continue;
+      out.push({
+        agent: a["agent"],
+        ...(typeof a["model"] === "string" || a["model"] === null ? { model: a["model"] } : {}),
+        ...(typeof a["state"] === "string" ? { state: a["state"] } : {}),
+        ...(typeof a["paneKey"] === "string" ? { paneKey: a["paneKey"] } : {}),
+        ...(typeof a["title"] === "string" ? { title: a["title"] } : {}),
+        ...(typeof a["orcaSessionId"] === "string" ? { orcaSessionId: a["orcaSessionId"] } : {}),
+        ...(typeof a["sessionId"] === "string" ? { sessionId: a["sessionId"] } : {}),
+      });
     }
     return out;
   } catch { return []; }

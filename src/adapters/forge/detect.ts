@@ -1,4 +1,4 @@
-import { defaultFetch, extractOriginBase, trimTrailingSlash, type FetchLike } from "./http.js";
+import { cancelUnreadBody, DEFAULT_FORGE_PROBE_TIMEOUT_MS, defaultFetch, extractOriginBase, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export type DetectedForgeType = "github" | "gitlab" | "gitea" | "generic-git";
 export interface ForgeDetectionResult {
@@ -23,7 +23,7 @@ function apiBaseFor(type: DetectedForgeType, baseUrl: string | null): string | n
 
 export async function detectForge(input: {
   readonly configuredType?: "auto" | DetectedForgeType; readonly configuredBaseUrl?: string;
-  readonly remoteUrl: string | null; readonly fetchFn?: FetchLike;
+  readonly remoteUrl: string | null; readonly fetchFn?: FetchLike; readonly probeTimeoutMs?: number;
 }): Promise<ForgeDetectionResult> {
   const baseUrl = input.configuredBaseUrl ? trimTrailingSlash(input.configuredBaseUrl) : extractOriginBase(input.remoteUrl);
   if (input.configuredType && input.configuredType !== "auto") {
@@ -34,10 +34,12 @@ export async function detectForge(input: {
       const hit = KNOWN_HOSTS[new URL(baseUrl).hostname.toLowerCase()];
       if (hit) return { type: hit[0], baseUrl: hit[1], apiBaseUrl: hit[2], source: "hostname" };
     } catch {}
-    const fetchFn = input.fetchFn ?? defaultFetch();
+    const timeoutMs = input.probeTimeoutMs ?? DEFAULT_FORGE_PROBE_TIMEOUT_MS;
+    const fetchFn = input.fetchFn ?? defaultFetch(timeoutMs);
     for (const [type, path, apiSuffix] of PROBES) {
       try {
-        const res = await fetchFn(`${baseUrl}${path}`, { method: "GET", headers: { Accept: "application/json" } });
+        const res = await fetchFn(`${baseUrl}${path}`, { method: "GET", headers: { Accept: "application/json" }, timeoutMs });
+        await cancelUnreadBody(res);
         if (res.ok || res.status === 401) return { type, baseUrl, apiBaseUrl: `${baseUrl}${apiSuffix}`, source: "http_probe" };
       } catch {}
     }

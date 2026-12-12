@@ -1,15 +1,31 @@
 import { execFileSync } from "node:child_process";
 
-export interface HttpResponseLike { readonly ok: boolean; readonly status: number; json(): Promise<unknown>; text(): Promise<string>; }
-export type FetchLike = (url: string, init?: { readonly method?: string; readonly headers?: Readonly<Record<string, string>>; readonly body?: string }) => Promise<HttpResponseLike>;
+export const DEFAULT_FORGE_TIMEOUT_MS = 10_000, DEFAULT_FORGE_PROBE_TIMEOUT_MS = 3_000;
+export interface HttpResponseLike {
+  readonly ok: boolean; readonly status: number; readonly bodyUsed?: boolean;
+  readonly body?: { cancel(reason?: unknown): Promise<void> } | null;
+  json(): Promise<unknown>; text(): Promise<string>;
+}
+export interface FetchInitLike {
+  readonly method?: string; readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal | null;
+}
+export type FetchLike = (url: string, init?: FetchInitLike) => Promise<HttpResponseLike>;
 
-export function defaultFetch(): FetchLike {
+export async function cancelUnreadBody(res: HttpResponseLike): Promise<void> {
+  if (!res.bodyUsed && res.body) { try { await res.body.cancel(); } catch {} }
+}
+
+export function defaultFetch(defaultTimeoutMs = DEFAULT_FORGE_TIMEOUT_MS): FetchLike {
   return async (url, init) => {
+    const timeoutMs = init?.timeoutMs ?? defaultTimeoutMs;
+    const timeoutSig = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    const signal = init?.signal && timeoutSig ? AbortSignal.any([init.signal, timeoutSig]) : (init?.signal ?? timeoutSig);
     const res = await fetch(url, {
       ...(init?.method ? { method: init.method } : {}), ...(init?.headers ? { headers: { ...init.headers } } : {}),
-      ...(init?.body !== undefined ? { body: init.body } : {}),
+      ...(init?.body !== undefined ? { body: init.body } : {}), ...(signal ? { signal } : {}),
     });
-    return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text() };
+    return { ok: res.ok, status: res.status, get bodyUsed() { return res.bodyUsed; }, body: res.body, json: () => res.json(), text: () => res.text() };
   };
 }
 

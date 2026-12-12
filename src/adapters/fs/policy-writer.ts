@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { validateOwlGatePolicyOverlay, type OwlGatePolicy, type OwlGatePolicyOverlay } from "../../contracts/index.js";
@@ -10,6 +10,7 @@ import { getAgentQuotaThreshold, resolveQuotaConfig } from "../../kernel/quota.j
 import { resolveRubricsConfig } from "../../kernel/rubrics.js";
 import { hasL2HumanGuardRule } from "../../kernel/risk.js";
 import { isPlainObject } from "../../kernel/utils.js";
+import { withPolicyFileLocks } from "./file-lock.js";
 import { DELEGATION_KEYS, loadPolicy, ORACLE_SCALAR_KEYS, parsePolicyOverlayFile, POLICY_REL_PATH, resolveEffectiveRepoPolicyRoot, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "./policy.js";
 
 export type WritablePolicyScope = "global" | "repo";
@@ -76,14 +77,6 @@ function checkExpectedHashValue(filePath: string, actual: string | null, expectH
   return actual === expectHash ? null : `Policy file ${filePath} changed concurrently (expected ${expectHash}, actual ${actual}).`;
 }
 
-const HELD_POLICY_LOCKS = new Set<string>();
-const LOCK_STALE_MS = 30_000, LOCK_MAX_ATTEMPTS = 25, LOCK_RETRY_WAIT_MS = 20, SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
-const sleepSyncMs = (ms: number): void => { try { Atomics.wait(SLEEP_BUF, 0, 0, ms); } catch { const end = Date.now() + ms; while (Date.now() < end) {} } };
-const isPidAlive = (pid: number): boolean => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException)?.code === "EPERM"; } };
-function readLockOwner(lockPath: string): { readonly pid?: number; readonly token?: string } | null {
-  try { const p = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: unknown; token?: unknown }; return { ...(typeof p.pid === "number" ? { pid: p.pid } : {}), ...(typeof p.token === "string" ? { token: p.token } : {}) }; } catch { return null; }
-}
-
 function ensureRepoBackupExcluded(repoRoot: string): void {
   try {
     const excludePath = resolve(repoRoot, execFileSync("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
@@ -95,45 +88,8 @@ function ensureRepoBackupExcluded(repoRoot: string): void {
   } catch {}
 }
 
-function withPolicyFileLocks<T>(targetPaths: readonly string[], repoRootForExclude: string | undefined, fn: () => T):
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly code: "POLICY_CONFLICT" | "IO_ERROR"; readonly error: string } {
-  const uniqueSorted = [...new Set(targetPaths.map((p) => resolve(p)))].sort();
-  const acquired: Array<{ readonly lockPath: string; readonly fd: number; readonly token: string }> = [];
-  try {
-    for (const target of uniqueSorted) {
-      const lockPath = `${target}.lock`;
-      if (HELD_POLICY_LOCKS.has(lockPath)) return { ok: false, code: "POLICY_CONFLICT", error: `Policy file ${target} is currently locked by another concurrent write.` };
-      try { mkdirSync(dirname(lockPath), { recursive: true }); } catch (err) { return { ok: false, code: "IO_ERROR", error: `Failed to create policy directory for ${target}: ${errMsg(err)}` }; }
-      if (repoRootForExclude && target === resolve(join(repoRootForExclude, POLICY_REL_PATH))) ensureRepoBackupExcluded(repoRootForExclude);
-      const token = randomBytes(8).toString("hex");
-      let fd: number | null = null;
-      for (let attempt = 0; attempt < LOCK_MAX_ATTEMPTS; attempt++) {
-        try { fd = openSync(lockPath, "wx"); writeSync(fd, JSON.stringify({ pid: process.pid, token })); break; }
-        catch (err) {
-          if (fd !== null) { try { closeSync(fd); } catch {} fd = null; }
-          if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return { ok: false, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
-          try {
-            if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) {
-              const owner = readLockOwner(lockPath);
-              if (owner?.pid === undefined || !isPidAlive(owner.pid)) { rmSync(lockPath, { force: true }); continue; }
-            }
-          } catch { continue; }
-          if (attempt + 1 < LOCK_MAX_ATTEMPTS) sleepSyncMs(LOCK_RETRY_WAIT_MS);
-        }
-      }
-      if (fd === null) return { ok: false, code: "POLICY_CONFLICT", error: `Policy file ${target} is locked by another concurrent write.` };
-      HELD_POLICY_LOCKS.add(lockPath); acquired.push({ lockPath, fd, token });
-    }
-    return { ok: true, value: fn() };
-  } finally {
-    for (let i = acquired.length - 1; i >= 0; i--) {
-      const { lockPath, fd, token } = acquired[i]!;
-      try { closeSync(fd); } catch {}
-      try { if (readLockOwner(lockPath)?.token === token) rmSync(lockPath, { force: true }); } catch {}
-      HELD_POLICY_LOCKS.delete(lockPath);
-    }
-  }
-}
+const excludeCallbackFor = (repoRoot?: string) =>
+  repoRoot ? (target: string) => { if (target === resolve(join(repoRoot, POLICY_REL_PATH))) ensureRepoBackupExcluded(repoRoot); } : undefined;
 
 function writePolicyFileAtomic(filePath: string, content: string, repoRootForExclude?: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -276,7 +232,7 @@ function deleteNested(obj: Record<string, unknown>, dottedKey: string): boolean 
 function withSingleLayerEdit(input: BaseWriteInput, mutate: (next: Record<string, unknown>, loaded: { readonly targetPath: string; readonly hash: string | null; readonly data: Record<string, unknown> }) => PolicyWriteResult | null): PolicyWriteResult {
   const resolved = resolveTargetPath(input.repoRoot, input.scope, input.env, input.platform);
   if (!resolved.ok) return resolved;
-  const locked = withPolicyFileLocks([resolved.path], input.scope === "repo" ? resolved.effectiveRepoRoot : undefined, (): PolicyWriteResult => {
+  const locked = withPolicyFileLocks([resolved.path], excludeCallbackFor(input.scope === "repo" ? resolved.effectiveRepoRoot : undefined), (): PolicyWriteResult => {
     const loaded = loadLayerForEdit(input, resolved.path); if (!loaded.ok) return loaded;
     const next = structuredClone(loaded.data), early = mutate(next, loaded); if (early) return early;
     const prepared = prepareValidatedLayer(input, loaded.targetPath, next);
@@ -369,7 +325,7 @@ export function promotePolicyKeys(input: {
   const globalIn: BaseWriteInput = { repoRoot: input.repoRoot, scope: "global", ...baseEnv, ...(input.expectGlobalHash !== undefined ? { expectHash: input.expectGlobalHash } : {}) };
   const repoTarget = resolveTargetPath(repoIn.repoRoot, "repo", input.env, input.platform); if (!repoTarget.ok) return repoTarget;
   const globalTarget = resolveTargetPath(globalIn.repoRoot, "global", input.env, input.platform); if (!globalTarget.ok) return globalTarget;
-  const locked = withPolicyFileLocks([repoTarget.path, globalTarget.path], repoTarget.effectiveRepoRoot, () => {
+  const locked = withPolicyFileLocks([repoTarget.path, globalTarget.path], excludeCallbackFor(repoTarget.effectiveRepoRoot), () => {
     const repoLoaded = loadLayerForEdit(repoIn, repoTarget.path); if (!repoLoaded.ok) return repoLoaded;
     const globalLoaded = loadLayerForEdit(globalIn, globalTarget.path); if (!globalLoaded.ok) return globalLoaded;
     const nextGlobal = structuredClone(globalLoaded.data), nextRepo = structuredClone(repoLoaded.data), promoted: string[] = [];

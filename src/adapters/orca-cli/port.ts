@@ -5,7 +5,7 @@ import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorkt
 import { buildCheckMessagesArgs, buildWorkerReadArgs, buildWorkerReleaseArgs, buildWorkerStartArgs, buildWorkerStopArgs, classifyReceipt, isRecoverableStartUnknown } from "./receipt.js";
 
 const execFileAsync = promisify(execFile);
-const MAX_BUFFER = 16 * 1024 * 1024;
+const MAX_BUFFER = 16 * 1024 * 1024, DEFAULT_KILL_GRACE_MS = 2_000;
 interface ExecOutcome { readonly stdout: string; readonly stderr: string; readonly exitCode: number | string | null; readonly signal: NodeJS.Signals | null; readonly timedOut: boolean; }
 interface RawOrcaMessagePayload { options?: unknown[]; taskId?: string; dispatchId?: string; }
 interface RawOrcaMessage { id?: string; type?: string; from_handle?: string; subject?: string; body?: string; delivered_at?: string | null; payload?: string | RawOrcaMessagePayload | null; }
@@ -38,13 +38,22 @@ export function parseOrcaInboxMessages(rawMessages: unknown): readonly OrcaInbox
   return out;
 }
 
-export interface OrcaCliPortOptions { readonly cliBin?: string; readonly defaultCwd?: string; }
+export interface OrcaCliPortOptions { readonly cliBin?: string; readonly defaultCwd?: string; readonly stdinTimeoutMs?: number; readonly killGraceMs?: number; readonly maxBufferBytes?: number; }
 
 export class OrcaCliPort implements OrcaPort {
   private readonly cliBin: string;
   private readonly defaultCwd: string | undefined;
+  private readonly stdinTimeoutMs: number;
+  private readonly killGraceMs: number;
+  private readonly maxBufferBytes: number;
 
-  constructor(options: OrcaCliPortOptions = {}) { this.cliBin = options.cliBin ?? resolveOrcaCliBin(); this.defaultCwd = options.defaultCwd; }
+  constructor(options: OrcaCliPortOptions = {}) {
+    this.cliBin = options.cliBin ?? resolveOrcaCliBin();
+    this.defaultCwd = options.defaultCwd;
+    this.stdinTimeoutMs = options.stdinTimeoutMs ?? 15_000;
+    this.killGraceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS;
+    this.maxBufferBytes = options.maxBufferBytes ?? MAX_BUFFER;
+  }
 
   private async run(args: readonly string[], opts: { readonly cwd?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<ExecOutcome> {
     try {
@@ -56,16 +65,42 @@ export class OrcaCliPort implements OrcaPort {
     }
   }
 
-  private runWithStdin(args: readonly string[], stdinBody: string, timeoutMs = 15_000): Promise<ExecOutcome> {
+  private runWithStdin(args: readonly string[], stdinBody: string, timeoutMs = this.stdinTimeoutMs): Promise<ExecOutcome> {
     return new Promise((resolve) => {
       const child = spawn(this.cliBin, [...args], { shell: false, windowsHide: true, cwd: this.defaultCwd, stdio: ["pipe", "pipe", "pipe"] });
-      let stdout = "", stderr = "", timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, timeoutMs);
-      child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
-      child.stdout.on("data", (c: string) => { stdout += c; }); child.stderr.on("data", (c: string) => { stderr += c; });
-      child.on("close", (code, signal) => { clearTimeout(timer); resolve({ stdout, stderr, exitCode: code, signal, timedOut }); });
-      child.on("error", (err) => { clearTimeout(timer); resolve({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut }); });
-      child.stdin.end(stdinBody, "utf8");
+      const cap = this.maxBufferBytes;
+      let stdout = "", stderr = "", stdoutBytes = 0, stderrBytes = 0, timedOut = false, overflowed = false, settled = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const terminate = () => {
+        try { child.kill("SIGTERM"); } catch {}
+        if (killTimer === undefined) { killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, this.killGraceMs); killTimer.unref?.(); }
+      };
+      const finish = (outcome: ExecOutcome) => {
+        if (settled) return;
+        settled = true; clearTimeout(timer); if (killTimer !== undefined) clearTimeout(killTimer);
+        resolve(outcome);
+      };
+      const timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
+      child.stdin.on("error", () => {});
+      const onChunk = (isOut: boolean) => (buf: Buffer) => {
+        if (overflowed) return;
+        const used = isOut ? stdoutBytes : stderrBytes;
+        if (used + buf.length > cap) {
+          const slice = buf.subarray(0, Math.max(0, cap - used)).toString("utf8");
+          if (isOut) { stdout += slice; stdoutBytes = cap; } else { stderr += slice; stderrBytes = cap; }
+          overflowed = true; terminate(); return;
+        }
+        if (isOut) { stdoutBytes += buf.length; stdout += buf.toString("utf8"); }
+        else { stderrBytes += buf.length; stderr += buf.toString("utf8"); }
+      };
+      child.stdout.on("data", onChunk(true)); child.stderr.on("data", onChunk(false));
+      child.on("close", (code, signal) => finish({
+        stdout: overflowed ? "" : stdout,
+        stderr: overflowed ? (stderr.trim() || `Orca CLI output exceeded ${cap} byte maxBuffer`) : stderr,
+        exitCode: overflowed ? 1 : code, signal, timedOut,
+      }));
+      child.on("error", (err) => finish({ stdout, stderr: err.message, exitCode: 1, signal: null, timedOut }));
+      try { child.stdin.end(stdinBody, "utf8"); } catch {}
     });
   }
 
