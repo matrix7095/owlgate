@@ -25,7 +25,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
   oracle: { stability: "stable", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)" },
   dispute: { stability: "stable", summary: "Dispute a Reviewer finding and escalate to Oracle arbitration" },
-  policy: { stability: "stable", summary: "Dry-run policy engine against current diff (`policy test`)" },
+  policy: { stability: "stable", summary: "Dry-run policy against the current diff (`policy test [--explain]`)" },
   why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
   status: { stability: "stable", summary: "List branch review statuses and recent Oracle cases" },
   report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`)" },
