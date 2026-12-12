@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { runGit, resolveDefaultBranchAndTarget } from "../../src/adapters/git/index.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
@@ -19,6 +19,44 @@ afterEach(() => {
 });
 
 describe("owlgate status --compact and stdout pipe drain", () => {
+  it("reads a consistent scoped timeline with three statements, retaining order and empty cases", () => {
+    const store = new SqliteV1Store(":memory:");
+    try {
+      expect(store.readStatusHistory()).toEqual([]);
+      const ts = "2026-12-01T00:00:00Z";
+      for (let i = 0; i < 102; i++) {
+        store.upsertCase({ caseId: String(i), role: "reviewer", kind: "review", repo: i === 101 ? "other" : "one",
+          branch: "main", worktreePath: "/work", status: "pass", round: 2, baseSha: null,
+          lastReviewedSha: null, planPath: null, planHash: null, createdAt: ts, updatedAt: ts });
+      }
+      store.db.exec(`
+        INSERT INTO rounds(case_id,round,trigger,reason,started_at)
+          SELECT case_id,2,'manual','test',created_at FROM cases WHERE case_id <> '2';
+        INSERT INTO rounds(case_id,round,trigger,reason,started_at)
+          SELECT case_id,1,'manual','test',created_at FROM cases WHERE case_id <> '2';
+        INSERT INTO findings(case_id,finding_id,first_round,last_round,severity,claim,status)
+          SELECT case_id,'B',1,2,'major','B','open' FROM cases WHERE case_id <> '2';
+        INSERT INTO findings(case_id,finding_id,first_round,last_round,severity,claim,status)
+          SELECT case_id,'A',1,2,'minor','A','resolved' FROM cases WHERE case_id <> '2';
+      `);
+      const expected = store.listCases({ repo: "one", limit: 100 }).map((c) => ({
+        c, rounds: store.listRounds(c.caseId), findings: store.listFindings(c.caseId),
+      }));
+      const prepare = vi.spyOn(store.db, "prepare");
+      const actual = store.readStatusHistory("one");
+      expect(prepare).toHaveBeenCalledTimes(3);
+      prepare.mockRestore();
+      expect(actual).toEqual(expected);
+      expect(actual).toHaveLength(100);
+      expect(store.readStatusHistory()[0]?.c.repo).toBe("other");
+      store.db.exec("BEGIN IMMEDIATE; UPDATE cases SET status='human' WHERE case_id='100'; COMMIT");
+      expect(store.readStatusHistory("one")[0]?.c.status).toBe("human");
+      store.db.exec("DROP TABLE findings");
+      expect(() => store.readStatusHistory()).toThrow();
+      store.db.exec("BEGIN IMMEDIATE; ROLLBACK");
+    } finally { store.close(); }
+  });
+
   it("distinguishes unknown bases from clean checkouts and respects explicit repo scope", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-scope-"));
     tempDirs.push(dir);
