@@ -19090,7 +19090,7 @@ function createPluginWorker(deps = {}) {
           if (isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
           let currentLocalWsSeq = !req.repoRoot && req.workspaceSeq === void 0 ? localWorkspaceSeq : entryLocalWsSeq;
           effectiveRepo = resolveEffectiveRepo(), dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
-          let targetDiffWt = req.preloadedWsHost?.hostId === targetHost ? req.preloadedWsHost.worktreePath ?? req.preloadedWsHost.repoRoot : effectiveRepo, baseDiffWt = baseSnap.worktreeDiff?.worktreePath ?? baseSnap.repoRoot;
+          let targetDiffWt = req.preloadedWsHost?.hostId === targetHost ? req.preloadedWsHost.repoRoot ?? req.preloadedWsHost.worktreePath : effectiveRepo, baseDiffWt = baseSnap.worktreeDiff?.worktreePath ?? baseSnap.repoRoot;
           if ((!effectiveRepo || normRepoPathKey(baseSnap.repoRoot ?? "") === normRepoPathKey(effectiveRepo)) && (!req.preloadedWsHost || !targetDiffWt || normRepoPathKey(baseDiffWt ?? "") === normRepoPathKey(targetDiffWt))) {
             if (currentLocalWsSeq === localWorkspaceSeq) {
               let authRepo = activeWorkspaceByHost.get(targetHost) ?? selectedRepoByHost.get(targetHost) ?? null;
@@ -20053,7 +20053,7 @@ function createPluginWorker(deps = {}) {
       if (await refreshWorkspaceIndex(), workerDisposed || seq !== workspaceChangedSeq) return;
       let wsHost = await resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: !0 });
       if (!(workerDisposed || seq !== workspaceChangedSeq) && (wsHost.workspaceId && (lastFocusedWorkspaceId = wsHost.workspaceId), wsHost.hostId === "local" && (localWorkspaceSeq += 1, bumpLocalFetchSeq()), wsHost.hostId && wsHost.repoRoot && (activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot), selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot)), wsHost.workspaceId && orca.panels.post("v1.workspaceHost.changed", wsHost), wsHost.hostId === "local" && activeHostId === "local")) {
-        let targetWtNorm = normalizeWorktreePath2(wsHost.worktreePath ?? wsHost.repoRoot), cachedLocal = goodHostSnap.get("local")?.snap, cachedDiffNorm = normalizeWorktreePath2(cachedLocal?.worktreeDiff?.worktreePath ?? cachedLocal?.repoRoot), sameFreshTarget = !findInFlightSnapshotForHost("local") && !!(targetWtNorm && cachedDiffNorm === targetWtNorm);
+        let targetWtNorm = normalizeWorktreePath2(wsHost.repoRoot ?? wsHost.worktreePath), cachedLocal = goodHostSnap.get("local")?.snap, cachedDiffNorm = normalizeWorktreePath2(cachedLocal?.worktreeDiff?.worktreePath ?? cachedLocal?.repoRoot), sameFreshTarget = !findInFlightSnapshotForHost("local") && !!(targetWtNorm && cachedDiffNorm === targetWtNorm);
         await pushSnapshotUpdate({ preloadedWsHost: wsHost, workspaceSeq: seq, ...sameFreshTarget ? { maxAgeMs: 1500 } : {} });
       }
     }));

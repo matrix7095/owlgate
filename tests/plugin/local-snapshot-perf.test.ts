@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import type { RemoteCliResult } from "../../src/apps/plugin/orca-env.js";
 import { loadLocalScopedPolicy } from "../../src/apps/plugin/policy-scope-store.js";
 import { buildV1PanelSnapshot, collectWorktreeDiffSummaryAsync, runV1PolicyTest, type V1DelegationLeaseActionResult, type V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
+import { normalizeWorktreePath } from "../../src/apps/plugin/worktree-path.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
 
 function initGitRepo(dir: string): string {
@@ -26,7 +27,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   afterEach(async () => { await deactivate(); while (cleanups.length > 0) cleanups.pop()!(); });
 
   it("matches loadLocalScopedPolicy across scopes and invalidates transcript memo on round transitions", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-w4-pol-")), prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-pol-"))), prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
     cleanups.push(() => {
       if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"]; else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;
       rmSync(tmp, { recursive: true, force: true });
@@ -44,7 +45,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     const nullSnap = await buildV1PanelSnapshot(api, { repoRoot: null, activeWorkspaceRepo: null, repos: [], v1DbPath: dbPath });
     expect([nullSnap.policy, nullSnap.globalPolicy]).toEqual([loadLocalScopedPolicy("global", null), nullSnap.policy]);
 
-    const claudeDir = join(home, ".claude", "projects", repo.replace(/[^A-Za-z0-9]/g, "-"));
+    const claudeDir = join(home, ".claude", "projects", normalizeWorktreePath(repo).replace(/[^a-zA-Z0-9-]/g, "-"));
     mkdirSync(claudeDir, { recursive: true });
     const mkJsonl = (sid: string, ts: string, inTok: number, outTok: number) =>
       `${JSON.stringify({ sessionId: sid, timestamp: ts })}\n${JSON.stringify({ message: { id: sid, usage: { input_tokens: inTok, output_tokens: outTok } } })}`;
@@ -67,7 +68,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   });
 
   it("caps snapshot diff untracked reads without altering runV1PolicyTest lines_changed evaluation", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-w4-diff-"));
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-diff-")));
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
     initGitRepo(tmp);
     mkdirSync(join(tmp, ".owlgate"), { recursive: true });
@@ -80,7 +81,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   });
 
   it("preserves local activeHost across syncRemoteHosts, dedupes same-repo snapshots, coalesces persists, and disposes listeners", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-w4-worker-"));
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-worker-")));
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
     const repoA = join(tmp, "repoA"), repoB = join(tmp, "repoB"), dbPath = join(tmp, "v1.sqlite");
     initGitRepo(repoA); initGitRepo(repoB);
@@ -145,7 +146,7 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
   });
 
   it("keeps newest local workspace A authoritative across A -> B -> A workspace.changed while initial A lookup is held open (F1)", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-w4-f1-"));
+    const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), "owlgate-w4-f1-")));
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
     const repoA = join(tmp, "repoA"), repoB = join(tmp, "repoB"), dbPath = join(tmp, "v1.sqlite");
     const shaA = initGitRepo(repoA), shaB = initGitRepo(repoB);

@@ -1085,7 +1085,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
           const currentLocalWsSeq = !req.repoRoot && req.workspaceSeq === undefined ? localWorkspaceSeq : entryLocalWsSeq;
           effectiveRepo = resolveEffectiveRepo();
           dedupeKey = `${targetHost}\0${effectiveRepo ?? ""}`;
-          const targetDiffWt = req.preloadedWsHost?.hostId === targetHost ? (req.preloadedWsHost.worktreePath ?? req.preloadedWsHost.repoRoot) : effectiveRepo;
+          const targetDiffWt = req.preloadedWsHost?.hostId === targetHost ? (req.preloadedWsHost.repoRoot ?? req.preloadedWsHost.worktreePath) : effectiveRepo;
           const baseDiffWt = baseSnap.worktreeDiff?.worktreePath ?? baseSnap.repoRoot;
           if ((!effectiveRepo || normRepoPathKey(baseSnap.repoRoot ?? "") === normRepoPathKey(effectiveRepo)) && (!req.preloadedWsHost || !targetDiffWt || normRepoPathKey(baseDiffWt ?? "") === normRepoPathKey(targetDiffWt))) {
             if (currentLocalWsSeq === localWorkspaceSeq) {
@@ -2574,7 +2574,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (wsHost.hostId && wsHost.repoRoot) { activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot); selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot); }
       if (wsHost.workspaceId) orca.panels.post("v1.workspaceHost.changed", wsHost);
       if (wsHost.hostId === "local" && activeHostId === "local") {
-        const targetWtNorm = normalizeWorktreePath(wsHost.worktreePath ?? wsHost.repoRoot);
+        const targetWtNorm = normalizeWorktreePath(wsHost.repoRoot ?? wsHost.worktreePath);
         const cachedLocal = goodHostSnap.get("local")?.snap;
         const cachedDiffNorm = normalizeWorktreePath(cachedLocal?.worktreeDiff?.worktreePath ?? cachedLocal?.repoRoot);
         const sameFreshTarget = !findInFlightSnapshotForHost("local") && Boolean(targetWtNorm && cachedDiffNorm === targetWtNorm);
