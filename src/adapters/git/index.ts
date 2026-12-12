@@ -436,6 +436,25 @@ export function getMergeBase(repoRoot: string, targetRef: string, headRef = "HEA
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
 }
 
+export const resolvePrePushHook = (repoRoot: string): string =>
+  resolve(repoRoot, runGit(repoRoot, ["rev-parse", "--git-path", "hooks/pre-push"]));
+
+const OWLGATE_HOOK = '#!/bin/sh\nexec owlgate check-push --stdin "$@"\n';
+
+export function inspectPrePushHook(repoRoot: string): { installed: boolean; path: string } {
+  const path = resolvePrePushHook(repoRoot);
+  try {
+    const hook = readFileSync(path, "utf8");
+    const executable = process.platform === "win32" || (statSync(path).mode & 0o111) !== 0;
+    const active = (s: string) => s.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("#")).join("\n");
+    const invokes = (s: string) => /\bowlgate\s+check-push\b/.test(active(s));
+    if (executable && (invokes(hook) || (/\blefthook\b/.test(active(hook)) && invokes(readFileSync(join(repoRoot, "lefthook.yml"), "utf8"))))) {
+      return { installed: true, path };
+    }
+  } catch {}
+  return { installed: false, path };
+}
+
 export function installPrePushHook(repoRoot: string): { readonly mode: "lefthook" | "git-hook"; readonly path: string } {
   const lefthookPath = join(repoRoot, "lefthook.yml");
   if (existsSync(lefthookPath)) {
@@ -443,9 +462,17 @@ export function installPrePushHook(repoRoot: string): { readonly mode: "lefthook
     if (!raw.includes("owlgate check-push")) writeFileSync(lefthookPath, `${raw.trimEnd()}\npre-push:\n  commands:\n    owlgate:\n      run: owlgate check-push --stdin\n`, "utf8");
     return { mode: "lefthook", path: lefthookPath };
   }
-  const hooksDir = join(resolveGitDir(repoRoot), "hooks"); mkdirSync(hooksDir, { recursive: true });
-  const hookPath = join(hooksDir, "pre-push");
-  writeFileSync(hookPath, `#!/bin/sh\nexec owlgate check-push --stdin "$@"\n`, { encoding: "utf8", mode: 0o755 });
-  chmodSync(hookPath, 0o755);
+  const { path: hookPath, installed } = inspectPrePushHook(repoRoot);
+  if (!installed) {
+    if (existsSync(hookPath)) {
+      if (readFileSync(hookPath, "utf8") !== OWLGATE_HOOK) {
+        throw new Error(`Existing pre-push hook at ${hookPath}. Integrate owlgate check-push --stdin manually.`);
+      }
+    } else {
+      mkdirSync(dirname(hookPath), { recursive: true });
+      writeFileSync(hookPath, OWLGATE_HOOK, { encoding: "utf8", mode: 0o755, flag: "wx" });
+    }
+    chmodSync(hookPath, 0o755);
+  }
   return { mode: "git-hook", path: hookPath };
 }

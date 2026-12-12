@@ -99,7 +99,7 @@ async function dispatchOracleSession(input: {
   });
   const stage = input.caseRecord.kind === "arbitrate" ? "arbitrate" : input.caseRecord.kind === "decide" ? "decide" : "plan";
   const workerTitle = formatWorkerTerminalTitle(stage, round);
-  input.store.upsertCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
+  input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
     stage, round, timeoutMinutes: input.timeoutMinutes,

@@ -11702,7 +11702,7 @@ async function runDelegationScriptProbe(opts) {
 // src/adapters/sqlite/store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { mkdirSync as mkdirSync3 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir4, hostname } from "node:os";
 import { dirname as dirname5, join as join7 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -11896,6 +11896,58 @@ var SqliteV1Store = class {
   }
   allRows(sql, ...params) {
     return this.db.prepare(sql).all(...params);
+  }
+  ownedRounds = /* @__PURE__ */ new Map();
+  finishOwnedRounds = () => {
+    for (const [key, value] of this.ownedRounds) this.finishOwner(key, value);
+    this.ownedRounds.clear();
+  };
+  finishOwner(key, value) {
+    const { caseId, round, updatedAt } = JSON.parse(value);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.getSetting(key) === value) {
+        const changed = this.db.prepare("UPDATE cases SET status='error' WHERE case_id=? AND round=? AND status='running' AND updated_at=?").run(caseId, round, updatedAt).changes;
+        if (changed) {
+          this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL").run((/* @__PURE__ */ new Date()).toISOString(), caseId, round);
+        }
+        this.deleteSetting(key);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+  beginRunningCase(record) {
+    const prefix = "round-owner:", host = hostname();
+    for (const { key: key2, value: value2 } of this.listSettingsByPrefix(prefix)) {
+      let owner;
+      try {
+        owner = JSON.parse(value2);
+      } catch {
+        continue;
+      }
+      if (owner?.host !== host || !Number.isSafeInteger(owner.pid) || !(owner.pid > 0) || key2 !== prefix + owner.caseId || typeof owner.updatedAt !== "string" || !Number.isInteger(owner.round)) continue;
+      try {
+        process.kill(owner.pid, 0);
+      } catch (error) {
+        if (error.code === "ESRCH") this.finishOwner(key2, value2);
+      }
+    }
+    const { caseId, round, updatedAt } = record;
+    const key = prefix + caseId, value = JSON.stringify({ caseId, round, updatedAt, host, pid: process.pid });
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.upsertCase(record);
+      this.setSetting(key, value);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
+    this.ownedRounds.set(key, value);
   }
   upsertCase(r) {
     this.db.prepare(
@@ -12139,7 +12191,12 @@ var SqliteV1Store = class {
     return this.allRows("SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC", `${escaped}%`).filter((r) => typeof r["key"] === "string" && typeof r["value"] === "string").map((r) => ({ key: r.key, value: r.value }));
   }
   close() {
-    this.db.close();
+    process.off("exit", this.finishOwnedRounds);
+    try {
+      this.finishOwnedRounds();
+    } finally {
+      this.db.close();
+    }
   }
 };
 
@@ -12252,7 +12309,8 @@ var buildCheckMessagesArgs = (req) => [
   "orchestration",
   "check",
   ...req.environment ? ["--environment", req.environment] : [],
-  ...req.peek ? ["--peek"] : [],
+  ...req.peek || req.waitForDone ? ["--peek"] : [],
+  ...req.waitForDone ? ["--wait", "--types", "worker_done", "--timeout-ms", String(req.waitForDone.timeoutMs)] : [],
   "--run",
   req.runId,
   ...req.terminal ? ["--terminal", req.terminal] : [],
@@ -12310,7 +12368,7 @@ var OrcaCliPort = class {
   }
   async run(args, opts = {}) {
     try {
-      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15e3 });
+      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15e3 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: false };
     } catch (err) {
       const e = err;
@@ -12352,8 +12410,8 @@ var OrcaCliPort = class {
       return { ok: res.exitCode === 0, ...res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {} };
     }
   }
-  async runEnvelope(args, label, timeoutMs = 2e4) {
-    const res = await this.run(args, { timeoutMs });
+  async runEnvelope(args, label, timeoutMs = 2e4, signal) {
+    const res = await this.run(args, { timeoutMs, ...signal ? { signal } : {} });
     if (!res.stdout.trim()) return { ok: false, errorMessage: res.stderr.trim() || `${label} exited with ${String(res.exitCode)}` };
     try {
       return { ok: true, parsed: JSON.parse(res.stdout.trim()) };
@@ -12430,6 +12488,8 @@ var OrcaCliPort = class {
     const env = await this.runEnvelope(buildWorkerReadArgs(req), "worker-read");
     if (!env.ok) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.errorMessage };
     if (!env.parsed.ok || !env.parsed.result) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.parsed.error?.message ?? "worker-read returned ok=false" };
+    const categories = env.parsed.result.projection?.attention?.categories;
+    const attention = [env.parsed.result.attention, categories].filter(Array.isArray).flat();
     const r = env.parsed.result, stage = r.projection?.stage, workerState = stage?.worker ?? r.status?.worker;
     return {
       ok: true,
@@ -12440,7 +12500,7 @@ var OrcaCliPort = class {
       ...r.projection?.outcome !== void 0 ? { outcome: r.projection.outcome } : {},
       ...r.status?.liveness ? { liveness: r.status.liveness } : {},
       ...r.status?.terminal ? { terminalState: r.status.terminal } : {},
-      attention: Array.isArray(r.attention) ? r.attention.filter((x) => typeof x === "string") : [],
+      attention: attention.filter((x) => typeof x === "string"),
       ...r.sourceIdentity !== void 0 ? { sourceIdentity: r.sourceIdentity } : {},
       ...r.autoReleaseAt !== void 0 ? { autoReleaseAt: r.autoReleaseAt } : {}
     };
@@ -12468,7 +12528,12 @@ var OrcaCliPort = class {
     return parseOrcaInboxMessages(r?.messages);
   }
   async checkMessages(req) {
-    const env = await this.runEnvelope(buildCheckMessagesArgs(req), "check");
+    const env = await this.runEnvelope(
+      buildCheckMessagesArgs(req),
+      "check",
+      req.waitForDone ? req.waitForDone.timeoutMs + 5e3 : void 0,
+      req.waitForDone?.signal
+    );
     if (!env.ok) return { ok: false, messages: [], errorMessage: env.errorMessage };
     if (!env.parsed.ok || !env.parsed.result) return { ok: false, messages: [], errorMessage: env.parsed.error?.message ?? "check returned ok=false" };
     return { ok: true, ...typeof env.parsed.result.deliveryId === "string" ? { deliveryId: env.parsed.result.deliveryId } : {}, messages: parseOrcaInboxMessages(env.parsed.result.messages) };

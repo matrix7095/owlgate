@@ -32,6 +32,11 @@ export async function runCliMain(): Promise<void> {
       new Promise<void>((done) => { process.stdout.write(frame, () => done()); }));
     process.exit(exitCode);
   }
+  if (argv.includes("review") || argv.includes("oracle") || argv.includes("dispute")) {
+    process.once("SIGTERM", () => process.exit(143));
+    process.once("SIGINT", () => process.exit(130));
+    process.once("SIGHUP", () => process.exit(129));
+  }
   const stdinText = await readOptionalStdin(argv);
   const res = await runCli(argv, { cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}) });
   const stdoutText = formatCliStdout(res);

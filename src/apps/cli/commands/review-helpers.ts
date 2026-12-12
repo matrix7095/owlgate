@@ -161,6 +161,20 @@ export const loadPromptTemplate = (_repoRoot: string, fileName: string, fallback
   const packaged = resolvePackagedAsset("prompts", fileName);
   return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
 };
+export function resolveApprovedPlanPath(stateDir: string, plan: CaseRecord): string | null {
+  if (!plan.planPath) return null;
+  if (!plan.planHash || !/^[a-f0-9]{64}$/.test(plan.planHash)) return plan.planPath;
+  const paths = plan.kind === "plan"
+    ? [join(stateDir, "cases", plan.caseId, `round-${plan.round}`, "plan-snapshot.md"), plan.planPath]
+    : [plan.planPath];
+  for (const path of paths) {
+    try {
+      if (createHash("sha256").update(readFileSync(path)).digest("hex") === plan.planHash) return path;
+    } catch {}
+  }
+  throw new Error(`Approved plan unavailable or changed for ${plan.caseId}. Run owlgate oracle plan again with --force.`);
+}
+
 export const hashPromptTemplate = (template: string): string => createHash("sha256").update(template).digest("hex").slice(0, 12);
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
@@ -335,6 +349,17 @@ export async function drainOwnedRunInbox(
   } catch { return 0; }
 }
 
+export async function watchCompletion(
+  orca: OrcaPort, runId: string, terminal: string, owned: ReadonlySet<string>, signal: AbortSignal, timeoutMs: number,
+): Promise<void> {
+  if (!orca.checkMessages || signal.aborted) return;
+  const peek = await orca.checkMessages({ runId, terminal, peek: true, waitForDone: { timeoutMs, signal } });
+  if (!peek.ok || signal.aborted || !peek.messages.length) return;
+  if (peek.messages.every((m) => m.type === "worker_done" && m.dispatchId && owned.has(m.dispatchId))) {
+    await drainOwnedRunInbox(orca, { runId, fromTerminal: terminal, ownedDispatchIds: owned });
+  }
+}
+
 export type WorkerPick = Pick<ModelPick, "agent" | "model" | "effort" | "family">;
 type SessionBase = { readonly terminalHandle: string; readonly roundRecord: RoundRecord; readonly dispatchId: string; readonly ownedDispatchIds: readonly string[]; readonly runId: string | undefined };
 export type WorkerSessionResult<TConclusion> =
@@ -377,6 +402,10 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     });
     if (!(startRes.status === "ready" || startRes.recoverableStartUnknown) || !startRes.dispatchId || !startRes.terminal) {
       if (ownedDispatchIds.length > 0) await drain();
+      const prior = input.store.getRound(input.caseId, input.round);
+      if (prior && prior.startedAt === input.startedAt && !prior.endedAt) {
+        input.store.upsertRound({ ...prior, endedAt: new Date().toISOString(), reason: prior.reason + " [retry dispatch failed]" });
+      }
       return { ok: false, kind: "dispatch_failed", errorMessage: startRes.errorMessage, notes: startRes.notes };
     }
 
@@ -395,10 +424,17 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     });
     input.store.upsertRound(roundRecord);
 
+    const controller = new AbortController();
+    const timeoutMs = Math.round(input.timeoutMinutes * 60_000);
+    const cancel = () => controller.abort();
+    process.once("exit", cancel);
+    const watcher = activeRunId && input.fromTerminal
+      ? watchCompletion(input.orca, activeRunId, input.fromTerminal, new Set(ownedDispatchIds), controller.signal, Math.min(timeoutMs, 2_000_000)).catch(() => {})
+      : undefined;
     const poll = await pollWorkerUntilDone({
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
-      checkTamper: input.checkTamper, timeoutMs: Math.round(input.timeoutMinutes * 60_000), pollIntervalMs: input.pollIntervalMs,
-    });
+      checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
+    }).finally(async () => { process.off("exit", cancel); cancel(); await watcher; });
     const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord);
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
     const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;
@@ -431,8 +467,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
 const SETTLED_W = new Set(["succeeded", "failed", "completed", "stopped", "lost"]);
 const SETTLED_D = new Set(["completed", "failed", "closed"]);
 const isWorkerSettled = (r: OrcaWorkerReadResult): boolean =>
-  Boolean(r.ok && (r.outcome === "succeeded" || r.outcome === "failed" || r.activity === "done" ||
-    (r.workerState && SETTLED_W.has(r.workerState)) || (r.dispatchState && SETTLED_D.has(r.dispatchState))));
+  r.ok && (r.dispatchState ? SETTLED_D.has(r.dispatchState)
+    : r.outcome ? r.outcome === "succeeded" || r.outcome === "failed"
+    : SETTLED_W.has(r.workerState ?? ""));
 
 export interface PollWorkerOutcome { readonly kind: "settled" | "tampered" | "timeout" | "question"; readonly read?: OrcaWorkerReadResult; readonly questionBody?: string; }
 

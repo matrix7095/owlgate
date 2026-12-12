@@ -343,7 +343,7 @@ describe("Phase 5: Oracle CLI (`plan`, `decide`, `arbitrate`, `dispute`, `presen
       const revAutoPass = await runCli(["review", "--json"], ctx);
       expect(revAutoPass.exitCode).toBe(0);
       expect(revAutoPass.output.data?.["overruledByOracle"]).toBe(true);
-      expect(reviewSpecSeen).toContain(planFile);
+      expect(reviewSpecSeen).toContain(join(stateDir, "cases", String(planRes.output.data?.["caseId"]), "round-1", "plan-snapshot.md"));
       expect(statuses.some((s) => s.state === "success" && s.description.includes("Passed via Oracle arbitration"))).toBe(true);
 
       writeFileSync(join(repo, "app.ts"), "export const v = 3;\n", "utf8");

@@ -26,7 +26,7 @@ import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
-  hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
+  resolveApprovedPlanPath, hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop, SKIP_ESCAPE_COMMAND,
   teardownAndDrainWorker, teardownWorker, withSkipFooter, writeCommitStatusSafe,
@@ -318,7 +318,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       planHash: approvedPlan?.planHash ?? reusableCase?.planHash ?? null,
       createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
     });
-    store.upsertCase(caseBaseRecord);
+    store.beginRunningCase(caseBaseRecord);
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
     const workerTitle = formatWorkerTerminalTitle("review", round);
@@ -345,7 +345,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         renderSpec: (conclusionPath, retryErrors) => buildReviewerSpec({
           template, caseId, round, baseSha, headSha, lastReviewedSha: effectiveLastReviewedSha,
           ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
-          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: caseBaseRecord.planPath,
+          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: resolveApprovedPlanPath(stateDir, approvedPlan ?? caseBaseRecord),
           ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
           ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
           ...(resolvedRubrics.renderedSection ? { rubricsSection: resolvedRubrics.renderedSection } : {}),
