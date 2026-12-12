@@ -182,6 +182,57 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rLiveTerm.plainText)).toEqual({});
 
+      const chatStore = new SqliteV1Store(dbPath);
+      try {
+        const nowChatIso = new Date().toISOString();
+        chatStore.upsertCase({
+          caseId: "rev-live-chat-remind",
+          role: "reviewer",
+          kind: "review",
+          repo: "local/repo",
+          branch: "feat/x",
+          worktreePath: repoDir,
+          status: "running",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: nowChatIso,
+          updatedAt: nowChatIso,
+        });
+        chatStore.upsertRound({
+          caseId: "rev-live-chat-remind",
+          round: 1,
+          headSha: "ccc",
+          trigger: "manual",
+          ruleIndex: 0,
+          reason: "running chat worker",
+          agent: "antigravity",
+          model: "gemini-4-carbon",
+          effort: "high",
+          family: "gemini",
+          orcaRunId: "run-chat",
+          orcaTaskId: "task-chat",
+          orcaDispatchId: "disp-chat",
+          terminalHandle: "orca_session_id:chat-live-worker",
+          sessionId: null,
+          result: null,
+          startedAt: nowChatIso,
+          endedAt: null,
+        });
+      } finally {
+        chatStore.close();
+      }
+      const rLiveChat = await runCli(["remind", "--client", "agy", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-chat", source: "compact" }),
+        env: { ORCA_AGENT_SESSION_ID: "chat-live-worker" },
+      });
+      expect(parsePlain(rLiveChat.plainText)).toEqual({});
+
       const rStaleTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,

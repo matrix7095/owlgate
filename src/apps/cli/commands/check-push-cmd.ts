@@ -5,6 +5,7 @@ import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
 import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
+import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickModel } from "../../../kernel/policy.js";
 import { resolveQuotaConfig } from "../../../kernel/quota.js";
 import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
@@ -122,9 +123,10 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   checks["orca"] = { version: orcaVersion, minimum: MIN_ORCA_VERSION, ok: orcaOk };
   if (!orcaOk) warnings.push(`Orca CLI >= ${MIN_ORCA_VERSION} is required (detected: ${orcaVersion ?? "none"}).`);
 
-  const inOrcaTerminal = Boolean(process.env["ORCA_TERMINAL_HANDLE"]?.trim());
-  checks["orcaTerminal"] = { active: inOrcaTerminal };
-  if (!inOrcaTerminal) warnings.push("ORCA_TERMINAL_HANDLE is not set: `owlgate review` must run inside an Orca terminal (or pass `--from <handle>`).");
+  const callerHandle = resolveOrcaCallerHandle(ctx.env ?? process.env);
+  const inOrcaTerminal = Boolean(callerHandle);
+  checks["orcaTerminal"] = { active: inOrcaTerminal, ...(callerHandle ? { kind: isOrcaSessionHandle(callerHandle) ? "chat" : "terminal" } : {}) };
+  if (!inOrcaTerminal) warnings.push("Neither ORCA_TERMINAL_HANDLE nor ORCA_AGENT_SESSION_ID is set: `owlgate review` must run inside an Orca terminal or chat session (or pass `--from <handle>`).");
 
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   checks["policy"] = loaded.ok

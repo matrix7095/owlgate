@@ -7,6 +7,7 @@ import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
@@ -27,7 +28,7 @@ import { failReview, FIX_BLOCKERS, reviewProgress, SKIP_ESCAPE_COMMAND, withSkip
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
-  resolveApprovedPlanPath, hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
+  resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop,
   teardownAndDrainWorker, teardownWorker, writeCommitStatusSafe,
@@ -166,12 +167,12 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
     progress(`Checking models for ${changedPaths.length} changed file(s) at ${headSha.slice(0, 7)}`);
     const available = await listAvailableModels(orca), explicitFrom = stringFlag(args.flags, "from");
-    const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+    const fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
     const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
 
     const lastRound = reusableCase ? (store.listRounds(reusableCase.caseId).at(-1) ?? null) : null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
-    const reviewerAlive = prevTerminalHandle ? ((await orca.showTerminal(prevTerminalHandle))?.status ?? "closed") !== "closed" : false;
+    const reviewerAlive = prevTerminalHandle ? await isWorkerHandleAlive(orca, prevTerminalHandle, lastRound?.orcaDispatchId) : false;
     const decision = decide(policy, {
       event: "manual", changedFiles, risk: risk.tier, authorAgent, authorFamily, available,
       reviewState: reusableCase ? { round: reusableCase.round, reviewerAlive, totalTokens: null, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null } : null,
@@ -232,7 +233,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       }
     }
 
-    if (!isFake && !fromTerminal) return failReview("NO_ORCA_TERMINAL", "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <terminal_handle>`.", 2);
+    if (!isFake && !fromTerminal) return failReview("NO_ORCA_TERMINAL", "Must run inside an Orca terminal or chat session (ORCA_TERMINAL_HANDLE or ORCA_AGENT_SESSION_ID) or pass `--from <handle>`.", 2);
 
     const allReusable = reusableCase ? store.listFindings(reusableCase.caseId) : [];
     const activePrior = allReusable.filter((f) => f.status === "open" || f.status === "upheld");
@@ -417,7 +418,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
             activeDispatchId: session.dispatchId, terminalHandle: session.terminalHandle, settled: session.kind === "invalid",
             runId: session.runId, fromTerminal, ownedDispatchIds: session.ownedDispatchIds, pollIntervalMs,
           });
-        } else if (fail.status === "human" && orca.renameTerminal) {
+        } else if (fail.status === "human" && orca.renameTerminal && !isOrcaSessionHandle(session.terminalHandle)) {
           await orca.renameTerminal(session.terminalHandle, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
         }
         return failReview(fail.code, fail.message, fail.exitCode, fail.details);

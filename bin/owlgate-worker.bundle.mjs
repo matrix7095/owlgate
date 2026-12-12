@@ -12847,7 +12847,7 @@ function buildGuidanceRemindRuntimeSource(opts) {
   const failRes = opts.withSuppressed ? "{ ok: false, text: null, disabled: false, suppressed: false }" : "{ ok: false, text: null, disabled: false }";
   const parseFields = opts.withSuppressed ? 'ok: true, text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true, suppressed: p.suppressed === true' : 'ok: true, text: typeof p.text === "string" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true';
   const serveHelpers = opts.withServeMode ? `const isServe = () => Array.isArray(process.argv) && process.argv.includes("serve");
-const buildChildEnv = (serve) => { if (!serve) return process.env; const n = { ...process.env }; delete n.OWLGATE_ACTIVE; delete n.ORCA_TERMINAL_HANDLE; return n; };` : "";
+const buildChildEnv = (serve) => { if (!serve) return process.env; const n = { ...process.env }; delete n.OWLGATE_ACTIVE; delete n.ORCA_TERMINAL_HANDLE; delete n.ORCA_AGENT_SESSION_ID; return n; };` : "";
   const runRemindFn = opts.withServeMode ? `async function runRemind(eventName, payload, serveMode) {
   if (!serveMode && process.env.OWLGATE_ACTIVE === "1") return ${emptyRes};
   const stdinJson = JSON.stringify(payload) + "\\n", env = buildChildEnv(serveMode);
@@ -14927,6 +14927,31 @@ var LocalTranscriptTokenResolver = class {
   }
 };
 
+// src/kernel/orca-handle.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var ORCA_SESSION_HANDLE_PREFIX = "orca_session_id:";
+function parseOrcaSessionHandle(handle) {
+  const trimmed = handle?.trim();
+  if (!trimmed || !trimmed.startsWith(ORCA_SESSION_HANDLE_PREFIX)) return null;
+  const id = trimmed.slice(ORCA_SESSION_HANDLE_PREFIX.length).trim();
+  return id || null;
+}
+function formatOrcaSessionHandle(sessionId) {
+  const trimmed = sessionId?.trim();
+  if (!trimmed) return void 0;
+  const parsed = parseOrcaSessionHandle(trimmed);
+  if (parsed) return `${ORCA_SESSION_HANDLE_PREFIX}${parsed}`;
+  return trimmed.startsWith(ORCA_SESSION_HANDLE_PREFIX) ? void 0 : `${ORCA_SESSION_HANDLE_PREFIX}${trimmed}`;
+}
+function listOrcaEnvHandles(env) {
+  const out = [];
+  const term = env["ORCA_TERMINAL_HANDLE"]?.trim();
+  if (term) out.push(term);
+  const chat = formatOrcaSessionHandle(env["ORCA_AGENT_SESSION_ID"]);
+  if (chat && !out.includes(chat)) out.push(chat);
+  return out;
+}
+
 // src/apps/cli/commands/review-output.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -16185,11 +16210,15 @@ function resolveWorkerLivenessMaxAgeMs(dirs, env, explicitTimeoutMinutes) {
   return DEFAULT_REVIEW_CONFIG.timeout_minutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
 }
 function checkGateInitiationWithDb(ctx, explicitTimeoutMinutes) {
-  const env = ctx.env ?? process.env, handle = env["ORCA_TERMINAL_HANDLE"]?.trim();
-  const active = handle ? readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { terminalHandle: handle })?.activeWorkerRound : void 0;
-  const isActiveWorkerTerminal = Boolean(
-    active && isRunningCaseFresh(active.updatedAt || active.startedAt, Date.now(), resolveWorkerLivenessMaxAgeMs([active.worktreePath, ctx.cwd], env, explicitTimeoutMinutes))
-  );
+  const env = ctx.env ?? process.env, dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  let isActiveWorkerTerminal = false;
+  for (const handle of listOrcaEnvHandles(env)) {
+    const active = readRemindDbState(dbPath, { terminalHandle: handle })?.activeWorkerRound;
+    if (active && isRunningCaseFresh(active.updatedAt || active.startedAt, Date.now(), resolveWorkerLivenessMaxAgeMs([active.worktreePath, ctx.cwd], env, explicitTimeoutMinutes))) {
+      isActiveWorkerTerminal = true;
+      break;
+    }
+  }
   return canInitiateGate(env, { isActiveWorkerTerminal });
 }
 function discoverInstalledAgents(opts) {

@@ -12,6 +12,7 @@ import {
   buildMissingPlanReminderText, buildSessionStartPrimerText, buildUnreviewedCommitsReminderText,
   formatHookRemindOutput, isOwlgateSpecPrompt, type GuidanceClient, type GuidanceEvent,
 } from "../../../kernel/guidance.js";
+import { listOrcaEnvHandles, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { decide, type ChangedFileStat } from "../../../kernel/policy.js";
 import { isRunningCaseFresh, STARTUP_SUPPRESSION_WINDOW_MS } from "../../../kernel/review-loop.js";
 import { assessRisk } from "../../../kernel/risk.js";
@@ -111,15 +112,20 @@ export function handleRemind(
     let repoCtx: ReturnType<typeof resolveRepoContext>;
     try { repoCtx = resolveRepoContext(stdin.cwd ?? ctx.cwd); } catch { return empty("not_git_repo"); }
     const { repoRoot, worktreePath, repo, branch } = repoCtx;
-    const terminalHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || null;
-    const dbState = readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { repo, branch, worktreePath, terminalHandle });
+    const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+    const callerHandle = resolveOrcaCallerHandle(env) ?? null;
+    const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, terminalHandle: callerHandle });
     if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
-    if (dbState?.activeWorkerRound && isRunningCaseFresh(
-      dbState.activeWorkerRound.updatedAt || dbState.activeWorkerRound.startedAt, nowMs,
-      resolveWorkerLivenessMaxAgeMs([dbState.activeWorkerRound.worktreePath, repoRoot], env),
+    const activeWorkerRound = dbState?.activeWorkerRound ?? listOrcaEnvHandles(env)
+      .filter((h) => h !== callerHandle)
+      .map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound)
+      .find(Boolean);
+    if (activeWorkerRound && isRunningCaseFresh(
+      activeWorkerRound.updatedAt || activeWorkerRound.startedAt, nowMs,
+      resolveWorkerLivenessMaxAgeMs([activeWorkerRound.worktreePath, repoRoot], env),
     )) return empty("active_worker_terminal", suppressedPlain);
 
-    const debKey = createHash("sha256").update(`${stdin.sessionId ?? terminalHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
+    const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(ctx.stateDir ?? defaultV1StateDir(), "remind-state", `${debKey}.json`);
     if (event === "session_start") {
       const source = stdin.source ?? "startup";
