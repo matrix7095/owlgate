@@ -143,4 +143,77 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     await new Promise((r) => setTimeout(r, 35));
     expect(posted).toHaveLength(0);
   });
+
+  it("keeps newest local workspace A authoritative across A -> B -> A workspace.changed while initial A lookup is held open (F1)", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-w4-f1-"));
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+    const repoA = join(tmp, "repoA"), repoB = join(tmp, "repoB"), dbPath = join(tmp, "v1.sqlite");
+    const shaA = initGitRepo(repoA), shaB = initGitRepo(repoB);
+    const store = new SqliteV1Store(dbPath);
+    store.upsertCase({ caseId: "rev-a", role: "reviewer", kind: "review", repo: "local/repoA", branch: "main", worktreePath: repoA, baseSha: shaA, lastReviewedSha: null, planPath: null, planHash: null, status: "running", round: 1, createdAt: "2026-12-12T10:00:00Z", updatedAt: "2026-12-12T10:01:00Z" });
+    store.upsertRound({ caseId: "rev-a", round: 1, headSha: shaA, trigger: "push", ruleIndex: 0, reason: "r1", agent: "codex", model: "gpt", effort: "high", family: "openai", terminalHandle: "ta", sessionId: "sa", orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, startedAt: "2026-12-12T10:00:00Z", endedAt: null, result: null });
+    store.upsertCase({ caseId: "plan-b", role: "oracle", kind: "plan", repo: "local/repoB", branch: "main", worktreePath: repoB, baseSha: shaB, lastReviewedSha: null, planPath: "plan.md", planHash: "h1", status: "running", round: 2, createdAt: "2026-12-12T10:02:00Z", updatedAt: "2026-12-12T10:03:00Z" });
+    store.upsertRound({ caseId: "plan-b", round: 2, headSha: shaB, trigger: "manual", ruleIndex: 0, reason: "r2", agent: "codex", model: "gpt", effort: "high", family: "openai", terminalHandle: "tb", sessionId: "sb", orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, startedAt: "2026-12-12T10:02:00Z", endedAt: null, result: null });
+    store.close();
+
+    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>(), events = new Map<string, (ev?: unknown) => Promise<void> | void>();
+    const posted: Array<{ event: string; payload: unknown }> = [], statusBars: Array<Record<string, unknown>> = [], storage = new Map<string, unknown>();
+    let activeWs: "ws::a" | "ws::b" = "ws::a", listSessionsCalls = 0, releaseInitialA: (() => void) | null = null;
+    const holdInitialA = new Promise<void>((res) => { releaseInitialA = res; });
+
+    createPluginWorker({ v1DbPath: dbPath, discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "Local", kind: "local" }] }) })({
+      log: () => {},
+      host: {
+        has: () => true,
+        call: async (method, params) => {
+          if (method === "agent.listSessions") { listSessionsCalls += 1; if (listSessionsCalls === 1) await holdInitialA; return { sessions: [] }; }
+          if (method === "workspace.list") return { workspaces: [{ id: "ws::a", path: repoA, hostId: "local" }, { id: "ws::b", path: repoB, hostId: "local" }] };
+          if (method === "workspace.readContext") return activeWs === "ws::a" ? { workspaceId: "ws::a", branch: "main", displayName: "repoA", terminals: [] } : { workspaceId: "ws::b", branch: "main", displayName: "repoB", terminals: [] };
+          if (method === "statusBar.update") { statusBars.push(params as Record<string, unknown>); return null; }
+          return null;
+        },
+      },
+      panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: (event, payload) => { posted.push({ event, payload }); } },
+      hooks: { on: () => {} },
+      events: { on: (ev, fn): OrcaDisposable => { events.set(ev, fn as (p?: unknown) => Promise<void> | void); return { dispose: () => { events.delete(ev); } }; } },
+      storage: { get: async (k) => storage.get(k) ?? null, set: async (k, v) => { storage.set(k, v); } },
+    });
+
+    for (let i = 0; i < 40 && listSessionsCalls === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(listSessionsCalls).toBe(1);
+
+    const wsChanged = events.get("workspace.changed")!;
+    activeWs = "ws::b";
+    const pB = Promise.resolve(wsChanged({ context: { workspaceId: "ws::b" } }));
+    for (let i = 0; i < 40 && !posted.some((p) => p.event === "v1.workspaceHost.changed" && (p.payload as { workspaceId?: string }).workspaceId === "ws::b"); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    activeWs = "ws::a";
+    const pA = Promise.resolve(wsChanged({ context: { workspaceId: "ws::a" } }));
+    for (let i = 0; i < 40 && !posted.some((p) => p.event === "v1.workspaceHost.changed" && (p.payload as { workspaceId?: string }).workspaceId === "ws::a"); i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(posted.filter((p) => p.event === "v1.workspaceHost.changed").map((p) => (p.payload as { repoRoot?: string }).repoRoot)).toEqual([repoB, repoA]);
+    expect(listSessionsCalls).toBe(1);
+
+    statusBars.length = 0;
+    releaseInitialA!();
+    await Promise.all([pB, pA]);
+    await new Promise((r) => setTimeout(r, 40));
+
+    const snapUpdates = posted.filter((p) => p.event === "v1.snapshot.updated").map((p) => p.payload as V1PanelSnapshot);
+    expect(snapUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(snapUpdates.map((s) => s.repoRoot)).toEqual(snapUpdates.map(() => repoA));
+    const cachedSnap = (await handlers.get("v1.snapshot")!({ hostId: "local", cachedOnly: true })) as V1PanelSnapshot;
+    expect(cachedSnap.repoRoot).toBe(repoA);
+    expect(listSessionsCalls).toBe(1);
+    expect(statusBars.length).toBeGreaterThanOrEqual(1);
+    expect(String(statusBars.at(-1)?.["text"] ?? "")).toContain("R1 (+1)");
+    expect(statusBars.some((sb) => String(sb["text"] ?? "").includes("R2 (+1)"))).toBe(false);
+    const tip = String(statusBars.at(-1)?.["tooltip"] ?? "");
+    expect(tip.indexOf("· repoA ·")).toBeGreaterThan(0);
+    expect(tip.indexOf("· repoA ·")).toBeLessThan(tip.indexOf("· repoB ·"));
+    await deactivate();
+    expect(((storage.get("snapshotCache:v1") as Record<string, V1PanelSnapshot>)["local"])?.repoRoot).toBe(repoA);
+  });
 });
