@@ -9,6 +9,7 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolve
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
@@ -189,6 +190,7 @@ export function handleV1Report(
   return withV1Store(ctx, (store) => {
     const cases = store.listCases({ sinceIso });
     const rounds = store.reportRounds(sinceIso);
+    const priorVerdicts = store.reportPriorVerdicts(sinceIso);
     const watchpoints = store.reportWatchpoints(sinceIso);
     const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
     const passed = reviews.filter((c) => c.status === "pass"), blocked = reviews.filter((c) => c.status === "block");
@@ -196,14 +198,14 @@ export function handleV1Report(
     const humanNeeded = cases.filter((c) => c.status === "human");
 
     const planKey = (c: CaseRecord) => JSON.stringify([c.repo, c.planPath, c.planHash]);
-    const plans = new Map<string, Array<{ id: string; approvedAt: number }>>();
+    const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
     for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" })) {
       const last = rounds.get(c.caseId);
       if (!c.planHash || !c.planPath || !last?.endedAt) continue;
       const result = parseRoundResultJson(last.result);
       if ((result?.["effective_result"] ?? result?.["result"]) !== "APPROVE" || result?.["plan_hash"] !== c.planHash) continue;
       const key = planKey(c), list = plans.get(key) ?? [];
-      list.push({ id: c.caseId, approvedAt: Date.parse(last.endedAt) });
+      list.push({ plan: c, approvedAt: Date.parse(last.endedAt) });
       plans.set(key, list);
     }
     for (const list of plans.values()) list.sort((a, b) => b.approvedAt - a.approvedAt);
@@ -213,10 +215,17 @@ export function handleV1Report(
       const last = rounds.get(c.caseId) ?? null;
       if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
       if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
-      const evidence = parseRoundResultJson(last?.result);
-      const startedAt = last?.endedAt && (evidence?.["verdict"] === "PASS" || evidence?.["verdict"] === "BLOCK")
-        ? Date.parse(last.startedAt) : NaN;
-      const planCaseId = plans.get(planKey(c))?.find((p) => p.approvedAt <= startedAt)?.id ?? null;
+      const result = parseRoundResultJson(last?.result);
+      const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
+        (c.status === "human" && last.result === null && !last.agent));
+      const evidence = retained ? priorVerdicts.get(c.caseId) :
+        last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
+      const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;
+      const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
+      const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
+      const approval = sameBranch ?? eligible?.find(({ plan }) =>
+        plan.worktreePath === c.worktreePath && isRenamedWorktreeLineage(c.worktreePath, plan, evidence?.headSha ?? null));
+      const planCaseId = approval?.plan.caseId ?? null;
       const unconfirmed = !planCaseId && Boolean(c.planHash || c.planPath || !last);
       return { caseId: c.caseId, branch: c.branch, planCaseId, unconfirmed };
     });

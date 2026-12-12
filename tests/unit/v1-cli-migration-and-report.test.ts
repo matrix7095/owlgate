@@ -10,6 +10,46 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 
 describe("CLI unknown commands, status/report/config", () => {
+  it("keeps approval lineage and the last reviewed round across skips and escalation", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-lineage-"));
+    const v1DbPath = join(cwd, "report.sqlite"), store = new SqliteV1Store(v1DbPath);
+    const since = "2026-10-01T00:00:00Z";
+    try {
+      runGit(cwd, ["init", "-b", "old"]);
+      runGit(cwd, ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial"]);
+      const head = runGit(cwd, ["rev-parse", "HEAD"]);
+      runGit(cwd, ["branch", "-m", "renamed"]);
+      const base = { repo: "test/project", worktreePath: cwd, baseSha: null, lastReviewedSha: head,
+        planHash: "shared", planPath: "/shared", createdAt: since, updatedAt: since };
+      const insert = store.db.prepare("INSERT INTO rounds(case_id,round,head_sha,trigger,reason,result,started_at,ended_at) VALUES (?,?,?,'manual',?,?,?,?)");
+      for (const [branch, minute] of [["old", 0], ["A", 1], ["B", 2], ["A", 4]] as const) {
+        const caseId = "plan-" + minute, ts = "2026-10-01T00:0" + minute + ":00Z";
+        store.upsertCase({ ...base, caseId, role: "oracle", kind: "plan", status: "approve", branch, round: 1,
+          worktreePath: branch === "old" ? cwd : join(cwd, branch), updatedAt: ts });
+        insert.run(caseId, 1, head, "plan", '{"result":"APPROVE","plan_hash":"shared"}', ts, ts);
+      }
+      for (const [branch, status] of [["A", "skipped"], ["A", "human"], ["renamed", "pass"], ["other", "block"]] as const) {
+        const extra = status === "skipped" || status === "human";
+        const ts = "2026-10-01T00:03:00Z", end = "2026-10-01T00:05:00Z";
+        store.upsertCase({ ...base, caseId: status, role: "reviewer", kind: "review", status, branch, round: extra ? 2 : 1,
+          worktreePath: branch === "renamed" ? cwd : join(cwd, branch), updatedAt: end });
+        insert.run(status, 1, head, "review", status === "pass" ? '{"verdict":"PASS"}' : '{"verdict":"BLOCK"}', ts, ts);
+        if (extra) insert.run(status, 2, head, "later action", status === "skipped" ? '{"skipped":true}' : null, end, end);
+      }
+      const report = await runCli(["report", "--since", since], { cwd, v1DbPath });
+      expect(report.output.data?.["reviews"]).toMatchObject({ total: 4, withApprovedPlan: 3, unconfirmed: 1, skipped: 1 });
+      expect(report.output.data?.["skips"]).toEqual([expect.objectContaining({ reason: "later action" })]);
+      expect(report.output.data?.["planCoverage"]).toEqual(expect.arrayContaining([
+        ...["skipped", "human"].map((caseId) => expect.objectContaining({ caseId, planCaseId: "plan-1" })),
+        expect.objectContaining({ caseId: "pass", planCaseId: "plan-0" }),
+        expect.objectContaining({ caseId: "block", planCaseId: null }),
+      ]));
+      expect(report.plainText?.match(/A: planned plan-1/g)).toHaveLength(2);
+      expect(report.plainText).toContain("renamed: planned plan-0");
+      expect(report.plainText).toContain("other: unconfirmed");
+    } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it("counts all in-window cases and decisions and uses only plans approved when the review began", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "owlgate-period-"));
     const v1DbPath = join(cwd, "report.db");

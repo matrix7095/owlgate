@@ -186,6 +186,17 @@ export class SqliteV1Store implements StorePort {
     return rows.map(mapFindingRow);
   }
 
+  reportPriorVerdicts(sinceIso: string): ReadonlyMap<string, RoundRecord> {
+    const rows = this.allRows(`
+      WITH evidence AS (
+        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority
+        FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round
+        WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human')
+          AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')
+      ) SELECT * FROM evidence WHERE priority = 1`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapRoundRow(row)]));
+  }
+
   reportRounds(sinceIso: string): ReadonlyMap<string, RoundRecord> {
     const rows = this.allRows(`
       SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
