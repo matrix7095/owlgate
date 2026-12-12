@@ -1,11 +1,26 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import picomatch from "picomatch";
 import { parse as parseYaml } from "yaml";
 import type { GlobMatcher, L2RuleSet } from "../../kernel/risk.js";
 
-export class PicomatchGlobMatcher implements GlobMatcher {
-  match(pattern: string, path: string): boolean { return picomatch(pattern, { dot: true, posixSlashes: true })(path); }
+const MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64;
+const COMPILED_GLOB_CACHE = new Map<string, (path: string) => boolean>();
+const L2_FILE_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly rules: L2RuleSet }>();
+
+function compileGlob(pattern: string): (path: string) => boolean {
+  let fn = COMPILED_GLOB_CACHE.get(pattern);
+  if (!fn) {
+    fn = picomatch(pattern, { dot: true, posixSlashes: true });
+    if (COMPILED_GLOB_CACHE.size >= MAX_COMPILED_GLOBS) COMPILED_GLOB_CACHE.delete(COMPILED_GLOB_CACHE.keys().next().value!);
+    COMPILED_GLOB_CACHE.set(pattern, fn);
+  }
+  return fn;
 }
+
+export class PicomatchGlobMatcher implements GlobMatcher {
+  match(pattern: string, path: string): boolean { return compileGlob(pattern)(path); }
+}
+export const cloneL2RuleSet = (r: L2RuleSet): L2RuleSet => ({ version: 1, path_globs: [...r.path_globs], command_patterns: [...r.command_patterns], change_types: [...r.change_types] });
 
 const VALID_TYPES = new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]);
 const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
@@ -26,14 +41,23 @@ export function parseL2RulesYaml(raw: string, sourceLabel: string): L2RuleSet {
         throw new Error(`Invalid ${section} entry in L2 rules: ${sourceLabel}`);
       }
       extra(e[key]);
+      Object.freeze(e);
     }
   };
-  check("path_globs", rules.path_globs, "pattern", (p) => picomatch(p, { dot: true, posixSlashes: true }));
+  check("path_globs", rules.path_globs, "pattern", (p) => { compileGlob(p); });
   check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i"));
   check("change_types", rules.change_types, "type", (t) => {
     if (!VALID_TYPES.has(t)) throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
   });
-  return rules;
+  return cloneL2RuleSet(rules);
 }
 
-export const loadL2RulesFromYaml = (filePath: string): L2RuleSet => parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
+export function loadL2RulesFromYaml(filePath: string): L2RuleSet {
+  const st = statSync(filePath);
+  const cached = L2_FILE_CACHE.get(filePath);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cloneL2RuleSet(cached.rules);
+  const rules = parseL2RulesYaml(readFileSync(filePath, "utf8"), filePath);
+  if (L2_FILE_CACHE.size >= MAX_L2_FILE_CACHE) L2_FILE_CACHE.delete(L2_FILE_CACHE.keys().next().value!);
+  L2_FILE_CACHE.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, rules });
+  return cloneL2RuleSet(rules);
+}

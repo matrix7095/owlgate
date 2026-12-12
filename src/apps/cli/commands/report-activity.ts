@@ -1,10 +1,17 @@
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { parseRoundResultJson } from "../../../kernel/case-summary.js";
-import type { CaseRecord } from "../../../ports/store.js";
+import type { CaseRecord, FindingRecord, RoundRecord } from "../../../ports/store.js";
+import { canonicalProjectPathKey } from "../../shared/project-report.js";
+import type { ReportOracleSummaryItem, ReportPlanCoverageItem, ReportSkipDetail } from "./status-report-format.js";
+
+export const isSameFamily = (reason: string | null | undefined) => Boolean(reason && /same[- ]family/i.test(reason));
 
 type Activity = ReturnType<SqliteV1Store["reportActivity"]>;
-type Session = { model: string; mixed: boolean; rows: Activity };
+type Session = { model: string; mixed: boolean; rows: Activity[number][] };
+export type ReportActivitySummary = ReturnType<typeof summarizeActivity>["activity"];
+export type ReportUsageSummary = NonNullable<ReturnType<typeof summarizeActivity>["usage"]>;
+export type ReportActionItem = ReturnType<typeof actionList>[number];
 
 function estimateUsage(sessions: Map<string, Session>, home?: string) {
   const resolver = new LocalTranscriptTokenResolver(home);
@@ -67,7 +74,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
     if (!usageRequested) continue;
     if (!r.sessionId) { unidentifiedRounds++; continue; }
     const key = JSON.stringify([r.agent, r.sessionId]);
-    const session = sessions.get(key) ?? { model, mixed: false, rows: [] as Activity };
+    const session = sessions.get(key) ?? { model, mixed: false, rows: [] };
     session.mixed ||= row.mixedModel || session.model !== model;
     session.rows.push(row);
     sessions.set(key, session);
@@ -92,4 +99,72 @@ export function actionList(cases: readonly CaseRecord[], decisions: readonly {
     if (d.reviewStatus === "pending") items.push({ caseId: d.caseId, repo: d.repo, branch: d.branch, status: "pending", next: "owlgate why " + d.caseId });
   }
   return items;
+}
+
+export function computeReportPlanCoverage(input: {
+  readonly reviews: readonly CaseRecord[];
+  readonly approvedPlanCases: readonly CaseRecord[];
+  readonly rounds: ReadonlyMap<string, RoundRecord>;
+  readonly priorVerdicts: ReadonlyMap<string, RoundRecord>;
+  readonly scopeRepo: string | null;
+  readonly isRenamedWorktreeLineage: (repoRoot: string, c: Pick<CaseRecord, "branch" | "lastReviewedSha">, headSha: string | null) => boolean;
+}): { readonly reviewPlanCoverage: ReportPlanCoverageItem[]; readonly sameFamilyCases: string[]; readonly skipDetails: ReportSkipDetail[] } {
+  const { reviews, approvedPlanCases, rounds, priorVerdicts, scopeRepo, isRenamedWorktreeLineage } = input;
+  const planKey = (c: CaseRecord) => JSON.stringify([
+    (scopeRepo ?? c.repo).toLowerCase(),
+    c.planPath ? (canonicalProjectPathKey(c.planPath) || c.planPath) : null,
+    c.planHash,
+  ]);
+  const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
+  for (const c of approvedPlanCases) {
+    const last = rounds.get(c.caseId);
+    if (!c.planHash || !c.planPath || !last?.endedAt) continue;
+    const result = parseRoundResultJson(last.result);
+    if ((result?.["effective_result"] ?? result?.["result"]) !== "APPROVE" || result?.["plan_hash"] !== c.planHash) continue;
+    const key = planKey(c), list = plans.get(key) ?? [];
+    list.push({ plan: c, approvedAt: Date.parse(last.endedAt) });
+    plans.set(key, list);
+  }
+  for (const list of plans.values()) list.sort((a, b) => b.approvedAt - a.approvedAt);
+
+  const sameFamilyCases: string[] = [], skipDetails: ReportSkipDetail[] = [];
+  const reviewPlanCoverage = reviews.map((c) => {
+    const last = rounds.get(c.caseId) ?? null;
+    if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
+    if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
+    const result = parseRoundResultJson(last?.result);
+    const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
+      (c.status === "human" && last.result === null && !last.agent));
+    const evidence = retained ? priorVerdicts.get(c.caseId) :
+      last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
+    const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;
+    const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
+    const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
+    const approval = sameBranch ?? eligible?.find(({ plan }) =>
+      canonicalProjectPathKey(plan.worktreePath) === canonicalProjectPathKey(c.worktreePath) &&
+      isRenamedWorktreeLineage(c.worktreePath, plan, evidence?.headSha ?? null));
+    const planCaseId = approval?.plan.caseId ?? null;
+    const unconfirmed = !planCaseId && Boolean(c.planHash || c.planPath || !last);
+    return { caseId: c.caseId, branch: c.branch, planCaseId, unconfirmed };
+  });
+  return { reviewPlanCoverage, sameFamilyCases, skipDetails };
+}
+
+export function buildReportOracleSummary(
+  oracles: readonly CaseRecord[],
+  rounds: ReadonlyMap<string, RoundRecord>,
+  watchpoints: ReadonlyMap<string, readonly FindingRecord[]>,
+): ReportOracleSummaryItem[] {
+  return oracles.map((c) => {
+    const last = rounds.get(c.caseId) ?? null, parsed = parseRoundResultJson(last?.result);
+    const softLanded = parsed?.["soft_landed"] === true, rawMax = parsed?.["plan_max_rounds"];
+    const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;
+    const wp = c.kind === "plan" && softLanded
+      ? (watchpoints.get(c.caseId) ?? []).map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
+    return {
+      caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds, softLanded,
+      advisoryWatchpointIds: wp.map((w) => w.id), advisoryWatchpoints: wp, target: c.planPath ?? c.branch ?? c.caseId,
+      model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null, updatedAt: c.updatedAt,
+    };
+  });
 }

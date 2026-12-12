@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -9,7 +9,7 @@ import { resolveCrossFamilyConfig } from "../../kernel/policy.js";
 import { detectDelegationRelaxation, detectPolicyRelaxation, hasL2HumanGuardRule, type L2RuleSet } from "../../kernel/risk.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
 import { isSameFsPath, resolvePrimaryRepoRoot } from "../git/index.js";
-import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "./l2-rules.js";
+import { cloneL2RuleSet, loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "./l2-rules.js";
 import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset.js";
 
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
@@ -183,23 +183,38 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
   if (Array.isArray(layer["rules"])) { acc["rules"] = structuredClone(layer["rules"]); fieldSources["rules"] = source; }
 }
 
+const DEFAULT_POLICY_CACHE = new Map<string, { readonly size: number; readonly mtimeMs: number; readonly policy: OwlGatePolicy }>();
+let cachedEmbeddedDefaultPolicy: OwlGatePolicy | null = null, cachedBaselineL2: L2RuleSet | null = null;
+
 export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): PolicyLoadResult {
-  let defaultPath: string, defYaml: ReturnType<typeof parseYamlRaw>;
+  let defaultPath: string, base: OwlGatePolicy | null = null, defYaml: ReturnType<typeof parseYamlRaw> | null = null, cacheSt: { size: number; mtimeMs: number } | null = null;
   if (options?.defaultPolicyOverride) {
     defaultPath = options.defaultPolicyOverride.path; defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
   } else {
     const resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (resolvedDefault) { defaultPath = resolvedDefault; defYaml = readYaml(defaultPath, "default"); }
-    else {
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      try { cacheSt = statSync(defaultPath); } catch {}
+      const hit = cacheSt ? DEFAULT_POLICY_CACHE.get(defaultPath) : undefined;
+      if (cacheSt && hit && hit.size === cacheSt.size && hit.mtimeMs === cacheSt.mtimeMs) base = hit.policy;
+      else defYaml = readYaml(defaultPath, "default");
+    } else {
       const embedded = getEmbeddedDefaultPolicyRaw();
       if (embedded === null) return failLoad("default", join(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
-      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH; defYaml = parseYamlRaw(embedded, defaultPath, "default");
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH;
+      if (cachedEmbeddedDefaultPolicy) base = cachedEmbeddedDefaultPolicy;
+      else defYaml = parseYamlRaw(embedded, defaultPath, "default");
     }
   }
-  if (!defYaml.ok) return defYaml.err;
-  const defChecked = validateOwlGatePolicy(defYaml.parsed);
-  if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
-  const base = defChecked.value, baseCf = resolveCrossFamilyConfig(base);
+  if (!base) {
+    if (!defYaml!.ok) return defYaml!.err;
+    const defChecked = validateOwlGatePolicy(defYaml!.parsed);
+    if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
+    base = Object.freeze(defChecked.value);
+    if (defaultPath === EMBEDDED_DEFAULT_POLICY_PATH) cachedEmbeddedDefaultPolicy = base;
+    else if (cacheSt) { if (DEFAULT_POLICY_CACHE.size >= 32) DEFAULT_POLICY_CACHE.clear(); DEFAULT_POLICY_CACHE.set(defaultPath, { size: cacheSt.size, mtimeMs: cacheSt.mtimeMs, policy: base }); }
+  }
+  const baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src: Record<string, unknown> | undefined, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => src?.[k] !== undefined).map((k) => [k, src![k]]));
   const rev = pickScalars(base.review as Record<string, unknown> | undefined, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle as Record<string, unknown> | undefined, ORACLE_SCALAR_KEYS);
   const baseDelegation = base.delegation
@@ -324,8 +339,9 @@ export function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet):
 export function loadTrustedBaselineL2Rules(): L2RuleSet {
   const packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
   if (packaged) return loadL2RulesFromYaml(packaged);
+  if (cachedBaselineL2) return cloneL2RuleSet(cachedBaselineL2);
   const embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
-  if (embedded) return parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>");
+  if (embedded) return cloneL2RuleSet((cachedBaselineL2 = parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>")));
   throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
 }
 
