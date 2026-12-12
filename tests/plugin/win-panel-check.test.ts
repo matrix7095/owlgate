@@ -331,6 +331,15 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     },
   );
 
+  it("excludes SSH helpers in session 0 before testing whether the shell shares the desktop", () => {
+    const script = readFileSync(SCRIPT_PATH, "utf8");
+    const candidates = script.split("\n").find((line) => line.includes("$orcaSessions = @("));
+    expect(candidates).toContain("Where-Object { $_.SessionId -gt 0 } | Select-Object -ExpandProperty SessionId");
+    const check = script.indexOf("$orcaSessions -contains $mySession");
+    expect(check).toBeGreaterThan(script.indexOf(candidates!));
+    expect(script.indexOf("Dispatching panel-shots.ps1 into Orca desktop session")).toBeGreaterThan(check);
+  });
+
   it("recovers run.log on invalid-frame partial capture and includes timeline_worktree_empty_en in EN defaults", () => {
     const scriptText = readFileSync(SCRIPT_PATH, "utf8");
     expect(scriptText).toContain("timeline_worktree_empty_en");
