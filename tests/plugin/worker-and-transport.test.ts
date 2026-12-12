@@ -3754,6 +3754,37 @@ if (args[0] === "worktree" && args[1] === "list") {
     ]);
   });
 
+  it("starts scoped status before discovery finishes, but waits for the default project without a target", async () => {
+    for (const scope of [{ repoRoot: "/selected" }, { activeWorkspaceRepo: "/selected" }, {}]) {
+      let finish!: (repos: { path: string; name: string }[]) => void;
+      const calls: string[] = [];
+      const snapshot = buildPairedEnvSnapshot("Gcp", {
+        hostId: "env:Gcp", hosts: [], ...scope,
+        ops: {
+          listRepos: () => new Promise((resolve) => { finish = resolve; }),
+          runRemote: async (_name, args) => {
+            calls.push(args.at(-1)!);
+            return { ok: false, output: null, error: "unavailable" };
+          },
+        },
+      });
+      await Promise.resolve();
+      const early = calls.slice();
+      finish([{ path: "/default", name: "default" }]);
+      const snap = await snapshot;
+      const known = Object.keys(scope).length > 0;
+      expect(early).toEqual(known ? ["/selected"] : []);
+      expect(calls).toEqual([known ? "/selected" : "/default"]);
+      expect(snap.dataStale).toBe(true);
+    }
+    const failed = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp", hosts: [], repoRoot: "/selected",
+      ops: { listRepos: async () => { throw new Error("offline"); }, runRemote: async () => ({ ok: false, output: null }) },
+    });
+    expect(failed.repoRoot).toBe("/selected");
+    expect(failed.repos).toEqual([]);
+  });
+
   it("F3 & F1 Case B: reconciles active child worktrees without duplicates on paired & local snapshots and binds child overrides cleanly", async () => {
     const hosts = [{ hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, envName: "Gcp", reachable: true, stale: false }];
     const baseProject = [{ path: "/repos/app", name: "app", aliasPaths: ["/worktrees/app/fix"] }];

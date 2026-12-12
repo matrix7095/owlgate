@@ -347,9 +347,7 @@ export const emptyPolicySummary = (source: "default" | "error", path: string, er
   review: { ...DEFAULT_REVIEW_CONFIG }, quota: { agents: {} }, rubrics: { max_tokens_per_stage: DEFAULT_MAX_TOKENS_PER_STAGE, items: {} }, oracleCandidates: [], reviewerCandidates: [], rules: [],
 });
 
-const buildPolicySummary = (repoRoot: string | null, locale: SupportedLocale = DEFAULT_LOCALE): PolicySummaryView => {
-  if (!repoRoot) return emptyPolicySummary("default", "policy/default.yaml");
-  const loaded = loadPolicy(repoRoot);
+const buildPolicySummary = (loaded: ReturnType<typeof loadPolicy>, locale: SupportedLocale): PolicySummaryView => {
   return loaded.ok ? policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale) : emptyPolicySummary("error", loaded.path, loaded.error);
 };
 
@@ -360,15 +358,21 @@ export async function buildV1PanelSnapshot(
   const sessions = await listOrcaSessionsSafe(orca);
   const store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
   try {
-    const allCases = store.listCases({ limit: 100 });
+    const history = store.readStatusHistory();
+    const primaryRoots = new Map<string, string | null>();
+    const primaryRoot = (path: string) => {
+      const key = canonicalLocalPathKey(path);
+      if (!primaryRoots.has(key)) primaryRoots.set(key, resolvePrimaryRepoRoot(path));
+      return primaryRoots.get(key) ?? null;
+    };
     const paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
-    const casesWithLast = allCases.map((c) => { const rounds = store.listRounds(c.caseId); return { c, rounds, lastRound: rounds[rounds.length - 1] ?? null }; });
+    const casesWithLast = history.map((entry) => ({ ...entry, lastRound: entry.rounds.at(-1) ?? null }));
     const tokenResolver = new LocalTranscriptTokenResolver();
     const needsWs = options.repos === undefined || casesWithLast.some(({ lastRound }) => !lastRound?.sessionId || !sessions.some((s) => s.sessionId === lastRound.sessionId));
     const wsScan: LocalWorkspacesScan = needsWs ? await listLocalWorkspacesSafe(orca) : { pathsById: new Map(), repos: [], coveredPaths: new Set(), hiddenPaths: new Set(), hiddenRawPaths: [], ambiguousNames: new Set() };
 
-    const pipelineInputs: PipelineCaseInput[] = casesWithLast.map(({ c, rounds, lastRound }) => {
+    const pipelineInputs: PipelineCaseInput[] = casesWithLast.map(({ c, rounds, lastRound, findings }) => {
       const matched = matchOrcaSession(sessions, { sessionId: lastRound?.sessionId ?? null, worktreePath: c.worktreePath, agent: lastRound?.agent ?? null, startedAt: lastRound?.startedAt ?? c.createdAt }, wsScan.pathsById);
       const running = matched?.running ?? c.status === "running";
       const tokInfo = c.status === "skipped"
@@ -376,18 +380,18 @@ export async function buildV1PanelSnapshot(
         : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
       const roundMatches = rounds.map((r, idx) => matchOrcaSession(sessions, { sessionId: tokInfo.roundSessionIds[idx] ?? r.sessionId ?? null, worktreePath: c.worktreePath, agent: r.agent ?? null, startedAt: r.startedAt }, wsScan.pathsById));
       return {
-        caseRecord: c, rounds, findings: store.listFindings(c.caseId),
+        caseRecord: c, rounds, findings,
         caseTokens: c.status === "skipped" ? null : (matched?.totalTokens ?? tokInfo.caseTokens), roundTokens: tokInfo.roundTokens,
         sessionAliveByRound: rounds.map((r, idx) => Boolean(roundMatches[idx]?.running || (idx === rounds.length - 1 && running && !r.endedAt))),
         matchedSessionIdByRound: roundMatches.map((m, idx) => m?.sessionId ?? tokInfo.roundSessionIds[idx] ?? rounds[idx]?.sessionId ?? null),
-        repoRoot: resolvePrimaryRepoRoot(c.worktreePath),
+        repoRoot: primaryRoot(c.worktreePath),
       };
     });
 
     const rawBaseRepos = options.repos ?? wsScan.repos;
-    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? allCases[0]?.worktreePath ?? null;
+    const repoRoot = options.repoRoot ?? options.activeWorkspaceRepo ?? rawBaseRepos[0]?.path ?? history[0]?.c.worktreePath ?? null;
     const activeWorkspace = options.activeWorkspaceRepo !== undefined ? options.activeWorkspaceRepo : repoRoot;
-    const primaryOfActive = activeWorkspace ? resolvePrimaryRepoRoot(activeWorkspace) : null;
+    const primaryOfActive = activeWorkspace ? primaryRoot(activeWorkspace) : null;
     const normPrimary = primaryOfActive ? canonicalLocalPathKey(primaryOfActive) : "";
     const [effectiveHidden, effectiveHiddenRaw] = [new Set<string>(wsScan.hiddenPaths), [...wsScan.hiddenRawPaths]];
     const hidePath = (p: string | null) => { if (!p) return; const k = normRepoPathKey(p); if (!effectiveHidden.has(k)) { effectiveHidden.add(k); effectiveHiddenRaw.push(p); } };
@@ -406,7 +410,7 @@ export async function buildV1PanelSnapshot(
     const locale = options.locale ?? DEFAULT_LOCALE;
     const hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local" as const, reachable: true, stale: false }];
     const loadedPolicyForDelegation = repoRoot ? loadPolicy(repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
-    const repoSlugForDelegation = repoRoot ? (allCases.find((c) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.repo ?? null) : null;
+    const repoSlugForDelegation = repoRoot ? (history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null) : null;
     const delegation = syncAndResolveDelegationSync({
       store,
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
@@ -421,7 +425,8 @@ export async function buildV1PanelSnapshot(
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}), policy: buildPolicySummary(repoRoot, locale),
+      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}),
+      policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
       rubricsCatalog, ...(rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {}),
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),
     };

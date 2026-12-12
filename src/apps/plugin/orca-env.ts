@@ -1039,6 +1039,18 @@ export async function listPairedEnvWorktreesAsync(
   return (await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees))?.worktrees ?? [];
 }
 
+export function canOverlapPairedStatus(envName: string, hostApi?: HostApiBridge): boolean {
+  if (envReposStale.has(envName)) return false;
+  if (hostApi) {
+    const cached = hostApiWorkspaceCache.get(hostApi);
+    return Boolean(cached && cached.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS);
+  }
+  const cached = envWorktreeCache.get(envName);
+  if (!cached?.selector) return false;
+  const stamp = environmentsConfigFingerprint();
+  return stamp === null || stamp === cached.stamp;
+}
+
 export async function listPairedEnvReposWithMetaAsync(
   envName: string, orcaBin = resolveOrcaCliBin(), runJson: RunOrcaJsonFn = runOrcaJsonAsync, hostCtx: HostApiRemoteContext = {},
 ): Promise<{ readonly repos: readonly RepoOptionView[]; readonly hiddenPaths: readonly string[]; readonly ambiguousNames: readonly string[]; readonly fromWorkspaceFallback: boolean }> {

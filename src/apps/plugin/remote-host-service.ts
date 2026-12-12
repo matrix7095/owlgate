@@ -5,7 +5,7 @@ import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadge
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type { DelegationDecisionRecord } from "../../ports/store.js";
 import {
-  compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
+  canOverlapPairedStatus, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
 } from "./orca-env.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
@@ -295,19 +295,24 @@ export async function buildPairedEnvSnapshot(
 ): Promise<V1PanelSnapshot> {
   const runRemote = defaultRunRemote(options.ops);
   const emptyDiscovery = { repos: [] as readonly RepoOptionView[], hiddenPaths: [] as readonly string[], ambiguousNames: [] as readonly string[], fromWorkspaceFallback: false };
-  const repoDiscovery = await (options.ops?.listRepos
+  const selected = options.repoRoot ?? options.activeWorkspaceRepo;
+  const overlap = Boolean(selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, options.ops?.hostApi)));
+  const discovery = (options.ops?.listRepos
     ? options.ops.listRepos(envName).then((repos) => ({ ...emptyDiscovery, repos }))
     : listPairedEnvReposWithMetaAsync(envName, undefined, undefined, {
         ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}), ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {}),
         ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {}), ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
       })
   ).catch((err) => { options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`); return emptyDiscovery; });
+  const readStatus = (repo: string | null) => runRemote(envName, [...PANEL_STATUS_ARGS, ...(repo ? ["--repo-root", repo] : [])]);
+  const [repoDiscovery, statusRes] = await Promise.all([
+    discovery,
+    overlap && selected ? readStatus(selected) : discovery.then(({ repos }) => readStatus(selected ?? repos[0]?.path ?? null)),
+  ]);
   const { repos, hiddenPaths: hiddenPathsRaw } = repoDiscovery;
   const hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean));
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));
-  const targetRepo = options.repoRoot ?? options.activeWorkspaceRepo ?? repos[0]?.path ?? null;
-
-  const statusRes = await runRemote(envName, [...PANEL_STATUS_ARGS, ...(targetRepo ? ["--repo-root", targetRepo] : [])]);
+  const targetRepo = selected ?? repos[0]?.path ?? null;
   const nowIso = new Date().toISOString();
   const baseSnap = (hostPatch: Partial<HostOptionView>) => ({
     hostId: options.hostId, hosts: options.hosts.map((h) => (h.hostId === options.hostId ? { ...h, ...hostPatch } : h)),
