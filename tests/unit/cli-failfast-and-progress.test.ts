@@ -79,17 +79,15 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
 
   it("emits stage and heartbeat progress for oracle plan/decide/arbitrate and suppresses progress with --json", async () => {
     const hb: string[] = [], wait = waitingProgress(reviewProgress((l) => hb.push(l)), "Oracle");
-    wait(0, 90_000); wait(30_000, 60_000);
-    expect(hb).toEqual(["Waiting for Oracle · 30s elapsed · 60s until timeout"]);
+    wait(0, 90_000); wait(30_000, 60_000); expect(hb).toEqual(["Waiting for Oracle · 30s elapsed · 60s until timeout"]);
     const repo = createGitRepo(), stateDir = mkdtempSync(join(tmpdir(), "owlgate-oracle-prog-")), dbPath = join(stateDir, "owlgate.v1.sqlite");
     let mode: "plan" | "decide" | "arbitrate" = "plan";
     const fakeOrca: Partial<OrcaPort> = {
       listInstalledAgents: async () => [{ id: "codex", name: "Codex" }], listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
       listAgents: async () => [{ agent: "claude", state: "working" }], showTerminal: async (h) => ({ handle: h, status: "running" }), closeTerminal: async (h) => ({ ok: true, handle: h }),
       workerStart: async (req) => {
-        const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(readFileSync(req.specPath, "utf8"))![1]!;
-        const payload = mode === "plan" ? { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
-        writeFileSync(conclusionPath, JSON.stringify(payload), "utf8");
+        const p = mode === "plan" ? { kind: "plan", result: "APPROVE", findings: [], resolved_prior_ids: [] } : mode === "decide" ? { kind: "decide", result: "DECIDE", option_id: "opt_a", rollback_plan: "git revert HEAD" } : { kind: "arbitrate", result: "RULED", rulings: [{ finding_id: "F1", ruling: "overruled", reason: "ok" }] };
+        writeFileSync(/conclusion_path:\s*`([^`]+)`/.exec(readFileSync(req.specPath, "utf8"))![1]!, JSON.stringify(p), "utf8");
         return { status: "ready", recoverableStartUnknown: false, runId: "r1", taskId: "t1", dispatchId: "d1", terminal: "term_1", state: "ready", keptOpen: true, notes: [] };
       },
       workerRead: async (req) => ({ ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", activity: "done", outcome: "succeeded", attention: [] }),
@@ -104,24 +102,21 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       expect([jsonRes.exitCode, jsonProg, validateCliOutput(jsonRes.output).ok]).toEqual([0, [], true]);
       await runCli(["presence", "resting", "--json"], baseCtx); mode = "decide";
       const optFile = join(stateDir, "opts.json"); writeFileSync(optFile, JSON.stringify({ question: "Pick", options: [{ id: "opt_a" }, { id: "opt_b" }] }));
-      expect((await runCli(["oracle", "decide", optFile], { ...baseCtx, progress: (l) => decProg.push(l) })).exitCode).toBe(0);
-      expect(decProg.join("\n")).toContain("Oracle decide round 1 · codex/gpt-6.2-astra");
-      const rc = resolveRepoContext(repo), now = new Date().toISOString(), store = new SqliteV1Store(dbPath);
+      expect([(await runCli(["oracle", "decide", optFile], { ...baseCtx, progress: (l) => decProg.push(l) })).exitCode, decProg.join("\n").includes("Oracle decide round 1 · codex/gpt-6.2-astra")]).toEqual([0, true]);
+      const rc = resolveRepoContext(repo), now = new Date().toISOString(), deadPlan = join(stateDir, "dead-plan.md"), store = new SqliteV1Store(dbPath);
+      writeFileSync(deadPlan, "# Plan\nV1.\n");
+      const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: "oldhash", createdAt: now, updatedAt: now };
       try {
         store.upsertCase({ caseId: "rev-arb01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         store.upsertFinding({ caseId: "rev-arb01", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker", file: "app.ts", line: 1, claim: "False blocker", acceptanceCriteria: "Fix it", rubricId: null, status: "open", dispute: null, rulingReason: null });
-        const deadPlan = join(stateDir, "dead-plan.md"); writeFileSync(deadPlan, "# Plan\nV1.\n");
-        const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: "oldhash", createdAt: now, updatedAt: now };
         store.upsertCase({ ...prevPlan, status: "running", round: 2 });
         store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", line: null, claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
         store.setSetting("round-owner:plan-dead1", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));
       } finally { store.close(); }
-      mode = "plan";
-      const recRes = await runCli(["oracle", "plan", join(stateDir, "dead-plan.md"), "--json"], baseCtx);
+      mode = "plan"; const recRes = await runCli(["oracle", "plan", deadPlan, "--json"], baseCtx);
       expect([recRes.exitCode, recRes.output.data?.["caseId"], recRes.output.data?.["round"]]).toEqual([0, "plan-dead1", 2]);
       mode = "arbitrate";
-      expect((await runCli(["oracle", "arbitrate", "rev-arb01"], { ...baseCtx, progress: (l) => arbProg.push(l) })).exitCode).toBe(0);
-      expect(arbProg.join("\n")).toContain("Oracle arbitrate round 1 · codex/gpt-6.2-astra");
+      expect([(await runCli(["oracle", "arbitrate", "rev-arb01"], { ...baseCtx, progress: (l) => arbProg.push(l) })).exitCode, arbProg.join("\n").includes("Oracle arbitrate round 1 · codex/gpt-6.2-astra")]).toEqual([0, true]);
     } finally { rmSync(repo, { recursive: true, force: true }); rmSync(stateDir, { recursive: true, force: true }); }
   });
 });
