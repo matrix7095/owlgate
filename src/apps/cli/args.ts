@@ -1,12 +1,13 @@
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { PROTOCOL_VERSION } from "../../kernel/index.js";
+import { detectCliCommand, getCommandBooleanFlags } from "./command-spec.js";
 
 export interface ParsedArgs { readonly positionals: readonly string[]; readonly flags: ReadonlyMap<string, string | boolean>; readonly json: boolean; }
-const BOOLEAN_FLAGS = new Set(["stdin", "explain", "usage", "compact", "all", "include-policy", "check", "force"]);
 export const requestsHelp = (argv: readonly string[]) => argv.includes("--help") || argv.includes("-h");
 
 export function parseCliArgs(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [], flags = new Map<string, string | boolean>();
+  const boolFlags = getCommandBooleanFlags(detectCliCommand(argv));
   let json = false;
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i]!;
@@ -16,15 +17,17 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     if (eq !== -1) flags.set(t.slice(2, eq), t.slice(eq + 1));
     else {
       const k = t.slice(2), next = argv[i + 1];
-      if (!BOOLEAN_FLAGS.has(k) && next !== undefined && !next.startsWith("--")) { flags.set(k, next); i += 1; }
+      if (!boolFlags.has(k) && next !== undefined && !next.startsWith("--")) { flags.set(k, next); i += 1; }
       else flags.set(k, true);
     }
   }
   return { positionals, flags, json };
 }
 
-export const stringFlag = (flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined =>
-  typeof flags.get(name) === "string" ? (flags.get(name) as string) : undefined;
+export const stringFlag = (flags: ReadonlyMap<string, string | boolean>, name: string): string | undefined => {
+  const v = flags.get(name);
+  return typeof v === "string" ? v : undefined;
+};
 export const boolFlag = (flags: ReadonlyMap<string, string | boolean>, name: string): boolean =>
   flags.get(name) === true || flags.get(name) === "true";
 
@@ -42,3 +45,9 @@ export const errorOutput = (command: string, code: string, message: string, exit
     schema_version: 1, ok: false, command, protocol_version: PROTOCOL_VERSION,
     error: { code, message, ...(nextCommand ? { next_command: nextCommand } : {}), ...(details ? { details } : {}) },
   }, exitCode, "error output");
+
+export function appendOutputWarnings(output: CliOutput, extraWarnings: readonly string[]): CliOutput {
+  if (extraWarnings.length === 0) return output;
+  const merged = [...new Set([...(output.warnings ?? []), ...extraWarnings])];
+  return checkedOutput({ ...output, warnings: merged }, 0, "output with warnings").output;
+}

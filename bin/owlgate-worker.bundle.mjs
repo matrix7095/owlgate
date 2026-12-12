@@ -9366,10 +9366,10 @@ function checkNode(root, s, v, ip, sp, errs) {
     }
     if (s.propertyNames) {
       for (const k of keys) {
-        const sub = [];
-        checkNode(root, s.propertyNames, k, ip, sp + "/propertyNames", sub);
-        if (sub.length > 0) {
-          errs.push(...sub, { instancePath: ip, schemaPath: sp + "/propertyNames", keyword: "propertyNames", params: { propertyName: k }, message: "property name must be valid" });
+        const sub2 = [];
+        checkNode(root, s.propertyNames, k, ip, sp + "/propertyNames", sub2);
+        if (sub2.length > 0) {
+          errs.push(...sub2, { instancePath: ip, schemaPath: sp + "/propertyNames", keyword: "propertyNames", params: { propertyName: k }, message: "property name must be valid" });
         }
       }
     }
@@ -9389,13 +9389,13 @@ function checkNode(root, s, v, ip, sp, errs) {
     const branchErrs = [];
     let matched = false;
     for (let i = 0; i < s.anyOf.length; i += 1) {
-      const sub = [];
-      checkNode(root, s.anyOf[i], v, ip, sp + "/anyOf/" + i, sub);
-      if (sub.length === 0) {
+      const sub2 = [];
+      checkNode(root, s.anyOf[i], v, ip, sp + "/anyOf/" + i, sub2);
+      if (sub2.length === 0) {
         matched = true;
         break;
       }
-      branchErrs.push(...sub);
+      branchErrs.push(...sub2);
     }
     if (!matched) {
       errs.push(...branchErrs, { instancePath: ip, schemaPath: sp + "/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" });
@@ -9405,10 +9405,10 @@ function checkNode(root, s, v, ip, sp, errs) {
     const passing = [];
     const branchErrs = [];
     for (let i = 0; i < s.oneOf.length; i += 1) {
-      const sub = [];
-      checkNode(root, s.oneOf[i], v, ip, sp + "/oneOf/" + i, sub);
-      if (sub.length === 0) passing.push(i);
-      else branchErrs.push(...sub);
+      const sub2 = [];
+      checkNode(root, s.oneOf[i], v, ip, sp + "/oneOf/" + i, sub2);
+      if (sub2.length === 0) passing.push(i);
+      else branchErrs.push(...sub2);
     }
     if (passing.length !== 1) {
       if (passing.length === 0) errs.push(...branchErrs);
@@ -11692,9 +11692,9 @@ function prepareProbe(opts) {
     if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
     return { hit: res };
   }
-  const [cmd, args] = resolveProbeCommand(resolved);
+  const [cmd2, args] = resolveProbeCommand(resolved);
   const childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
-  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, cmd, args, childEnv };
+  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, cmd: cmd2, args, childEnv };
 }
 function finalizeProbeResult(prep, result) {
   if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, result });
@@ -13358,9 +13358,9 @@ function buildGuidanceHookCommand(client, event, platform, launcher) {
   if (platform === "win32") return client === "agy" ? `if "%OWLGATE_ACTIVE%"=="1" (echo {}) else (where owlgate >nul 2>nul && ${baseCmd} || echo {})` : baseCmd;
   return `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { command -v owlgate >/dev/null 2>&1 && ${baseCmd} || printf '{}\\n'; }`;
 }
-var isActiveOwlgateHookCommand = (cmd) => typeof cmd === "string" && OWLGATE_REMIND_MARKER_RE.test(cmd);
-var isRemovedOwlgateHookCommand = (cmd) => typeof cmd === "string" && cmd.includes(OWLGATE_REMOVED_MARKER);
-var isAnyOwlgateHookCommand = (cmd) => isActiveOwlgateHookCommand(cmd) || isRemovedOwlgateHookCommand(cmd);
+var isActiveOwlgateHookCommand = (cmd2) => typeof cmd2 === "string" && OWLGATE_REMIND_MARKER_RE.test(cmd2);
+var isRemovedOwlgateHookCommand = (cmd2) => typeof cmd2 === "string" && cmd2.includes(OWLGATE_REMOVED_MARKER);
+var isAnyOwlgateHookCommand = (cmd2) => isActiveOwlgateHookCommand(cmd2) || isRemovedOwlgateHookCommand(cmd2);
 var cloneJson = (v) => JSON.parse(JSON.stringify(v));
 var isOwlgateHandler = (h, pred) => isPlainObject(h) && pred(h["command"]);
 var groupHas = (g, pred) => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].some((h) => isOwlgateHandler(h, pred));
@@ -13859,8 +13859,8 @@ function matchSegment(segment) {
   }
   const cmdToken = tokens[i++];
   if (!cmdToken) return null;
-  const cmd = basenameOf(cmdToken);
-  if (cmd === "git" || cmd === "git.exe") {
+  const cmd2 = basenameOf(cmdToken);
+  if (cmd2 === "git" || cmd2 === "git.exe") {
     while (i < tokens.length) {
       const tok = tokens[i];
       if (tok === "--") {
@@ -13873,12 +13873,12 @@ function matchSegment(segment) {
     }
     return tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
   }
-  if (cmd === "gh" || cmd === "gh.exe") {
+  if (cmd2 === "gh" || cmd2 === "gh.exe") {
     while (i < tokens.length && tokens[i].startsWith("-")) i += 1;
     if (tokens[i++]?.toLowerCase() !== "pr") return null;
     while (i < tokens.length && tokens[i].startsWith("-")) i += 1;
-    const sub = tokens[i]?.toLowerCase();
-    return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
+    const sub2 = tokens[i]?.toLowerCase();
+    return sub2 === "create" ? { event: "pr_create", matched: "gh pr create" } : sub2 === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
   }
   return null;
 }
@@ -14015,10 +14015,151 @@ function evaluateMergeTreeCleanSync(input) {
 // src/kernel/index.ts
 var PROTOCOL_VERSION = 1;
 
+// src/apps/cli/command-spec.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var bFlag = (name, description) => ({ name, kind: "boolean", description });
+var sFlag = (name, placeholder, description, missingValueCode) => ({ name, kind: "string", placeholder, description, ...missingValueCode ? { missingValueCode } : {} });
+var sub = (name, summary, usage, examples, flags, aliases) => ({ name, summary, usage, examples, ...flags ? { flags } : {}, ...aliases ? { aliases } : {} });
+var cmd = (name, syntax, group, summary, usage, examples, extra = {}) => ({ name, syntax, group, stability: "stable", summary, usage, examples, ...extra });
+var F_REPO_ROOT = sFlag("repo-root", "<dir>", "Repository root directory override");
+var F_FROM = sFlag("from", "<handle>", "Caller Orca terminal or session handle override");
+var F_TIMEOUT = sFlag("timeout", "<minutes>", "Worker timeout override in minutes (positive number)");
+var F_FORCE = bFlag("force", "Force a fresh run even when an unchanged pass/approval is cached");
+var F_EXPECT_HASH = sFlag("expect-hash", "<sha256|absent>", "Optimistic concurrency hash guard for target policy file");
+var F_EXPECT_PATH = sFlag("expect-path", "<path>", "Expected target policy file path guard");
+var GLOBAL_CLI_FLAGS = [
+  bFlag("json", "Emit machine-readable JSON envelope (`cli-output.schema.json`)"),
+  bFlag("help", "Show command or subcommand help (`-h`, `--help`)")
+];
+var CLI_COMMAND_SPECS = {
+  init: cmd("init", "init", "Setup", "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check", "owlgate init [--repo-root <dir>] [--json]", ["owlgate init", "owlgate init --json"], { flags: [F_REPO_ROOT] }),
+  doctor: cmd("doctor", "doctor", "Setup", "Check Orca version, available models, candidate chains, forge permissions, and hooks", "owlgate doctor [--repo-root <dir>] [--json]", ["owlgate doctor", "owlgate doctor --json"], { flags: [F_REPO_ROOT] }),
+  review: cmd("review", "review", "Review & Resolve", "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)", "owlgate review [--base <ref>] [--pr <id>] [--force] [--timeout <minutes>] [--from <handle>] [--repo-root <dir>] [--skip --reason <text>] [--json]", ["owlgate review", "owlgate review --base origin/main", 'owlgate review --skip --reason "Emergency hotfix authorized by owner"'], {
+    flags: [sFlag("base", "<ref>", "Explicit comparison base commit or branch"), sFlag("pr", "<number|url>", "Pull request number or URL to resolve base branch"), F_FORCE, F_TIMEOUT, F_FROM, F_REPO_ROOT, bFlag("skip", "Record an authorized manual review skip (requires --reason)"), sFlag("reason", "<text>", "Mandatory justification when running with --skip")]
+  }),
+  oracle: cmd("oracle", "oracle <plan|decide|arbitrate>", "Plan & Policy", "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)", "owlgate oracle <plan <file> | decide <options-file> | arbitrate <case_id>> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle plan /tmp/plan.md", "owlgate oracle decide /tmp/options.yaml", "owlgate oracle arbitrate rev-1a2b3c4d"], {
+    requireSubcommand: true,
+    flags: [F_FROM, F_TIMEOUT, F_REPO_ROOT],
+    subcommands: [
+      sub("plan", "Run bounded assistive Oracle review on a design plan before coding", "owlgate oracle plan <file> [--note <rationale>] [--force] [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle plan /tmp/plan.md", 'owlgate oracle plan /tmp/plan.md --note "Accepted sync read"'], [sFlag("note", "<rationale>", "Explain accepted trade-offs when re-running after REVISE"), F_FORCE]),
+      sub("decide", "Delegate a reversible L1 architectural choice while presence is resting", "owlgate oracle decide <options-file> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle decide /tmp/options.yaml"]),
+      sub("arbitrate", "Escalate open blocking Reviewer findings on a case to Oracle arbitration", "owlgate oracle arbitrate <case_id> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle arbitrate rev-1a2b3c4d"])
+    ]
+  }),
+  dispute: cmd("dispute", "dispute <case_id> <finding_id>", "Review & Resolve", "Dispute a Reviewer finding and escalate to Oracle arbitration", "owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate] [--from <handle>] [--repo-root <dir>] [--json]", ['owlgate dispute rev-1a2b3c4d F1 --reason "Validated at adapter boundary"', 'owlgate dispute rev-1a2b3c4d F1 --reason "Per ADR-0006" --arbitrate'], { flags: [sFlag("reason", "<text>", "Technical explanation for disputing the finding"), bFlag("arbitrate", "Immediately trigger Oracle arbitration after recording the dispute"), F_FROM, F_REPO_ROOT] }),
+  policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], {
+    requireSubcommand: true,
+    subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])]
+  }),
+  why: cmd("why", "why [ref|case_id]", "Plan & Policy", "Explain which policy rule matched and why a model was chosen", "owlgate why [HEAD | <sha> | <case_id>] [--event <push|pr_create|pr_merge|manual>] [--repo-root <dir>] [--json]", ["owlgate why HEAD", "owlgate why rev-1a2b3c4d", "owlgate policy test --json | owlgate why"], { flags: [sFlag("event", "<push|pr_create|pr_merge|manual>", "Event to evaluate when previewing workspace policy"), F_REPO_ROOT] }),
+  status: cmd("status", "status", "Delegation & Ops", "List branch review statuses and recent Oracle cases", "owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]", ["owlgate status", "owlgate status --all", "owlgate status --json"], { flags: [bFlag("all", "Include cases across all repositories in the local ledger"), bFlag("include-policy", "Include effective/global policy and rubric catalog payloads"), bFlag("compact", "Omit top-level reviewers/oracles arrays and compact inactive pipelines"), F_REPO_ROOT] }),
+  report: cmd("report", "report", "Delegation & Ops", "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)", "owlgate report [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]", ["owlgate report", "owlgate report --days 7 --project", "owlgate report --since 2026-01-15T00:00:00Z --usage"], {
+    strictFlags: true,
+    maxPositionals: 1,
+    mutuallyExclusiveFlags: [["since", "days"]],
+    flags: [
+      { name: "since", kind: "iso", placeholder: "<iso>", description: "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", missingValueCode: "INVALID_SINCE" },
+      { name: "days", kind: "int", placeholder: "<n>", description: "Lookback window in days (integer 1..3650)", intRange: [1, 3650], missingValueCode: "INVALID_DAYS" },
+      bFlag("project", "Scope report to the current Git project (defaults to 30 days)"),
+      sFlag("repo-root", "<dir>", "Repository root directory override", "INVALID_REPO_ROOT"),
+      bFlag("usage", "Estimate whole-session token usage from local agent transcripts")
+    ]
+  }),
+  presence: cmd("presence", "presence [subcommand]", "Delegation & Ops", "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)", "owlgate presence [status | resting [--for <dur> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]", ["owlgate presence status", "owlgate presence resting --for 4h --repo", "owlgate presence online"], {
+    defaultSubcommand: "status",
+    invalidSubcommandCode: "INVALID_PRESENCE",
+    flags: [F_REPO_ROOT],
+    subcommands: [
+      sub("status", "Show current presence state, active lease, and delegation route", "owlgate presence status [--repo-root <dir>] [--json]", ["owlgate presence status"], void 0, ["show"]),
+      sub("resting", "Grant a TTL-bounded L1 Oracle delegation lease", "owlgate presence resting [--for <duration> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] [--repo-root <dir>] [--json]", ["owlgate presence resting --for 4h --repo", "owlgate presence resting --until 09:00 --global --max-decisions 3"], [sFlag("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)"), sFlag("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)"), bFlag("repo", "Scope lease to the current repository only"), bFlag("global", "Scope lease globally across repositories (default)"), sFlag("max-decisions", "<n>", "Maximum delegated L1 decisions permitted under this lease")]),
+      sub("online", "Return to online mode and revoke active delegation leases", "owlgate presence online [--repo] [--repo-root <dir>] [--json]", ["owlgate presence online", "owlgate presence online --repo"], [bFlag("repo", "Revoke leases for the current repository only")]),
+      sub("revoke", "Alias for `online`: revoke active delegation leases", "owlgate presence revoke [--repo] [--repo-root <dir>] [--json]", ["owlgate presence revoke --repo"], [bFlag("repo", "Revoke leases for the current repository only")]),
+      sub("test-script", "Execute custom delegation availability probe script bypassing cache", "owlgate presence test-script [--script <path>] [--repo-root <dir>] [--json]", ["owlgate presence test-script"], [sFlag("script", "<path>", "Probe script path override")])
+    ]
+  }),
+  "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], {
+    flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")]
+  }),
+  pause: cmd("pause", "pause", "Delegation & Ops", "Pause new Reviewer/Oracle dispatches", "owlgate pause [--json]", ["owlgate pause"], { strictFlags: true, maxPositionals: 1 }),
+  resume: cmd("resume", "resume", "Delegation & Ops", "Resume paused dispatches", "owlgate resume [--json]", ["owlgate resume"], { strictFlags: true, maxPositionals: 1 }),
+  "check-push": cmd("check-push", "check-push [remote]", "Review & Resolve", "pre-push hook entrypoint (reads pushed refs from stdin)", "owlgate check-push [<remote> [<url>]] [--stdin] [--repo-root <dir>] [--json]", ["owlgate check-push --stdin"], { flags: [bFlag("stdin", "Read pushed ref tuples from stdin (Git pre-push hook protocol)"), F_REPO_ROOT] }),
+  config: cmd("config", "config [subcommand]", "Plan & Policy", "Inspect or update layered policy (`show` | `set` | `unset` | `promote` | `path`)", "owlgate config <show | set | unset | promote | path | rubric-init> [options] [--json]", ["owlgate config show", "owlgate config set --scope repo review.max_rounds 4", "owlgate config unset --scope repo review.max_rounds"], {
+    defaultSubcommand: "show",
+    flags: [F_REPO_ROOT],
+    subcommands: [
+      sub("show", "Show merged effective policy or a single global/repo overlay layer", "owlgate config show [--scope <effective|global|repo>] [--repo-root <dir>] [--json]", ["owlgate config show", "owlgate config show --scope repo"], [sFlag("scope", "<effective|global|repo>", "Layer to inspect (default: effective)")]),
+      sub("set", "Set a policy key or apply a JSON object patch to repo or global policy", "owlgate config set [--scope <global|repo>] [--expect-hash <sha256|absent>] (<key> <value> | --patch '<json>') [--repo-root <dir>] [--json]", ["owlgate config set --scope repo review.max_rounds 4", `owlgate config set --scope global --patch '{"cross_family":{"reviewer":"prefer_cross"}}'`], [sFlag("scope", "<global|repo>", "Target policy layer (default: repo)"), sFlag("patch", "<json>", "JSON object patch to merge into target overlay"), F_EXPECT_HASH, F_EXPECT_PATH]),
+      sub("unset", "Remove override key(s) from repo or global policy to inherit lower layers", "owlgate config unset --scope <repo|global> [--expect-hash <sha256|absent>] <key...> [--repo-root <dir>] [--json]", ["owlgate config unset --scope repo review.max_rounds"], [sFlag("scope", "<repo|global>", "Target policy layer (required: repo or global)"), F_EXPECT_HASH, F_EXPECT_PATH]),
+      sub("promote", "Move repo policy override key(s) up to global policy", "owlgate config promote <key...> [--repo-root <dir>] [--expect-repo-hash <sha256>] [--expect-global-hash <sha256|absent>] [--json]", ["owlgate config promote review.max_rounds"], [F_EXPECT_HASH, F_EXPECT_PATH, sFlag("expect-repo-hash", "<sha256|absent>", "Expected repo policy SHA-256 guard"), sFlag("expect-global-hash", "<sha256|absent>", "Expected global policy SHA-256 guard"), sFlag("expect-repo-path", "<path>", "Expected repo policy path guard")]),
+      sub("path", "Print the resolved repo or global policy file path", "owlgate config path [--scope <repo|global>] [--repo-root <dir>] [--json]", ["owlgate config path", "owlgate config path --scope global"], [sFlag("scope", "<repo|global>", "Target policy layer (default: repo)")]),
+      sub("rubric-init", "Create a starter repository rubric Markdown file under .owlgate/rubrics/", "owlgate config rubric-init <slug> [--repo-root <dir>] [--json]", ["owlgate config rubric-init api-compat"])
+    ]
+  }),
+  guidance: cmd("guidance", "guidance [subcommand]", "Setup", "Manage user-level agent reminder hooks (`install` | `uninstall` | `on` | `off` | `status`)", "owlgate guidance <status | install | uninstall | on | off> [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance status", "owlgate guidance install"], {
+    defaultSubcommand: "status",
+    subcommands: [
+      sub("status", "Inspect installed agent guidance hooks across local agent configs", "owlgate guidance status [--json]", ["owlgate guidance status"]),
+      sub("install", "Install OwlGate reminder hooks for detected agents or a specific agent", "owlgate guidance install [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance install", "owlgate guidance install --agent claude"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
+      sub("uninstall", "Remove OwlGate reminder hooks from agent configs", "owlgate guidance uninstall [--agent <claude|antigravity|agy|codex|opencode|pi>] [--json]", ["owlgate guidance uninstall --agent codex"], [sFlag("agent", "<id>", "Target agent client (claude, antigravity/agy, codex, opencode, pi)")]),
+      sub("on", "Enable user-level workflow reminders", "owlgate guidance on [--json]", ["owlgate guidance on"]),
+      sub("off", "Pause user-level workflow reminders without uninstalling hooks", "owlgate guidance off [--json]", ["owlgate guidance off"])
+    ]
+  }),
+  badge: cmd("badge", "badge [subcommand]", "Delegation & Ops", "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)", "owlgate badge <status | on | off | style <emoji|minimal|text> | set [--enabled <on|off>] [--style <emoji|minimal|text>]> [--json]", ["owlgate badge status", "owlgate badge style minimal", "owlgate badge off"], {
+    defaultSubcommand: "status",
+    subcommands: [
+      sub("status", "Show worktree status badge setting and active leases", "owlgate badge status [--json]", ["owlgate badge status"], void 0, ["show"]),
+      sub("on", "Enable live worktree status badges", "owlgate badge on [--json]", ["owlgate badge on"], void 0, ["enable"]),
+      sub("off", "Disable live worktree status badges and restore active titles", "owlgate badge off [--json]", ["owlgate badge off"], void 0, ["disable"]),
+      sub("style", "Switch badge prefix style (`emoji` | `minimal` | `text`)", "owlgate badge style <emoji|minimal|text> [--json]", ["owlgate badge style minimal"]),
+      sub("set", "Update badge enabled state and/or style in one command", "owlgate badge set [--enabled <on|off>] [--style <emoji|minimal|text>] [--json]", ["owlgate badge set --enabled on --style minimal"], [sFlag("enabled", "<on|off>", "Enable or disable live worktree badges (on | off | true | false)"), sFlag("style", "<emoji|minimal|text>", "Badge prefix style (emoji | minimal | text)")])
+    ]
+  }),
+  quotas: cmd("quotas", "quotas", "Delegation & Ops", "Show live per-agent subscription quotas from Orca (`orca account list --json`)", "owlgate quotas [--json]", ["owlgate quotas", "owlgate quotas --json"]),
+  remind: cmd("remind", "remind", "Delegation & Ops", "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders", "owlgate remind [--client <claude|codex|agy|opencode|pi>] [--event <session_start|turn_start>] [--json]", ["owlgate remind --client claude --event session_start"], {
+    stability: "experimental",
+    failOpenFlags: true,
+    flags: [sFlag("client", "<id>", "Calling agent hook client format (default: claude)"), sFlag("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")]
+  }),
+  upgrade: cmd("upgrade", "upgrade", "Setup", "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)", "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"], {
+    flags: [bFlag("check", "Check for updates and print manual upgrade instructions"), sFlag("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), sFlag("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), bFlag("force", "Show manual upgrade instructions even when already on target version"), bFlag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")]
+  }),
+  version: cmd("version", "version", "Setup", "Print CLI version and protocolRange", "owlgate version [--json]", ["owlgate version", "owlgate --version"], { flags: [bFlag("version", "Print CLI version and protocolRange")] })
+};
+function buildFlagTables() {
+  const alwaysBool = new Set(GLOBAL_CLI_FLAGS.map((f) => f.name)), valueFlags = /* @__PURE__ */ new Set(), perCmdBool = /* @__PURE__ */ new Map();
+  for (const [name, spec] of Object.entries(CLI_COMMAND_SPECS)) {
+    const cmdBools = new Set(GLOBAL_CLI_FLAGS.map((f) => f.name));
+    for (const f of [...spec.flags ?? [], ...spec.subcommands?.flatMap((s) => s.flags ?? []) ?? []]) {
+      if (f.kind === "boolean") {
+        cmdBools.add(f.name);
+        if (f.name !== "version") alwaysBool.add(f.name);
+      } else if (f.name !== "version") valueFlags.add(f.name);
+    }
+    perCmdBool.set(name, cmdBools);
+  }
+  return { alwaysBool, valueFlags, perCmdBool };
+}
+var { alwaysBool: ALWAYS_BOOLEAN_FLAGS, valueFlags: KNOWN_VALUE_FLAGS, perCmdBool: COMMAND_BOOLEAN_FLAGS } = buildFlagTables();
+var DEFAULT_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([...ALWAYS_BOOLEAN_FLAGS, "version"]);
+function detectCliCommand(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const t = argv[i];
+    if (t === "-h" || t === "--help" || t === "--json") continue;
+    if (!t.startsWith("--")) return t;
+    if (t.includes("=")) continue;
+    const k = t.slice(2);
+    if (k === "version" || ALWAYS_BOOLEAN_FLAGS.has(k)) continue;
+    if (KNOWN_VALUE_FLAGS.has(k) && argv[i + 1] !== void 0 && !argv[i + 1].startsWith("--")) i += 1;
+  }
+  return void 0;
+}
+var getCommandBooleanFlags = (commandName) => !commandName ? DEFAULT_BOOLEAN_FLAGS : COMMAND_BOOLEAN_FLAGS.get(commandName) ?? ALWAYS_BOOLEAN_FLAGS;
+
 // src/apps/cli/args.ts
-var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "explain", "usage", "compact", "all", "include-policy", "check", "force"]);
 function parseCliArgs(argv) {
   const positionals = [], flags = /* @__PURE__ */ new Map();
+  const boolFlags = getCommandBooleanFlags(detectCliCommand(argv));
   let json = false;
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -14034,7 +14175,7 @@ function parseCliArgs(argv) {
     if (eq !== -1) flags.set(t.slice(2, eq), t.slice(eq + 1));
     else {
       const k = t.slice(2), next = argv[i + 1];
-      if (!BOOLEAN_FLAGS.has(k) && next !== void 0 && !next.startsWith("--")) {
+      if (!boolFlags.has(k) && next !== void 0 && !next.startsWith("--")) {
         flags.set(k, next);
         i += 1;
       } else flags.set(k, true);
@@ -14042,7 +14183,10 @@ function parseCliArgs(argv) {
   }
   return { positionals, flags, json };
 }
-var stringFlag = (flags, name) => typeof flags.get(name) === "string" ? flags.get(name) : void 0;
+var stringFlag = (flags, name) => {
+  const v = flags.get(name);
+  return typeof v === "string" ? v : void 0;
+};
 var boolFlag = (flags, name) => flags.get(name) === true || flags.get(name) === "true";
 function checkedOutput(payload, exitCode, label) {
   const checked = validateCliOutput2(payload);
@@ -16093,7 +16237,7 @@ function pinnedLauncherPresent(hooksDoc) {
       const hs = g?.hooks;
       if (!Array.isArray(hs)) continue;
       for (const h of hs) {
-        const cmd = h?.command, m2 = typeof cmd === "string" ? cmd.match(PINNED_LAUNCHER_RE) : null;
+        const cmd2 = h?.command, m2 = typeof cmd2 === "string" ? cmd2.match(PINNED_LAUNCHER_RE) : null;
         if (m2 && (!existsSync11(m2[1]) || !existsSync11(m2[2]))) return false;
       }
     }
@@ -16379,7 +16523,7 @@ var formatStatusText = (s) => `${[
 ].join("\n")}
 `;
 async function handleGuidance(args, ctx, extraOpts) {
-  const sub = (args.positionals[1] ?? "status").toLowerCase(), dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  const sub2 = (args.positionals[1] ?? "status").toLowerCase(), dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   const baseOpts = { v1DbPath: dbPath, ...ctx.env ? { env: ctx.env } : {}, ...extraOpts ?? {} };
   let cached = null;
   const getAgents = () => cached ??= discoverInstalledAgents(baseOpts);
@@ -16389,12 +16533,12 @@ async function handleGuidance(args, ctx, extraOpts) {
     return { ...okOutput("guidance", { ...extra, ...status }, warnings), plainText: `${formatStatusText(status)}${extraLines.length ? `${extraLines.join("\n")}
 ` : ""}` };
   };
-  if (sub === "status") return render();
-  if (sub === "on" || sub === "off") {
-    setGuidance(sub === "on" ? "1" : "0");
-    return render({ action: sub });
+  if (sub2 === "status") return render();
+  if (sub2 === "on" || sub2 === "off") {
+    setGuidance(sub2 === "on" ? "1" : "0");
+    return render({ action: sub2 });
   }
-  if (sub === "install" || sub === "uninstall") {
+  if (sub2 === "install" || sub2 === "uninstall") {
     const explicit = stringFlag(args.flags, "agent");
     let targets;
     if (explicit !== void 0) {
@@ -16405,21 +16549,21 @@ async function handleGuidance(args, ctx, extraOpts) {
     const updatedPaths = [], warnings = [];
     let preservedInertSlots = 0, codexTrust;
     for (const id of targets) {
-      const r = sub === "install" ? installClientGuidanceHooks(id, baseOpts) : uninstallClientGuidanceHooks(id, baseOpts);
+      const r = sub2 === "install" ? installClientGuidanceHooks(id, baseOpts) : uninstallClientGuidanceHooks(id, baseOpts);
       updatedPaths.push(...r.updatedPaths);
       preservedInertSlots += r.preservedInertSlots;
       warnings.push(...r.warnings);
       if (r.codexPending) codexTrust = await trustInstalledCodexHooks(r.codexPending, baseOpts);
     }
-    if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${sub === "install" ? "written" : "modified"}.`);
-    else if (sub === "install") setGuidance("1");
+    if (targets.length === 0) warnings.push(`No installed agents supporting auto-guidance detected on this host; no client config ${sub2 === "install" ? "written" : "modified"}.`);
+    else if (sub2 === "install") setGuidance("1");
     return render(
-      { action: sub, targets, updatedPaths, preservedInertSlots, ...codexTrust ? { codexTrust } : {} },
+      { action: sub2, targets, updatedPaths, preservedInertSlots, ...codexTrust ? { codexTrust } : {} },
       warnings,
       [...updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : [], ...codexTrust ? formatCodexTrustReceipt(codexTrust) : [], ...warnings.map((w) => `Note: ${w}`)]
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub2}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
 }
 
 // src/apps/cli/worktree-badge-service.ts
@@ -18587,9 +18731,9 @@ async function fetchLatestReleaseTag(fetcher = fetch) {
 }
 async function copyToSystemClipboard(text, platform = process.platform) {
   const cmds = platform === "win32" ? [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"]]] : platform === "darwin" ? [["pbcopy", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
-  for (const [cmd, args] of cmds) {
+  for (const [cmd2, args] of cmds) {
     const ok = await new Promise((res) => {
-      const child = spawn3(cmd, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+      const child = spawn3(cmd2, [...args], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
       const finish = (v) => {
         clearTimeout(timer);
         res(v);
@@ -18942,11 +19086,11 @@ function invalidatePairedEnvRepos(envName) {
 }
 function classifyRemoteCommandPriority(args) {
   if (isPanelStatus(args)) return "low";
-  const [cmd = "", sub = ""] = args;
-  if (cmd === "quotas") return "low";
-  if (cmd === "policy" && sub === "test") return "low";
-  if (cmd === "guidance" && (sub === "" || sub === "status")) return "low";
-  if (cmd === "config" && sub === "path") return "low";
+  const [cmd2 = "", sub2 = ""] = args;
+  if (cmd2 === "quotas") return "low";
+  if (cmd2 === "policy" && sub2 === "test") return "low";
+  if (cmd2 === "guidance" && (sub2 === "" || sub2 === "status")) return "low";
+  if (cmd2 === "config" && sub2 === "path") return "low";
   return "high";
 }
 function enqueueEnvCommand(envName, fn, priority = "high") {
@@ -19254,8 +19398,8 @@ async function withCallTimeout(promise, timeoutMs, label) {
   }
 }
 var isReadOnlyRemoteArgs = (args) => {
-  const [cmd = "", sub = ""] = args;
-  return cmd === "status" || cmd === "version" || cmd === "policy" && sub === "test" || cmd === "config" && (sub === "show" || sub === "path");
+  const [cmd2 = "", sub2 = ""] = args;
+  return cmd2 === "status" || cmd2 === "version" || cmd2 === "policy" && sub2 === "test" || cmd2 === "config" && (sub2 === "show" || sub2 === "path");
 };
 var isPairedHostApiWorkspaceHost = (rawHostId) => {
   const h = (rawHostId ?? "").trim().toLowerCase();
@@ -19669,8 +19813,8 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
   return warnings.length === 0 ? { models } : { models, warnings, error: warnings.join("; ") };
 }
 var wrapWindowsHostApiCommand = (psScript) => {
-  const cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psScript, "utf16le").toString("base64")}`;
-  return cmd.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd : null;
+  const cmd2 = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psScript, "utf16le").toString("base64")}`;
+  return cmd2.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd2 : null;
 };
 var POSIX_SYNC_RUNNER_LINES = [
   'case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac',
