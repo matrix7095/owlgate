@@ -17,8 +17,24 @@ import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 import { checkDocsConsistency } from "../../tools/showcase-sync.js";
 import { auditDesignSystemInvariants, validateOrcaDeclarativeTree } from "../plugin/helpers/orca-layout-validator.js";
+import { jumpToV1Session } from "../../src/apps/plugin/v1-panel-service.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
+  it("rejects ambiguous terminal identities even if two tabs claim the same session", async () => {
+    const calls: string[] = [];
+    const result = await jumpToV1Session({
+      log: () => {}, panels: { handle: () => {}, post: () => {} }, hooks: { on: () => {} },
+      storage: { get: async () => null, set: async () => {} },
+      host: { call: async (method) => {
+        calls.push(method);
+        return { terminals: ["t1", "t2"].map((id) => ({ id, sessionId: "duplicate", workspaceId: "ws" })) };
+      } },
+    }, { worktreePath: "/repo", agent: "codex", sessionId: "duplicate", running: true, allowResume: false },
+    { hostId: "env:paired", workspaceIdHint: "ws" });
+    expect(result.mode).toBe("workspace_focused");
+    expect(calls).toEqual(["terminal.list", "workspace.open"]);
+  });
+
   it("arch-check fails when kernel imports adapters or calls Date.now / Math.random / process.env", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-arch-"));
     try {
