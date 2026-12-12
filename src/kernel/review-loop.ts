@@ -92,17 +92,26 @@ const escalate = (nextState: ReviewState, reason: string): ReviewLoopStep => ({
   action: { kind: "escalate_human", exitCode: 3, closeTerminal: true, reason },
 });
 
+export function isWithinSessionRotationBounds(inp: {
+  readonly round: number; readonly reviewerAlive: boolean; readonly totalTokens: number | null;
+  readonly prevAgent?: string | null; readonly prevModel?: string | null; readonly selectedAgent?: string | null; readonly selectedModel?: string | null;
+  readonly rotateAfterRounds: number; readonly rotateAfterTokens: number;
+}): boolean {
+  if (!inp.reviewerAlive || inp.round <= 0) return false;
+  if ((inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent) || (inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel)) return false;
+  return inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+}
+
 export function stepReviewLoop(state: ReviewState, event: ReviewLoopEvent, cfg: ReviewLoopConfig): ReviewLoopStep {
   switch (event.type) {
     case "start_round": {
       const round = state.round + 1, prevHandle = state.reviewer?.terminalHandle ?? null;
-      const underRound = state.round > 0 && state.round < cfg.rotateAfterRounds;
-      const underTok = event.totalTokens === null || event.totalTokens < cfg.rotateAfterTokens;
-      const sameModel = (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent)
-        && (!event.selectedModel || state.reviewer?.model === event.selectedModel);
-      if (prevHandle && event.reviewerAlive && sameModel && underRound && underTok) {
+      if (prevHandle && isWithinSessionRotationBounds({ round: state.round, reviewerAlive: event.reviewerAlive, totalTokens: event.totalTokens, prevAgent: state.reviewer?.agent ?? null, prevModel: state.reviewer?.model ?? null, selectedAgent: event.selectedAgent ?? null, selectedModel: event.selectedModel ?? null, rotateAfterRounds: cfg.rotateAfterRounds, rotateAfterTokens: cfg.rotateAfterTokens })) {
         return { nextState: { ...state, round }, action: { kind: "dispatch_reuse", round, terminalHandle: prevHandle, reason: `reusing existing reviewer terminal for round ${round}` } };
       }
+      const sameModel = (!event.selectedAgent || state.reviewer?.agent === event.selectedAgent)
+        && (!event.selectedModel || state.reviewer?.model === event.selectedModel);
+      const underRound = state.round > 0 && state.round < cfg.rotateAfterRounds;
       const reason = state.round === 0 ? "starting fresh reviewer session"
         : !event.reviewerAlive || !prevHandle ? "previous reviewer terminal is no longer alive; starting fresh session"
         : !sameModel ? "selected reviewer model changed; rotating to fresh session"
