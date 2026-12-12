@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.3
+
+### Patch Changes
+
+- d2509f9: Count the full report period, including delegated decisions. Attribute plans using recorded review evidence and approval time, and identify unconfirmed links.
+- 6275747: Resolve HEAD and reject ambiguous commit prefixes in why. For a reviewed SHA, status and action describe the matching round, caseStatus gives the current outcome, and unknown indicates missing evidence.
+- f44481b: Show CLI help before reading stdin or executing a command. Restore --version and reject invalid pause, resume and report arguments.
+- d878b9b: Reuse a dedicated Orca terminal for repeated panel status reads on paired POSIX hosts. Refresh active timelines faster on responsive connections and keep controls separate from the status process.
+- 1d940c5: Show review stages and wait times in interactive terminals. Suggest recovery steps for review and push failures and keep the manual override separate from the recommended next command.
+- 07ac210: Respect explicit repository selection in status and use Git's default branch to count committed changes. Warn if the comparison is unavailable.
+
 ## 4.0.2
 
 ### Patch Changes
