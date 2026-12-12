@@ -1,5 +1,5 @@
 // AUTO-GENERATED FROM contracts/schemas/*.schema.json
-// DO NOT EDIT BY HAND. Run `npm run contracts:generate` instead.
+// DO NOT EDIT BY HAND. Run `pnpm run contracts:generate` instead.
 
 // Source: contracts/schemas/cli-output.schema.json
 export interface CliOutput {

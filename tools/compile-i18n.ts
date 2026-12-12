@@ -122,14 +122,14 @@ export async function compileI18nToDir(repoRoot: string, outdir: string): Promis
 
   const jsLines: string[] = [
     "// AUTO-GENERATED FROM messages/*.json — DO NOT EDIT BY HAND.",
-    "// Run `npm run i18n:compile` to regenerate.",
+    "// Run `pnpm run i18n:compile` to regenerate.",
     "const fmt = (tpl, params) =>",
     "  params ? tpl.replace(/\\{([A-Za-z_][A-Za-z0-9_]*)\\}/g, (orig, k) => (Object.prototype.hasOwnProperty.call(params, k) && params[k] !== undefined ? String(params[k]) : orig)) : tpl;",
     "const CATALOG = {",
   ];
   const dtsLines: string[] = [
     "// AUTO-GENERATED FROM messages/*.json — DO NOT EDIT BY HAND.",
-    "// Run `npm run i18n:compile` to regenerate.",
+    "// Run `pnpm run i18n:compile` to regenerate.",
     'export type I18nLocale = "en" | "zh-CN";',
     "export type I18nOptions = { readonly locale?: I18nLocale };",
     "export declare const m: {",
@@ -179,7 +179,7 @@ export async function checkI18nCatalogs(repoRoot: string = ROOT): Promise<I18nCh
 
   const genDir = join(root, I18N_GENERATED_REL);
   if (!existsSync(genDir)) {
-    errors.push(`Missing generated directory: ${I18N_GENERATED_REL}. Run "npm run i18n:compile".`);
+    errors.push(`Missing generated directory: ${I18N_GENERATED_REL}. Run "pnpm run i18n:compile".`);
     return { ok: false, keyCount: pairRes.keyCount, checkedFiles: 0, errors };
   }
 
@@ -194,14 +194,14 @@ export async function checkI18nCatalogs(repoRoot: string = ROOT): Promise<I18nCh
 
     for (const rel of expectedFiles) {
       if (!actualSet.has(rel)) {
-        errors.push(`Missing generated i18n file: ${I18N_GENERATED_REL}/${rel}. Run "npm run i18n:compile".`);
+        errors.push(`Missing generated i18n file: ${I18N_GENERATED_REL}/${rel}. Run "pnpm run i18n:compile".`);
         continue;
       }
       checkedFiles += 1;
       const expectedText = readFileSync(join(tmpOut, rel), "utf8").replace(/\r\n/g, "\n");
       const actualText = readFileSync(join(genDir, rel), "utf8").replace(/\r\n/g, "\n");
       if (expectedText !== actualText) {
-        errors.push(`Stale generated i18n file: ${I18N_GENERATED_REL}/${rel}. Run "npm run i18n:compile".`);
+        errors.push(`Stale generated i18n file: ${I18N_GENERATED_REL}/${rel}. Run "pnpm run i18n:compile".`);
       }
       if (rel.endsWith(".js") || rel.endsWith(".mjs")) {
         const extImports = findExternalImports(actualText).filter((spec) => !spec.startsWith("."));
@@ -212,7 +212,7 @@ export async function checkI18nCatalogs(repoRoot: string = ROOT): Promise<I18nCh
     }
     for (const rel of actualFiles) {
       if (!expectedSet.has(rel)) {
-        errors.push(`Unexpected extra file in generated i18n dir: ${I18N_GENERATED_REL}/${rel}. Run "npm run i18n:compile".`);
+        errors.push(`Unexpected extra file in generated i18n dir: ${I18N_GENERATED_REL}/${rel}. Run "pnpm run i18n:compile".`);
       }
     }
   } finally {

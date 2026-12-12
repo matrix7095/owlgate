@@ -2,7 +2,7 @@
 
 ## JSON Schemas (`contracts/schemas/`)
 
-All runtime types and standalone zero-dependency validators in `src/contracts/` are generated from `contracts/schemas/*.schema.json` via `npm run contracts:generate` and verified by `npm run contracts:check`:
+All runtime types and standalone zero-dependency validators in `src/contracts/` are generated from `contracts/schemas/*.schema.json` via `pnpm run contracts:generate` and verified by `pnpm run contracts:check`:
 
 | Schema | Purpose |
 |---|---|

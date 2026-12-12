@@ -321,7 +321,7 @@ function main(): void {
   for (const b of breaking) {
     console.error(`  - ${b.schema} (${b.path}): ${b.reason}`);
   }
-  console.error('Run `npx changeset` and mark "owlgate": major, plus attach an ADR.');
+  console.error('Run `pnpm run changeset` and mark "owlgate": major, plus attach an ADR.');
   process.exit(1);
 }
 
