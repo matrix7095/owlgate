@@ -54,11 +54,11 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       for (const root of [repo, wt]) {
         const hook = inspectPrePushHook(root);
         expect(hook.installed).toBe(true);
-        expect(realpathSync(hook.path)).toBe(realpathSync(primaryHook.path));
+        expect(realpathSync.native(hook.path)).toBe(realpathSync.native(primaryHook.path));
       }
       runGit(repo, ["config", "core.hooksPath", "custom-hooks"]);
       const custom = installPrePushHook(wt);
-      expect(realpathSync(custom.path)).toBe(realpathSync(join(wt, "custom-hooks", "pre-push")));
+      expect(realpathSync.native(custom.path)).toBe(realpathSync.native(join(wt, "custom-hooks", "pre-push")));
       expect(inspectPrePushHook(wt).installed).toBe(true);
       writeFileSync(custom.path, "#!/bin/sh\n# owlgate check-push\nexit 1\n");
       expect(inspectPrePushHook(wt).installed).toBe(false);
