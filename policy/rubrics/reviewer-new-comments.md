@@ -4,7 +4,7 @@ version: 1
 description: Classify newly added non-docstring code comments flagged by the diff precheck into actionable advice.
 roles: [reviewer]
 stages: [review]
-paths: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.css"]
+paths: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.mjs", "**/*.cjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.yaml", "**/*.yml", "**/*.css"]
 default_enforcement: advisory
 precheck:
   kind: diff_new_comments

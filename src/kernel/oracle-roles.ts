@@ -49,14 +49,15 @@ export function hydrateBlockerAcceptanceCriteria(raw: unknown, priorOpenBlockers
 export function validateBlockerVerdictConsistency(
   errors: string[], verdict: string, fieldName: "verdict" | "result", blockLabel: string, passLabel: string,
   findings: readonly { readonly id: string; readonly severity: string; readonly acceptance_criteria?: string | null }[],
-  opts: { readonly checkDuplicateIds?: boolean; readonly criteriaSuffix?: string } = {},
+  opts: { readonly checkDuplicateIds?: boolean; readonly conclusionLabel?: string; readonly criteriaSuffix?: string } = {},
 ): void {
   const hasBlocker = findings.some((f) => f.severity === "blocker");
   if (verdict === blockLabel && !hasBlocker) errors.push(`${fieldName} is "${blockLabel}" but no finding has severity "blocker"; findings with only major/minor must return "${passLabel}"`);
   if (verdict === passLabel && hasBlocker) errors.push(`${fieldName} is "${passLabel}" but findings contain severity "blocker"; blocker findings must return "${blockLabel}"`);
   const seen = opts.checkDuplicateIds ? new Set<string>() : null;
+  const label = opts.conclusionLabel ?? "plan conclusion";
   for (const f of findings) {
-    if (seen) { if (seen.has(f.id)) errors.push(`duplicate finding id "${f.id}" in plan conclusion; every finding must have a unique "id"`); else seen.add(f.id); }
+    if (seen) { if (seen.has(f.id)) errors.push(`duplicate finding id "${f.id}" in ${label}; every finding must have a unique "id"`); else seen.add(f.id); }
     if (f.severity === "blocker" && (typeof f.acceptance_criteria !== "string" || !f.acceptance_criteria.trim())) {
       errors.push(`finding "${f.id}" has severity "blocker" and must include non-empty "acceptance_criteria"${opts.criteriaSuffix ?? ""}`);
     }
@@ -153,8 +154,12 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
     const rulings = c.rulings ?? [];
     if (rulings.length === 0) errors.push('arbitrate oracle must include non-empty "rulings" array');
     else {
-      const ruledIds = new Set(rulings.map((r) => r.finding_id));
-      for (const id of context.openFindingIds) if (!ruledIds.has(id)) errors.push(`missing ruling for open finding "${id}"`);
+      const seenIds = new Set<string>();
+      for (const r of rulings) {
+        if (seenIds.has(r.finding_id)) errors.push(`duplicate ruling for finding_id "${r.finding_id}" in arbitrate conclusion; each open finding must be ruled on once`);
+        else seenIds.add(r.finding_id);
+      }
+      for (const id of context.openFindingIds) if (!seenIds.has(id)) errors.push(`missing ruling for open finding "${id}"`);
     }
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, conclusion: c };
@@ -162,6 +167,12 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
 
 export const normalizePlanSectionHeading = (raw: string): string =>
   raw.trim().replace(/^#{1,6}\s+/, "").replace(/\s+#+$/, "").replace(/\s+/g, " ").toLowerCase();
+
+function isClosingMarkdownFence(trimmedLine: string, ch: "`" | "~", minLen: number): boolean {
+  let run = 0;
+  while (run < trimmedLine.length && trimmedLine[run] === ch) run += 1;
+  return run >= minLen && trimmedLine.slice(run).trim().length === 0;
+}
 
 export function parsePlanMarkdownSections(markdown: string): readonly PlanSection[] {
   const sections: PlanSection[] = [], stack: { level: number; norm: string }[] = [], counts = new Map<string, number>();
@@ -176,7 +187,7 @@ export function parsePlanMarkdownSections(markdown: string): readonly PlanSectio
       const open = /^(`{3,}|~{3,})/.exec(trimmed);
       if (open) { fence = { char: open[1]![0] as "`" | "~", len: open[1]!.length }; cur.lines.push(line); continue; }
     } else {
-      if (new RegExp(`^${fence.char}{${fence.len},}\\s*$`).test(trimmed)) fence = null;
+      if (isClosingMarkdownFence(trimmed, fence.char, fence.len)) fence = null;
       cur.lines.push(line); continue;
     }
     const hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
