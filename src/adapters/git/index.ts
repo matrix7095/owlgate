@@ -195,19 +195,28 @@ export function resolveRepoRoot(cwd: string): string {
   return runGit(cwd, ["rev-parse", "--show-toplevel"]);
 }
 
+export function detectDefaultBranch(refs: ReadonlyMap<string, string>): string | null {
+  const originHead = refs.get("refs/remotes/origin/HEAD");
+  const prefix = "refs/remotes/origin/";
+  if (originHead?.startsWith(prefix) && originHead.length > prefix.length) return originHead.slice(prefix.length);
+  for (const root of ["refs/heads/", prefix]) {
+    for (const name of ["main", "master"]) if (refs.has(root + name)) return name;
+  }
+  return null;
+}
+
 export function resolveDefaultBranch(cwd: string, fallbackBranch?: string): string {
   const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)\t%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
   if (raw !== null) {
     const refs = new Map<string, string>();
     for (const line of raw.split(/\r?\n/)) { const [refname, symref = ""] = line.split("\t"); if (refname) refs.set(refname, symref); }
-    const originHead = refs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) { const name = originHead.slice("refs/remotes/origin/".length); if (name) return name; }
-    for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) for (const cand of ["main", "master"]) if (refs.has(`${prefix}${cand}`)) return cand;
+    const detected = detectDefaultBranch(refs);
+    if (detected) return detected;
   }
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
 
-export function resolveDefaultBranchAndTarget(cwd: string, fallbackBranch?: string): { readonly defaultBranch: string; readonly targetRef: string } {
+export function resolveDefaultBranchAndTarget(cwd: string, fallbackBranch?: string): { readonly defaultBranch: string; readonly targetRef: string; readonly fallback?: true } {
   const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
   if (raw !== null) {
     const symrefs = new Map<string, string>();
@@ -216,33 +225,21 @@ export function resolveDefaultBranchAndTarget(cwd: string, fallbackBranch?: stri
       const [refname, symref = "", oid = ""] = line.split("\t");
       if (refname) { symrefs.set(refname, symref); if (oid) oids.set(refname, oid); }
     }
-    let defaultBranch: string | null = null;
-    const originHead = symrefs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) defaultBranch = name;
-    }
-    if (!defaultBranch) {
-      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
-        for (const cand of ["main", "master"]) {
-          if (symrefs.has(`${prefix}${cand}`)) { defaultBranch = cand; break; }
-        }
-        if (defaultBranch) break;
-      }
-    }
+    let defaultBranch = detectDefaultBranch(symrefs);
+    const source = defaultBranch ? {} : { fallback: true as const };
     if (!defaultBranch) defaultBranch = fallbackBranch || (() => { try { return resolveCurrentBranch(cwd); } catch { return null; } })() || "main";
     if (defaultBranch === "main" || defaultBranch === "master") {
       const localSha = oids.get(`refs/heads/${defaultBranch}`) ?? null;
       const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch}`) ?? null;
       if (localSha && remoteSha) {
-        return { defaultBranch, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch, `origin/${defaultBranch}`) };
+        return { ...source, defaultBranch, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch, `origin/${defaultBranch}`) };
       }
-      return { defaultBranch, targetRef: remoteSha ? `origin/${defaultBranch}` : defaultBranch };
+      return { ...source, defaultBranch, targetRef: remoteSha ? `origin/${defaultBranch}` : defaultBranch };
     }
-    return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+    return { ...source, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
   }
   const defaultBranch = fallbackBranch || (() => { try { return resolveCurrentBranch(cwd); } catch { return null; } })() || "main";
-  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+  return { fallback: true, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
 }
 
 function readLinkedGitDirs(repoRoot: string): { readonly gitDir: string; readonly commonDir: string } | null {
