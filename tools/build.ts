@@ -33,7 +33,6 @@ async function main(): Promise<void> {
     "policy/rubrics/oracle-decide-premortem.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-decide-premortem.md"), "utf8"),
   };
   const define = {
-    __OWLGATE_EMBEDDED_DEFAULT_POLICY__: JSON.stringify(embeddedDefaultPolicy),
     __OWLGATE_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets),
   };
 
@@ -63,9 +62,9 @@ async function main(): Promise<void> {
       outfile: join(ROOT, "bin", "owlgate.bundle.mjs"),
     }),
 
-    // Ship an unminified zero-dep Orca plugin worker bundle inside bin/
-    // so Orca GitHub plugin installs (which do not install dependencies) start with zero node_modules
-    // while remaining directly auditable for plugin directory review.
+    // Ship a zero-dep Orca plugin worker bundle inside bin/ with multi-line formatting
+    // and readable identifiers (syntax minified, whitespace & identifiers preserved) so Orca
+    // GitHub plugin installs start with zero node_modules while remaining line-auditable.
     esbuild.build({
       entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
       bundle: true,
@@ -75,7 +74,10 @@ async function main(): Promise<void> {
       external: ["node:*", "orca", "orca/*"],
       mainFields: ["module", "main"],
       sourcemap: false,
-      minify: false,
+      minifyWhitespace: false,
+      minifySyntax: true,
+      minifyIdentifiers: false,
+      legalComments: "none",
       preserveSymlinks: true, // Keep pnpm store paths out of the checked-in worker.
       define,
       banner: { js: WORKER_BANNER },

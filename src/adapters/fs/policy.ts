@@ -12,8 +12,6 @@ import { isSameFsPath, resolvePrimaryRepoRoot } from "../git/index.js";
 import { loadL2RulesFromYaml, parseL2RulesYaml, PicomatchGlobMatcher } from "./l2-rules.js";
 import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset.js";
 
-declare const __OWLGATE_EMBEDDED_DEFAULT_POLICY__: string | undefined;
-
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
 export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
 export const REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
@@ -49,7 +47,7 @@ const formatPolicyValidationError = (prefix: string, filePath: string, issues: r
   `${prefix} ${filePath}: ${formatIssues(issues)}`;
 export const resolveEffectiveRepoPolicyRoot = (repoRoot: string): string => existsSync(join(repoRoot, POLICY_REL_PATH)) ? repoRoot : (resolvePrimaryRepoRoot(repoRoot) ?? repoRoot);
 export const resolveEffectiveRepoPolicyPath = (repoRoot: string): string => join(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH);
-export const getEmbeddedDefaultPolicyRaw = (): string | null => typeof __OWLGATE_EMBEDDED_DEFAULT_POLICY__ === "string" ? __OWLGATE_EMBEDDED_DEFAULT_POLICY__ : null;
+export const getEmbeddedDefaultPolicyRaw = (): string | null => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
 
 export function resolveGlobalPolicyPath(env?: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | null {
   const active = env ?? process.env, override = active["OWLGATE_GLOBAL_POLICY_PATH"]?.trim();
