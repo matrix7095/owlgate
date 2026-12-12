@@ -12893,18 +12893,30 @@ function listWorktreeBadgeLeases(store) {
   }
   return out;
 }
-function shouldReconcileLease(store, lease, nowMs, forceClearAll) {
+function getCachedCase(store, cache, caseId) {
+  if (cache.has(caseId)) return cache.get(caseId) ?? null;
+  let rec = store.getCase(caseId);
+  return cache.set(caseId, rec), rec;
+}
+function shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) {
   if (forceClearAll) return !0;
   let expiresMs = Date.parse(lease.expiresAt);
   if (Number.isFinite(expiresMs) && expiresMs <= nowMs) return !0;
   let updatedMs = Date.parse(lease.updatedAt);
   if (Number.isFinite(updatedMs) && nowMs - updatedMs < RECONCILE_GRACE_MS) return !1;
-  let caseRec = store.getCase(lease.caseId);
+  let caseRec = getCachedCase(store, caseCache, lease.caseId);
   return caseRec ? lease.stage === "human" ? !(caseRec.status === "human" || lease.validWhileCaseStatus && caseRec.status === lease.validWhileCaseStatus && (!lease.validWhileCaseUpdatedAt || caseRec.updatedAt === lease.validWhileCaseUpdatedAt)) : caseRec.status !== "running" : !0;
+}
+async function resolveWorktreeInfo(orca, primarySelector, worktreePath, cwd) {
+  if (!orca.getWorktreeInfo) return null;
+  let direct = await orca.getWorktreeInfo(primarySelector, cwd).catch(() => null);
+  if (direct) return direct;
+  let pathSelector = `path:${worktreePath}`;
+  return primarySelector === pathSelector ? null : await orca.getWorktreeInfo(pathSelector, cwd).catch(() => null);
 }
 async function restoreWorktreeFromLease(orca, lease, cwd) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return !1;
-  let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await orca.getWorktreeInfo(selector, cwd).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, cwd).catch(() => null);
+  let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, cwd);
   if (!info) return !1;
   let restore = computeRestoredWorktreeDisplay(info.displayName, lease), targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   return restore.action === "noop" && !lease.markedUnread ? !0 : await orca.setWorktreeDisplay({
@@ -12925,31 +12937,42 @@ async function persistLeaseAndApply(store, key, nextRaw, rollbackRaw, apply) {
   let ok = await apply().catch(() => !1);
   return !ok && isLeaseUnchanged(store, key, nextRaw) && (rollbackRaw !== null ? store.setSetting(key, rollbackRaw) : store.deleteSetting(key)), ok;
 }
-async function reconcileWorktreeBadges(store, orca, opts = {}) {
-  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+async function reconcileWorktreeBadgesIfNeeded(store, resolveOrca, opts = {}) {
   let allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
   if (allRows.length === 0) return 0;
-  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, cleared = 0;
+  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, caseCache = /* @__PURE__ */ new Map(), corruptRows = [], candidates = [];
   for (let row of allRows) {
     let lease = parseWorktreeBadgeLease(row.value);
     if (!lease) {
-      deleteLeaseIfUnchanged(store, row.key, row.value);
+      corruptRows.push({ key: row.key, raw: row.value });
       continue;
     }
     let normWt = normalizeWorktreePath(lease.worktreePath);
-    if (onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || !shouldReconcileLease(store, lease, nowMs, forceClearAll) || !isLeaseUnchanged(store, row.key, row.value)) continue;
-    await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => !1) && deleteLeaseIfUnchanged(store, row.key, row.value) && (cleared += 1);
+    onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) && candidates.push({ key: row.key, raw: row.value, lease });
+  }
+  for (let row of corruptRows)
+    deleteLeaseIfUnchanged(store, row.key, row.raw);
+  if (candidates.length === 0) return 0;
+  let orca = resolveOrca();
+  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+  let cleared = 0;
+  for (let { key, raw, lease } of candidates) {
+    if (!isLeaseUnchanged(store, key, raw)) continue;
+    await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => !1) && deleteLeaseIfUnchanged(store, key, raw) && (cleared += 1);
   }
   return cleared;
+}
+async function reconcileWorktreeBadges(store, orca, opts = {}) {
+  return !orca.getWorktreeInfo || !orca.setWorktreeDisplay ? 0 : reconcileWorktreeBadgesIfNeeded(store, () => orca, opts);
 }
 async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
   let entries = listWorktreeBadgeLeases(store);
   if (entries.length === 0) return 0;
-  let nowMs = opts.nowMs ?? Date.now(), updated = 0;
+  let nowMs = opts.nowMs ?? Date.now(), caseCache = /* @__PURE__ */ new Map(), updated = 0;
   for (let { key, raw, lease } of entries) {
-    if (shouldReconcileLease(store, lease, nowMs, !1) || !isLeaseUnchanged(store, key, raw)) continue;
-    let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null);
+    if (shouldReconcileLease(store, lease, nowMs, !1, caseCache) || !isLeaseUnchanged(store, key, raw)) continue;
+    let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, lease.worktreePath);
     if (!info) continue;
     let baseline = extractUserBaselineFromCurrent(info.displayName, info.displayNameMode, lease), { decoratedDisplayName, appliedPrefix } = formatDecoratedWorktreeDisplay(
       baseline.originalDisplayName,
