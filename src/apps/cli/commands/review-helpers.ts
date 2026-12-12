@@ -45,6 +45,35 @@ export function resolveRepoContext(dir: string) {
   };
 }
 
+export const notAGitRepoMessage = (dir: string): string =>
+  `Not a Git repository (or any parent directory): "${dir}". Run inside a Git checkout or pass \`--repo-root <dir>\`.`;
+
+export function tryResolveRepoRoot(dir: string): { readonly ok: true; readonly repoRoot: string } | { readonly ok: false; readonly message: string } {
+  try { return { ok: true, repoRoot: resolveRepoRoot(dir) }; }
+  catch { return { ok: false, message: notAGitRepoMessage(dir) }; }
+}
+
+export function tryResolveRepoContext(dir: string):
+  | ({ readonly ok: true } & ReturnType<typeof resolveRepoContext>)
+  | { readonly ok: false; readonly message: string } {
+  const root = tryResolveRepoRoot(dir);
+  if (!root.ok) return root;
+  const { repoRoot } = root;
+  return {
+    ok: true, repoRoot, worktreePath: normalizeWorktreePath(repoRoot),
+    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
+    branch: resolveCurrentBranch(repoRoot),
+  };
+}
+
+export function parseTimeoutFlag(raw: string | undefined): { readonly ok: true; readonly minutes: number | undefined } | { readonly ok: false; readonly message: string } {
+  if (raw === undefined) return { ok: true, minutes: undefined };
+  const trimmed = raw.trim();
+  const n = trimmed && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
+  return { ok: true, minutes: n };
+}
+
 export function countFileLines(filePath: string): number {
   try {
     const buf = readFileSync(filePath);
@@ -205,9 +234,10 @@ export async function listAvailableModels(orca: Pick<OrcaPort, "listInstalledAge
     orca.listInstalledAgents(),
     orca.listRateLimits ? orca.listRateLimits().catch(() => []) : Promise.resolve([]),
   ]);
+  const perAgent = await Promise.all(agents.map((a) => orca.listModels(a.id)));
   const nowMs = Date.now(), out: AvailableModel[] = [];
-  for (const a of agents) {
-    for (const m of await orca.listModels(a.id)) {
+  for (const models of perAgent) {
+    for (const m of models) {
       const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
       out.push({ agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) });
     }
@@ -413,6 +443,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly fromTerminal: string | undefined; readonly checkTamper: boolean; readonly timeoutMinutes: number;
   readonly pollIntervalMs: number; readonly retrySeedPrefix: string;
   readonly workerTitle?: string;
+  readonly workerLabel?: string;
   readonly keepOpen: boolean;
   readonly progress?: (line: string) => void;
   readonly initialTerminal?: string | null; readonly initialRunId?: string | undefined; readonly initialSessionId?: string | null;
@@ -426,13 +457,14 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   let activeTerminal = input.initialTerminal ?? null, activeRunId = input.initialRunId, sessionId = input.initialSessionId ?? null;
   let retryCount = 0, retryErrors: readonly string[] | undefined;
   const ownedDispatchIds: string[] = [];
+  const label = input.workerLabel ?? "reviewer";
   const drain = () => drainOwnedRunInbox(input.orca, { runId: activeRunId, fromTerminal: input.fromTerminal, ownedDispatchIds: new Set(ownedDispatchIds) });
 
   while (true) {
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
     writeFileSync(specPath, input.renderSpec(conclusionPath, retryErrors), "utf8");
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
-    input.progress?.(retryCount ? "Retrying an invalid response in the same round" : "Starting reviewer");
+    input.progress?.(retryCount ? "Retrying an invalid response in the same round" : `Starting ${label}`);
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
       ...(input.workerTitle ? { taskTitle: input.workerTitle } : {}),
@@ -473,9 +505,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     const watcher = activeRunId && input.fromTerminal
       ? watchCompletion(input.orca, activeRunId, input.fromTerminal, new Set(ownedDispatchIds), controller.signal, Math.min(timeoutMs, 2_000_000)).catch(() => {})
       : undefined;
-    input.progress?.(`Waiting for reviewer · timeout ${input.timeoutMinutes} min`);
+    input.progress?.(`Waiting for ${label} · timeout ${input.timeoutMinutes} min`);
     const poll = await pollWorkerUntilDone({
-      ...(input.progress ? { onWait: waitingProgress(input.progress) } : {}),
+      ...(input.progress ? { onWait: waitingProgress(input.progress, label) } : {}),
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
     }).finally(async () => { process.off("exit", onExit); controller.abort(); await watcher; });
@@ -487,7 +519,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
 
-    input.progress?.("Validating reviewer response");
+    input.progress?.(`Validating ${label} response`);
     let parsed: unknown = null, parseErrors: string[] = [];
     if (!existsSync(conclusionPath)) parseErrors = [input.missingConclusionError(conclusionPath)];
     else { try { parsed = JSON.parse(readFileSync(conclusionPath, "utf8")); } catch (err) { parseErrors = [input.invalidJsonError(err instanceof Error ? err.message : String(err))]; } }

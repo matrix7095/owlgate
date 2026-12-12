@@ -8,8 +8,9 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { resolveHeadSha, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
+import { resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
   buildOracleArbitrateSpec, buildOracleDecideSpec, buildOraclePlanSpec, computePlanSectionDiff,
@@ -29,13 +30,15 @@ import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
+import { failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
-  makeCaseRecord, resolveAuthor, resolveOrcaPort, resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop,
-  teardownAndDrainWorker, teardownWorker, withV1Store, type WorkerPick,
+  makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
+  teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
 const PLAN_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -73,8 +76,8 @@ function persistPlanFindings(store: SqliteV1Store, caseId: string, round: number
 function collectPriorPlanHashes(store: SqliteV1Store, priorCase: CaseRecord): ReadonlySet<string> {
   const hashes = new Set<string>(priorCase.planHash ? [priorCase.planHash] : []);
   for (const r of store.listRounds(priorCase.caseId)) {
-    if (!r.result) continue;
-    try { const ph = (JSON.parse(r.result) as { plan_hash?: unknown }).plan_hash; if (typeof ph === "string" && ph.trim()) hashes.add(ph.trim()); } catch {}
+    const ph = nonEmptyString(parseRoundResultJson(r.result)?.["plan_hash"]);
+    if (ph) hashes.add(ph);
   }
   return hashes;
 }
@@ -90,6 +93,7 @@ async function dispatchOracleSession(input: {
   readonly checkTamper: boolean; readonly fromTerminal: string | undefined; readonly cliVersion?: string | null;
   readonly promptHash?: string | null; readonly timeoutMinutes: number; readonly pollIntervalMs: number;
   readonly isFakeOrca?: boolean;
+  readonly progress?: (line: string) => void;
   readonly validationContext: OracleValidationContext; readonly hydrateRaw?: (raw: unknown) => unknown;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
 }): Promise<OracleDispatchResult> {
@@ -100,6 +104,7 @@ async function dispatchOracleSession(input: {
   });
   const stage = input.caseRecord.kind === "arbitrate" ? "arbitrate" : input.caseRecord.kind === "decide" ? "decide" : "plan";
   const workerTitle = formatWorkerTerminalTitle(stage, round);
+  input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
   input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
@@ -115,7 +120,7 @@ async function dispatchOracleSession(input: {
       reason: input.reason, pick: input.pick, cliVersion: input.cliVersion ?? null, promptHash: input.promptHash ?? null,
       startedAt, fromTerminal: input.fromTerminal, checkTamper: input.checkTamper, timeoutMinutes: input.timeoutMinutes,
       pollIntervalMs: input.pollIntervalMs, retrySeedPrefix: `${input.caseRecord.caseId}:${round}:${randomUUID().slice(0, 8)}`,
-      workerTitle, keepOpen: true,
+      workerTitle, workerLabel: "Oracle", ...(input.progress ? { progress: input.progress } : {}), keepOpen: true,
       missingConclusionError: (p) => `Oracle conclusion file missing at ${p}`,
       invalidJsonError: (msg) => `Invalid JSON in Oracle conclusion: ${msg}`,
       renderSpec: input.renderSpec,
@@ -187,6 +192,7 @@ export async function runOracleArbitration(input: {
   readonly orca: OrcaPort; readonly forge: ForgePort; readonly isFakeOrca: boolean; readonly fromTerminal: string | undefined;
   readonly stateDir: string; readonly authorFamily?: string | null; readonly cliVersion?: string | null;
   readonly env?: NodeJS.ProcessEnv; readonly timeoutMinutes?: number; readonly pollIntervalMs?: number;
+  readonly progress?: (line: string) => void;
 }): Promise<ArbitrationRunResult> {
   const arbErr = (exitCode: number, message: string, reviewCaseId = input.reviewCaseId, oracleCaseId = "", arbitrationsCount = 0): ArbitrationRunResult =>
     ({ exitCode, oracleCaseId, reviewCaseId, outcome: "error", rulings: [], arbitrationsCount, message });
@@ -221,8 +227,9 @@ export async function runOracleArbitration(input: {
   }
   if (!input.isFakeOrca && !input.fromTerminal) {
     await setStatus("error", "Missing Orca terminal or chat session context; arbitration failed");
-    return arbErr(2, "Must run inside an Orca terminal or chat session (ORCA_TERMINAL_HANDLE or ORCA_AGENT_SESSION_ID) or pass `--from <handle>`.", reviewCase.caseId);
+    return arbErr(2, ORCA_TERMINAL_REQUIRED_MSG, reviewCase.caseId);
   }
+  input.progress?.("Selecting Oracle model");
   const pick = pickOracleModel(loadedPolicy.policy, await listAvailableModels(input.orca), {
     authorFamily: input.authorFamily ?? null, avoidFamily: input.store.listRounds(reviewCase.caseId).at(-1)?.family ?? null,
   });
@@ -252,6 +259,7 @@ export async function runOracleArbitration(input: {
     headSha: reviewCase.lastReviewedSha, checkTamper: false, fromTerminal: input.fromTerminal, cliVersion: input.cliVersion ?? null,
     promptHash: hashPromptTemplate(template), timeoutMinutes: input.timeoutMinutes ?? reviewCfg.timeout_minutes,
     pollIntervalMs: input.pollIntervalMs ?? 2_000, isFakeOrca: input.isFakeOrca,
+    ...(input.progress ? { progress: input.progress } : {}),
     validationContext: { kind: "arbitrate", openFindingIds: openFindings.map((f) => f.findingId) },
     renderSpec: (conclusionPath, retryErrors) => buildOracleArbitrateSpec({
       template, oracleCaseId, reviewCaseId: reviewCase.caseId, baseSha: reviewCase.baseSha, headSha: reviewCase.lastReviewedSha,
@@ -379,24 +387,28 @@ function parseOptionsFile(filePath: string): ParsedOptionsResult {
 }
 
 async function prepareOracleDispatch(
-  command: string, store: SqliteV1Store, repoRoot: string, ctx: CliRuntimeContext, orca: OrcaPort, isFake: boolean, explicitFrom: string | undefined, fromTerminal: string | undefined,
+  command: string, store: SqliteV1Store | null, repoRoot: string, ctx: CliRuntimeContext, orca: OrcaPort,
+  isFake: boolean, explicitFrom: string | undefined, fromTerminal: string | undefined, progress?: (line: string) => void,
 ): Promise<
   | { readonly ok: true; readonly policy: OwlGatePolicy; readonly pick: NonNullable<ReturnType<typeof pickOracleModel>>; readonly oracleMode: ReturnType<typeof resolveCrossFamilyConfig>["oracle"] }
-  | { readonly ok: false; readonly result: ReturnType<typeof errorOutput> }
+  | { readonly ok: false; readonly result: ReturnType<typeof failOracle> }
 > {
-  const err = (code: string, msg: string, ec = 2) => ({ ok: false as const, result: errorOutput(command, code, msg, ec) });
-  if (store.getSetting("paused") === "1") return err("PAUSED", "owlgate dispatches are paused; run `owlgate resume`.");
+  const err = (code: string, msg: string, ec = 2) => ({ ok: false as const, result: failOracle(command, code, msg, ec) });
+  if (store?.getSetting("paused") === "1") return err("PAUSED", "owlgate dispatches are paused; run `owlgate resume`.");
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   if (!loaded.ok) return err("POLICY_CONFIG_ERROR", loaded.error);
-  if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", "Must run inside an Orca terminal or chat session (ORCA_TERMINAL_HANDLE or ORCA_AGENT_SESSION_ID) or pass `--from`.");
-  const pick = pickOracleModel(loaded.policy, await listAvailableModels(orca), { authorFamily: (await resolveAuthor({ ...ctx, orca }, explicitFrom)).authorFamily });
+  if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG);
+  progress?.("Selecting Oracle model");
+  const [available, { authorFamily }] = await Promise.all([listAvailableModels(orca), resolveAuthor({ ...ctx, orca }, explicitFrom)]);
+  const pick = pickOracleModel(loaded.policy, available, { authorFamily });
   if (!pick) return err("NO_AVAILABLE_MODEL", "No available model matches `roles.oracle`.", 4);
   return { ok: true, policy: loaded.policy, pick, oracleMode: resolveCrossFamilyConfig(loaded.policy).oracle };
 }
 
 async function runManualArbitration(
   reviewCaseId: string, repoRoot: string, store: SqliteV1Store, orca: OrcaPort, isFake: boolean,
-  ctx: CliRuntimeContext, explicitFrom: string | undefined, fromTerminal: string | undefined, timeoutOverride?: number,
+  ctx: CliRuntimeContext, explicitFrom: string | undefined, fromTerminal: string | undefined,
+  timeoutOverride?: number, progress?: (line: string) => void,
 ) {
   const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
   const { authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
@@ -405,20 +417,39 @@ async function runManualArbitration(
     stateDir: ctx.stateDir ?? defaultV1StateDir(), authorFamily, cliVersion: ctx.cliVersion ?? null,
     ...(ctx.env ? { env: ctx.env } : {}), ...(timeoutOverride !== undefined ? { timeoutMinutes: timeoutOverride } : {}),
     ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
+    ...(progress ? { progress } : {}),
   });
 }
 
 export async function handleOracle(
   args: ParsedArgs, ctx: CliRuntimeContext,
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+  const progress = reviewProgress(args.json ? undefined : (ctx.progress ?? ctx.reviewProgress));
   const gate = checkGateInitiationWithDb(ctx);
-  if (!gate.allowed) return errorOutput("oracle", "RECURSIVE_GATE_BLOCKED", gate.reason, 2);
+  if (!gate.allowed) return failOracle("oracle", "RECURSIVE_GATE_BLOCKED", gate.reason, 2);
   const [, sub, target] = args.positionals;
-  const { repoRoot, worktreePath, repo, branch } = resolveRepoContext(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
+  const isKnownSub = sub === "plan" || sub === "decide" || sub === "arbitrate";
+  const cmdName = isKnownSub ? `oracle ${sub}` : "oracle";
+  const parsedTimeout = parseTimeoutFlag(stringFlag(args.flags, "timeout"));
+  if (!parsedTimeout.ok) return failOracle(cmdName, "INVALID_TIMEOUT", parsedTimeout.message, 2);
+  if (!isKnownSub) return failOracle("oracle", "INVALID_SUBCOMMAND", `Unsupported oracle subcommand "${sub ?? ""}". Expected: plan | decide | arbitrate`, 2);
+  if (sub === "plan" && !target) return failOracle("oracle plan", "MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>", 2);
+  if (sub === "decide" && !target) return failOracle("oracle decide", "MISSING_OPTIONS_FILE", "Usage: owlgate oracle decide <options-file>", 2);
+  if (sub === "arbitrate" && !target) return failOracle("oracle arbitrate", "MISSING_CASE_ID", "Usage: owlgate oracle arbitrate <case_id>", 2);
+  progress(`Checking Oracle ${sub} prerequisites`);
+  const repoCtx = tryResolveRepoContext(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!repoCtx.ok) return failOracle(cmdName, "NOT_A_GIT_REPO", repoCtx.message, 2);
+  const { repoRoot, worktreePath, repo, branch } = repoCtx;
+  const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  let lazyStore = null as SqliteV1Store | null, storeRecovered = false;
+  const getStore = (recover = true): SqliteV1Store => {
+    lazyStore ??= new SqliteV1Store(dbPath);
+    if (recover && !storeRecovered) { lazyStore.recoverInterruptedCases(); storeRecovered = true; }
+    return lazyStore;
+  };
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = ctx.stateDir ?? defaultV1StateDir();
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
-  const timeoutRaw = stringFlag(args.flags, "timeout"), timeoutOverride = timeoutRaw ? Number.parseFloat(timeoutRaw) : undefined;
+  const timeoutOverride = parsedTimeout.minutes;
   const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({ agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily });
   const resolveOracleStageRubrics = (stage: "plan" | "decide", sha: string | null, policy: OwlGatePolicy, round: number, glob = new PicomatchGlobMatcher()) => {
     const baseRef = sha ? resolveReviewBaseDetails(repoRoot, sha, undefined, branch).baseSha : null;
@@ -428,47 +459,42 @@ export async function handleOracle(
   };
 
   try {
-    store.recoverInterruptedCases();
     if (sub === "plan") {
-      if (!target) return errorOutput("oracle plan", "MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>", 2);
-      const planAbs = resolve(ctx.cwd, target);
-      if (!existsSync(planAbs)) return errorOutput("oracle plan", "PLAN_NOT_FOUND", `Plan file not found: ${planAbs}`, 2);
+      const planAbs = resolve(ctx.cwd, target!);
+      if (!existsSync(planAbs)) return failOracle("oracle plan", "PLAN_NOT_FOUND", `Plan file not found: ${planAbs}`, 2);
       const planContent = readFileSync(planAbs, "utf8"), planHash = createHash("sha256").update(planContent).digest("hex");
       const authorNote = stringFlag(args.flags, "note")?.trim() || null, forcePlan = boolFlag(args.flags, "force");
-      const normPlan = normalizeWorktreePath(planAbs);
+      const normPlan = normalizeWorktreePath(planAbs), hasDb = existsSync(dbPath);
       let headSha: string | null = null;
       try { headSha = resolveHeadSha(repoRoot); } catch {}
       const matchesPlan = (c: CaseRecord) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlan;
-      const latestPlan = store.listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 }).find(matchesPlan) ??
-        store.listCases({ role: "oracle", kind: "plan", repo, worktreePath, limit: 20 }).find((c) => matchesPlan(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null;
+      const roStore = hasDb ? getStore(false) : null;
+      if (roStore?.getSetting("paused") === "1") return failOracle("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
+      const latestPlan = roStore
+        ? (roStore.listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 }).find(matchesPlan) ??
+          roStore.listCases({ role: "oracle", kind: "plan", repo, worktreePath, limit: 20 }).find((c) => matchesPlan(c) && isRenamedWorktreeLineage(repoRoot, c, headSha)) ?? null)
+        : null;
 
-      if (store.getSetting("paused") === "1") return errorOutput("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
-      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash) {
-        const storedRound = store.getRound(latestPlan.caseId, latestPlan.round);
-        let storedSummary: string | null = null;
-        if (storedRound?.result) {
-          try {
-            const parsed = JSON.parse(storedRound.result) as { summary?: unknown };
-            if (typeof parsed.summary === "string" && parsed.summary.trim()) storedSummary = parsed.summary.trim();
-          } catch {}
-        }
+      if (!forcePlan && !authorNote && latestPlan?.status === "approve" && latestPlan.planHash === planHash && roStore) {
+        const storedRound = roStore.getRound(latestPlan.caseId, latestPlan.round);
+        const storedSummary = nonEmptyString(parseRoundResultJson(storedRound?.result)?.["summary"]);
         return {
           ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, planPath: planAbs, planHash, summary: storedSummary }),
           plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)${storedSummary ? `\nSummary: ${storedSummary}` : ""}\n`,
         };
       }
 
-      const prep = await prepareOracleDispatch("oracle plan", store, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal);
-      if (!prep.ok) return prep.result;
-      const { policy, pick, oracleMode } = prep, planMaxRounds = resolveOracleConfig(policy).plan_max_rounds;
       const latestMs = latestPlan ? Date.parse(latestPlan.updatedAt) : Number.NaN;
       const candReuse = latestPlan?.status === "revise" && Number.isFinite(latestMs) && Date.now() - latestMs <= PLAN_REUSE_MAX_AGE_MS ? latestPlan : null;
-      const reusableCase = candReuse && (existsSync(join(stateDir, "cases", candReuse.caseId, `round-${candReuse.round}`, "plan-snapshot.md")) ||
-        store.listFindings(candReuse.caseId).some((f) => f.status === "open" && f.severity === "blocker")) ? candReuse : null;
-      if (reusableCase && !authorNote && collectPriorPlanHashes(store, reusableCase).has(planHash)) {
-        return errorOutput("oracle plan", "UNCHANGED_PLAN", `Plan file "${target}" is unchanged from a prior round of ${reusableCase.caseId}. Revise the plan to address blockers or pass \`--note "<rationale>"\` before re-running.`, 2);
+      const reusableCase = candReuse && roStore && (existsSync(join(stateDir, "cases", candReuse.caseId, `round-${candReuse.round}`, "plan-snapshot.md")) ||
+        roStore.listFindings(candReuse.caseId).some((f) => f.status === "open" && f.severity === "blocker")) ? candReuse : null;
+      if (reusableCase && roStore && !authorNote && collectPriorPlanHashes(roStore, reusableCase).has(planHash)) {
+        return failOracle("oracle plan", "UNCHANGED_PLAN", `Plan file "${target!}" is unchanged from a prior round of ${reusableCase.caseId}. Revise the plan to address blockers or pass \`--note "<rationale>"\` before re-running.`, 2);
       }
 
+      const prep = await prepareOracleDispatch("oracle plan", roStore, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal, progress);
+      if (!prep.ok) return prep.result;
+      const store = getStore(true), { policy, pick, oracleMode } = prep, planMaxRounds = resolveOracleConfig(policy).plan_max_rounds;
       const caseId = reusableCase?.caseId ?? `plan-${randomUUID().slice(0, 8)}`, round = reusableCase ? reusableCase.round + 1 : 1;
       const allPrior = reusableCase ? store.listFindings(caseId) : [];
       const priorOpenBlockers = allPrior.filter((f) => f.status === "open" && f.severity === "blocker").map(toPriorPlan);
@@ -491,10 +517,10 @@ export async function handleOracle(
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
         ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
-        trigger: "manual", reason: `Oracle plan review (${target}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
+        trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-        isFakeOrca: isFake,
+        isFakeOrca: isFake, progress,
         validationContext: { kind: "plan" }, hydrateRaw: (raw) => hydratePriorPlanBlockerAcceptanceCriteria(raw, priorOpenBlockers),
         renderSpec: (conclusionPath, retryErrors) => buildOraclePlanSpec({
           template, caseId, round, planMaxRounds, planPath: planAbs, planHash, repo, branch, conclusionPath,
@@ -504,7 +530,7 @@ export async function handleOracle(
           ...(retryErrors ? { retryErrors } : {}),
         }),
       });
-      if (!dispatched.ok) return errorOutput("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode);
+      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode);
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
@@ -531,9 +557,9 @@ export async function handleOracle(
       store.upsertCase({ ...caseRec, planHash, status: approved ? "approve" : "revise", round, updatedAt: endIso });
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
 
-      const summary = typeof conclusion.summary === "string" && conclusion.summary.trim() ? conclusion.summary.trim() : null;
+      const summary = nonEmptyString(conclusion.summary);
       const bodyText = formatPlanFindingsForDisplay(findings, { softLanded, summary, notes: rubricDowngradeNotes });
-      const nextHint = !approved ? `\nNext: address ONLY blockers in "${target}" and re-run \`owlgate oracle plan ${target}\` (optionally pass \`--note "<rationale>"\`).` : "";
+      const nextHint = !approved ? `\nNext: address ONLY blockers in "${target!}" and re-run \`owlgate oracle plan ${target!}\` (optionally pass \`--note "<rationale>"\`).` : "";
       const head = `${effectiveResult} (${caseId}${softLanded ? `, soft-landed at round ${round}/${planMaxRounds}` : `, round ${round}/${planMaxRounds}`}, ${pick.agent}/${pick.model}${sameFamilySuffix(oracleMode, pick, "tag")})`;
       return {
         exitCode: approved ? 0 : 1,
@@ -547,21 +573,20 @@ export async function handleOracle(
     }
 
     if (sub === "decide") {
-      if (!target) return errorOutput("oracle decide", "MISSING_OPTIONS_FILE", "Usage: owlgate oracle decide <options-file>", 2);
-      const optAbs = resolve(ctx.cwd, target);
-      if (!existsSync(optAbs)) return errorOutput("oracle decide", "OPTIONS_NOT_FOUND", `Options file not found: ${optAbs}`, 2);
+      const optAbs = resolve(ctx.cwd, target!);
+      if (!existsSync(optAbs)) return failOracle("oracle decide", "OPTIONS_NOT_FOUND", `Options file not found: ${optAbs}`, 2);
       const parsedOpts = parseOptionsFile(optAbs);
-      if (!parsedOpts.ok) return errorOutput("oracle decide", parsedOpts.code, parsedOpts.error, 2);
+      if (!parsedOpts.ok) return failOracle("oracle decide", parsedOpts.code, parsedOpts.error, 2);
 
       const loadedPol = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
-      if (!loadedPol.ok) return errorOutput("oracle decide", "POLICY_CONFIG_ERROR", loadedPol.error, 2);
+      if (!loadedPol.ok) return failOracle("oracle decide", "POLICY_CONFIG_ERROR", loadedPol.error, 2);
       let l2Rules: ReturnType<typeof loadBundledL2Rules>;
       try {
         l2Rules = loadBundledL2Rules(repoRoot);
       } catch (err) {
-        return errorOutput("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+        return failOracle("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
       }
-      const glob = new PicomatchGlobMatcher(), nowMs = Date.now();
+      const store = getStore(true), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
       const preRoute = await syncAndResolveDelegation({ store, policy: loadedPol.policy, repo, nowMs, ...(ctx.env ? { env: ctx.env } : {}) });
       const pep = evaluateDelegationPep({
         policy: loadedPol.policy,
@@ -598,7 +623,7 @@ export async function handleOracle(
         };
       }
 
-      const prep = await prepareOracleDispatch("oracle decide", store, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal);
+      const prep = await prepareOracleDispatch("oracle decide", store, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal, progress);
       if (!prep.ok) return prep.result;
       const { policy, pick, oracleMode } = prep, caseId = `dec-${randomUUID().slice(0, 8)}`;
       let preBaseSha: string | null = null;
@@ -612,7 +637,7 @@ export async function handleOracle(
         reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
         pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: decidePromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
-        isFakeOrca: isFake,
+        isFakeOrca: isFake, progress,
         validationContext: { kind: "decide", validOptionIds: parsedOpts.options.map((o) => o.id) },
         renderSpec: (conclusionPath, retryErrors) => buildOracleDecideSpec({
           template, caseId, question: parsedOpts.question, ...(parsedOpts.context ? { context: parsedOpts.context } : {}),
@@ -621,7 +646,7 @@ export async function handleOracle(
           ...(retryErrors ? { retryErrors } : {}),
         }),
       });
-      if (!dispatched.ok) return errorOutput("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode);
+      if (!dispatched.ok) return failOracle("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode);
 
       const c = dispatched.conclusion, tag = sameFamilySuffix(oracleMode, pick, "tag");
       const compCmdHit = c.compensation?.command ? l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(c.compensation!.command!)) : undefined;
@@ -682,27 +707,27 @@ export async function handleOracle(
       };
     }
 
-    if (sub === "arbitrate") {
-      if (!target) return errorOutput("oracle arbitrate", "MISSING_CASE_ID", "Usage: owlgate oracle arbitrate <case_id>", 2);
-      const arb = await runManualArbitration(target, repoRoot, store, orca, isFake, ctx, explicitFrom, fromTerminal, timeoutOverride);
-      if (arb.outcome === "error") return errorOutput("oracle arbitrate", "ARBITRATION_ERROR", arb.message, arb.exitCode);
-      return { exitCode: arb.exitCode, output: okOutput("oracle arbitrate", { ...arb }).output, plainText: `owlgate oracle arbitrate: ${arb.outcome} — ${arb.message}\n` };
-    }
-
-    return errorOutput("oracle", "INVALID_SUBCOMMAND", `Unsupported oracle subcommand "${sub ?? ""}". Expected: plan | decide | arbitrate`, 2);
-  } finally { store.close(); }
+    if (!existsSync(dbPath)) return failOracle("oracle arbitrate", "ARBITRATION_ERROR", `Review case "${target!}" not found.`, 2);
+    const arb = await runManualArbitration(target!, repoRoot, getStore(true), orca, isFake, ctx, explicitFrom, fromTerminal, timeoutOverride, progress);
+    if (arb.outcome === "error") return failOracle("oracle arbitrate", "ARBITRATION_ERROR", arb.message, arb.exitCode);
+    return { exitCode: arb.exitCode, output: okOutput("oracle arbitrate", { ...arb }).output, plainText: `owlgate oracle arbitrate: ${arb.outcome} — ${arb.message}\n` };
+  } finally { lazyStore?.close(); }
 }
 
 export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+  const progress = reviewProgress(args.json ? undefined : (ctx.progress ?? ctx.reviewProgress));
   const [, caseId, findingId] = args.positionals, reason = stringFlag(args.flags, "reason")?.trim();
-  if (!caseId || !findingId || !reason) return errorOutput("dispute", "INVALID_DISPUTE_ARGS", "Usage: owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]", 2);
-  const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
-  const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
+  if (!caseId || !findingId || !reason) return failOracle("dispute", "INVALID_DISPUTE_ARGS", "Usage: owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]", 2);
+  const rootRes = tryResolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
+  if (!rootRes.ok) return failOracle("dispute", "NOT_A_GIT_REPO", rootRes.message, 2);
+  const { repoRoot } = rootRes, dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  if (!existsSync(dbPath)) return failOracle("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
+  const store = new SqliteV1Store(dbPath), { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   try {
     store.recoverInterruptedCases();
     const reviewCase = store.getCase(caseId), finding = store.getFinding(caseId, findingId);
-    if (!reviewCase || !finding) return errorOutput("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
+    if (!reviewCase || !finding) return failOracle("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
     store.upsertFinding({ ...finding, dispute: reason });
     const lastRound = store.listRounds(caseId).at(-1) ?? null;
     const lastHandle = lastRound?.terminalHandle ?? null;
@@ -715,7 +740,7 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
     const shouldArb = boolFlag(args.flags, "arbitrate") || shouldAutoArbitrateRound(reviewCase.round, countDecidedArbitrations(store, reviewCase.repo, caseId), { arbitrateAfter: reviewCfg?.arbitrate_after ?? 3, maxRounds: reviewCfg?.max_rounds ?? 6 });
     const baseData = { caseId, findingId, dispute: reason, forwardedToReviewer: forwarded };
     if (shouldArb) {
-      const arb = await runManualArbitration(caseId, repoRoot, store, orca, isFake, ctx, explicitFrom, fromTerminal);
+      const arb = await runManualArbitration(caseId, repoRoot, store, orca, isFake, ctx, explicitFrom, fromTerminal, undefined, progress);
       return { exitCode: arb.exitCode, output: okOutput("dispute", { ...baseData, arbitration: arb }).output };
     }
     return okOutput("dispute", { ...baseData, arbitrationTriggered: false });
