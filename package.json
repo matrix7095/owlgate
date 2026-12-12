@@ -54,7 +54,7 @@
     "check:deps": "node tools/check-deps.ts",
     "check:plugin-deps": "node tools/check-plugin-deps.ts",
     "check:workflows": "node tools/check-workflows.ts",
-    "check:pr-governance": "node tools/check-pr-governance.ts",
+    "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
     "docs:check": "node tools/showcase-sync.ts --check",
     "docs:brief": "node tools/showcase-sync.ts --brief --json",
     "docs:precheck": "node tools/showcase-sync.ts --precheck",
