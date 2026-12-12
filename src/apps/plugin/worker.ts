@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
   OrcaAgentStatusChangedEvent, OrcaToolBeforeEvent, OrcaWorkerApi, OrcaWorkspaceChangedEvent,
-  OrcaWorkspaceContext, OrcaWorkspaceCreatedEvent, OrcaWorkspaceRemovedEvent,
+  OrcaWorkspaceCreatedEvent, OrcaWorkspaceRemovedEvent,
 } from "orca/worker";
 import { loadPolicy } from "../../adapters/fs/policy.js";
 import { createStarterRubricFile } from "../../adapters/fs/rubrics.js";
@@ -23,6 +23,7 @@ import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../s
 import { loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
 import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
+import { callHost } from "./host-rpc.js";
 import { hostKeyLabel, parseHostKey, toHostKey } from "./host-key.js";
 import { evaluateToolBeforeHook } from "./hook.js";
 import { detectRuntimeLocale, isLocalePreference, isSupportedLocale, m, resolveLocale, type LocalePreference, type SupportedLocale } from "./i18n/index.js";
@@ -344,7 +345,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
       if (key === lastStatusBarKey) return;
       lastStatusBarKey = key;
-      void orca.host.call("statusBar.update", payload as unknown as Record<string, unknown>).catch(() => {});
+      void callHost(orca.host, "statusBar.update", payload).catch(() => {});
     };
 
     const setActiveHost = (hostId?: string, repoRoot?: string | null): string => {
@@ -773,7 +774,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const refreshWorkspaceIndex = async (): Promise<void> => {
       try {
-        const listed = (await orca.host.call("workspace.list", {})) as { readonly workspaces?: ReadonlyArray<{ readonly id?: string; readonly projectId?: string | null; readonly path?: string; readonly hostId?: string | null }> } | null;
+        const listed = await callHost(orca.host, "workspace.list", {});
         if (!Array.isArray(listed?.workspaces)) return;
         wtIdx.workspaceLoaded = true;
         wtIdx.workspacePathById.clear(); wtIdx.workspaceHostById.clear(); wtIdx.localRepoIdSet.clear();
@@ -822,7 +823,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         try {
           const entries = await discoverHostEntries(false);
           await Promise.all(entries.filter((h) => h.kind === "environment" && h.envName).map((h) => listWorktreesForEnv(h.envName!, true).catch(() => [])));
-          const cur = (await orca.host.call("workspace.readContext", {}).catch(() => null)) as OrcaWorkspaceContext | null;
+          const cur = await callHost(orca.host, "workspace.readContext", {}).catch(() => null);
           if (cur?.workspaceId?.trim() !== unresolvedWsId) return;
           const resolved = await resolveActiveWorkspaceHost({ skipUnresolvedRefresh: true, preloadedHosts: entries });
           if (resolved.hostId && !resolved.unresolved && resolved.workspaceId === unresolvedWsId) {
@@ -834,7 +835,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     const resolveActiveWorkspaceHost = async (opts: { readonly skipWorkspaceListRefresh?: boolean; readonly skipUnresolvedRefresh?: boolean; readonly preloadedHosts?: readonly OrcaCliHostEntry[] } = {}): Promise<V1WorkspaceHostResponse> => {
       try {
-        const ctx = (await orca.host.call("workspace.readContext", {})) as OrcaWorkspaceContext | null;
+        const ctx = await callHost(orca.host, "workspace.readContext", {});
         const wsId = ctx?.workspaceId?.trim() || null;
         lastFocusedWorkspaceId = wsId;
         const displayName = typeof ctx?.displayName === "string" && ctx.displayName.trim() ? stripManagedWorktreeBadgePrefix(ctx.displayName.trim()) : null;
@@ -2421,7 +2422,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
               const targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
               if (targetWsId && (!orca.host.has || orca.host.has("agents.list"))) {
                 try {
-                  const raw = (await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {})) as { readonly agents?: ReadonlyArray<{ readonly agent?: string | null; readonly state?: string; readonly workspaceId?: string; readonly worktreePath?: string }> } | null;
+                  const raw = await callHost(orca.host, "agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {});
                   const mapped = (raw?.agents ?? [])
                     .filter((a) => typeof a?.agent === "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot))
                     .map((a) => ({ agent: a.agent!.trim(), ...(a.state ? { state: a.state } : {}) }));
