@@ -16,6 +16,7 @@ import {
   enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
+import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
 import type { RiskChangeType } from "../../../kernel/risk.js";
@@ -32,7 +33,7 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import {
-  closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
+  closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, resolveAuthor, resolveOrcaPort, resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop,
   teardownAndDrainWorker, teardownWorker, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
@@ -218,16 +219,16 @@ export async function runOracleArbitration(input: {
     await setStatus("error", "Oracle arbitration failed to load policy");
     return arbErr(2, loadedPolicy.error, reviewCase.caseId);
   }
+  if (!input.isFakeOrca && !input.fromTerminal) {
+    await setStatus("error", "Missing Orca terminal or chat session context; arbitration failed");
+    return arbErr(2, "Must run inside an Orca terminal or chat session (ORCA_TERMINAL_HANDLE or ORCA_AGENT_SESSION_ID) or pass `--from <handle>`.", reviewCase.caseId);
+  }
   const pick = pickOracleModel(loadedPolicy.policy, await listAvailableModels(input.orca), {
     authorFamily: input.authorFamily ?? null, avoidFamily: input.store.listRounds(reviewCase.caseId).at(-1)?.family ?? null,
   });
   if (!pick) {
     await setStatus("error", "No available Oracle model; arbitration failed");
     return arbErr(4, "No available model matches `roles.oracle` candidates.", reviewCase.caseId);
-  }
-  if (!input.isFakeOrca && !input.fromTerminal) {
-    await setStatus("error", "Missing Orca terminal context; arbitration failed");
-    return arbErr(2, "Must run inside an Orca terminal (ORCA_TERMINAL_HANDLE) or pass `--from <handle>`.", reviewCase.caseId);
   }
 
   const priorArbs = countDecidedArbitrations(input.store, reviewCase.repo, reviewCase.caseId);
@@ -387,9 +388,9 @@ async function prepareOracleDispatch(
   if (store.getSetting("paused") === "1") return err("PAUSED", "owlgate dispatches are paused; run `owlgate resume`.");
   const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);
   if (!loaded.ok) return err("POLICY_CONFIG_ERROR", loaded.error);
-  const pick = pickOracleModel(loaded.policy, await listAvailableModels(orca), { authorFamily: (await resolveAuthor(ctx, explicitFrom)).authorFamily });
+  if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", "Must run inside an Orca terminal or chat session (ORCA_TERMINAL_HANDLE or ORCA_AGENT_SESSION_ID) or pass `--from`.");
+  const pick = pickOracleModel(loaded.policy, await listAvailableModels(orca), { authorFamily: (await resolveAuthor({ ...ctx, orca }, explicitFrom)).authorFamily });
   if (!pick) return err("NO_AVAILABLE_MODEL", "No available model matches `roles.oracle`.", 4);
-  if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", "Must run inside an Orca terminal or pass `--from`.");
   return { ok: true, policy: loaded.policy, pick, oracleMode: resolveCrossFamilyConfig(loaded.policy).oracle };
 }
 
@@ -398,7 +399,7 @@ async function runManualArbitration(
   ctx: CliRuntimeContext, explicitFrom: string | undefined, fromTerminal: string | undefined, timeoutOverride?: number,
 ) {
   const forge = ctx.forge ?? (await resolveRepoForgePort(repoRoot)).forge;
-  const { authorFamily } = await resolveAuthor(ctx, explicitFrom);
+  const { authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
   return runOracleArbitration({
     reviewCaseId, repoRoot, trigger: "manual", store, orca, forge, isFakeOrca: isFake, fromTerminal,
     stateDir: ctx.stateDir ?? defaultV1StateDir(), authorFamily, cliVersion: ctx.cliVersion ?? null,
@@ -416,7 +417,7 @@ export async function handleOracle(
   const { repoRoot, worktreePath, repo, branch } = resolveRepoContext(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = ctx.stateDir ?? defaultV1StateDir();
-  const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+  const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   const timeoutRaw = stringFlag(args.flags, "timeout"), timeoutOverride = timeoutRaw ? Number.parseFloat(timeoutRaw) : undefined;
   const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({ agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily });
   const resolveOracleStageRubrics = (stage: "plan" | "decide", sha: string | null, policy: OwlGatePolicy, round: number, glob = new PicomatchGlobMatcher()) => {
@@ -697,15 +698,16 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
   if (!caseId || !findingId || !reason) return errorOutput("dispute", "INVALID_DISPUTE_ARGS", "Usage: owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]", 2);
   const repoRoot = resolveRepoRoot(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath()), { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
-  const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
+  const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   try {
     store.recoverInterruptedCases();
     const reviewCase = store.getCase(caseId), finding = store.getFinding(caseId, findingId);
     if (!reviewCase || !finding) return errorOutput("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
     store.upsertFinding({ ...finding, dispute: reason });
-    const lastHandle = store.listRounds(caseId).at(-1)?.terminalHandle ?? null;
+    const lastRound = store.listRounds(caseId).at(-1) ?? null;
+    const lastHandle = lastRound?.terminalHandle ?? null;
     let forwarded = false;
-    if (lastHandle && ((await orca.showTerminal(lastHandle))?.status ?? "closed") !== "closed") {
+    if (lastHandle && await isWorkerHandleAlive(orca, lastHandle)) {
       forwarded = (await orca.sendMessage({ to: lastHandle, type: "handoff", subject: `Author dispute on ${findingId}`, body: `Case ${caseId}, finding ${findingId}: ${reason}`, ...(fromTerminal ? { fromTerminal } : {}) })).ok;
     }
     const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);

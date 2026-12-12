@@ -16,7 +16,7 @@ export function buildGuidanceRemindRuntimeSource(opts: RemindRuntimeTemplateOpti
     : "ok: true, text: typeof p.text === \"string\" && p.text.trim() ? p.text.trim() : null, disabled: p.disabled === true";
   const serveHelpers = opts.withServeMode
     ? `const isServe = () => Array.isArray(process.argv) && process.argv.includes("serve");
-const buildChildEnv = (serve) => { if (!serve) return process.env; const n = { ...process.env }; delete n.OWLGATE_ACTIVE; delete n.ORCA_TERMINAL_HANDLE; return n; };`
+const buildChildEnv = (serve) => { if (!serve) return process.env; const n = { ...process.env }; delete n.OWLGATE_ACTIVE; delete n.ORCA_TERMINAL_HANDLE; delete n.ORCA_AGENT_SESSION_ID; return n; };`
     : "";
   const runRemindFn = opts.withServeMode
     ? `async function runRemind(eventName, payload, serveMode) {

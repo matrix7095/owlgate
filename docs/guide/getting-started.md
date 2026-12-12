@@ -4,7 +4,7 @@
 
 - **Node.js >= 24.0.0** (uses built-in `node:sqlite`)
 - **Orca >= 1.4.292** with at least one installed coding agent (`claude`, `codex`, `opencode`, `pi`, or `antigravity`)
-- Run `owlgate review` and `owlgate oracle` from **inside an Orca terminal** (`ORCA_TERMINAL_HANDLE` set)
+- Run `owlgate review` and `owlgate oracle` from **inside an Orca terminal or chat session** (`ORCA_TERMINAL_HANDLE` or `ORCA_AGENT_SESSION_ID` set)
 
 ## 1. Initialize a Repository
 
@@ -24,7 +24,7 @@ owlgate doctor
 ```
 
 Verifies:
-- Orca CLI version (`>= 1.4.292`) and `ORCA_TERMINAL_HANDLE`
+- Orca CLI version (`>= 1.4.292`) and `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`
 - Policy validity (`.owlgate/policy.yaml` or bundled default)
 - Installed agents & available models matching `roles.oracle` and `roles.reviewer`
 - Forge type, token availability, and soft-only notice for `generic-git`

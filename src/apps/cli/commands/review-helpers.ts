@@ -17,6 +17,9 @@ import {
 } from "../../../adapters/git/index.js";
 import { deriveRetryRequestUUID, discoverOrcaModelCatalog, fetchOrcaRateLimits, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import {
+  formatOrcaSessionHandle, isOrcaSessionHandle, matchesOrcaSessionAgent, parseOrcaSessionHandle,
+} from "../../../kernel/orca-handle.js";
 import { inferAuthorFamily, type AvailableModel, type ChangedFileStat, type ModelPick } from "../../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots } from "../../../kernel/quota.js";
 import type { PolicyRelaxationInput } from "../../../kernel/risk.js";
@@ -267,13 +270,17 @@ export async function teardownWorker(
     }
     return false;
   };
-  if (input.settled) { if (await releaseSettled()) return; await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {}); return; }
+  if (input.settled) {
+    if (await releaseSettled()) return;
+    if (!isOrcaSessionHandle(input.terminalHandle)) await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {});
+    return;
+  }
   const stopDispatchId = input.activeDispatchId?.trim() || ids[ids.length - 1];
   if (orca.workerStop && stopDispatchId) {
     const stop = await orca.workerStop({ dispatchId: stopDispatchId }).catch(() => null);
     if (stop?.processAction === "closed_agent_terminal" || (stop?.alreadySettled === true && (await releaseSettled()))) return;
   } else if (!orca.workerStop && (await releaseSettled())) return;
-  await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {});
+  if (!isOrcaSessionHandle(input.terminalHandle)) await orca.closeTerminal(input.terminalHandle, { tab: true }).catch(() => {});
 }
 
 export async function teardownAndDrainWorker(
@@ -301,16 +308,40 @@ export async function closeCaseLastTerminal(store: SqliteV1Store, orca: OrcaPort
   if (handle) await teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, handle), terminalHandle: handle, settled: false });
 }
 
+const CLOSED_WORKER_STATES = new Set(["closed", "stopped", "exited", "released"]);
+
+export async function isWorkerHandleAlive(
+  orca: Pick<OrcaPort, "showTerminal" | "listAgents"> & Partial<Pick<OrcaPort, "workerRead">>,
+  handle: string,
+): Promise<boolean> {
+  const sessionId = parseOrcaSessionHandle(handle);
+  if (sessionId) {
+    const agents = await orca.listAgents("current").catch(() => []);
+    const matched = agents.find((a) => matchesOrcaSessionAgent(a, sessionId));
+    return Boolean(matched && !CLOSED_WORKER_STATES.has((matched.state ?? "").trim().toLowerCase()));
+  }
+  return ((await orca.showTerminal(handle).catch(() => null))?.status ?? "closed") !== "closed";
+}
+
 export async function waitForTerminalTurnIdle(
   orca: OrcaPort,
   input: { readonly terminalHandle: string; readonly maxWaitMs: number; readonly pollIntervalMs: number; readonly repoRoot: string; readonly headSha: string | null; readonly checkTamper: boolean },
 ): Promise<"idle" | "tampered"> {
-  const info = await orca.showTerminal(input.terminalHandle).catch(() => null);
-  if (!info || info.status === "closed" || !info.paneKey) return "idle";
-  const worktree = info.worktreeId ?? "current", deadline = Date.now() + Math.max(0, input.maxWaitMs), stepMs = Math.max(1, Math.min(input.pollIntervalMs, 500));
+  const sessionId = parseOrcaSessionHandle(input.terminalHandle);
+  let worktree = "current", paneKey: string | undefined;
+  if (!sessionId) {
+    const info = await orca.showTerminal(input.terminalHandle).catch(() => null);
+    if (!info || info.status === "closed" || !info.paneKey) return "idle";
+    worktree = info.worktreeId ?? "current";
+    paneKey = info.paneKey;
+  }
+  const deadline = Date.now() + Math.max(0, input.maxWaitMs), stepMs = Math.max(1, Math.min(input.pollIntervalMs, 500));
   while (true) {
     if (input.checkTamper && input.headSha && isWorktreeTampered(input.repoRoot, input.headSha)) return "tampered";
-    const matched = (await orca.listAgents(worktree).catch(() => [])).find((a) => a.paneKey === info.paneKey);
+    const agents = await orca.listAgents(worktree).catch(() => []);
+    const matched = sessionId
+      ? agents.find((a) => matchesOrcaSessionAgent(a, sessionId))
+      : agents.find((a) => a.paneKey === paneKey);
     const remaining = deadline - Date.now();
     if (!matched || matched.state !== "working" || remaining <= 0) return "idle";
     await new Promise<void>((r) => setTimeout(r, Math.min(stepMs, remaining)));
@@ -418,7 +449,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     }
 
     activeTerminal = startRes.terminal; activeRunId = startRes.runId ?? activeRunId;
-    if (input.workerTitle && input.orca.renameTerminal) {
+    if (input.workerTitle && input.orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) {
       await input.orca.renameTerminal(activeTerminal, input.workerTitle).catch(() => {});
     }
     const dispatchId = startRes.dispatchId;
@@ -512,6 +543,11 @@ export async function pollWorkerUntilDone(input: {
 
 export async function resolveProviderSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
   try {
+    const sessionId = parseOrcaSessionHandle(terminalHandle);
+    if (sessionId) {
+      const matched = (await orca.listAgents("current")).find((a) => matchesOrcaSessionAgent(a, sessionId));
+      return matched?.sessionId ?? null;
+    }
     const info = await orca.showTerminal(terminalHandle);
     if (!info?.paneKey) return null;
     const matched = (await orca.listAgents("current")).find((a) => a.paneKey === info.paneKey);
@@ -533,9 +569,16 @@ function resolveProviderSessionIdForRound(
 export async function resolveAuthor(
   ctx: Pick<CliRuntimeContext, "orca" | "env"> & { readonly cwd?: string }, explicitFromTerminal?: string,
 ): Promise<{ readonly authorAgent: string | null; readonly authorFamily: string | null }> {
-  const env = ctx.env ?? process.env, explicit = explicitFromTerminal?.trim(), envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
-  let callerPane = explicit ? undefined : env["ORCA_PANE_KEY"]?.trim() || undefined, targetWorktree = "current";
-  const lookupHandle = explicit ?? (!callerPane ? envHandle : undefined);
+  const env = ctx.env ?? process.env, explicit = explicitFromTerminal?.trim();
+  const explicitSessionId = parseOrcaSessionHandle(explicit);
+  const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
+  const envPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
+  const envSessionId = !explicit && !envPane && !envHandle
+    ? parseOrcaSessionHandle(formatOrcaSessionHandle(env["ORCA_AGENT_SESSION_ID"]))
+    : null;
+  const callerSessionId = explicitSessionId ?? envSessionId;
+  let callerPane = explicit ? undefined : envPane, targetWorktree = "current";
+  const lookupHandle = callerSessionId ? undefined : (explicit ?? (!callerPane ? envHandle : undefined));
   if (lookupHandle) {
     try {
       const info = ctx.orca?.showTerminal ? await ctx.orca.showTerminal(lookupHandle) : await new OrcaCliPort(ctx.cwd ? { defaultCwd: ctx.cwd } : {}).showTerminal(lookupHandle);
@@ -543,12 +586,15 @@ export async function resolveAuthor(
       if (info?.worktreeId?.trim()) targetWorktree = info.worktreeId.trim();
     } catch { callerPane = undefined; }
   }
-  if (explicit && !callerPane) return { authorAgent: null, authorFamily: null };
+  if (explicit && !callerSessionId && !callerPane) return { authorAgent: null, authorFamily: null };
   let agents: readonly OrcaWorktreeAgent[] = [];
   try { agents = ctx.orca?.listAgents ? await ctx.orca.listAgents(targetWorktree) : listOrcaWorktreeAgents(targetWorktree); } catch {}
-  const matched = Boolean(explicit || env["ORCA_PANE_KEY"]?.trim() || envHandle)
-    ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
-    : (agents.find((a) => a.state === "working") ?? agents[0]);
+  const hasCallerIdentity = Boolean(explicit || envPane || envHandle || callerSessionId);
+  const matched = callerSessionId
+    ? agents.find((a) => matchesOrcaSessionAgent(a, callerSessionId))
+    : hasCallerIdentity
+      ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
+      : (agents.find((a) => a.state === "working") ?? agents[0]);
   const authorAgent = matched?.agent ?? null;
   return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
 }
