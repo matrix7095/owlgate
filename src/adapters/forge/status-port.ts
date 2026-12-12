@@ -1,7 +1,7 @@
 import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { detectForge } from "./detect.js";
-import { defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
+import { cancelUnreadBody, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export const OWLGATE_REVIEW_CONTEXT = "owlgate/review";
 export interface ForgePortOptions { readonly repo?: string; readonly apiBaseUrl?: string; readonly token?: string | null; readonly fetchFn?: FetchLike; }
@@ -25,12 +25,14 @@ abstract class BaseHttpForgePort implements ForgePort {
   protected async postJsonStatus(url: string, payload: Record<string, unknown>, label: string): Promise<CommitStatusResult> {
     const res = await this.fetchFn(url, { method: "POST", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     if (!res.ok) return { ok: false, message: `${label} status API HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}` };
+    await cancelUnreadBody(res);
     return { ok: true };
   }
 
   protected async getJson<T>(url: string): Promise<T | null> {
     const res = await this.fetchFn(url, { method: "GET", headers: this.headers() });
-    return res.ok ? ((await res.json()) as T) : null;
+    if (!res.ok) { await cancelUnreadBody(res); return null; }
+    return (await res.json()) as T;
   }
 
   protected postStandardCommitStatus(input: CommitStatusInput, maxDesc: number, label: string): Promise<CommitStatusResult> {
@@ -56,6 +58,7 @@ abstract class BaseHttpForgePort implements ForgePort {
     const cur = await this.getJson<Record<string, unknown>>(url);
     const contexts = Array.from(new Set([...(cur ? extractExisting(cur) : []), context]));
     const patchRes = await this.fetchFn(url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(contexts)) });
+    await cancelUnreadBody(patchRes);
     return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
   }
 

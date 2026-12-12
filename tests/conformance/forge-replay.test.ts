@@ -1,5 +1,10 @@
+import { createServer } from "node:http";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_FORGE_PROBE_TIMEOUT_MS,
+  DEFAULT_FORGE_TIMEOUT_MS,
+  defaultFetch,
+  detectForge,
   GenericGitForgePort,
   GiteaForgePort,
   GitHubForgePort,
@@ -150,5 +155,36 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
     });
     expect(setRes.ok).toBe(false);
     expect((await gen.requireStatus("main", OWLGATE_REVIEW_CONTEXT)).configured).toBe(false);
+  });
+
+  it("detectForge passes 3s probe timeout, cancels unread probe bodies, and falls back to generic-git when probes hang", async () => {
+    expect(DEFAULT_FORGE_TIMEOUT_MS).toBe(10_000);
+    expect(DEFAULT_FORGE_PROBE_TIMEOUT_MS).toBe(3_000);
+    const cancelled: string[] = [], timeouts: Array<number | undefined> = [];
+    const fetchFn: FetchLike = async (url, init) => {
+      timeouts.push(init?.timeoutMs);
+      if (url.endsWith("/api/v4/version")) throw new DOMException("Probe timed out", "TimeoutError");
+      const ok = url.endsWith("/api/v1/version");
+      return { ok, status: ok ? 200 : 404, bodyUsed: false, body: { cancel: async () => { cancelled.push(url); } }, json: async () => ({}), text: async () => "" };
+    };
+    expect(await detectForge({ remoteUrl: "https://code.internal.example/org/app.git", fetchFn })).toEqual({
+      type: "gitea", baseUrl: "https://code.internal.example", apiBaseUrl: "https://code.internal.example/api/v1", source: "http_probe",
+    });
+    expect(timeouts).toEqual([3_000, 3_000]);
+    expect(cancelled).toEqual(["https://code.internal.example/api/v1/version"]);
+
+    const sockets = new Set<import("node:net").Socket>();
+    const srv = createServer((_req, _res) => {});
+    srv.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      const { port } = srv.address() as { port: number };
+      await expect(defaultFetch(50)(`http://127.0.0.1:${port}/hang`)).rejects.toThrow();
+      const fallback = await detectForge({ remoteUrl: `http://127.0.0.1:${port}/org/repo.git`, probeTimeoutMs: 40 });
+      expect(fallback).toEqual({ type: "generic-git", baseUrl: `http://127.0.0.1:${port}`, apiBaseUrl: null, source: "fallback" });
+    } finally {
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
   });
 });

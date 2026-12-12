@@ -48,3 +48,18 @@ export function normalizeWorktreePath(input: string): string {
   }
   return normalizePathFormat(resolved);
 }
+
+/** Pure string key normalizer (no `realpathSync`): lower-cases Windows drive letters and UNC paths (unlike `normalizePathFormat`). */
+export function normalizeWorktreePathKey(p: string | null | undefined): string {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/\/\?\/UNC\//i.test(s)) s = `//${s.slice(8)}`;
+  else if (/^\/\/\?\/[A-Za-z]:/.test(s)) s = s.slice(4);
+  if (/^\/+$/.test(s)) return "/";
+  const isUnc = s.startsWith("//");
+  s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/");
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
+  if (s !== "//") s = s.replace(/\/+$/, "");
+  return /^[A-Za-z]:(\/|$)/.test(s) || isUnc ? s.toLowerCase() : s;
+}
