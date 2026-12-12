@@ -11,7 +11,7 @@ import { parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { assessRisk } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
-import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import {
   collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
@@ -20,23 +20,37 @@ import {
 const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
 const VALID_RUBRIC_STAGES = new Set<RubricStage>(["review", "plan", "decide"]);
 
-function withPreviewGitRange<T>(repoRoot: string, onDirty: () => T, onBase: (baseSha: string) => T, empty: T): T {
-  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return onDirty();
-  try { return onBase(getMergeBase(repoRoot, resolveDefaultBranchAndTarget(repoRoot).targetRef, "HEAD")); }
-  catch { return empty; }
+type PreviewRange = { kind: "working" } | { kind: "committed"; baseSha: string; fallback: boolean } | { kind: "unknown" };
+
+function previewRange(repoRoot: string): PreviewRange {
+  if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim()) return { kind: "working" };
+  try {
+    const target = resolveDefaultBranchAndTarget(repoRoot);
+    return { kind: "committed", baseSha: getMergeBase(repoRoot, target.targetRef, "HEAD"), fallback: !!target.fallback };
+  } catch { return { kind: "unknown" }; }
 }
 
-export const collectChangedFileStats = (repoRoot: string): readonly ChangedFileStat[] =>
-  withPreviewGitRange(repoRoot, () => collectDirtyFileStats(repoRoot), (b) => parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", b, "HEAD"])), []);
+export const collectChangedFileStats = (repoRoot: string, range = previewRange(repoRoot)): readonly ChangedFileStat[] => {
+  if (range.kind === "working") return collectDirtyFileStats(repoRoot);
+  if (range.kind === "unknown") return [];
+  try { return parseNumstatZ(runGitRaw(repoRoot, ["diff", "-z", "--numstat", range.baseSha, "HEAD"])); }
+  catch { return []; }
+};
 
-const collectPreviewSurvivingPaths = (repoRoot: string): readonly string[] =>
-  withPreviewGitRange(repoRoot, () => collectDirtySurvivingPaths(repoRoot), (b) => collectRangeSurvivingPaths(repoRoot, b, "HEAD"), []);
+const collectPreviewSurvivingPaths = (repoRoot: string, range: PreviewRange): readonly string[] => {
+  if (range.kind === "working") return collectDirtySurvivingPaths(repoRoot);
+  if (range.kind === "unknown") return [];
+  try { return collectRangeSurvivingPaths(repoRoot, range.baseSha, "HEAD"); }
+  catch { return []; }
+};
 
 function decisionFields(d: PolicyDecision): Record<string, unknown> {
   if (d.action === "review" || d.action === "arbitrate") {
     return {
       action: d.action, role: d.role, ruleIndex: d.action === "review" ? d.ruleIndex : null, reason: d.reason,
       agent: d.pick.agent, model: d.pick.model, effort: d.pick.effort, family: d.pick.family, crossFamily: d.pick.crossFamily,
+      ...(d.pick.quotaNote ? { quotaNote: d.pick.quotaNote } : {}),
+      ...(d.pick.quotaFallback ? { quotaFallback: true } : {}),
       ...(d.action === "review" ? { reuseSession: d.reuseSession } : {}),
     };
   }
@@ -61,15 +75,16 @@ function buildHumanSummary(data: Record<string, unknown>): string {
 
 async function evaluatePolicyForRepo(
   event: PolicyEvent, ctx: CliRuntimeContext, cmd: string, repoRootOverride?: string,
-  opts?: { readonly stage?: RubricStage; readonly explicitPaths?: readonly string[] },
+  opts?: { readonly stage?: RubricStage; readonly explicitPaths?: readonly string[]; readonly explain?: boolean },
 ) {
   const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd), envOpt = ctx.env ? { env: ctx.env } : undefined;
   const loaded = loadPolicy(repoRoot, envOpt);
   if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, { path: loaded.path, source: loaded.source, issues: loaded.issues });
+  const range = opts?.explicitPaths ? null : previewRange(repoRoot);
   const changedFiles = opts?.explicitPaths
     ? opts.explicitPaths.map((p) => ({ path: p, added: 1, deleted: 0 }))
-    : collectChangedFileStats(repoRoot);
-  const survivingPaths = opts?.explicitPaths ?? collectPreviewSurvivingPaths(repoRoot);
+    : collectChangedFileStats(repoRoot, range!);
+  const survivingPaths = opts?.explicitPaths ?? collectPreviewSurvivingPaths(repoRoot, range!);
   const glob = new PicomatchGlobMatcher();
   const policyDiff = resolvePreviewPolicyDiff(repoRoot, loaded.policy, envOpt);
   let l2Rules: ReturnType<typeof loadBundledL2Rules>;
@@ -142,12 +157,40 @@ async function evaluatePolicyForRepo(
       id: r.doc.id, namespace: r.doc.namespace, enforcement: r.enforcement, skipReason: r.skipReason,
     })),
   };
-  return okOutput(cmd, {
+  const data = {
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
     event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
     changedFiles: changedPaths, authorAgent, authorFamily, ...decisionFields(decision), oracle, rubrics,
-  }, warnings);
+  };
+  if (!opts?.explain) return okOutput(cmd, data, warnings);
+
+  const selected = decision.action === "review" || decision.action === "arbitrate" ? decision.pick : null;
+  const quotaFor = (pick: { agent: string; model: string }) =>
+    available.find((m) => m.agent === pick.agent && m.model === pick.model)?.quota ?? null;
+  const quota = selected ? quotaFor(selected) : null;
+  const oracleQuota = oPick ? quotaFor(oPick) : null;
+  const quotaText = (info: typeof quota) => (["session", "weekly", "monthly"] as const).flatMap((kind) => {
+    const pct = info?.[`${kind}RemainingPct`];
+    return pct === undefined ? [] : [`${kind} ${pct}% remaining`];
+  }).join(", ") || "unknown";
+  const source = !range ? "explicit paths" : range.kind === "working" ? "working tree" :
+    range.kind === "committed" && !range.fallback ? `committed changes since ${range.baseSha.slice(0, 7)}` : "unknown comparison base";
+  const unknown = range?.kind === "unknown" || (range?.kind === "committed" && range.fallback);
+  const fileCount = unknown ? "files unknown" : `${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"}`;
+  const lineCount = !range || unknown ? "lines unknown" : `${data.totalLinesChanged} lines changed`;
+  const explanation = [
+    `Preview · ${source} · ${fileCount} · ${lineCount}`,
+    `Risk ${risk.tier}${risk.matchedRuleIds.length ? " · " + risk.matchedRuleIds.join(", ") : ""}`,
+    "Reviewer policy · " + buildHumanSummary(data),
+    ...(selected ? [`Quota: ${quotaText(quota)}`] : []),
+    oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${quotaText(oracleQuota)}${oPick.quotaNote ? " · " + oPick.quotaNote : ""}` : `Oracle: ${oracle.reason}`,
+    `Rubrics (${role}/${stage}): ${rubrics.active.length} active · estimated ${rubrics.totalTokens}/${rubrics.maxTokensPerStage} tokens`,
+    ...(unknown ? ["Warning: No reliable comparison base. Check the default branch before relying on this preview."] : []),
+    ...warnings.map((message) => `Warning: ${message}`),
+    "Review scope is determined at dispatch. No review was started.",
+  ].map((line) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")).join("\n");
+  return okOutput(cmd, { ...data, explanation, quota, oracleQuota }, warnings);
 }
 
 const requireEvent = (args: ParsedArgs, cmd: string) => {
@@ -157,9 +200,9 @@ const requireEvent = (args: ParsedArgs, cmd: string) => {
     : { ok: false as const, res: errorOutput(cmd, "INVALID_EVENT", `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`, 2) };
 };
 
-export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const sub = args.positionals[1];
-  if (sub !== "test") return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--json]`, 2, "owlgate policy test --json");
+  if (sub !== "test") return errorOutput("policy", "INVALID_SUBCOMMAND", `Unsupported policy subcommand "${sub ?? ""}". Expected: owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--json]`, 2, "owlgate policy test --json");
   const ev = requireEvent(args, "policy test");
   if (!ev.ok) return ev.res;
   const rawStage = stringFlag(args.flags, "stage") ?? "review";
@@ -168,10 +211,12 @@ export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   }
   const rawPaths = stringFlag(args.flags, "paths");
   const explicitPaths = rawPaths !== undefined ? rawPaths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
-  return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
-    stage: rawStage as RubricStage,
+  const result = await evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
+    stage: rawStage as RubricStage, explain: boolFlag(args.flags, "explain"),
     ...(explicitPaths ? { explicitPaths } : {}),
   });
+  const explanation = result.output.data?.["explanation"];
+  return typeof explanation === "string" && !args.json ? { ...result, plainText: explanation + "\n" } : result;
 }
 
 export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
