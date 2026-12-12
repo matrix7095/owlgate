@@ -17,7 +17,7 @@ import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cm
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
 import type { CliRuntimeContext } from "./context.js";
 
-export const CLI_VERSION = "4.0.2";
+export const CLI_VERSION = "4.0.3";
 
 export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable" | "experimental"; readonly summary: string }>> = {
   init: { stability: "stable", summary: "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check" },
