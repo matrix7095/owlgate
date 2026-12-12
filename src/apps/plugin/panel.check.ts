@@ -62,8 +62,13 @@ const mkStep = (
   startedAt, endedAt, durationMs, tokens, verdict, conclusion, summary, trigger,
   raised: [], resolved: [], sessionId: `sess-${key}`, terminalHandle: null, sessionAlive: false, ...extra,
 });
-const mkFinding = (id: string, severity: FindingView["severity"], claim: string, file: string, line: number, status: FindingView["status"], acceptanceCriteria: string | null = null): FindingView =>
-  ({ caseId: "rev-001", id, severity, claim, file, line, acceptanceCriteria, status, firstRound: 1, lastRound: 2, dispute: null, rulingReason: null });
+const mkFinding = (
+  id: string, severity: FindingView["severity"], claim: string, file: string, line: number,
+  status: FindingView["status"], acceptanceCriteria: string | null = null, evidence: string | null = null, repro: string | null = null,
+): FindingView => ({
+  caseId: "rev-001", id, severity, claim, file, line, acceptanceCriteria, evidence, repro,
+  status, firstRound: 1, lastRound: 2, dispute: null, rulingReason: null,
+});
 const mkPipe = (
   worktreePath: string, repo: string, branch: string, updatedAt: string, state: WorktreePipelineView["state"],
   totals: WorktreePipelineView["totals"], steps: readonly PipelineStepView[], findings: readonly FindingView[] = [],
@@ -94,7 +99,7 @@ const mkSamplePipelines = (en: boolean, todayIso: (minutesAgo: number) => string
         en ? "1 fixed, 2 left" : "修 1 剩 2",
         todayIso(10), todayIso(6.8), 192_000, null,
         mkTrig(en ? "src/** changed" : "src/** 有改动", "7a1b2c3000000"),
-        { resolved: ["F1"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
+        { resolved: ["F1"], remaining: ["F2", "F3"], sessionId: "sess-rev-1", terminalHandle: "term-rev-1" },
       ),
       mkStep(
         "rev-001#1", en ? "Review R1" : "审查 R1", 1, "block", "BLOCK",
@@ -112,9 +117,9 @@ const mkSamplePipelines = (en: boolean, todayIso: (minutesAgo: number) => string
       ),
     ],
     [
-      mkFinding("F1", "blocker", en ? "Cache key missing hostId" : "缓存键缺少 hostId", "panel.tsx", 3790, "resolved", en ? "Scope cache key by hostId" : "按 hostId 分离缓存键"),
+      mkFinding("F1", "blocker", en ? "Cache key missing hostId" : "缓存键缺少 hostId", "panel.tsx", 3790, "resolved", en ? "Scope cache key by hostId in CLI and panel" : "在 CLI 与面板按 hostId 分离缓存键", en ? "Switching hosts reuses local snapshot key" : "切换主机时复用了本机快照键"),
       mkFinding("F2", "blocker", en ? "Selector reads stale path" : "selector 读旧路径", "panel.tsx", 3821, "open", en ? "Read active workspace path" : "改为读取当前工作区路径"),
-      mkFinding("F3", "blocker", en ? "Offline host not covered" : "离线主机未覆盖", "v1-panel-service.ts", 412, "open", en ? "Add offline fallback test" : "补充离线主机回退测试"),
+      mkFinding("F3", "blocker", en ? "Offline host not covered" : "离线主机未覆盖", "v1-panel-service.ts", 412, "open", en ? "Add offline fallback test" : "补充离线主机回退测试", null, "pnpm exec vitest run tests/plugin/v1-panel.test.ts"),
     ],
   ),
   mkPipe(

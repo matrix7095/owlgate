@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
-import type { WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
+import { compactWorktreePipelines, type WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
 
 const tempDirs: string[] = [];
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -283,5 +283,40 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     const parsed = JSON.parse(res.stdout) as { ok: boolean; data: { reviewers: unknown[] } };
     expect(parsed.ok).toBe(true);
     expect(parsed.data.reviewers.length).toBe(40);
+  });
+
+  it("retains findings referenced by step.remaining and truncates evidence and repro in compactWorktreePipelines", () => {
+    const over = "E".repeat(500);
+    const [compacted] = compactWorktreePipelines([
+      {
+        worktreePath: "/repo/wt",
+        repo: "/repo",
+        branch: "feat/x",
+        updatedAt: "2026-12-10T00:00:00Z",
+        state: "blocked",
+        totals: { durationMs: 1000, tokens: 500, findings: 1, resolved: 0, open: 1 },
+        steps: [
+          {
+            key: "rev-1#2", caseId: "rev-1", role: "reviewer", kind: "review", label: "Review R2", round: 2,
+            agent: "codex", model: "gpt", effort: "high", family: "openai",
+            startedAt: "2026-12-10T00:00:00Z", endedAt: "2026-12-10T00:01:00Z", durationMs: 60_000, tokens: 500,
+            verdict: "block", conclusion: "BLOCK", summary: "still blocked",
+            trigger: { kind: "manual", ruleIndex: 1, reason: "r", headSha: "1234567" },
+            raised: [], resolved: [], remaining: ["F1"],
+            sessionId: null, terminalHandle: null, sessionAlive: false,
+          },
+        ],
+        findings: [
+          {
+            caseId: "rev-1", id: "F1", severity: "blocker", claim: "c1", file: "a.ts", line: 1,
+            acceptanceCriteria: "fix a.ts", evidence: over, repro: over,
+            status: "resolved", firstRound: 1, lastRound: 3, dispute: null, rulingReason: null,
+          },
+        ],
+      },
+    ], { maxTextChars: 60 });
+    expect(compacted?.findings).toHaveLength(1);
+    expect(compacted?.findings[0]?.evidence?.length).toBe(60);
+    expect(compacted?.findings[0]?.repro?.length).toBe(60);
   });
 });

@@ -103,7 +103,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         const wtScenarioName = locale === "zh-CN" ? "timeline_worktree" : "timeline_worktree_en";
         const emptyScenarioName = locale === "zh-CN" ? "timeline_worktree_empty" : "timeline_worktree_empty_en";
         const delScenarioName = locale === "zh-CN" ? "delegation_active" : "delegation_active_en";
-        const stepLabels = locale === "zh-CN" ? ["审查 R3", "审查 R1", "方案"] : ["Review R3", "Review R1", "Plan"];
+        const stepLabels = locale === "zh-CN" ? ["审查 R3", "审查 R2", "审查 R1", "方案"] : ["Review R3", "Review R2", "Review R1", "Plan"];
         const h = mountScenario(scenarios[wtScenarioName]!, { colorScheme });
         try {
           h.setup();
@@ -122,6 +122,15 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
             h.press(stepRow);
             await h.flush();
             tree = h.render(`timeline:${locale}:${colorScheme}:worktree:expand:${labelPart}`);
+            const expandedText = collectText(tree);
+            if (labelPart.endsWith("R2")) {
+              expect(expandedText).toContain(m.timeline_remaining_heading({ count: 2 }, lo));
+              expect(expandedText).toContain("pnpm exec vitest run tests/plugin/v1-panel.test.ts");
+            }
+            if (labelPart.endsWith("R1")) {
+              expect(expandedText).toContain(locale === "zh-CN" ? "修复条件：" : "Fix criteria:");
+              expect(expandedText).toContain(locale === "zh-CN" ? "依据：" : "Evidence:");
+            }
           }
           expect(collectText(tree)).toContain("plan-panel-cache.md");
 

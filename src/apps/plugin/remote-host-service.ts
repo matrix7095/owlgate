@@ -80,6 +80,7 @@ function mapRemoteFinding(raw: Record<string, unknown>): FindingView | null {
     ...(caseId ? { caseId } : {}), id, claim,
     severity: raw["severity"] === "blocker" || raw["severity"] === "minor" ? raw["severity"] : "major",
     file: asStr(raw["file"]), line: asNumOrNull(raw["line"]), acceptanceCriteria: asStr(raw["acceptanceCriteria"]),
+    evidence: asStr(raw["evidence"]), repro: asStr(raw["repro"]),
     status: raw["status"] === "resolved" || raw["status"] === "overruled" || raw["status"] === "upheld" ? raw["status"] : "open",
     firstRound: asNumOrNull(raw["firstRound"]) ?? 1, lastRound: asNumOrNull(raw["lastRound"]) ?? 1,
     dispute: asStr(raw["dispute"]), rulingReason: asStr(raw["rulingReason"]),
@@ -96,7 +97,7 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     const findingId = asStr(r["findingId"]) ?? asStr(r["finding_id"]);
     return findingId ? { findingId, ruling: asStr(r["ruling"]) ?? "", reason: asStr(r["reason"]) ?? "" } : null;
   });
-  const [ruledIds, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
+  const [ruledIds, remaining, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), strArr(raw["remaining"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
   return {
     key, caseId, role, round, kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
     label: asStr(raw["label"]) ?? (role === "reviewer" ? `Review R${round}` : "Plan"),
@@ -104,7 +105,7 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     startedAt: asStr(raw["startedAt"]) ?? "", endedAt: asStr(raw["endedAt"]), durationMs: asNumOrNull(raw["durationMs"]), tokens: asNumOrNull(raw["tokens"]),
     verdict: vRaw && VALID_STEP_VERDICTS.has(vRaw) ? vRaw : "block", conclusion: asStr(raw["conclusion"]), summary: asStr(raw["summary"]),
     trigger: { kind: asStr(trig["kind"]) ?? "manual", ruleIndex: asNumOrNull(trig["ruleIndex"]), reason: asStr(trig["reason"]) ?? "", headSha: asStr(trig["headSha"]) },
-    raised: strArr(raw["raised"]), resolved: strArr(raw["resolved"]),
+    raised: strArr(raw["raised"]), resolved: strArr(raw["resolved"]), ...(remaining.length > 0 ? { remaining } : {}),
     ...(targetCaseId ? { targetCaseId } : {}), ...(ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {}), ...(rulings.length > 0 ? { rulings } : {}),
     sessionId: asStr(raw["sessionId"]), terminalHandle: asStr(raw["terminalHandle"]), sessionAlive: raw["sessionAlive"] === true,
   };
