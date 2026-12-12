@@ -283,7 +283,9 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     for (const match of input.guides.architecture.matchAll(/`([^`\r\n]+)`/g)) {
       const path = match[1]!;
       const parts = path.replaceAll("\\", "/").split("/");
-      if (parts.length < 2 || !parts.slice(0, -1).some((part) => projectRoot.test(part))) continue;
+      if (parts.length < 2 || !parts.slice(0, -1).some((part, i) =>
+        projectRoot.test(part) && (part !== "bin" || i === 0 || path.endsWith(".mjs"))
+      )) continue;
       if (!projectRoot.test(parts[0]!) && !/^(?:[./~]|[A-Za-z]:|\\)/.test(path)) continue;
       if (!input.guides.files.has(path)) errors.push(`ARCHITECTURE.md references missing project file \`${path}\`.`);
     }

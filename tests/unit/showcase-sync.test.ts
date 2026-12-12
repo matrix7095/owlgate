@@ -123,7 +123,7 @@ describe("tools/showcase-sync", () => {
     const res = checkDocsConsistency({
       cliCommands: ["init", "version"],
       guides: {
-        architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`",
+        architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`, `~/.local/bin/owlgate`, `/usr/local/bin/owlgate`",
         gettingStarted: "`owlgate init` and `owlgate --help`",
         files: new Set(["src/apps/cli/index.ts"]),
       },
