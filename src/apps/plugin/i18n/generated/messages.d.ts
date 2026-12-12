@@ -1,5 +1,5 @@
 // AUTO-GENERATED FROM messages/*.json — DO NOT EDIT BY HAND.
-// Run `npm run i18n:compile` to regenerate.
+// Run `pnpm run i18n:compile` to regenerate.
 export type I18nLocale = "en" | "zh-CN";
 export type I18nOptions = { readonly locale?: I18nLocale };
 export declare const m: {

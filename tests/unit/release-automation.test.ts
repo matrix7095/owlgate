@@ -62,7 +62,7 @@ function makeBaseInput(overrides: Partial<QuietWindowInput> = {}): QuietWindowIn
 }
 
 describe("syncVersionFiles", () => {
-  it("syncs package.json version into manifest, lockfile, CLI, plugin, and golden test without altering CHANGELOG headings", () => {
+  it("syncs package.json version into manifest, CLI, plugin, and golden test without altering CHANGELOG headings", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-sync-version-"));
     tempDirs.push(dir);
     mkdirSync(join(dir, "src/apps/cli"), { recursive: true });
@@ -71,10 +71,8 @@ describe("syncVersionFiles", () => {
 
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "owlgate", version: "0.3.1" }, null, 2));
     writeFileSync(join(dir, "orca-plugin.json"), JSON.stringify({ id: "matrix7095.owlgate", version: "0.3.0" }, null, 2));
-    writeFileSync(
-      join(dir, "package-lock.json"),
-      JSON.stringify({ name: "owlgate", version: "0.3.0", packages: { "": { name: "owlgate", version: "0.3.0" } } }, null, 2),
-    );
+    const lock = "lockfileVersion: '9.0'\n";
+    writeFileSync(join(dir, "pnpm-lock.yaml"), lock);
     writeFileSync(join(dir, "src/apps/cli/dispatch.ts"), 'export const CLI_VERSION = "0.3.0";\n');
     writeFileSync(join(dir, "src/apps/plugin/orca-env.ts"), 'export const DEFAULT_RELEASE_TAG = "v0.3.0";\n');
     writeFileSync(join(dir, "tests/contract/cli-golden.test.ts"), 'expect(res.data).toEqual({ version: "0.3.0", protocol_version: 1 });\n');
@@ -85,14 +83,13 @@ describe("syncVersionFiles", () => {
     expect(res.tag).toBe("v0.3.1");
     expect(res.updatedFiles).toEqual([
       "orca-plugin.json",
-      "package-lock.json",
       "src/apps/cli/dispatch.ts",
       "src/apps/plugin/orca-env.ts",
       "tests/contract/cli-golden.test.ts",
     ]);
 
     expect(JSON.parse(readFileSync(join(dir, "orca-plugin.json"), "utf8")).version).toBe("0.3.1");
-    expect(JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8")).packages[""].version).toBe("0.3.1");
+    expect(readFileSync(join(dir, "pnpm-lock.yaml"), "utf8")).toBe(lock);
     expect(readFileSync(join(dir, "src/apps/cli/dispatch.ts"), "utf8")).toContain('CLI_VERSION = "0.3.1"');
     expect(readFileSync(join(dir, "src/apps/plugin/orca-env.ts"), "utf8")).toContain('DEFAULT_RELEASE_TAG = "v0.3.1"');
     expect(readFileSync(join(dir, "tests/contract/cli-golden.test.ts"), "utf8")).toContain('version: "0.3.1"');
@@ -259,8 +256,8 @@ describe("release workflow wiring", () => {
       expect(yml).toContain("github.ref == 'refs/heads/main'");
     }
 
-    expect(releaseYml).toContain("version-script: npm run version-packages:ci");
-    expect(releaseYml).toContain("publish-script: npm run release:publish-github");
+    expect(releaseYml).toContain("version-script: pnpm run version-packages:ci");
+    expect(releaseYml).toContain("publish-script: pnpm run release:publish-github");
     expect(releaseYml).toContain("github-token:");
     expect(releaseYml).toContain("create-github-releases: false");
     expect(releaseYml).not.toMatch(/^\s+version:/m);

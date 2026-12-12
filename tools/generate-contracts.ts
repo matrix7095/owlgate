@@ -21,7 +21,7 @@ const OUT_DIR = join(ROOT, "src", "contracts");
 
 const HEADER = [
   "// AUTO-GENERATED FROM contracts/schemas/*.schema.json",
-  "// DO NOT EDIT BY HAND. Run `npm run contracts:generate` instead.",
+  "// DO NOT EDIT BY HAND. Run `pnpm run contracts:generate` instead.",
   "",
 ].join("\n");
 
@@ -508,7 +508,7 @@ async function main(): Promise<void> {
     if (diffs.length > 0) {
       console.error("ERROR: Generated contract files in src/contracts/ are out of date:");
       for (const name of diffs) console.error(`  - src/contracts/${name}`);
-      console.error("Run `npm run contracts:generate` and commit the result.");
+      console.error("Run `pnpm run contracts:generate` and commit the result.");
       process.exit(1);
     }
     console.log(`OK: src/contracts/ matches contracts/schemas/ (${files.size} files, 0 runtime imports).`);

@@ -263,7 +263,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors[0]).toContain("docs/adr/");
   });
 
-  it("checkWorkflows fails on unpinned action tag, malformed SHA, missing npm/tool scripts, and run: event interpolation", () => {
+  it("checkWorkflows fails on unpinned action tag, malformed SHA, missing package and tool scripts, and run: event interpolation", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-wf-"));
     try {
       mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
@@ -280,10 +280,11 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
           "      - uses: actions/checkout@v7",
           "      - uses: actions/setup-node@1234bad",
           "      - run: npm run missing-script",
-          "      - run: VERSION=$(npm run print-versoin)",
+          "      - run: pnpm run missing-pnpm-script",
+          "      - run: VERSION=$(pnpm run print-versoin)",
           "      - run: echo \"version=$(npm run print-versoin)\"",
           "      - run: node --import tsx tools/missing-tool.ts",
-          "      - run: npx vitest run tests/integration/m3-goals.test.ts",
+          "      - run: pnpm exec vitest run tests/integration/m3-goals.test.ts",
           "      - run: echo ${{ github.event.pull_request.title }}",
         ].join("\n"),
         "utf8",
@@ -293,6 +294,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.errors.some((e) => e.includes("actions/checkout@v7"))).toBe(true);
       expect(res.errors.some((e) => e.includes("actions/setup-node@1234bad"))).toBe(true);
       expect(res.errors.some((e) => e.includes("missing-script"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("missing-pnpm-script"))).toBe(true);
       expect(res.errors.filter((e) => e.includes("print-versoin"))).toHaveLength(2);
       expect(res.errors.some((e) => e.includes("tools/missing-tool.ts"))).toBe(true);
       expect(res.errors.some((e) => e.includes("tests/integration/m3-goals.test.ts"))).toBe(true);

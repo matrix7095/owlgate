@@ -5,17 +5,17 @@ import YAML from "yaml";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const PINNED_SHA_USES_RE = /^[^@\s]+@[0-9a-f]{40}$/;
-const NPM_RUN_SEGMENT_RE = /\bnpm\s+(?:run|run-script)\s+([^\n;&|)`]+)/g;
-const NPM_VALUE_FLAGS = new Set(["-w", "--workspace", "--prefix", "-C", "--loglevel"]);
+const RUN_SEGMENT_RE = /\bp?npm\s+(?:run|run-script)\s+([^\n;&|)`]+)/g;
+const RUN_VALUE_FLAGS = new Set(["-w", "--workspace", "--prefix", "-C", "--loglevel", "--filter", "-F"]);
 const NODE_TOOLS_RE = /\bnode(?:\s+--[A-Za-z0-9-]+(?:\s+[A-Za-z0-9._-]+)?)*\s+(tools\/[A-Za-z0-9._/-]+\.[cm]?[jt]s)\b/g;
 const WORKFLOW_TEST_PATH_RE = /\b(tests\/[A-Za-z0-9._/-]+\.test\.[cm]?[jt]sx?)\b/g;
 
-function extractNpmRunScriptName(argSegment: string): string | null {
+function extractRunScriptName(argSegment: string): string | null {
   const tokens = argSegment.trim().split(/\s+/).filter(Boolean);
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]!;
     if (tok === "--") return null;
-    if (NPM_VALUE_FLAGS.has(tok)) {
+    if (RUN_VALUE_FLAGS.has(tok)) {
       i += 1;
       continue;
     }
@@ -50,10 +50,10 @@ function checkScriptReferences(
   errors: string[],
   checkRunInjection: boolean,
 ): void {
-  for (const m of text.matchAll(NPM_RUN_SEGMENT_RE)) {
-    const scriptName = m[1] ? extractNpmRunScriptName(m[1]) : null;
+  for (const m of text.matchAll(RUN_SEGMENT_RE)) {
+    const scriptName = m[1] ? extractRunScriptName(m[1]) : null;
     if (scriptName && !scripts.has(scriptName)) {
-      errors.push(`${location}: referenced npm script "${scriptName}" does not exist in package.json.`);
+      errors.push(`${location}: referenced package script "${scriptName}" does not exist in package.json.`);
     }
   }
   for (const m of text.matchAll(NODE_TOOLS_RE)) {

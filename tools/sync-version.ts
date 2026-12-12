@@ -32,22 +32,11 @@ function replaceExactlyOne(
   return true;
 }
 
-function updateJsonVersion(filePath: string, version: string, includeRootPackage = false): boolean {
+function updateJsonVersion(filePath: string, version: string): boolean {
   const before = readFileSync(filePath, "utf8");
-  const parsed = JSON.parse(before) as {
-    version?: string;
-    packages?: Record<string, { version?: string }>;
-  };
-  let changed = false;
-  if (parsed.version !== version) {
-    parsed.version = version;
-    changed = true;
-  }
-  if (includeRootPackage && parsed.packages?.[""] && parsed.packages[""].version !== version) {
-    parsed.packages[""].version = version;
-    changed = true;
-  }
-  if (!changed) return false;
+  const parsed = JSON.parse(before) as { version?: string };
+  if (parsed.version === version) return false;
+  parsed.version = version;
   writeFileSync(filePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
   return true;
 }
@@ -65,11 +54,6 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
   const orcaManifest = join(root, "orca-plugin.json");
   if (existsSync(orcaManifest) && updateJsonVersion(orcaManifest, version)) {
     updatedFiles.push("orca-plugin.json");
-  }
-
-  const lockFile = join(root, "package-lock.json");
-  if (existsSync(lockFile) && updateJsonVersion(lockFile, version, true)) {
-    updatedFiles.push("package-lock.json");
   }
 
   const dispatchFile = join(root, "src/apps/cli/dispatch.ts");
