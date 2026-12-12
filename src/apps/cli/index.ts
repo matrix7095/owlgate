@@ -33,7 +33,11 @@ export async function runCliMain(): Promise<void> {
     process.exit(exitCode);
   }
   const stdinText = await readOptionalStdin(argv);
-  const res = await runCli(argv, { cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}) });
+  const interactive = process.stdout.isTTY && process.stderr.isTTY && !argv.includes("--json");
+  const res = await runCli(argv, {
+    cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}),
+    ...(interactive ? { reviewProgress: (line: string) => process.stderr.write(`[owlgate] ${line}\n`) } : {}),
+  });
   const stdoutText = formatCliStdout(res);
   await new Promise<void>((resolveWrite) => {
     process.stdout.write(stdoutText, () => resolveWrite());

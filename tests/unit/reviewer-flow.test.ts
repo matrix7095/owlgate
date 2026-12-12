@@ -30,6 +30,7 @@ import {
   validateReviewerConclusionSemantics,
 } from "../../src/kernel/roles.js";
 import { CLI_VERSION } from "../../src/apps/cli/dispatch.js";
+import { failReview, reviewProgress, waitingProgress } from "../../src/apps/cli/commands/review-output.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
 
 const LOOP_CFG: ReviewLoopConfig = {
@@ -41,6 +42,36 @@ const LOOP_CFG: ReviewLoopConfig = {
 
 const SHA1 = "1111111111111111111111111111111111111111";
 const SHA2 = "2222222222222222222222222222222222222222";
+
+describe("review diagnostics", () => {
+  it("throttles elapsed-time messages, strips control characters and tolerates a detached terminal", () => {
+    const lines: string[] = [];
+    const write = reviewProgress((line) => lines.push(line));
+    write("model\r\n\u001b[0m");
+    const wait = waitingProgress(write);
+    for (const elapsed of [0, 29999, 30000, 31000, 59999, 60100]) wait(elapsed, 90000 - elapsed);
+    expect(lines).toEqual(["model   [0m", "Waiting for reviewer · 30s elapsed · 60s until timeout", "Waiting for reviewer · 60s elapsed · 30s until timeout"]);
+    expect(() => reviewProgress(() => { throw new Error("closed"); })("first")).not.toThrow();
+  });
+
+  it("keeps the manual override separate from the normal recovery command", async () => {
+    for (const [code, command] of [
+      ["DIRTY_WORKTREE", "git status"], ["NO_AVAILABLE_MODEL", "owlgate doctor"], ["REVIEW_TIMEOUT", "owlgate status"],
+      ["PAUSED", "owlgate status"], ["POLICY_CONFIG_ERROR", "owlgate policy test"], ["ESCALATE_HUMAN", "owlgate why HEAD"],
+    ] as const) {
+      const result = failReview(code, "diagnostic", 2, { caseId: "rev-test" });
+      expect(result.output.error).toMatchObject({ code, next_command: command, details: { caseId: "rev-test", recovery: expect.any(String) } });
+      expect(result.plainText).toContain(command);
+    }
+    expect(failReview("RECURSIVE_GATE_BLOCKED", "worker", 2).output.error?.next_command).toBeUndefined();
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-no-repo-"));
+    try {
+      const error = await runCli(["review", "--json"], { cwd, env: {}, v1DbPath: join(cwd, "test.db") });
+      expect(error).toMatchObject({ exitCode: 10, output: { error: { code: "COMMAND_ERROR", next_command: "owlgate doctor" } } });
+      expect(error.plainText).toBeUndefined();
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
 
 function baseState(overrides: Partial<ReviewState> = {}): ReviewState {
   return {
@@ -1710,9 +1741,14 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
 
-      const r1 = await runCli(["review"], ctx);
+      const stages: string[] = [];
+      const observed = { ...ctx, reviewProgress: (line: string) => { stages.push(line); } };
+      const r1 = await runCli(["review"], observed);
       expect(r1.exitCode).toBe(1);
+      expect(stages.join("\n")).toMatch(/Checking.*Round 1.*codex.*Starting.*Waiting.*Validating.*Publishing/s);
+      expect(r1.output.data?.["recovery"]).toContain("Fix");
       const r1Lines = formatCliStdout(r1).trim().split("\n");
+      expect(r1Lines.at(-3)).toContain("Next:");
       expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
       expect(closedTerminals).toEqual([]);
       expect(startCalls[0]?.terminal).toBeUndefined();
@@ -1738,7 +1774,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect((await runCli(["why", String(old.output.data?.["caseId"])], ctx)).output.data).toMatchObject({ status: "pass", round: 2 });
       for (const [sha, exit] of [[sha1, 1], [sha2, 0]] as const) {
         const stdinText = `refs/heads/feat/bug ${sha} refs/heads/feat/bug ${"0".repeat(40)}\n`;
-        expect((await runCli(["check-push", "--stdin"], { ...ctx, stdinText })).exitCode).toBe(exit);
+        const push = await runCli(["check-push", "--stdin"], { ...ctx, stdinText });
+        expect(push.exitCode).toBe(exit);
+        if (exit === 1) {
+          expect(push.output.error?.next_command).toBe("git rev-parse HEAD");
+          expect(push.plainText).toContain(sha);
+        }
       }
       expect(whyRes.exitCode).toBe(0);
       expect(whyRes.output.data).toEqual(
@@ -1749,13 +1790,17 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       execFileSync("git", ["add", "."], { cwd: dir });
       execFileSync("git", ["commit", "-m", "retry test"], { cwd: dir, stdio: "ignore" });
       nextMode = "invalid_once";
-      const rRetry = await runCli(["review", "--json"], ctx);
+      stages.length = 0;
+      const rRetry = await runCli(["review", "--json"], observed);
+      expect(stages).toEqual([]);
       expect(rRetry.exitCode).toBe(0);
       expect(invalidAttempts).toBe(2);
 
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);
       expect(rTamper.exitCode).toBe(5);
+      expect(rTamper.output.error?.next_command).toBe("git status");
+      expect(rTamper.output.error?.details?.["skipCommand"]).toContain("--skip");
       const tamperLines = formatCliStdout(rTamper).trim().split("\n");
       expect(tamperLines[tamperLines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
       rmSync(join(dir, "tamper.txt"), { force: true });

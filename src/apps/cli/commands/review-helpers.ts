@@ -25,8 +25,7 @@ import type { OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorker
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import type { CliRuntimeContext } from "../context.js";
 
-export const SKIP_ESCAPE_COMMAND = 'owlgate review --skip --reason "<reason>"';
-export const withSkipFooter = (lines: readonly string[]): string => `${[...lines, SKIP_ESCAPE_COMMAND].join("\n")}\n`;
+import { waitingProgress } from "./review-output.js";
 export { parseNumstatZ };
 
 export function withV1Store<T>(dbPathOrCtx: string | CliRuntimeContext, fn: (store: SqliteV1Store) => T): T {
@@ -352,6 +351,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly fromTerminal: string | undefined; readonly checkTamper: boolean; readonly timeoutMinutes: number;
   readonly pollIntervalMs: number; readonly retrySeedPrefix: string;
   readonly workerTitle?: string;
+  readonly progress?: (line: string) => void;
   readonly initialTerminal?: string | null; readonly initialRunId?: string | undefined; readonly initialSessionId?: string | null;
   readonly missingConclusionError: (conclusionPath: string) => string; readonly invalidJsonError: (errMsg: string) => string;
   readonly renderSpec: (conclusionPath: string, retryErrors?: readonly string[]) => string;
@@ -369,6 +369,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
     writeFileSync(specPath, input.renderSpec(conclusionPath, retryErrors), "utf8");
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
+    input.progress?.(retryCount ? "Retrying an invalid response in the same round" : "Starting reviewer");
     const startRes = await input.startWorker({
       specPath, agent: input.pick.agent, ...(activeTerminal ? { terminal: activeTerminal } : { worktree: "current", model: input.pick.model, effort: input.pick.effort }),
       ...(input.workerTitle ? { taskTitle: input.workerTitle } : {}),
@@ -395,7 +396,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     });
     input.store.upsertRound(roundRecord);
 
+    input.progress?.(`Waiting for reviewer · timeout ${input.timeoutMinutes} min`);
     const poll = await pollWorkerUntilDone({
+      ...(input.progress ? { onWait: waitingProgress(input.progress) } : {}),
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs: Math.round(input.timeoutMinutes * 60_000), pollIntervalMs: input.pollIntervalMs,
     });
@@ -407,6 +410,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
 
+    input.progress?.("Validating reviewer response");
     let parsed: unknown = null, parseErrors: string[] = [];
     if (!existsSync(conclusionPath)) parseErrors = [input.missingConclusionError(conclusionPath)];
     else { try { parsed = JSON.parse(readFileSync(conclusionPath, "utf8")); } catch (err) { parseErrors = [input.invalidJsonError(err instanceof Error ? err.message : String(err))]; } }
@@ -437,6 +441,7 @@ const isWorkerSettled = (r: OrcaWorkerReadResult): boolean =>
 export interface PollWorkerOutcome { readonly kind: "settled" | "tampered" | "timeout" | "question"; readonly read?: OrcaWorkerReadResult; readonly questionBody?: string; }
 
 export async function pollWorkerUntilDone(input: {
+  readonly onWait?: (elapsedMs: number, remainingMs: number) => void;
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
 }): Promise<PollWorkerOutcome> {
@@ -452,6 +457,7 @@ export async function pollWorkerUntilDone(input: {
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
+    input.onWait?.(input.timeoutMs - remaining, remaining);
     await new Promise<void>((r) => setTimeout(r, Math.min(input.pollIntervalMs, remaining)));
   }
   return { kind: "timeout" };

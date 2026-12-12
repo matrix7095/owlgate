@@ -47,9 +47,13 @@ owlgate review
 owlgate why HEAD
 ```
 
-### 永不卡死（安全逃生口）
+### 审查进度和失败后的操作
 
-- `owlgate review` 任何非 0 退出时，最后一行都会直接输出可执行的放行命令：
+在交互终端中，`owlgate review` 会显示轮次、模型、派发、校验和发布进度。等待审查时，约每 30 秒更新一次等待时间和剩余时间。进度写入标准错误流。重定向输出或错误流时，或指定 `--json` 时，不显示进度。
+
+失败时，先按提示排查。脚本可以读取 `error.details.recovery` 和可选的 `error.next_command`。审查结论为阻塞时，查看 `data.recovery` 和 `data.findings`。人工跳过命令单独放在文本末行、`error.details.skipCommand` 或 `data.skipCommand` 中。
+
+- 只有获得明确授权，才可以执行下面的命令。
   ```bash
   owlgate review --skip --reason "<原因>"
   ```
