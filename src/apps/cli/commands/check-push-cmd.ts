@@ -57,10 +57,10 @@ export function handleCheckPush(
       if (!isPolicyErr) {
         try { current = resolveHeadSha(repoRoot); } catch { /* The checkout may not have a HEAD yet. */ }
       }
-      const sameHead = current !== null && gate.headSha === current;
+      const sameHead = current === gate.headSha ? current : null;
       const next = isPolicyErr ? "owlgate policy test" : sameHead ? "owlgate review" : "git rev-parse HEAD";
       const msg = isPolicyErr ? gate.denyMessage ?? "Invalid review policy." : sameHead
-        ? `owlgate: HEAD ${current.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.`
+        ? `owlgate: HEAD ${sameHead.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.`
         : `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${gate.headSha ?? "the pushed commit"} before running \`owlgate review\`.`;
       const lines = warnings.includes(msg) ? warnings : [...warnings, msg];
       return {
