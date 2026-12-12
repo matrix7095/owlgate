@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
