@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.0.5
+
+### Patch Changes
+
+- 968adbf: Shorten the Chinese delegation countdown and allow it to wrap beside the host controls on narrow panels.
+
 ## 4.0.4
 
 ### Patch Changes
