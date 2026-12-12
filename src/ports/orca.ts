@@ -172,6 +172,7 @@ export interface OrcaCheckMessagesRequest {
   readonly runId: string;
   readonly terminal?: string;
   readonly peek?: boolean;
+  readonly waitForDone?: { readonly timeoutMs: number; readonly signal: AbortSignal };
   readonly environment?: string;
 }
 

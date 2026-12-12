@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import { installPrePushHook, resolveDefaultBranch, resolveGitDir, resolveHeadSha, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
+import { installPrePushHook, resolveDefaultBranch, inspectPrePushHook, resolveHeadSha, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { pickModel } from "../../../kernel/policy.js";
 import { resolveQuotaConfig } from "../../../kernel/quota.js";
@@ -161,10 +161,9 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support required platform status checks; local pre-push soft gating only.");
   else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
 
-  const hookPath = join(resolveGitDir(repoRoot), "hooks", "pre-push");
-  const hookInstalled = existsSync(hookPath) && readFileSync(hookPath, "utf8").includes("owlgate check-push");
-  checks["prePushHook"] = { installed: hookInstalled, path: hookPath };
-  if (!hookInstalled) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
+  const hook = inspectPrePushHook(repoRoot);
+  checks["prePushHook"] = hook;
+  if (!hook.installed) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");
 
   return okOutput("doctor", { repoRoot, checks, ok: warnings.length === 0 }, warnings);
 }

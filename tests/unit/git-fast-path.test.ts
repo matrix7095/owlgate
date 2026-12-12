@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../src/adapters/forge/status-port.js";
 import {
   hasExternalOriginOrUrlRewriteConfig,
+  inspectPrePushHook,
+  installPrePushHook,
   localBranchExists,
   parseRepoSlugFromUrl,
   resolveCurrentBranch,
@@ -47,6 +49,21 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       runGit(repo, ["worktree", "add", "-b", "feat/wt", wt]);
       expect(resolveRepoRoot(wt)).toBe(resolve(wt));
       expect(resolveOriginUrl(wt)).toBe("https://github.com/example/fast-path.git");
+
+      const primaryHook = installPrePushHook(wt);
+      for (const root of [repo, wt]) {
+        const hook = inspectPrePushHook(root);
+        expect(hook.installed).toBe(true);
+        expect(realpathSync.native(hook.path)).toBe(realpathSync.native(primaryHook.path));
+      }
+      runGit(repo, ["config", "core.hooksPath", "custom-hooks"]);
+      const custom = installPrePushHook(wt);
+      expect(realpathSync.native(custom.path)).toBe(realpathSync.native(join(wt, "custom-hooks", "pre-push")));
+      expect(inspectPrePushHook(wt).installed).toBe(true);
+      writeFileSync(custom.path, "#!/bin/sh\n# owlgate check-push\nexit 1\n");
+      expect(inspectPrePushHook(wt).installed).toBe(false);
+      expect(() => installPrePushHook(wt)).toThrow("Existing pre-push hook");
+      expect(inspectPrePushHook(wt).installed).toBe(false);
 
       const noOrigin = join(base, "no-origin");
       mkdirSync(noOrigin, { recursive: true });

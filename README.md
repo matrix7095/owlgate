@@ -30,6 +30,15 @@ Attach role-scoped review and planning rubrics without modifying core prompt tem
 
 Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292** (supports `claude`, `codex`, `opencode`, `pi`, and `antigravity` coding agents).
 
+Run `owlgate version` to check whether the CLI is already installed. If the command is missing, choose one package manager to install the CLI from a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest). Replace `v4.0.3` with the release tag you want.
+
+| Package manager | Install the CLI globally |
+| --- | --- |
+| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
+| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
+
+Confirm the version with `owlgate version`, then open your repository in an Orca terminal.
+
 ```bash
 # 1. Initialize .owlgate/policy.yaml, install local pre-push hook, and set `owlgate/review` as required status check
 owlgate init
