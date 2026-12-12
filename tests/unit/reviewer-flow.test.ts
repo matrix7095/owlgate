@@ -1752,6 +1752,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const stages: string[] = [];
       const observed = { ...ctx, reviewProgress: (line: string) => { stages.push(line); } };
       const r1 = await runCli(["review"], observed);
+      expect(r1.output.data?.["scope"]).toMatchObject({ kind: "full", fileCount: 1 });
+      expect(stages.join("\n")).toContain("Full review");
       expect(r1.exitCode).toBe(1);
       expect(stages.join("\n")).toMatch(/Checking.*Round 1.*codex.*Starting.*Waiting.*Validating.*Publishing/s);
       expect(r1.output.data?.["recovery"]).toContain("Fix");
@@ -1773,6 +1775,9 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r2.exitCode).toBe(0);
       expect(startCalls[1]?.terminal).toBe("term_review_1");
       expect(retained).toEqual(["ctx_1"]);
+      expect(r2.output.data?.["scope"]).toMatchObject({ kind: "re_review", priorSha: sha1, fileCount: 1 });
+      expect(r2.output.data?.["reusedSession"]).toBe(true);
+      expect((await runCli(["review", "--json"], ctx)).output.data?.["scope"]).toMatchObject({ kind: "already_passed", priorSha: sha2 });
       expect(closedTerminals).toContain("term_review_1");
 
       const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
@@ -2135,6 +2140,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const reviewCarry = await runCli(["review", "--json"], { ...ctx, forge: strictForge });
       expect(reviewCarry.exitCode).toBe(0);
       expect(reviewCarry.output.data?.["carriedForward"]).toBe(true);
+      expect(reviewCarry.output.data?.["scope"]).toMatchObject({ kind: "carried_forward", priorSha: reviewCarry.output.data?.["carriedForwardFromSha"] });
       expect((reviewCarry.output.data?.["forgeStatus"] as { written?: boolean })?.written).toBe(true);
       expect(reviewSpecs.length).toBe(specsBeforeCarry);
 
@@ -2578,6 +2584,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const rFollow = await runCli(["review", "--json"], ctx);
       expect(rFollow.exitCode).toBe(0);
       expect(rFollow.output.data?.["verdict"]).toBe("PASS");
+      expect(rFollow.output.data?.["scope"]).toMatchObject({ kind: "incremental", fileCount: 1 });
       const followSpec = specs[specs.length - 1]!;
       expect(followSpec).toContain("Incremental Follow-Up Review");
       expect(followSpec).toContain("review EVERY incremental hunk below in full");

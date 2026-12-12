@@ -15,7 +15,7 @@ import { enforceReviewerRubricSeverityCap, resolveEffectiveRubrics } from "../..
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
 import {
-  buildReviewerSpec, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
+  buildReviewerSpec, reviewDiffMode, enforceRoundConvergenceFreeze, filterAlreadyOverruledFindings, formatFindingsForDisplay,
   hydratePriorBlockerAcceptanceCriteria, validateReviewerConclusionSemantics, type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { CaseRecord } from "../../../ports/store.js";
@@ -195,11 +195,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     const forceReview = boolFlag(args.flags, "force");
     if (!forceReview && !hasExplicitBase && latestBranchCase?.status === "pass" && latestBranchCase.lastReviewedSha === headSha && latestBranchCase.baseSha === baseSha) {
+      const scope = { kind: "already_passed", priorSha: headSha, fileCount: 0, reason: "The same commit and base already passed. No new review is needed." };
+      progress(scope.reason);
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription("Review passed (status synced)", latestBranchCase.caseId));
       const shortSha = headSha.slice(0, 7);
       return {
         ...okOutput("review", {
-          caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, alreadyPassed: true,
+          caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, scope, alreadyPassed: true,
           summary: `Commit ${shortSha} already passed review (${latestBranchCase.caseId}); synced forge status.`, findings: [], resolvedPriorIds: [], forgeStatus,
         }),
         plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha}, synced status)\n`,
@@ -211,6 +213,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       if (carry?.passedCase.lastReviewedSha) {
         const fromId = carry.passedCase.caseId, fromSha = carry.passedCase.lastReviewedSha, fromSha7 = fromSha.slice(0, 7);
         const carrySummary = `Carried forward PASS from ${fromId} (${fromSha7}); ${carry.sourceFileCount} non-generated file(s) identical.`;
+        const scope = { kind: "carried_forward", priorSha: fromSha, fileCount: 0, reason: carrySummary };
+        progress(scope.reason);
         recordInstant(caseId, "pass", 1, headSha, `Source patch unchanged after sync; carried forward pass from ${fromId} (${fromSha7})`, {
           baseSha, from: { ...carry.passedCase, createdAt: now }, now, ruleIndex: decision.ruleIndex,
           result: JSON.stringify({ verdict: "PASS", head_sha: headSha, summary: carrySummary, findings: [], resolved_prior_ids: [], carried_forward_from: fromId, carried_forward_from_sha: fromSha }),
@@ -219,7 +223,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, caseId));
         return {
           ...okOutput("review", {
-            caseId, round: 1, verdict: "PASS", headSha, carriedForward: true, carriedForwardFrom: fromId,
+            caseId, round: 1, verdict: "PASS", headSha, scope, carriedForward: true, carriedForwardFrom: fromId,
             carriedForwardFromSha: fromSha, sourceFileCount: carry.sourceFileCount, summary: carrySummary, findings: [], resolvedPriorIds: [], forgeStatus,
           }),
           plainText: `owlgate review: PASS (${caseId}, carried forward from ${fromId} ${fromSha7})\n`,
@@ -278,6 +282,17 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     }
     if (!reusableCase && !incrementalScope) { try { initialDiff = runPinnedDiff(repoRoot, baseSha, headSha); } catch {} }
 
+    const kind = reviewDiffMode({ round, lastReviewedSha: effectiveLastReviewedSha, incrementalScope });
+    const previous = effectiveLastReviewedSha?.slice(0, 7);
+    const scope = {
+      kind, priorSha: kind === "full" ? null : effectiveLastReviewedSha,
+      fileCount: kind === "full" ? changedPaths.length : incrementalChangedFiles.length,
+      reason: kind === "re_review" ? `Re-review · verify prior blockers and changes since ${previous}.`
+        : kind === "incremental" ? `Incremental review · ${previous} passed. Only subsequent changes need review.`
+        : forceReview ? "Full review · requested with --force."
+        : hasExplicitBase ? "Full review · an explicit comparison base was supplied."
+        : "Full review · no eligible prior review covers this range.",
+    };
     const basePolicyForRubrics = loadPolicyForRef(repoRoot, baseSha, envOpt);
     const trustedRubricPolicy = basePolicyForRubrics.ok ? basePolicyForRubrics.policy : policy;
     const rubricCatalog = loadRubricCatalog({ repoRoot, repoMode: "git_ref", gitRef: baseSha, ...(ctx.env ? { env: ctx.env } : {}) });
@@ -324,6 +339,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
     progress(`Round ${round} · ${decision.pick.agent}/${decision.pick.model} · ${isReuse ? "reuse session" : "new session"}`);
+    progress(`${scope.reason} ${scope.fileCount} file(s) in the diff.`);
     const workerTitle = formatWorkerTerminalTitle("review", round);
     const retainReviewer = async (dispatchId: string) => {
       if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
@@ -429,7 +445,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const baseData = {
         caseId, round, headSha, summary: conclusion.summary, findings: conclusion.findings, resolvedPriorIds: conclusion.resolved_prior_ids,
         agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, crossFamily: decision.pick.crossFamily,
-        terminalHandle: activeTerminal, reusedSession: isReuse,
+        terminalHandle: activeTerminal, reusedSession: isReuse, scope,
       };
       const closeSettled = () => teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds), terminalHandle: activeTerminal, settled: true });
 
@@ -453,7 +469,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
         else if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
-        return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, verdict: "BLOCK", findings: conclusion.findings, forgeStatus }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
+        return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, forgeStatus }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
       }
 
       store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
@@ -470,15 +486,15 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         badgeSettled = true;
         forgeFinalized = true;
         if (arb.outcome === "pass_by_arbitration") {
-          return { ...okOutput("review", { caseId, round, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message }), plainText: `owlgate review: PASS (${arb.message})\n` };
+          return { ...okOutput("review", { caseId, round, scope, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message }), plainText: `owlgate review: PASS (${arb.message})\n` };
         }
         if (arb.outcome === "escalate_human") {
-          return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
+          return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, scope, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
         }
         const recovery = arb.outcome === "error" ? "Check the arbitration result with `owlgate status`." : FIX_BLOCKERS;
         return {
           exitCode: arb.exitCode === 0 ? 1 : arb.exitCode,
-          output: okOutput("review", { caseId, round, verdict: "BLOCK", recovery, headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
+          output: okOutput("review", { caseId, round, scope, verdict: "BLOCK", recovery, headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
           plainText: withSkipFooter([`owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`, arb.message, formatFindingsForDisplay(conclusion.findings)], recovery),
         };
       }
