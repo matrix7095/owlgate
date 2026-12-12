@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type * as CommandSpecModule from "../src/apps/cli/command-spec.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -56,8 +57,13 @@ export interface DocsConsistencyInput {
     readonly files: ReadonlySet<string>;
   };
   readonly cliCommands: readonly string[];
+  readonly commandSpecs?: Readonly<
+    Record<string, { readonly subcommands?: readonly { readonly name: string; readonly aliases?: readonly string[] }[] }>
+  >;
+  readonly getCommandKnownFlags?: (command: string, subcommand?: string) => readonly string[];
   readonly readmeEn: string;
   readonly readmeZh: string;
+  readonly skillDoc?: string;
   readonly manifest: {
     readonly description?: unknown;
     readonly icon?: unknown;
@@ -215,12 +221,68 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export interface DocumentedCliInvocation {
+  readonly command: string;
+  readonly rawSubcommand?: string;
+  readonly flags: readonly string[];
+}
+
+const SHELL_FENCE_LANGS = new Set(["", "bash", "sh", "shell", "zsh", "console", "text", "powershell", "pwsh", "ps1"]);
+
+function parseInvocationSegment(segment: string): DocumentedCliInvocation | null {
+  const m = /\bowlgate\s+([A-Za-z0-9<>._-]+)(.*)$/.exec(segment);
+  if (!m) return null;
+  const command = m[1]!;
+  if (command.startsWith("<") || command.startsWith("$") || command.startsWith(".") || BUILTIN_CLI_TOKENS.has(command)) {
+    return null;
+  }
+  const rest = m[2] ?? "";
+  const firstToken = /^\s+([^\s]+)/.exec(rest)?.[1];
+  const rawSubcommand = firstToken && /^[a-z][a-z0-9-]*$/.test(firstToken) ? firstToken : undefined;
+  const flags: string[] = [];
+  for (const fm of rest.matchAll(/(?:^|[\s\[(|\\])--([a-z][a-z0-9-]*)(?=$|[\s\]|)=.,;:"'\\])/g)) {
+    if (fm[1]) flags.push(fm[1]);
+  }
+  return { command, ...(rawSubcommand ? { rawSubcommand } : {}), flags };
+}
+
+function splitCommandSegments(line: string): readonly string[] {
+  return line.split(/\s*(?:&&|\|\||;)\s*|\s+\|\s+(?=(?:owlgate|jq|cat|grep|head|tail|tee|sed|awk|wc)\b)/);
+}
+
+export function extractDocumentedCliInvocations(markdown: string): DocumentedCliInvocation[] {
+  const found: DocumentedCliInvocation[] = [];
+  const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
+  for (const match of markdown.matchAll(fenceRe)) {
+    const lang = (match[1] ?? "").trim().toLowerCase();
+    if (!SHELL_FENCE_LANGS.has(lang)) continue;
+    for (const rawLine of (match[2] ?? "").split(/\r?\n/)) {
+      const stripped = rawLine.trim().replace(/^(?:\$|PS(?:[^>]*)?>|>)\s+/, "");
+      if (!stripped || stripped.startsWith("#")) continue;
+      for (const seg of splitCommandSegments(stripped)) {
+        const parsed = parseInvocationSegment(seg);
+        if (parsed) found.push(parsed);
+      }
+    }
+  }
+  const withoutFences = markdown.replace(fenceRe, "");
+  for (const spanMatch of withoutFences.matchAll(/`([^`\r\n]+)`/g)) {
+    const span = spanMatch[1] ?? "";
+    if (!/\bowlgate\s+/.test(span)) continue;
+    for (const seg of splitCommandSegments(span)) {
+      const parsed = parseInvocationSegment(seg);
+      if (parsed) found.push(parsed);
+    }
+  }
+  return found;
+}
+
 function extractInvokedCliCommands(markdown: string): string[] {
   const found: string[] = [];
   const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
   for (const match of markdown.matchAll(fenceRe)) {
     const lang = (match[1] ?? "").trim().toLowerCase();
-    if (lang && !["bash", "sh", "shell", "zsh", "console", "text", "powershell", "pwsh", "ps1"].includes(lang)) {
+    if (!SHELL_FENCE_LANGS.has(lang)) {
       continue;
     }
     const body = match[2] ?? "";
@@ -261,6 +323,36 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     for (const invoked of extractInvokedCliCommands(content)) {
       if (!commandSet.has(invoked)) {
         errors.push(`${label} code block invokes unknown command \`owlgate ${invoked}\`.`);
+      }
+    }
+  }
+
+  if (input.getCommandKnownFlags) {
+    const flagDocs: Array<readonly [string, string, boolean]> = [
+      ["README.md", input.readmeEn, false],
+      ["README.zh-CN.md", input.readmeZh, false],
+      ...(input.skillDoc !== undefined ? [["skills/owlgate/SKILL.md", input.skillDoc, true] as const] : []),
+    ];
+    for (const [label, content, checkUnknownCmd] of flagDocs) {
+      for (const inv of extractDocumentedCliInvocations(content)) {
+        if (!commandSet.has(inv.command)) {
+          if (checkUnknownCmd) {
+            errors.push(`${label} references unknown command \`owlgate ${inv.command}\`.`);
+          }
+          continue;
+        }
+        const subs = input.commandSpecs?.[inv.command]?.subcommands;
+        const matchedSub = inv.rawSubcommand
+          ? subs?.find((s) => s.name === inv.rawSubcommand || s.aliases?.includes(inv.rawSubcommand!))?.name
+          : undefined;
+        const known = new Set(input.getCommandKnownFlags(inv.command, matchedSub));
+        for (const flag of inv.flags) {
+          if (!known.has(flag)) {
+            errors.push(
+              `${label} documents unknown flag \`--${flag}\` for \`owlgate ${inv.command}${matchedSub ? ` ${matchedSub}` : ""}\`.`,
+            );
+          }
+        }
       }
     }
   }
@@ -392,11 +484,18 @@ function checkOpenShowcasePr(repoDir: string): { readonly hasOpenSyncPr: boolean
   }
 }
 
-function readLocalRepoDocsCheck(repoDir: string): DocsConsistencyResult {
-  const dispatchSource = readFileSync(join(repoDir, "src/apps/cli/dispatch.ts"), "utf8");
-  const cliCommands = extractCliCommandsFromDispatch(dispatchSource);
+async function loadCliCommandSpecModule(): Promise<typeof CommandSpecModule> {
+  const specUrl = new URL("../src/apps/cli/command-spec.ts", import.meta.url).href;
+  return (await import(specUrl)) as typeof CommandSpecModule;
+}
+
+async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyResult> {
+  const { CLI_COMMAND_SPECS, getCommandKnownFlags } = await loadCliCommandSpecModule();
+  const cliCommands = Object.keys(CLI_COMMAND_SPECS);
   const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
   const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
+  const skillPath = join(repoDir, "skills/owlgate/SKILL.md");
+  const skillDoc = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : undefined;
   const manifest = JSON.parse(readFileSync(join(repoDir, "orca-plugin.json"), "utf8")) as {
     readonly description?: unknown;
     readonly icon?: unknown;
@@ -412,7 +511,18 @@ function readLocalRepoDocsCheck(repoDir: string): DocsConsistencyResult {
     gettingStarted: readFileSync(join(repoDir, "docs/guide/getting-started.md"), "utf8"),
     files: new Set(files.filter((file) => file && existsSync(join(repoDir, file)))),
   };
-  return checkDocsConsistency({ cliCommands, readmeEn, readmeZh, manifest, iconPng, coverPng, guides });
+  return checkDocsConsistency({
+    cliCommands,
+    commandSpecs: CLI_COMMAND_SPECS,
+    getCommandKnownFlags,
+    readmeEn,
+    readmeZh,
+    ...(skillDoc !== undefined ? { skillDoc } : {}),
+    manifest,
+    iconPng,
+    coverPng,
+    guides,
+  });
 }
 
 function computeMinorAgeDays(repoDir: string, syncedVersion: string | null, ref: string): number | null {
@@ -436,10 +546,10 @@ function computeMinorAgeDays(repoDir: string, syncedVersion: string | null, ref:
   return Math.max(0, (Date.now() - ts) / (1000 * 60 * 60 * 24));
 }
 
-function buildBrief(repoDir: string): Record<string, unknown> {
+async function buildBrief(repoDir: string): Promise<Record<string, unknown>> {
   const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8")) as { readonly version?: string };
   const currentVersion = pkg.version ?? "0.0.0";
-  const check = readLocalRepoDocsCheck(repoDir);
+  const check = await readLocalRepoDocsCheck(repoDir);
   const syncedTag = check.syncedVersion ? `v${check.syncedVersion}` : null;
   const baseRef =
     (syncedTag && tryRunGit(repoDir, ["rev-parse", "--verify", syncedTag]) ? syncedTag : null) ??
@@ -506,11 +616,11 @@ function parseArgs(argv: readonly string[]): {
   return { mode, repoDir, weeklyDay, timeZone, json, noFetch, skipPrCheck };
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
 
   if (args.mode === "check") {
-    const res = readLocalRepoDocsCheck(args.repoDir);
+    const res = await readLocalRepoDocsCheck(args.repoDir);
     if (args.json) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
@@ -525,7 +635,7 @@ function main(): void {
   }
 
   if (args.mode === "brief") {
-    const brief = buildBrief(args.repoDir);
+    const brief = await buildBrief(args.repoDir);
     console.log(JSON.stringify(brief, null, 2));
     return;
   }
@@ -585,5 +695,5 @@ function main(): void {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main();
+  void main();
 }
