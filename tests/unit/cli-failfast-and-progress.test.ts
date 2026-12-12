@@ -15,7 +15,7 @@ let tplRepo: string | null = null;
 afterAll(() => { if (tplRepo) { rmSync(tplRepo, { recursive: true, force: true }); tplRepo = null; } });
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const noopForge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: true, manualSteps: [] }), getPullRequest: async () => null };
-function createGitRepo(): string {
+const createGitRepo = (): string => {
   if (!tplRepo) {
     const t = mkdtempSync(join(tmpdir(), "owlgate-cli-ff-tpl-"));
     git(t, "init", "--template=", "-b", "main"); git(t, "config", "user.email", "t@e.co"); git(t, "config", "user.name", "T");
@@ -23,10 +23,8 @@ function createGitRepo(): string {
     git(t, "checkout", "-b", "feat/ff"); writeFileSync(join(t, "app.ts"), "export const x = 2;\n"); git(t, "add", "."); git(t, "commit", "-m", "c2");
     tplRepo = t;
   }
-  const dir = mkdtempSync(join(tmpdir(), "owlgate-cli-ff-repo-"));
-  cpSync(tplRepo, dir, { recursive: true });
-  return dir;
-}
+  const dir = mkdtempSync(join(tmpdir(), "owlgate-cli-ff-repo-")); cpSync(tplRepo, dir, { recursive: true }); return dir;
+};
 
 describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Oracle progress", () => {
   it("fails fast outside Orca without probing models or creating SQLite, while allowing already_passed sync", async () => {
@@ -48,17 +46,16 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
     } finally { rmSync(repo, { recursive: true, force: true }); rmSync(stateDir, { recursive: true, force: true }); }
   });
 
-  it("validates --timeout and non-git directories cleanly without creating SQLite", async () => {
+  it("validates --timeout, non-git directories, and parallel listAvailableModels without creating SQLite", async () => {
     const nonGit = mkdtempSync(join(tmpdir(), "owlgate-cli-nongit-")), dbPath = join(nonGit, "ledger.sqlite"), planFile = join(nonGit, "plan.md");
     writeFileSync(planFile, "# Plan\n");
     try {
-      for (const argv of [["review", "--timeout", "0", "--json"], ["review", "--timeout", "-2", "--json"], ["review", "--timeout", "10abc", "--json"], ["review", "--timeout", "--json"]]) {
+      for (const [argv, help] of [
+        [["review", "--timeout", "0", "--json"], "review"], [["review", "--timeout", "-2", "--json"], "review"], [["review", "--timeout", "10abc", "--json"], "review"], [["review", "--timeout", "--json"], "review"],
+        [["oracle", "plan", planFile, "--timeout", "0", "--json"], "oracle plan"], [["oracle", "plan", planFile, "--timeout"], "oracle plan"], [["oracle", "decide", planFile, "--timeout", "abc", "--json"], "oracle decide"], [["oracle", "arbitrate", "rev-1", "--timeout", "-5", "--json"], "oracle arbitrate"],
+      ] as const) {
         const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
-        expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", "owlgate review --help", false]);
-      }
-      for (const [argv, help] of [[["oracle", "plan", planFile, "--timeout", "0", "--json"], "plan"], [["oracle", "plan", planFile, "--timeout"], "plan"], [["oracle", "decide", planFile, "--timeout", "abc", "--json"], "decide"], [["oracle", "arbitrate", "rev-1", "--timeout", "-5", "--json"], "arbitrate"]] as const) {
-        const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
-        expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", `owlgate oracle ${help} --help`, false]);
+        expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", `owlgate ${help} --help`, false]);
       }
       for (const argv of [["oracle", "plan", planFile, "--json"], ["dispute", "rev-1", "F1", "--reason", "r", "--json"], ["init", "--json"], ["doctor", "--json"], ["check-push", "--json"]]) {
         const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
@@ -66,16 +63,11 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
         expect(r.output.error?.message).toContain("--repo-root <dir>");
       }
       const revNonGit = await runCli(["review", "--json"], { cwd: nonGit, env: {}, v1DbPath: dbPath });
-      expect([revNonGit.exitCode, revNonGit.output.error?.code, existsSync(dbPath)]).toEqual([10, "COMMAND_ERROR", false]);
-      expect(revNonGit.output.error?.message).toContain("--repo-root <dir>");
+      expect([revNonGit.exitCode, revNonGit.output.error?.code, existsSync(dbPath), revNonGit.output.error?.message.includes("--repo-root <dir>")]).toEqual([10, "COMMAND_ERROR", false, true]);
       expect(formatCliStdout(await runCli(["oracle", "plan", planFile], { cwd: nonGit, env: {}, v1DbPath: dbPath, interactive: true }))).toContain("Next: Run `git status`.");
       const pipedErr = await runCli(["oracle", "plan", planFile], { cwd: nonGit, env: {}, v1DbPath: dbPath });
-      expect([pipedErr.plainText, validateCliOutput(JSON.parse(formatCliStdout(pipedErr))).ok]).toEqual([undefined, true]);
-      expect(failOracle("oracle", "RECURSIVE_GATE_BLOCKED", "worker", 2).output.error?.next_command).toBeUndefined();
+      expect([pipedErr.plainText, validateCliOutput(JSON.parse(formatCliStdout(pipedErr))).ok, failOracle("oracle", "RECURSIVE_GATE_BLOCKED", "w", 2).output.error?.next_command]).toEqual([undefined, true, undefined]);
     } finally { rmSync(nonGit, { recursive: true, force: true }); }
-  });
-
-  it("queries listAvailableModels concurrently across agents while preserving agent order", async () => {
     let inFlight = 0, maxInFlight = 0;
     const models = await listAvailableModels({
       listInstalledAgents: async () => [{ id: "claude", name: "C" }, { id: "codex", name: "X" }, { id: "gemini", name: "G" }],
@@ -121,8 +113,8 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
         const deadPlan = join(stateDir, "dead-plan.md"); writeFileSync(deadPlan, "# Plan\nV1.\n");
         const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: "oldhash", createdAt: now, updatedAt: now };
         store.upsertCase({ ...prevPlan, status: "running", round: 2 });
-        store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
-        store.setSetting("round-owner:plan-dead1:2", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));
+        store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", line: null, claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
+        store.setSetting("round-owner:plan-dead1", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));
       } finally { store.close(); }
       mode = "plan";
       const recRes = await runCli(["oracle", "plan", join(stateDir, "dead-plan.md"), "--json"], baseCtx);
