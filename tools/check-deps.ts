@@ -55,14 +55,18 @@ export function checkDependenciesPolicy(
   return { ok: errors.length === 0, errors, runtimeCount: runtimeNames.length };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+export function runDependenciesCheck(repoRoot: string = ROOT): DepPolicyResult {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
     scripts?: Record<string, string>;
   };
-  const doc = readFileSync(join(ROOT, "docs", "dependencies.md"), "utf8");
-  const res = checkDependenciesPolicy(pkg, doc);
+  const doc = readFileSync(join(repoRoot, "docs", "dependencies.md"), "utf8");
+  return checkDependenciesPolicy(pkg, doc);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const res = runDependenciesCheck(ROOT);
   if (!res.ok) {
     console.error("ERROR: Dependency policy check failed:");
     for (const err of res.errors) {

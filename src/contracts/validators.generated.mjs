@@ -17,6 +17,21 @@ function deepEq(a, b) {
   const ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every((k) => hasOwn(b, k) && deepEq(a[k], b[k]));
 }
+function cpAtLeast(v, target) {
+  if (target <= 1) return target <= 0 || v.length > 0;
+  if (v.length < target) return false;
+  if (v.length >= target * 2) return true;
+  let n = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    const c = v.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < v.length) {
+      const d = v.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i += 1;
+    }
+    if (++n >= target) return true;
+  }
+  return false;
+}
 function matchType(v, t) {
   if (t === "null") return v === null;
   if (t === "boolean") return typeof v === "boolean";
@@ -37,9 +52,9 @@ function resolveRef(root, ref) {
 function checkNode(root, s, v, ip, sp, errs) {
   if (s.$ref) { checkNode(root, resolveRef(root, s.$ref), v, ip, s.$ref, errs); return; }
   if (s.type !== undefined) {
-    const types = Array.isArray(s.type) ? s.type : [s.type];
-    if (!types.some((t) => matchType(v, t))) {
-      errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + types.join(",") });
+    const ok = typeof s.type === "string" ? matchType(v, s.type) : s.type.some((t) => matchType(v, t));
+    if (!ok) {
+      errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + (typeof s.type === "string" ? s.type : s.type.join(",")) });
       return;
     }
   }
@@ -50,10 +65,10 @@ function checkNode(root, s, v, ip, sp, errs) {
     errs.push({ instancePath: ip, schemaPath: sp + "/enum", keyword: "enum", params: { allowedValues: s.enum }, message: "must be equal to one of the allowed values" });
   }
   if (typeof v === "string") {
-    if (s.minLength !== undefined && [...v].length < s.minLength) {
+    if (s.minLength !== undefined && !cpAtLeast(v, s.minLength)) {
       errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" });
     }
-    if (s.maxLength !== undefined && [...v].length > s.maxLength) {
+    if (s.maxLength !== undefined && cpAtLeast(v, s.maxLength + 1)) {
       errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" });
     }
     if (s.pattern !== undefined && !getRx(s.pattern).test(v)) {
