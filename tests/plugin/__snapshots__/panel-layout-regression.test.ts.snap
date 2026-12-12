@@ -6,7 +6,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "运行中"
       Box
@@ -351,7 +352,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "Active"
       Box
@@ -552,7 +554,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "Active"
       Box
@@ -578,20 +581,23 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Text[muted truncate] "2 project(s) · 3 worktree(s)"
             Box
               Badge[tone="danger"] "1 human"
-          Box[columns=3]
-            Stack
-              Text[muted] "Time"
-              Text[weight="semibold" truncate] "36m58s"
-            Stack
-              Text[muted] "Tokens"
-              Text[weight="semibold" truncate] "18.1M tok"
-            Stack
-              Text[muted] "Issues"
-              Row
-                Box
-                  Text[weight="semibold"] "3 left ·"
-                Box
-                  Text[tone="success" weight="semibold" truncate] "3 fixed"
+          Row
+            Box
+              Stack
+                Text[muted] "Time"
+                Text[weight="semibold" truncate] "36m58s"
+            Box
+              Stack
+                Text[muted] "Tokens"
+                Text[weight="semibold" truncate] "18.1M tok"
+            Box
+              Stack
+                Text[muted] "Issues"
+                Row
+                  Box
+                    Text[weight="semibold"] "3 left ·"
+                  Box
+                    Text[tone="success" weight="semibold" truncate] "3 fixed"
         Row
           Text[muted] "1 running"
           Text[tone="success" weight="medium"] "1 passed"
@@ -645,7 +651,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "运行中"
       Box
@@ -673,20 +680,23 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Row
                 Spinner[label="1 进行中"]
                 Text[tone="neutral" weight="semibold"] "1 进行中"
-          Box[columns=3]
-            Stack
-              Text[muted] "耗时"
-              Text[weight="semibold" truncate] "27m58s"
-            Stack
-              Text[muted] "消耗"
-              Text[weight="semibold" truncate] "15.0M tok"
-            Stack
-              Text[muted] "问题"
-              Row
-                Box
-                  Text[weight="semibold"] "剩 2 ·"
-                Box
-                  Text[tone="success" weight="semibold" truncate] "修 3"
+          Row
+            Box
+              Stack
+                Text[muted] "耗时"
+                Text[weight="semibold" truncate] "27m58s"
+            Box
+              Stack
+                Text[muted] "消耗"
+                Text[weight="semibold" truncate] "15.0M tok"
+            Box
+              Stack
+                Text[muted] "问题"
+                Row
+                  Box
+                    Text[weight="semibold"] "剩 2 ·"
+                  Box
+                    Text[tone="success" weight="semibold" truncate] "修 3"
         Separator
         List[label="项目 owlgate"]
           ListItem[current]
@@ -794,7 +804,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "运行中"
       Box
@@ -822,25 +833,28 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Row
                 Spinner[label="进行中"]
                 Text[tone="neutral" weight="semibold"] "进行中"
-          Box[columns=3]
-            Stack
-              Text[muted] "耗时"
-              Text[weight="semibold" truncate] "13m49s"
-            Stack
-              Text[muted] "消耗"
-              Text[weight="semibold" truncate] "7.6M tok"
-            Stack
-              Text[muted] "问题"
-              Row
-                Box
-                  Text[weight="semibold"] "剩 2 ·"
-                Box
-                  Text[tone="success" weight="semibold" truncate] "修 1"
+          Row
+            Box
+              Stack
+                Text[muted] "耗时"
+                Text[weight="semibold" truncate] "13m49s"
+            Box
+              Stack
+                Text[muted] "消耗"
+                Text[weight="semibold" truncate] "7.6M tok"
+            Box
+              Stack
+                Text[muted] "问题"
+                Row
+                  Box
+                    Text[weight="semibold"] "剩 2 ·"
+                  Box
+                    Text[tone="success" weight="semibold" truncate] "修 1"
           Row
             Text[muted] "改动"
             Text[muted] "未提交 · 12 个文件 ·"
-            Text[tone="success" weight="semibold"] "+4,889"
-            Text[tone="danger" weight="semibold"] "-1,659"
+            Text[muted] "+4,889"
+            Text[muted] "-1,659"
         Separator
         Stack
           Stack
@@ -938,7 +952,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Heading "OwlGate"
+          Box
+            Heading "OwlGate"
           Box[background="success" border="success" radius="full"]
             Text[tone="success" weight="medium"] "Active"
       Box

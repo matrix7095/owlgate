@@ -180,7 +180,8 @@ export default function Panel() {
     onRetry: () => void refreshSnapshot(undefined, true),
     onInstallCli: () => installHostCli(repoPath, locale),
   });
-  const hasAnyAccentPrimary = footerOwnsAccent || Boolean(persistentNotice?.hasAccentPrimary);
+  const footerUpgradeOwnsAccent = Boolean(!snap?.cliMissing && cliIsOutdated && !footerOwnsAccent && !persistentNotice?.hasAccentPrimary);
+  const hasAnyAccentPrimary = footerOwnsAccent || footerUpgradeOwnsAccent || Boolean(persistentNotice?.hasAccentPrimary);
 
   const conflictRetry = read(conflictRetryAtom);
   const conflictRetryReady = Boolean(conflictRetry && conflictRetry.hostId === hostId && conflictRetry.scopeKey === scopeKey && hostReady && !isBusy && !scopeLoading && activePol);
@@ -264,14 +265,14 @@ export default function Panel() {
       <Box direction="column" gap="xs" shrink={false}>
         <SplitRow>
           <Grow>
-            <HRow wrap={headerStatus.countdown === true}>
-              <Heading level={2}>OwlGate</Heading>
-              <Chip tone={headerStatus.tone} label={headerStatus.text} pill fit={headerStatus.countdown === true} />
+            <HRow wrap={headerStatus.countdown === true || headerStatus.text.length > 8}>
+              <NoShrink><Heading level={2}>OwlGate</Heading></NoShrink>
+              <Chip tone={headerStatus.tone} label={headerStatus.text} pill fit={headerStatus.countdown === true || headerStatus.text.length > 8} />
             </HRow>
           </Grow>
           <NoShrink>
             <HRow>
-              <Box maxWidth={124} shrink={false}>
+              <Box maxWidth={100} shrink={false}>
                 <Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={(v: string) => void switchHost(v, { manual: true })} />
               </Box>
               <GhostIcon
@@ -403,6 +404,7 @@ export default function Panel() {
             activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={read(expandedStepAtom)}
             jumpingStepKey={read(jumpingStepKeyAtom)} reviewingCaseId={read(reviewingCaseIdAtom)} models={models} isStaleSnapshot={isStaleSnapshot}
             hideInlineStale={persistentNotice?.kind === "stale"}
+            suppressAccentPrimary={hasAnyAccentPrimary}
             lastSuccessClock={lastTimelineSync ? formatClockTime(lastTimelineSync, locale) : null}
             emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
             locale={locale} localePref={localePref}

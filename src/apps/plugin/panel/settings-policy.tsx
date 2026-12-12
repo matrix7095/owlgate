@@ -96,12 +96,12 @@ export function SettingsPolicyView(p: {
   }
 
   const rawRepos = snap.repos ?? [];
-  const findRepoEntry = (targetPath: string | null | undefined): { readonly path: string; readonly name: string } | null => {
+  const findRepoEntry = (targetPath: string | null | undefined): { readonly path: string; readonly name: string; readonly hasOverride?: boolean } | null => {
     const normP = normalizeWorktreePath(targetPath);
     if (!normP) return null;
     for (const r of rawRepos) {
-      if (normalizeWorktreePath(r.path) === normP) return { path: r.path, name: r.name };
-      if (r.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP)) return { path: r.path, name: r.name };
+      if (normalizeWorktreePath(r.path) === normP) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
+      if (r.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP)) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
     }
     return null;
   };
@@ -109,7 +109,7 @@ export function SettingsPolicyView(p: {
   const workspaceRepo =
     (activeWtSummary?.hostId === hostId ? (findRepoEntry(activeWtSummary.path) ?? findRepoEntry(activeWtSummary.repoRoot)) : null)
     ?? findRepoEntry(snap.repoRoot)
-    ?? (rawRepos[0] ? { path: rawRepos[0].path, name: rawRepos[0].name } : null);
+    ?? (rawRepos[0] ? { path: rawRepos[0].path, name: rawRepos[0].name, ...(rawRepos[0].hasOverride === true ? { hasOverride: true } : {}) } : null);
   const currentRepo = !isGlobalScope
     ? (findRepoEntry(scopeKey) ?? { path: scopeKey, name: resolveWorktreeDisplayName(scopeKey) })
     : workspaceRepo;
@@ -196,7 +196,7 @@ export function SettingsPolicyView(p: {
         />
         {switchableWorkspaceRepo ? (
           <SplitRow wrap>
-            <Muted>{m.settings_editing_repo({ name: activeRepoDisplayName ?? scopeKey }, lo)}</Muted>
+            <Muted>{m.settings_editing_repo({ name: currentRepo?.hasOverride ? m.settings_repo_override_opt({ name: currentRepo.name }, lo) : (activeRepoDisplayName ?? scopeKey) }, lo)}</Muted>
             <Button variant="ghost" tone="accent" size="xs" disabled={isBusy} onPress={() => onSwitchScopeSegment(switchableWorkspaceRepo.value)}>
               {m.settings_switch_repo({ name: switchableWorkspaceRepo.name }, lo)}
             </Button>

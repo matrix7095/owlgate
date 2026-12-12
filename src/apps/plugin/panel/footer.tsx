@@ -67,7 +67,7 @@ export function PanelFooter(p: {
         </Box>
       ) : null}
       {drawerActive ? (
-        <Box direction="column" gap="xs" padding="sm" radius="md" background="muted" border>
+        <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border>
           <SplitRow>
             <Text size="xs" weight="semibold">{m.delegation_drawer_title({}, lo)}</Text>
             <GhostIcon icon="close" label={m.delegation_drawer_close({}, lo)} onPress={onCloseLeaseDrawer} />
@@ -83,6 +83,7 @@ export function PanelFooter(p: {
             }))}
           />
           <Segmented
+            columns={1}
             items={[
               {
                 id: "repo",
