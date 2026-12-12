@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Policy layer for Oracle + Reviewer workflows, composable rubrics, and bounded delegation on Orca.",
   "author": {
     "name": "matrix7095",
