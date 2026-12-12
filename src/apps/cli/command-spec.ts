@@ -39,6 +39,7 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
   init: cmd("init", "init", "Setup", "Generate .owlgate/policy.yaml, install pre-push hook, and configure required check", "owlgate init [--repo-root <dir>] [--json]", ["owlgate init", "owlgate init --json"], { flags: [F_REPO_ROOT] }),
   doctor: cmd("doctor", "doctor", "Setup", "Check Orca version, available models, candidate chains, forge permissions, and hooks", "owlgate doctor [--repo-root <dir>] [--json]", ["owlgate doctor", "owlgate doctor --json"], { flags: [F_REPO_ROOT] }),
   review: cmd("review", "review", "Review & Resolve", "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)", "owlgate review [--base <ref>] [--pr <id>] [--force] [--timeout <minutes>] [--from <handle>] [--repo-root <dir>] [--skip --reason <text>] [--json]", ["owlgate review", "owlgate review --base origin/main", 'owlgate review --skip --reason "Emergency hotfix authorized by owner"'], {
+    maxPositionals: 1,
     flags: [sFlag("base", "<ref>", "Explicit comparison base commit or branch"), sFlag("pr", "<number|url>", "Pull request number or URL to resolve base branch"), F_FORCE, F_TIMEOUT, F_FROM, F_REPO_ROOT, bFlag("skip", "Record an authorized manual review skip (requires --reason)"), sFlag("reason", "<text>", "Mandatory justification when running with --skip")],
   }),
   oracle: cmd("oracle", "oracle <plan|decide|arbitrate>", "Plan & Policy", "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)", "owlgate oracle <plan <file> | decide <options-file> | arbitrate <case_id>> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle plan /tmp/plan.md", "owlgate oracle decide /tmp/options.yaml", "owlgate oracle arbitrate rev-1a2b3c4d"], {
@@ -49,7 +50,7 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
       sub("arbitrate", "Escalate open blocking Reviewer findings on a case to Oracle arbitration", "owlgate oracle arbitrate <case_id> [--from <handle>] [--timeout <minutes>] [--repo-root <dir>] [--json]", ["owlgate oracle arbitrate rev-1a2b3c4d"]),
     ],
   }),
-  dispute: cmd("dispute", "dispute <case_id> <finding_id>", "Review & Resolve", "Dispute a Reviewer finding and escalate to Oracle arbitration", "owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate] [--from <handle>] [--repo-root <dir>] [--json]", ['owlgate dispute rev-1a2b3c4d F1 --reason "Validated at adapter boundary"', 'owlgate dispute rev-1a2b3c4d F1 --reason "Per ADR-0006" --arbitrate'], { flags: [sFlag("reason", "<text>", "Technical explanation for disputing the finding"), bFlag("arbitrate", "Immediately trigger Oracle arbitration after recording the dispute"), F_FROM, F_REPO_ROOT] }),
+  dispute: cmd("dispute", "dispute <case_id> <finding_id>", "Review & Resolve", "Dispute a Reviewer finding and escalate to Oracle arbitration", "owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate] [--from <handle>] [--repo-root <dir>] [--json]", ['owlgate dispute rev-1a2b3c4d F1 --reason "Validated at adapter boundary"', 'owlgate dispute rev-1a2b3c4d F1 --reason "Per ADR-0006" --arbitrate'], { maxPositionals: 3, flags: [sFlag("reason", "<text>", "Technical explanation for disputing the finding"), bFlag("arbitrate", "Immediately trigger Oracle arbitration after recording the dispute"), F_FROM, F_REPO_ROOT] }),
   policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], {
     requireSubcommand: true,
     subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])],
@@ -67,7 +68,7 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
     ],
   }),
   presence: cmd("presence", "presence [subcommand]", "Delegation & Ops", "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)", "owlgate presence [status | resting [--for <dur> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]", ["owlgate presence status", "owlgate presence resting --for 4h --repo", "owlgate presence online"], {
-    defaultSubcommand: "status", invalidSubcommandCode: "INVALID_PRESENCE", flags: [F_REPO_ROOT],
+    defaultSubcommand: "status", invalidSubcommandCode: "INVALID_PRESENCE", maxPositionals: 2, flags: [F_REPO_ROOT],
     subcommands: [
       sub("status", "Show current presence state, active lease, and delegation route", "owlgate presence status [--repo-root <dir>] [--json]", ["owlgate presence status"], undefined, ["show"]),
       sub("resting", "Grant a TTL-bounded L1 Oracle delegation lease", "owlgate presence resting [--for <duration> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] [--repo-root <dir>] [--json]", ["owlgate presence resting --for 4h --repo", "owlgate presence resting --until 09:00 --global --max-decisions 3"], [sFlag("for", "<duration>", "Lease duration (e.g. 2h, 8h, 30m)"), sFlag("until", "<HH:MM>", "Wall-clock expiry time in configured timezone (e.g. 09:00)"), bFlag("repo", "Scope lease to the current repository only"), bFlag("global", "Scope lease globally across repositories (default)"), sFlag("max-decisions", "<n>", "Maximum delegated L1 decisions permitted under this lease")]),
@@ -77,7 +78,7 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
     ],
   }),
   "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], {
-    flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")],
+    maxPositionals: 2, flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")],
   }),
   pause: cmd("pause", "pause", "Delegation & Ops", "Pause new Reviewer/Oracle dispatches", "owlgate pause [--json]", ["owlgate pause"], { strictFlags: true, maxPositionals: 1 }),
   resume: cmd("resume", "resume", "Delegation & Ops", "Resume paused dispatches", "owlgate resume [--json]", ["owlgate resume"], { strictFlags: true, maxPositionals: 1 }),
@@ -141,6 +142,11 @@ function buildFlagTables() {
 const { alwaysBool: ALWAYS_BOOLEAN_FLAGS, valueFlags: KNOWN_VALUE_FLAGS, perCmdBool: COMMAND_BOOLEAN_FLAGS } = buildFlagTables();
 const DEFAULT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([...ALWAYS_BOOLEAN_FLAGS, "version"]);
 export const sanitizeCliInline = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+export function parseBooleanLiteralToken(raw: string | undefined): "true" | "false" | undefined {
+  if (raw === undefined) return undefined;
+  const l = raw.toLowerCase();
+  return l === "true" || l === "false" ? l : undefined;
+}
 
 export function detectCliCommand(argv: readonly string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -149,7 +155,10 @@ export function detectCliCommand(argv: readonly string[]): string | undefined {
     if (!t.startsWith("--")) return t;
     if (t.includes("=")) continue;
     const k = t.slice(2);
-    if (k === "version" || ALWAYS_BOOLEAN_FLAGS.has(k)) continue;
+    if (k === "version" || ALWAYS_BOOLEAN_FLAGS.has(k)) {
+      if (k !== "json" && k !== "help" && parseBooleanLiteralToken(argv[i + 1]) !== undefined) i += 1;
+      continue;
+    }
     if (KNOWN_VALUE_FLAGS.has(k) && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--")) i += 1;
   }
   return undefined;
@@ -214,9 +223,17 @@ function collectRawFlagTokens(argv: readonly string[], boolFlags: ReadonlySet<st
     if (t === "--json") { out.push({ name: "json", rawValue: true }); continue; }
     if (!t.startsWith("--")) continue;
     const eq = t.indexOf("=");
-    if (eq !== -1) { out.push({ name: t.slice(2, eq), rawValue: t.slice(eq + 1) }); continue; }
+    if (eq !== -1) {
+      const k = t.slice(2, eq), v = t.slice(eq + 1);
+      out.push({ name: k, rawValue: k !== "json" && k !== "help" && boolFlags.has(k) ? (parseBooleanLiteralToken(v) ?? v) : v });
+      continue;
+    }
     const k = t.slice(2), next = argv[i + 1];
-    if (!boolFlags.has(k) && next !== undefined && !next.startsWith("--")) { out.push({ name: k, rawValue: next }); i += 1; }
+    if (boolFlags.has(k)) {
+      const lit = k !== "json" && k !== "help" ? parseBooleanLiteralToken(next) : undefined;
+      if (lit !== undefined) { out.push({ name: k, rawValue: lit }); i += 1; }
+      else out.push({ name: k, rawValue: true });
+    } else if (next !== undefined && !next.startsWith("--")) { out.push({ name: k, rawValue: next }); i += 1; }
     else out.push({ name: k, rawValue: true });
   }
   return out;
@@ -268,8 +285,15 @@ export function validateCliInvocation(commandName: string, argv: readonly string
   }
 
   for (const [name, occ] of byName) {
+    if (name === "json" || name === "help") {
+      const valued = occ.find((o) => typeof o.rawValue === "string");
+      if (valued && typeof valued.rawValue === "string") {
+        return err("INVALID_ARGUMENT", `Unexpected value for global flag "--${name}=${sanitizeCliInline(valued.rawValue)}". Usage: ${usage}`, helpCmd);
+      }
+      continue;
+    }
     const fSpec = activeFlags.get(name);
-    if (!fSpec || name === "json" || name === "help") continue;
+    if (!fSpec) continue;
     if (fSpec.kind === "boolean") {
       if (spec.strictFlags && occ.length > 1) return err("INVALID_ARGUMENT", `Expected at most one --${name} flag. Usage: ${usage}`, helpCmd);
       const bad = occ.find((o) => typeof o.rawValue === "string" && (spec.strictFlags || (o.rawValue !== "true" && o.rawValue !== "false")));

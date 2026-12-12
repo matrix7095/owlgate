@@ -1,6 +1,6 @@
 import { validateCliOutput, type CliOutput } from "../../contracts/index.js";
 import { PROTOCOL_VERSION } from "../../kernel/index.js";
-import { detectCliCommand, getCommandBooleanFlags } from "./command-spec.js";
+import { detectCliCommand, getCommandBooleanFlags, parseBooleanLiteralToken } from "./command-spec.js";
 
 export interface ParsedArgs { readonly positionals: readonly string[]; readonly flags: ReadonlyMap<string, string | boolean>; readonly json: boolean; }
 export const requestsHelp = (argv: readonly string[]) => argv.includes("--help") || argv.includes("-h");
@@ -14,10 +14,16 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     if (t === "--json") { json = true; continue; }
     if (!t.startsWith("--")) { positionals.push(t); continue; }
     const eq = t.indexOf("=");
-    if (eq !== -1) flags.set(t.slice(2, eq), t.slice(eq + 1));
-    else {
+    if (eq !== -1) {
+      const k = t.slice(2, eq), v = t.slice(eq + 1);
+      flags.set(k, k !== "json" && k !== "help" && boolFlags.has(k) ? (parseBooleanLiteralToken(v) ?? v) : v);
+    } else {
       const k = t.slice(2), next = argv[i + 1];
-      if (!boolFlags.has(k) && next !== undefined && !next.startsWith("--")) { flags.set(k, next); i += 1; }
+      if (boolFlags.has(k)) {
+        const lit = k !== "json" && k !== "help" ? parseBooleanLiteralToken(next) : undefined;
+        if (lit !== undefined) { flags.set(k, lit); i += 1; }
+        else flags.set(k, true);
+      } else if (next !== undefined && !next.startsWith("--")) { flags.set(k, next); i += 1; }
       else flags.set(k, true);
     }
   }

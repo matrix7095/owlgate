@@ -1,8 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isGeneratedArtifactPath } from "../src/kernel/policy.js";
+import { normalizeRepoPath } from "../src/kernel/utils.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
+
+const OWLGATE_REPO_GENERATED_PREFIXES = ["src/contracts/", "src/apps/plugin/i18n/generated/"] as const;
+
+export function isPrGovernanceGeneratedFile(rawFile: string): boolean {
+  const norm = normalizeRepoPath(rawFile.replace(/\{[^}]* => ([^}]*)\}/g, "$1").split(" => ").pop() ?? rawFile);
+  return isGeneratedArtifactPath(norm) || OWLGATE_REPO_GENERATED_PREFIXES.some((p) => norm.startsWith(p)) || norm.includes("__snapshots__");
+}
 
 export interface PrGovernanceResult {
   readonly ok: boolean;
@@ -80,16 +89,7 @@ function main(): void {
   let nonGeneratedLines = 0;
   for (const line of numstat) {
     const [added, deleted, file] = line.split("\t");
-    if (!file) continue;
-    if (
-      file.startsWith("src/contracts/") ||
-      file.startsWith("src/apps/plugin/i18n/generated/") ||
-      file.includes("__snapshots__") ||
-      file === "package-lock.json" ||
-      file === "pnpm-lock.yaml" ||
-      file === "bin/owlgate.bundle.mjs" ||
-      file === "bin/owlgate-worker.bundle.mjs"
-    ) {
+    if (!file || isPrGovernanceGeneratedFile(file)) {
       continue;
     }
     const a = Number.parseInt(added ?? "0", 10);

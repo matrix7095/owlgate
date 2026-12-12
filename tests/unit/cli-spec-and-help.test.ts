@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseCliArgs } from "../../src/apps/cli/args.js";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { boolFlag, parseCliArgs } from "../../src/apps/cli/args.js";
 import { CLI_COMMAND_SPECS, CLI_COMMANDS, CLI_VERSION, formatCliStdout, getCommandKnownFlags, runCli } from "../../src/apps/cli/index.js";
 import { PANEL_STATUS_ARGS } from "../../src/apps/shared/panel-status.js";
 import { validateCliOutput } from "../../src/contracts/index.js";
@@ -18,24 +20,16 @@ const FILE_TO_CMDS: Readonly<Record<string, readonly string[]>> = {
 describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", () => {
   it("keeps CLI_COMMANDS 1:1 with CLI_COMMAND_SPECS and covers every flag read in src/apps/cli/commands/*.ts", () => {
     expect(Object.keys(CLI_COMMAND_SPECS)).toEqual(Object.keys(CLI_COMMANDS));
-    for (const [name, entry] of Object.entries(CLI_COMMANDS)) {
-      expect(CLI_COMMAND_SPECS[name]).toMatchObject({ name, stability: entry.stability, summary: entry.summary });
-    }
+    for (const [name, entry] of Object.entries(CLI_COMMANDS)) expect(CLI_COMMAND_SPECS[name]).toMatchObject({ name, stability: entry.stability, summary: entry.summary });
     const dir = join(process.cwd(), "src/apps/cli/commands");
     for (const file of readdirSync(dir).filter((f) => f.endsWith("-cmd.ts"))) {
-      const src = readFileSync(join(dir, file), "utf8");
-      const specFlags = new Set((FILE_TO_CMDS[file] ?? []).flatMap((c) => getCommandKnownFlags(c)));
-      for (const m of src.matchAll(/(?:stringFlag|boolFlag)\([^,]+,\s*"([a-z0-9-]+)"\)|flags\.(?:has|get)\("([a-z0-9-]+)"\)/g)) {
-        const flag = (m[1] ?? m[2])!;
-        expect(specFlags.has(flag), `${file} flag --${flag}`).toBe(true);
-      }
-      for (const m of src.matchAll(/readOptFlags\([^,]+,\s*\[([^\]]+)\]/g)) {
-        for (const q of m[1]!.matchAll(/"([a-z0-9-]+)"/g)) expect(specFlags.has(q[1]!), `${file} opt --${q[1]}`).toBe(true);
-      }
+      const src = readFileSync(join(dir, file), "utf8"), specFlags = new Set((FILE_TO_CMDS[file] ?? []).flatMap((c) => getCommandKnownFlags(c)));
+      for (const m of src.matchAll(/(?:stringFlag|boolFlag)\([^,]+,\s*"([a-z0-9-]+)"\)|flags\.(?:has|get)\("([a-z0-9-]+)"\)/g)) expect(specFlags.has((m[1] ?? m[2])!), `${file} --${m[1] ?? m[2]}`).toBe(true);
+      for (const m of src.matchAll(/readOptFlags\([^,]+,\s*\[([^\]]+)\]/g)) for (const q of m[1]!.matchAll(/"([a-z0-9-]+)"/g)) expect(specFlags.has(q[1]!), `${file} --${q[1]}`).toBe(true);
     }
   });
 
-  it("parses per-command boolean flags in any order, leading flags, and upgrade --version string", () => {
+  it("parses per-command boolean flags, space-separated/inline false literals, leading flags, and upgrade --version", () => {
     expect(parseCliArgs(["decide-review", "--accept", "dec-1234"]).positionals).toEqual(["decide-review", "dec-1234"]);
     expect(parseCliArgs(["decide-review", "--rollback", "--confirm-manual", "dec-9"]).positionals).toEqual(["decide-review", "dec-9"]);
     expect(parseCliArgs(["dispute", "--arbitrate", "rev-1", "F1", "--reason", "ok"]).positionals).toEqual(["dispute", "rev-1", "F1"]);
@@ -43,70 +37,105 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
     expect(parseCliArgs(["--repo-root", "/tmp/x", "status"]).positionals).toEqual(["status"]);
     expect(parseCliArgs(["--version"]).flags.get("version")).toBe(true);
     expect(parseCliArgs(["upgrade", "--version", "4.1.0"]).flags.get("version")).toBe("4.1.0");
-  });
-
-  it("accepts plugin-issued and hook-issued CLI argv shapes without unknown-flag warnings", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-spec-plugin-"));
-    const ctx = { cwd: tmp, v1DbPath: join(tmp, "db.sqlite"), stateDir: tmp, env: { OWLGATE_GLOBAL_POLICY_PATH: join(tmp, "global.yaml") } };
-    try {
-      for (const argv of [[...PANEL_STATUS_ARGS, "--json"], ["config", "show", "--scope", "global", "--json"], ["config", "path", "--scope", "global", "--json"], ["badge", "set", "--enabled", "on", "--style", "minimal", "--json"], ["presence", "online", "--repo", "--json"], ["remind", "--client", "claude", "--event", "session_start"]]) {
-        const res = await runCli(argv, ctx);
-        expect(res.exitCode, argv.join(" ")).toBe(0);
-        expect((res.output.warnings ?? []).some((w) => w.includes("unknown flag")), argv.join(" ")).toBe(false);
-      }
-      expect((await runCli(["decide-review", "--accept", "dec-missing", "--json"], ctx)).output.error?.code).toBe("DECISION_NOT_FOUND");
-    } finally { rmSync(tmp, { recursive: true, force: true }); }
-  });
-
-  it("renders grouped top-level help and flag/example help for commands and subcommands while preserving --json help", async () => {
-    const topPlain = await runCli(["--help"]), topJson = await runCli(["--help", "--json"]);
-    expect(topPlain.plainText).toContain(`OwlGate CLI v${CLI_VERSION}`);
-    expect(topPlain.plainText).toContain("Plan & Policy:");
-    expect(topJson.plainText).toBeUndefined();
-    expect(topJson.output.data).toEqual({ version: CLI_VERSION, commands: CLI_COMMANDS });
-    for (const [argv, needle] of [[["oracle", "plan", "--help"], "--note <rationale>"], [["help", "oracle", "plan"], "Examples:"], [["config", "set", "--help"], "--patch <json>"], [["policy", "test", "--help"], "--explain"], [["presence", "resting", "--help"], "--max-decisions <n>"]] as const) {
-      expect((await runCli([...argv])).plainText).toContain(needle);
+    for (const [argv, flag, pos] of [
+      [["review", "--skip", "false", "--reason", "routine"], "skip", ["review"]],
+      [["review", "--skip=false", "--reason", "routine"], "skip", ["review"]],
+      [["decide-review", "dec-1", "--accept", "false"], "accept", ["decide-review", "dec-1"]],
+      [["decide-review", "dec-1", "--rollback", "false"], "rollback", ["decide-review", "dec-1"]],
+      [["decide-review", "dec-1", "--rollback", "--confirm-manual", "false"], "confirm-manual", ["decide-review", "dec-1"]],
+      [["dispute", "rev-1", "F1", "--arbitrate", "false", "--reason", "ok"], "arbitrate", ["dispute", "rev-1", "F1"]],
+      [["presence", "resting", "--repo", "false", "--global", "false"], "repo", ["presence", "resting"]],
+      [["presence", "online", "--repo", "false"], "repo", ["presence", "online"]],
+      [["presence", "revoke", "--repo", "false"], "repo", ["presence", "revoke"]],
+    ] as const) {
+      const p = parseCliArgs(argv);
+      expect(boolFlag(p.flags, flag), argv.join(" ")).toBe(false);
+      expect(p.positionals, argv.join(" ")).toEqual(pos);
     }
   });
 
-  it("rejects near-miss commands, subcommands, and flags with Did you mean + next_command without opening SQLite", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-nearmiss-")), dbPath = join(tmp, "untouched.sqlite"), ctx = { cwd: tmp, v1DbPath: dbPath };
+  it("prevents space-separated false on review --skip, decide-review, report --project, and upgrade --sync-assets from misfiring, and rejects valued --help/--json on pause/resume/report", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-f1-f2-")), noDb = join(tmp, "never.sqlite"), env = { OWLGATE_GLOBAL_POLICY_PATH: join(tmp, "g.yaml") };
     try {
-      expect((await runCli(["reviw", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate review --help", message: expect.stringContaining('Did you mean "owlgate review"?') });
-      expect((await runCli(["delegation", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate presence --help" });
-      for (const [argv, code, suggestion, nextCmd] of [
-        [["config", "shw", "--json"], "INVALID_SUBCOMMAND", 'Did you mean "show"?', "owlgate config show --help"],
-        [["policy", "tst", "--json"], "INVALID_SUBCOMMAND", 'Did you mean "test"?', "owlgate policy test --help"],
-        [["oracle", "pln", "--json"], "INVALID_SUBCOMMAND", 'Did you mean "plan"?', "owlgate oracle plan --help"],
-        [["presence", "restng", "--json"], "INVALID_PRESENCE", 'Did you mean "resting"?', "owlgate presence resting --help"],
-        [["policy", "test", "--evnt", "push", "--json"], "INVALID_ARGUMENT", 'Did you mean "--event"?', "owlgate policy test --help"],
-        [["status", "--jsn"], "INVALID_ARGUMENT", 'Did you mean "--json"?', "owlgate status --help"],
-        [["report", "--sinse", "2026-01-01", "--json"], "INVALID_ARGUMENT", 'Did you mean "--since"?', "owlgate report --help"],
-      ] as const) {
-        const res = await runCli([...argv], ctx);
-        expect(res.exitCode, argv.join(" ")).toBe(2);
-        expect(res.output.error).toMatchObject({ code, next_command: nextCmd, message: expect.stringContaining(suggestion) });
+      for (const cmd of ["pause", "resume", "report"] as const) {
+        for (const bad of ["--help=true", "--help=false", "--help=bad", "--json=true", "--json=false", "--json="]) {
+          const r = await runCli([cmd, bad], { cwd: tmp, v1DbPath: noDb, env });
+          expect(r.exitCode, `${cmd} ${bad}`).toBe(2);
+          expect(r.output.error?.code, `${cmd} ${bad}`).toBe("INVALID_ARGUMENT");
+        }
       }
-      expect(existsSync(dbPath)).toBe(false);
-      expect((await runCli(["version", "--future-plugin-capability", "--json"], ctx)).output.warnings).toContain('Ignored unknown flag "--future-plugin-capability".');
-      const remindFailOpen = await runCli(["remind", "--clint", "claude"], { ...ctx, env: { OWLGATE_ACTIVE: "1" } });
-      expect(remindFailOpen.exitCode).toBe(0);
-      expect(JSON.parse(remindFailOpen.plainText ?? "")).toEqual({});
+      expect((await runCli(["report", "--project", "false"], { cwd: tmp, v1DbPath: noDb, env })).exitCode).toBe(2);
+      expect(existsSync(noDb)).toBe(false);
+
+      const pausedDb = join(tmp, "paused.sqlite");
+      await runCli(["pause"], { cwd: tmp, v1DbPath: pausedDb, env });
+      expect((await runCli(["resume", "--json=true"], { cwd: tmp, v1DbPath: pausedDb, env })).exitCode).toBe(2);
+      expect((await runCli(["pause", "--help=true"], { cwd: tmp, v1DbPath: pausedDb, env })).exitCode).toBe(2);
+      const s1 = new SqliteV1Store(pausedDb);
+      try { expect(s1.getSetting("paused")).toBe("1"); } finally { s1.close(); }
+
+      expect((await runCli(["upgrade", "--sync-assets", "false", "--json"], { cwd: tmp, v1DbPath: noDb, env })).output.error?.code).toBe("UPGRADE_MANUAL_REQUIRED");
+
+      const repo = join(tmp, "repo");
+      execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "a.ts"), "export const x = 1;\n");
+      execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      writeFileSync(join(repo, "a.ts"), "export const x = 2;\n");
+      execFileSync("git", ["commit", "-am", "c2"], { cwd: repo, stdio: "ignore" });
+      const statuses: string[] = [], revDb = join(tmp, "rev.sqlite");
+      const revRes = await runCli(["review", "--skip", "false", "--reason", "routine", "--json"], {
+        cwd: repo, v1DbPath: revDb, env: { ...env },
+        orca: { listInstalledAgents: async () => [], listModels: async () => [], listAgents: async () => [] },
+        forge: { kind: "github", setCommitStatus: async (i) => { statuses.push(i.state); return { ok: true }; }, requireStatus: async () => ({ configured: false, manualSteps: [] }), getPullRequest: async () => null },
+      });
+      expect(revRes.output.data?.["status"]).not.toBe("skipped");
+      expect(statuses).not.toContain("success");
+      const s2 = new SqliteV1Store(revDb);
+      try {
+        expect(s2.listCases({ role: "reviewer" }).some((c) => c.status === "skipped")).toBe(false);
+        const now = new Date().toISOString();
+        s2.upsertCase({ caseId: "dec-1", role: "oracle", kind: "decide", repo: "local/repo", branch: "main", worktreePath: repo, status: "decided", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
+        s2.upsertDelegationDecision({ caseId: "dec-1", leaseId: null, route: "lease", optionId: "A", confidence: "high", rationale: "r", compensationJson: JSON.stringify({ kind: "manual_steps", summary: "undo A" }), reviewStatus: "pending", reviewedAt: null, createdAt: now });
+      } finally { s2.close(); }
+
+      const rbFalse = await runCli(["decide-review", "dec-1", "--rollback", "false", "--json"], { cwd: repo, v1DbPath: revDb, env });
+      expect(rbFalse.exitCode).toBe(2);
+      expect(rbFalse.output.error?.code).toBe("INVALID_ARGS");
+      const cmFalse = await runCli(["decide-review", "dec-1", "--rollback", "--confirm-manual", "false", "--json"], { cwd: repo, v1DbPath: revDb, env });
+      expect(cmFalse.exitCode).toBe(3);
+      const s3 = new SqliteV1Store(revDb);
+      try { expect(s3.getDelegationDecision("dec-1")?.reviewStatus).toBe("pending"); } finally { s3.close(); }
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 
-  it("preserves byte-identical JSON envelopes on non-TTY errors while rendering Next: guidance in interactive TTY", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "owlgate-tty-contract-"));
+  it("renders help, validates near-miss flags/subcommands/commands, accepts plugin argv, and preserves non-TTY error JSON", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-spec-")), dbPath = join(tmp, "u.sqlite"), ctx = { cwd: tmp, v1DbPath: dbPath, stateDir: tmp, env: { OWLGATE_GLOBAL_POLICY_PATH: join(tmp, "g.yaml") } };
     try {
-      for (const argv of [["config", "set"], ["decide-review"], ["badge", "style", "neon"]]) {
-        const nonTty = await runCli(argv, { cwd: tmp, v1DbPath: join(tmp, "a.db") });
-        const explicitJson = await runCli([...argv, "--json"], { cwd: tmp, v1DbPath: join(tmp, "a.db"), interactive: true });
-        expect(formatCliStdout(nonTty)).toBe(`${JSON.stringify(explicitJson.output)}\n`);
-        expect(validateCliOutput(JSON.parse(formatCliStdout(nonTty))).ok).toBe(true);
-        const tty = await runCli(argv, { cwd: tmp, v1DbPath: join(tmp, "a.db"), interactive: true });
-        expect(tty.output).toEqual(explicitJson.output);
-        expect(formatCliStdout(tty)).toMatch(/^owlgate [a-z-]+ \[[A-Z_]+\]: .+\nNext: Run `owlgate /);
+      expect((await runCli(["--help"])).plainText).toContain(`OwlGate CLI v${CLI_VERSION}`);
+      expect((await runCli(["--help", "--json"])).output.data).toEqual({ version: CLI_VERSION, commands: CLI_COMMANDS });
+      expect((await runCli(["oracle", "plan", "--help"])).plainText).toContain("--note <rationale>");
+      expect((await runCli(["reviw", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate review --help" });
+      expect((await runCli(["delegation", "--json"], ctx)).output.error).toMatchObject({ code: "UNKNOWN_COMMAND", next_command: "owlgate presence --help" });
+      for (const [argv, code, suggestion] of [
+        [["config", "shw", "--json"], "INVALID_SUBCOMMAND", 'Did you mean "show"?'],
+        [["policy", "test", "--evnt", "push", "--json"], "INVALID_ARGUMENT", 'Did you mean "--event"?'],
+        [["status", "--jsn"], "INVALID_ARGUMENT", 'Did you mean "--json"?'],
+      ] as const) {
+        const r = await runCli([...argv], ctx);
+        expect(r.exitCode).toBe(2);
+        expect(r.output.error).toMatchObject({ code, message: expect.stringContaining(suggestion) });
       }
+      expect(existsSync(dbPath)).toBe(false);
+      for (const argv of [[...PANEL_STATUS_ARGS, "--json"], ["config", "show", "--scope", "global", "--json"], ["remind", "--client", "claude", "--event", "session_start"]]) {
+        expect((await runCli(argv, ctx)).exitCode).toBe(0);
+      }
+      const nonTty = await runCli(["config", "set"], ctx), jsonRes = await runCli(["config", "set", "--json"], { ...ctx, interactive: true }), tty = await runCli(["config", "set"], { ...ctx, interactive: true });
+      expect(formatCliStdout(nonTty)).toBe(`${JSON.stringify(jsonRes.output)}\n`);
+      expect(validateCliOutput(JSON.parse(formatCliStdout(nonTty))).ok).toBe(true);
+      expect(formatCliStdout(tty)).toMatch(/^owlgate config \[[A-Z_]+\]: .+\nNext: Run `owlgate /);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 });

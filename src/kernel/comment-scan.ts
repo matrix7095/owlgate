@@ -1,3 +1,5 @@
+import { extractUnifiedDiffPath, splitUnifiedDiffSections } from "./utils.js";
+
 export interface NewCommentHit {
   readonly file: string;
   readonly line: number;
@@ -16,11 +18,16 @@ const MAX_HITS = 40;
 const EXT_SYNTAX: Readonly<Record<string, CommentSyntax>> = {
   ".ts": "slash",
   ".tsx": "slash",
+  ".mts": "slash",
+  ".cts": "slash",
   ".js": "slash",
   ".mjs": "slash",
+  ".cjs": "slash",
   ".py": "hash",
   ".sh": "hash",
   ".ps1": "hash",
+  ".yaml": "hash",
+  ".yml": "hash",
   ".css": "css",
 };
 
@@ -34,13 +41,7 @@ function getFileSyntax(filePath: string): CommentSyntax | null {
 }
 
 export function extractDiffPath(section: string): string | null {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line === "+++ /dev/null") return null;
-  }
-  return null;
+  return extractUnifiedDiffPath(section, { skipDeleted: true });
 }
 
 function stripQuotedLiterals(code: string, syntax: CommentSyntax): string {
@@ -116,10 +117,10 @@ function extractAddedLineComment(rawLine: string, syntax: CommentSyntax, state: 
 }
 
 export function scanUnifiedDiffNewComments(unifiedDiff: string): NewCommentScanResult {
-  if (!unifiedDiff || !unifiedDiff.includes("diff --git ")) {
+  const sections = splitUnifiedDiffSections(unifiedDiff);
+  if (sections.length === 0) {
     return { hits: [], totalHits: 0, truncated: false };
   }
-  const sections = unifiedDiff.split(/(?=^diff --git )/m).filter(Boolean);
   const hits: NewCommentHit[] = [];
   let totalHits = 0;
 
