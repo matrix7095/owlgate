@@ -166,7 +166,7 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
     expect(oracleUpsertIdx).toBeGreaterThan(-1);
     expect(oracleStartIdx).toBeGreaterThan(oracleUpsertIdx);
 
-    const reviewUpsertIdx = reviewSrc.indexOf("store.upsertCase(caseBaseRecord);");
+    const reviewUpsertIdx = reviewSrc.indexOf("store.beginRunningCase(caseBaseRecord);");
     const reviewStartIdx = reviewSrc.indexOf("await orca.workerStart(");
     expect(reviewUpsertIdx).toBeGreaterThan(-1);
     expect(reviewStartIdx).toBeGreaterThan(reviewUpsertIdx);
