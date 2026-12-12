@@ -157,6 +157,11 @@ export class OrcaCliPort implements OrcaPort {
     return { ok: true, ...(typeof env.parsed.result.deliveryId === "string" ? { deliveryId: env.parsed.result.deliveryId } : {}), messages: parseOrcaInboxMessages(env.parsed.result.messages) };
   }
 
+  async workerKeepOpen(dispatchId: string): Promise<boolean> {
+    const result = await this.runJsonOk(["orchestration", "worker-keep-open", "--environment", "local", "--dispatch", dispatchId, "--json"]);
+    return result !== null;
+  }
+
   async workerRelease(req: OrcaWorkerReleaseRequest): Promise<OrcaWorkerReleaseResult> {
     const env = await this.runEnvelope<{ state?: string; processAction?: string }>(buildWorkerReleaseArgs(req), "worker-release");
     if (!env.ok) return { ok: false, dispatchId: req.dispatchId, errorMessage: env.errorMessage };

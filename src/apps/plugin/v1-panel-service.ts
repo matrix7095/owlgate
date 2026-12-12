@@ -444,15 +444,16 @@ function findWorkspaceIdInMap(workspacePathsById: ReadonlyMap<string, string>, w
 
 async function findRunningTerminalIdSafe(
   orca: OrcaWorkerApi,
-  opts: { readonly workspaceId: string | null; readonly worktreePath: string; readonly agent: string | null; readonly sessionId?: string | null; readonly workspacePathsById: ReadonlyMap<string, string>; readonly requireAgentMatch?: boolean },
+  opts: { readonly workspaceId: string | null; readonly worktreePath: string; readonly agent: string | null; readonly sessionId?: string | null; readonly workspacePathsById: ReadonlyMap<string, string>; readonly requireAgentMatch?: boolean; readonly exactSessionOnly?: boolean },
 ): Promise<string | null> {
   try {
     const raw = await orca.host.call("terminal.list", opts.workspaceId ? { workspaceId: opts.workspaceId } : {});
-    const [targetPath, targetAgent, targetSessionId] = [normalizeWorktreePath(opts.worktreePath), opts.agent?.trim().toLowerCase() ?? "", opts.sessionId?.trim().toLowerCase() ?? ""];
+    const [targetPath, targetAgent, targetSessionId] = [normalizeWorktreePath(opts.worktreePath), opts.agent?.trim().toLowerCase() ?? "", opts.sessionId?.trim() ?? ""];
     const matching: { readonly id: string; readonly agent: string; readonly title: string; readonly sessionId: string }[] = [];
     for (const item of extractList(raw, "terminals")) {
       if (!item || typeof item !== "object") continue;
       const t = item as Record<string, unknown>;
+      if (t["orphaned"] === true || t["connected"] === false) continue;
       const id = firstStr(t, "id", "terminalId", "handle");
       if (!id) continue;
       const tWsId = firstStr(t, "workspaceId", "worktreeId");
@@ -462,14 +463,16 @@ async function findRunningTerminalIdSafe(
         (tPath !== "" && targetPath !== "" && tPath === targetPath) ||
         (tWsId !== "" && targetPath !== "" && workspaceIdMatchesPath(tWsId, targetPath, opts.workspacePathsById))
       ) {
-        matching.push({ id, agent: firstStr(t, "agent", "agentIdentity").toLowerCase(), title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "", sessionId: firstStr(t, "sessionId", "session").toLowerCase() });
+        matching.push({ id, agent: firstStr(t, "agent", "agentIdentity").toLowerCase(), title: typeof t["title"] === "string" ? t["title"].toLowerCase() : "", sessionId: firstStr(t, "sessionId", "agentSessionId", "externalSessionId", "session") });
       }
     }
     if (matching.length === 0) return null;
     if (targetSessionId) {
-      const bySession = matching.filter((t) => t.sessionId === targetSessionId || t.title.includes(targetSessionId));
+      const bySession = matching.filter((t) => t.sessionId === targetSessionId);
       if (bySession.length === 1) return bySession[0]!.id;
+      if (matching.some((t) => t.sessionId)) return null;
     }
+    if (opts.exactSessionOnly) return null;
     if (matching.length === 1) {
       const only = matching[0]!;
       return !targetAgent || only.agent === targetAgent || only.title.includes(targetAgent) ? only.id : !opts.requireAgentMatch && only.agent === "" ? only.id : null;
@@ -501,21 +504,23 @@ export async function jumpToV1Session(
   const o = { locale: opts.locale ?? DEFAULT_LOCALE };
   const tryNotify = (body: string) => orca.host.call("notifications.show", { title: "OwlGate", body }).catch(() => {});
   const errStr = (err: unknown) => (err instanceof Error ? err.message : String(err));
+  const openOnly = req.allowResume === false;
+  const remote = opts.hostId && opts.hostId !== "local";
+  const handle = req.terminalHandle?.trim();
+  if ((openOnly || (remote && req.running)) && handle && await tryFocusTerminalSafe(orca, handle)) return { ok: true, mode: "focused" };
 
-  if (opts.hostId && opts.hostId !== "local") {
+  if (remote) {
     const workspaceId = opts.workspaceIdHint?.trim() || null;
     const workspacePathsById = workspaceId && req.worktreePath ? new Map([[workspaceId, normalizeWorktreePath(req.worktreePath)]]) : new Map<string, string>();
     const [agent, sessionId] = [(req.agent ?? "").trim(), (req.sessionId ?? "").trim()];
-    if (req.running === true) {
-      const directTid = req.terminalHandle?.trim() || null;
-      if (directTid && (await tryFocusTerminalSafe(orca, directTid))) return { ok: true, mode: "focused" };
+    if (openOnly || req.running === true) {
       if (workspaceId || req.worktreePath) {
-        const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId, worktreePath: req.worktreePath, agent: agent || null, sessionId: sessionId || null, workspacePathsById, requireAgentMatch: Boolean(agent) });
+        const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId, worktreePath: req.worktreePath, agent: agent || null, sessionId: sessionId || null, workspacePathsById, requireAgentMatch: Boolean(agent), exactSessionOnly: openOnly });
         if (activeTid && (await tryFocusTerminalSafe(orca, activeTid))) return { ok: true, mode: "focused" };
       }
     }
     let resumeError: string | null = null;
-    if (workspaceId && agent && sessionId) {
+    if (!openOnly && workspaceId && agent && sessionId) {
       try { return { ok: true, mode: (await resumeOrcaSession(orca, workspaceId, agent, sessionId))?.started === false ? "focused" : "resumed" }; }
       catch (err) { resumeError = errStr(err); }
     }
@@ -536,27 +541,24 @@ export async function jumpToV1Session(
   const getWsPaths = async () => (cachedWsPaths ??= (await listLocalWorkspacesSafe(orca, { includeProjects: false })).pathsById);
   const resolveWsId = async (p: string) => findWorkspaceIdInMap(await getWsPaths(), p) ?? opts.workspaceIdHint ?? null;
   let matched = req.sessionId ? (sessions.find((s) => s.sessionId === req.sessionId) ?? null) : null;
-  if (!matched && req.agent && req.worktreePath) {
+  if (!openOnly && !matched && req.agent && req.worktreePath) {
     matched = matchOrcaSession(sessions, { sessionId: null, worktreePath: req.worktreePath, agent: req.agent, startedAt: req.startedAt ?? null }, await getWsPaths());
   }
-  if (matched) {
-    const workspaceId = matched.workspaceId ?? (await resolveWsId(req.worktreePath));
-    if (matched.running === true) {
-      const directTid = matched.terminalId || req.terminalHandle || null;
-      if (directTid) {
-        try { await orca.host.call("terminal.focus", { terminalId: directTid }); return { ok: true, mode: "focused" }; }
-        catch (err) { return { ok: false, mode: "error", message: m.worker_session_open_err({ detail: errStr(err) }, o) }; }
-      }
-      const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId, worktreePath: req.worktreePath, agent: matched.agent || req.agent || null, sessionId: matched.sessionId || req.sessionId || null, workspacePathsById: cachedWsPaths ?? new Map() });
-      if (activeTid) { try { await orca.host.call("terminal.focus", { terminalId: activeTid }); return { ok: true, mode: "focused" }; } catch {} }
+  if (matched || openOnly) {
+    const workspaceId = matched?.workspaceId ?? (await resolveWsId(req.worktreePath));
+    if (openOnly || matched?.running === true) {
+      const directTid = matched?.running ? matched.terminalId || handle : null;
+      if (directTid && (!openOnly || directTid !== handle) && await tryFocusTerminalSafe(orca, directTid)) return { ok: true, mode: "focused" };
+      const activeTid = await findRunningTerminalIdSafe(orca, { workspaceId, worktreePath: req.worktreePath, agent: matched?.agent || req.agent || null, sessionId: matched?.sessionId || req.sessionId || null, workspacePathsById: cachedWsPaths ?? new Map(), exactSessionOnly: openOnly });
+      if (activeTid && await tryFocusTerminalSafe(orca, activeTid)) return { ok: true, mode: "focused" };
       if (workspaceId) {
         try { await orca.host.call("workspace.open", { workspaceId }); return { ok: true, mode: "workspace_focused", message: m.worker_session_running_focused({}, o) }; }
         catch (err) { return { ok: false, mode: "error", message: m.worker_session_ws_err({ detail: errStr(err) }, o) }; }
       }
       return { ok: false, mode: "error", message: m.worker_session_running_unreachable({}, o) };
     }
-    const agent = (matched.agent || req.agent || "").trim();
-    if (workspaceId && agent) {
+    const agent = (matched?.agent || req.agent || "").trim();
+    if (workspaceId && agent && matched) {
       try { await resumeOrcaSession(orca, workspaceId, agent, matched.sessionId); return { ok: true, mode: "resumed" }; }
       catch (err) { const message = m.worker_session_resume_err({ detail: errStr(err) }, o); await tryNotify(message); return { ok: false, mode: "error", message }; }
     }

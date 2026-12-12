@@ -325,6 +325,11 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
     progress(`Round ${round} · ${decision.pick.agent}/${decision.pick.model} · ${isReuse ? "reuse session" : "new session"}`);
     const workerTitle = formatWorkerTerminalTitle("review", round);
+    const retainReviewer = async (dispatchId: string) => {
+      if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
+        progress("Orca could not keep the reviewer tab open. A later review may start a new session.");
+      }
+    };
     let badgeSettled = false, forgeFinalized = false;
     try {
       await acquireWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, stage: "review", round, timeoutMinutes }).catch(() => {});
@@ -339,7 +344,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         trigger: "manual", ruleIndex: decision.ruleIndex, reason: decision.reason, pick: decision.pick,
         cliVersion, promptHash: effectivePromptHash, startedAt: now, fromTerminal, checkTamper: true,
         timeoutMinutes, pollIntervalMs, retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
-        workerTitle, progress,
+        workerTitle, progress, keepOpen: false,
         initialTerminal: isReuse ? startStep.action.terminalHandle : null,
         initialRunId: isReuse ? (lastRound?.orcaRunId ?? undefined) : undefined,
         initialSessionId: isReuse ? (lastRound?.sessionId ?? null) : null,
@@ -377,6 +382,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         }[session.kind];
         store.upsertCase(reusableCase && session.kind === "timeout" ? { ...reusableCase, updatedAt: endIso } : { ...caseBaseRecord, status: fail.status, updatedAt: endIso });
         store.upsertRound({ ...session.roundRecord, endedAt: endIso, reason: fail.reason });
+        if (!fail.close) await retainReviewer(session.dispatchId);
         await settleWorktreeBadge(store, orca, {
           repoRoot, worktreePath, caseId, outcome: fail.status === "human" ? "human" : "clear", round,
         }).catch(() => {});
@@ -418,6 +424,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           }
         : conclusion;
       store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
+      if ("closeTerminal" in verdictStep.action && !verdictStep.action.closeTerminal) await retainReviewer(session.dispatchId);
 
       const baseData = {
         caseId, round, headSha, summary: conclusion.summary, findings: conclusion.findings, resolvedPriorIds: conclusion.resolved_prior_ids,

@@ -225,6 +225,7 @@ export interface OrcaPort {
     options?: { readonly tab?: boolean },
   ): Promise<OrcaCloseTerminalResult>;
   checkMessages?(req: OrcaCheckMessagesRequest): Promise<OrcaCheckMessagesResult>;
+  workerKeepOpen?(dispatchId: string): Promise<boolean>;
   workerRelease?(req: OrcaWorkerReleaseRequest): Promise<OrcaWorkerReleaseResult>;
   workerStop?(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult>;
   renameTerminal?(terminal: string, title: string): Promise<boolean>;

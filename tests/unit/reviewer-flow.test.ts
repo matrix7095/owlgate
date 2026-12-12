@@ -1672,8 +1672,9 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
     try {
       const startCalls: OrcaWorkerStartRequest[] = [];
+      const retained: string[] = [];
       const closedTerminals: string[] = [];
-      let nextMode: "block" | "pass" | "tamper" | "invalid_once" = "block";
+      let nextMode: "block" | "pass" | "tamper" | "invalid_once" | "question" = "block";
       let invalidAttempts = 0;
 
       const fakeOrca: Partial<OrcaPort> = {
@@ -1694,6 +1695,12 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           closedTerminals.push(handle);
           return { ok: true, handle };
         },
+        workerKeepOpen: async (dispatchId) => {
+          retained.push(dispatchId);
+          if (nextMode === "question") throw new Error("unknown command");
+          return true;
+        },
+        readInbox: async () => [{ id: "q1", type: "question", body: "Clarify?" }],
         workerStart: async (req) => {
           startCalls.push(req);
           const conclusionPath = extractConclusionPath(req.specPath);
@@ -1724,6 +1731,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           };
         },
         workerRead: async (req) => {
+          if (nextMode === "question") return { ok: true, dispatchId: req.dispatchId, workerState: "waiting", attention: ["input"] };
           if (nextMode === "tamper") {
             writeFileSync(join(dir, "tamper.txt"), "dirty\n", "utf8");
           }
@@ -1752,6 +1760,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
       expect(closedTerminals).toEqual([]);
       expect(startCalls[0]?.terminal).toBeUndefined();
+      expect(buildWorkerStartArgs(startCalls[0]!)).not.toContain("--keep-open");
+      expect(retained).toEqual(["ctx_1"]);
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: dir });
@@ -1762,6 +1772,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r2 = await runCli(["review"], ctx);
       expect(r2.exitCode).toBe(0);
       expect(startCalls[1]?.terminal).toBe("term_review_1");
+      expect(retained).toEqual(["ctx_1"]);
       expect(closedTerminals).toContain("term_review_1");
 
       const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
@@ -1795,6 +1806,17 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(stages).toEqual([]);
       expect(rRetry.exitCode).toBe(0);
       expect(invalidAttempts).toBe(2);
+      expect(startCalls[3]?.terminal).toBe("term_review_1");
+      expect(startCalls.flatMap(buildWorkerStartArgs)).not.toContain("--keep-open");
+      expect(retained).toEqual(["ctx_1"]);
+
+      nextMode = "question";
+      const closedBefore = closedTerminals.length;
+      const question = await runCli(["review", "--force"], observed);
+      expect(question.output.error?.code).toBe("REVIEWER_QUESTION");
+      expect(retained).toEqual(["ctx_1", "ctx_5"]);
+      expect(closedTerminals).toHaveLength(closedBefore);
+      expect(stages.join("\n")).toContain("could not keep");
 
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);
