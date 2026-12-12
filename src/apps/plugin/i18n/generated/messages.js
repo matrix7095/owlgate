@@ -1,5 +1,5 @@
 // AUTO-GENERATED FROM messages/*.json — DO NOT EDIT BY HAND.
-// Run `npm run i18n:compile` to regenerate.
+// Run `pnpm run i18n:compile` to regenerate.
 const fmt = (tpl, params) =>
   params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (orig, k) => (Object.prototype.hasOwnProperty.call(params, k) && params[k] !== undefined ? String(params[k]) : orig)) : tpl;
 const CATALOG = {

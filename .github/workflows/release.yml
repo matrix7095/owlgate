@@ -27,15 +27,18 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          cache: npm
+          cache: pnpm
 
       - name: Install & Verify (publish path)
         run: |
-          npm ci --no-audit --no-fund
+          pnpm install --frozen-lockfile
           has_changesets="$(node -e '
             const fs = require("node:fs");
             const files = fs.existsSync(".changeset")
@@ -44,7 +47,7 @@ jobs:
             process.stdout.write(files.length > 0 ? "1" : "0");
           ')"
           if [ "$has_changesets" = "0" ]; then
-            npm run verify
+            pnpm run verify
           else
             echo "Pending changesets detected; deferring full verification to version-packages:ci."
           fi
@@ -53,8 +56,8 @@ jobs:
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           github-token: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
-          version-script: npm run version-packages:ci
-          publish-script: npm run release:publish-github
+          version-script: pnpm run version-packages:ci
+          publish-script: pnpm run release:publish-github
           pr-title: "chore(release): Version Packages"
           commit-message: "chore(release): version packages"
           create-github-releases: false

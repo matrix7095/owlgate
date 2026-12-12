@@ -55,10 +55,10 @@ export function checkRulesTable(
 
     const targets = enforcerRaw.split(",").map((t) => t.trim()).filter(Boolean);
     for (const target of targets) {
-      if (target.startsWith("npm:")) {
-        const scriptName = target.slice("npm:".length);
+      if (target.startsWith("pnpm:")) {
+        const scriptName = target.slice("pnpm:".length);
         if (!scripts.has(scriptName)) {
-          errors.push(`${ruleId}: npm script "${scriptName}" does not exist in package.json.`);
+          errors.push(`${ruleId}: pnpm script "${scriptName}" does not exist in package.json.`);
         }
       } else if (target.startsWith("tsconfig:")) {
         const flag = target.slice("tsconfig:".length);

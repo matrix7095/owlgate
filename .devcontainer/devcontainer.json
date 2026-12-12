@@ -6,7 +6,7 @@
       "version": "21"
     }
   },
-  "postCreateCommand": "npm ci && npm run verify",
+  "postCreateCommand": "npm install --global \"$(node -p 'require(\"./package.json\").packageManager')\" && pnpm install --frozen-lockfile && pnpm run verify",
   "customizations": {
     "vscode": {
       "extensions": ["dbaeumer.vscode-eslint", "esbenp.prettier-vscode"]

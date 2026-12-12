@@ -84,7 +84,7 @@ owlgate why HEAD
 | `owlgate policy test [--event <e>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
 | `owlgate status [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
-| `owlgate report [--since <iso>] [--json]` | 周期/晨间简报，供 Orca automation 定时调用（含各准则撤销误报率统计） |
+| `owlgate report [--since <iso>] [--usage] [--json]` | 周期/晨间简报，供 Orca automation 定时调用（含各准则撤销误报率统计） |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
@@ -104,6 +104,12 @@ owlgate why HEAD
 `owlgate status --repo-root <path>` 在仓库无效时返回错误。指定 `--all` 时仍返回主机汇总并提示路径无效。Git 无法确定比较基点时，命令行省略改动统计并说明原因。
 
 晨报统计起始时刻以来更新的所有任务和创建的托管决定。方案覆盖率只计入审查开始时有批准依据的方案。`reviews.unconfirmed` 是 `withoutApprovedPlan` 中缺少证据的数量，明细见 `planCoverage[].unconfirmed`。
+
+### 阅读晨报
+
+`owlgate report` 先列出需要处理的任务和待确认的托管决定。时间范围分别按任务更新时间、轮次开始时间和决定创建时间计算。反复拦截的任务可以在后续通过。派发轮数按台账中的审查轮次统计，同一轮重试只算一次。会话复用次数根据相邻轮次的会话编号或终端推断。沿用通过结果不计入派发次数。模型耗时只统计可测量的轮次。裁决撤销占比反映历史记录，不能直接当作真实误报率。
+
+`owlgate report --usage` 从本机会话记录估算整个会话的消耗，可能包含时间范围外的活动。无法匹配的会话和缺少模型名称或使用过多个模型的会话不计入估算。缺少数据时显示未知。默认晨报只读取台账。
 
 ## Orca 插件面板
 

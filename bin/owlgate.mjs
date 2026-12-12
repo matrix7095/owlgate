@@ -32,7 +32,7 @@ const distBundle = join(root, "dist", "owlgate.mjs");
 const shippedBundle = join(root, "bin", "owlgate.bundle.mjs");
 const bundlePath = existsSync(distBundle) ? distBundle : shippedBundle;
 if (!existsSync(bundlePath)) {
-  console.error(`Missing bundle ${distBundle} or ${shippedBundle}. Run \`npm run build\` first.`);
+  console.error(`Missing bundle ${distBundle} or ${shippedBundle}. Run \`pnpm run build\` first.`);
   process.exit(1);
 }
 

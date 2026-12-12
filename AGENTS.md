@@ -12,14 +12,14 @@ Before editing source code for any non-trivial change (new features, multi-file 
 ## Before merging a branch
 
 1. Merge the latest `origin/main` into the branch.
-2. `bin/owlgate.bundle.mjs` is generated. On a conflict, do not edit it by hand: run `npm run build` on the merged source and stage the result.
-3. Run `npm run verify` and fix every failure before you open or update the pull request.
+2. `bin/owlgate.bundle.mjs` is generated. On a conflict, do not edit it by hand: run `pnpm run build` on the merged source and stage the result.
+3. Run `pnpm run verify` and fix every failure before you open or update the pull request.
 
 ## After a panel or UI change
 
 Every panel view and component must follow `docs/design/panel-design-system.md`; check its acceptance list before you call the change done. Verify changes using the 3-tier UI pyramid so routine UI PRs stay fast while catching real pixel regressions:
 
-1. **L1 — Local tree contracts & design-system fitness (< 3 s, mandatory on every PR)**: Run `npm run verify`. `tests/plugin/panel-layout-regression.test.ts` enforces Orca declarative layout (`R-21`), design-system fitness invariants (`R-22`: contrast pairings, status color semantics, English CJK purity, interpolation integrity, non-duplicate headers), deterministic structural tree snapshots, 40%-expansion pseudolocalization, and `fast-check` property invariants.
+1. **L1 — Local tree contracts & design-system fitness (< 3 s, mandatory on every PR)**: Run `pnpm run verify`. `tests/plugin/panel-layout-regression.test.ts` enforces Orca declarative layout (`R-21`), design-system fitness invariants (`R-22`: contrast pairings, status color semantics, English CJK purity, interpolation integrity, non-duplicate headers), deterministic structural tree snapshots, 40%-expansion pseudolocalization, and `fast-check` property invariants.
 2. **L2 — Real Orca runtime check without screenshots (~20 s, mandatory on plugin PRs)**: Run `bash tools/win-panel-check.sh` (or `orca plugin validate . && orca plugin check . --json && orca plugin test`) to verify against desktop Orca without capturing PNGs.
 3. **L3 — Desktop Orca pixel capture**:
    - **Routine UI PRs**: Run `bash tools/win-panel-check.sh --shots --changed` (uses `tools/resolve-changed-panel-views.mjs` to shoot only impacted scenarios in dark and light themes at 360 and 480 px, and logs `flake_rate` in `run.log`).
@@ -42,6 +42,6 @@ Do not bump `minor` for routine fixes or small adjustments.
 Do **not** cut a separate manual release branch after every merged feature PR; parallel PRs collide when each branch tries to release on its own.
 
 1. Feature PRs only merge code and their `.changeset/*.md` entry into `main`.
-2. `.github/workflows/release.yml` maintains a **single rolling `Version Packages` PR** (`changeset-release/main`) using `npm run version-packages:ci`, which runs `changeset version`, syncs `orca-plugin.json`, `CLI_VERSION`, `DEFAULT_RELEASE_TAG`, `package-lock.json`, and the golden test, rebuilds `bin/owlgate.bundle.mjs`, and runs `npm run verify`.
+2. `.github/workflows/release.yml` maintains a **single rolling `Version Packages` PR** (`changeset-release/main`) using `pnpm run version-packages:ci`, which runs `changeset version`, syncs `orca-plugin.json`, `CLI_VERSION`, `DEFAULT_RELEASE_TAG`, and the golden test, rebuilds `bin/owlgate.bundle.mjs`, and runs `pnpm run verify`.
 3. `.github/workflows/release-auto-merge.yml` checks every 10 minutes on `main`. After a quiet window (default 20 minutes via `RELEASE_QUIET_MINUTES`) with no new commits on `main`, the rolling PR up to date with `main`, no running `Release` workflow, and green CI checks, it automatically squash-merges the rolling PR (pinned to its verified head SHA). Full unattended PR CI and auto-merge require configuring `secrets.RELEASE_PAT` (GitHub intentionally blocks `GITHUB_TOKEN` from triggering downstream `pull_request` / `push` workflows); once merged, `tools/publish-github-release.ts` verifies the committed tag bundle, pushes `v<version>`, attaches `dist/owlgate-<version>.mjs` + `.sha256`, publishes the GitHub Release, and publishes to npm if `NPM_TOKEN` is set.
-4. For an urgent release, merge the `Version Packages` PR manually on GitHub instead of waiting for the quiet window. If `ENABLE_RELEASE_PUBLISH` is disabled, run `npm run version-packages` on a release branch from `origin/main` as the manual fallback.
+4. For an urgent release, merge the `Version Packages` PR manually on GitHub instead of waiting for the quiet window. If `ENABLE_RELEASE_PUBLISH` is disabled, run `pnpm run version-packages` on a release branch from `origin/main` as the manual fallback.
