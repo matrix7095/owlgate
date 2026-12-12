@@ -83,7 +83,7 @@ Use `owlgate --help` or `owlgate <command> --help` to inspect commands without r
 | Command | Description |
 |---|---|
 | `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
-| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE`, models, candidate chains, forge token, and hooks |
+| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `User skipped:`) |
 | `owlgate oracle plan <file>` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |

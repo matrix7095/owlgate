@@ -759,6 +759,7 @@ describe("OpenCode interim guidance plugin", () => {
       "LOCALAPPDATA",
       "OWLGATE_ACTIVE",
       "ORCA_TERMINAL_HANDLE",
+      "ORCA_AGENT_SESSION_ID",
       "OWLGATE_STATE_DIR",
       "OWLGATE_V1_DB_PATH",
       "ORCA_OPENCODE_PLUGIN_API",
@@ -790,7 +791,7 @@ describe("OpenCode interim guidance plugin", () => {
           "const args = process.argv.slice(2);",
           'const event = args[args.indexOf("--event") + 1] || "";',
           "const mode = readFileSync(modeFile, \"utf8\").trim();",
-          'appendFileSync(logFile, JSON.stringify({ args, payload, mode, owlgateActive: process.env.OWLGATE_ACTIVE ?? null, termHandle: process.env.ORCA_TERMINAL_HANDLE ?? null }) + "\\n");',
+          'appendFileSync(logFile, JSON.stringify({ args, payload, mode, owlgateActive: process.env.OWLGATE_ACTIVE ?? null, termHandle: process.env.ORCA_TERMINAL_HANDLE ?? null, chatSessionId: process.env.ORCA_AGENT_SESSION_ID ?? null }) + "\\n");',
           'if (mode === "disabled") { process.stdout.write(JSON.stringify({ disabled: true }) + "\\n"); process.exit(0); }',
           'if (mode === "error") { process.exit(1); }',
           'if (mode === "empty_turn" && event === "turn_start") { process.stdout.write("{}\\n"); process.exit(0); }',
@@ -846,6 +847,7 @@ describe("OpenCode interim guidance plugin", () => {
       process.argv.push("serve");
       process.env["OWLGATE_ACTIVE"] = "1";
       process.env["ORCA_TERMINAL_HANDLE"] = "term-worker-leak";
+      process.env["ORCA_AGENT_SESSION_ID"] = "chat-worker-leak";
       const hookMap = new Map<string, (ev: Record<string, unknown>) => Promise<void> | void>();
       const disposedHooks: string[] = [];
       const entries = new Map<string, Map<string, string>>();
@@ -891,6 +893,7 @@ describe("OpenCode interim guidance plugin", () => {
       expect(calls1).toHaveLength(2);
       expect(calls1[0]?.["owlgateActive"]).toBeNull();
       expect(calls1[0]?.["termHandle"]).toBeNull();
+      expect(calls1[0]?.["chatSessionId"]).toBeNull();
       expect((calls1[0]?.["payload"] as Record<string, unknown>)?.["cwd"]).toBe("/repo/a");
 
       writeFileSync(modeFile, "empty_turn", "utf8");
@@ -1402,6 +1405,7 @@ describe("OpenCode interim guidance plugin", () => {
       "OWLGATE_V1_DB_PATH",
       "OWLGATE_ACTIVE",
       "ORCA_TERMINAL_HANDLE",
+      "ORCA_AGENT_SESSION_ID",
       "ORCA_OPENCODE_PLUGIN_API",
     ] as const;
     const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
@@ -1443,6 +1447,7 @@ describe("OpenCode interim guidance plugin", () => {
       process.env["OWLGATE_V1_DB_PATH"] = join(stateDir, "owlgate.v1.sqlite");
       delete process.env["OWLGATE_ACTIVE"];
       delete process.env["ORCA_TERMINAL_HANDLE"];
+      delete process.env["ORCA_AGENT_SESSION_ID"];
       delete process.env["ORCA_OPENCODE_PLUGIN_API"];
 
       const pluginPath = join(tmp, OWLGATE_OPENCODE_PLUGIN_FILENAME);

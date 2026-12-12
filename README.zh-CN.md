@@ -83,7 +83,7 @@ owlgate why HEAD
 | 命令 | 说明 |
 |---|---|
 | `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
-| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE`、可用模型、候选表、平台权限与钩子 |
+| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
 | `owlgate review [--pr <n>] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
 | `owlgate review --skip --reason <text>` | 显式放行当前 HEAD（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
 | `owlgate oracle plan <file>` | 编码前方案评审（`APPROVE` / `REVISE`），记录方案哈希并在审查时附给 Reviewer |
