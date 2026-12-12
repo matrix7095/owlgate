@@ -10,6 +10,7 @@ import {
   normalizeFindingPathForEditor,
   supportsHostApiMinor,
 } from "../../src/apps/plugin/host-capabilities.js";
+import { m } from "../../src/apps/plugin/i18n/index.js";
 import {
   clearOrcaEnvCaches,
   resolvePairedEnvViaHostApi,
@@ -296,9 +297,9 @@ describe("host-capabilities pure helpers", () => {
         "zh-CN",
       ),
     ).toMatchObject({
-      text: "OwlGate · 审核中 R2 (+1) · 托管",
+      text: m.statusbar_running_primary_plus({ stage: m.statusbar_stage_review({ round: 2 }, { locale: "zh-CN" }), extra: 1, resting: m.statusbar_resting_pill({}, { locale: "zh-CN" }) }, { locale: "zh-CN" }),
       tone: "neutral",
-      tooltip: expect.stringContaining("休息托管中"),
+      tooltip: expect.stringContaining(m.statusbar_resting_suffix({}, { locale: "zh-CN" }).replace(/^\s*·\s*/, "").trim()),
     });
 
     expect(

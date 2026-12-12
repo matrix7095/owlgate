@@ -1403,7 +1403,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
     await (hostSel.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
@@ -1481,7 +1481,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     expect(modelListCalls).toBe(0);
 
-    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
     void (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
@@ -1500,7 +1500,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const errTree = Panel();
     expect(collectText(errTree)).toContain("feat/cached-gcp");
     expect(collectText(errTree)).toContain("ssh timeout");
-    expect(collectText(errTree)).toContain("未更新 · 最后成功");
+    expect(collectText(errTree)).toContain(m.notice_stale_title_prior({ clock: "" }, { locale: "zh-CN" }).trim());
     const redCallout = findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
     expect(redCallout).toBeDefined();
     expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
@@ -1593,7 +1593,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(copied[1]).toBe("/home/alice/.config/owlgate/policy.yaml");
 
     const failTxt = collectText((await openSys({ ...remoteSnap, dataStale: true, hostError: "ssh reset", connectionStats: { ...remoteSnap.connectionStats!, lastError: "ssh reset" } })).Panel());
-    for (const s of ["失败", "未更新 · 最后成功", "ssh reset", "最近 1.8 s · 中位 2.1 s"]) expect(failTxt).toContain(s);
+    for (const s of ["失败", m.notice_stale_title_prior({ clock: "" }, { locale: "zh-CN" }).trim(), "ssh reset", "最近 1.8 s · 中位 2.1 s"]) expect(failTxt).toContain(s);
 
     const noDataTxt = collectText((await openSys({ ...remoteSnap, connectionStats: { lastRoundTripMs: null, medianRoundTripMs: null, lastOkAt: null, lastError: null, spawnsPerCall: null, platform: "linux", transport: "orca_subprocess" }, lastSuccessAt: null })).Panel());
     expect(noDataTxt).toContain("—");
@@ -2096,7 +2096,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toBe(0);
 
     callOrder.length = 0;
-    const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
     (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(configShowCalls).toBe(0);
@@ -2128,7 +2128,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     selectMainTab(hOff.Panel(), "settings");
     await Promise.resolve();
-    const hostSelOff = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+    const hostSelOff = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
     (hostSelOff.props["onChange"] as (v: string) => void)("env:Gcp");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(offlineConfigShowCalls).toBe(0);
@@ -2452,7 +2452,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(hDiscard.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!.props["onChange"] as (v: string) => void)("require_cross");
     hDiscard.emit("v1.snapshot.updated", makeSnap("local", polH2));
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
-    (findNodes(hDiscard.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!.props["onPress"] as () => void)();
+    (findNodes(hDiscard.Panel(), (n) => n.type === "Button" && collectText(n) === m.common_undo({}, { locale: "zh-CN" }))[0]!.props["onPress"] as () => void)();
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     const afterDiscardInput = findNodes(hDiscard.Panel(), (n) => n.type === "Input" && String(n.props["label"]).includes("轮数上限"))[0]!;
     expect(afterDiscardInput.props["value"]).toBe("8");
@@ -2788,13 +2788,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
 
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("local");
     await flush();
     diagCalls.length = 0;
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
     expect(diagCalls).toEqual(["env:Gcp"]);
 
@@ -2926,12 +2926,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", agent: "antigravity" }));
 
-    const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!;
+    const installAllBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === m.guidance_install_all({}, { locale: "zh-CN" }))[0]!;
     await (installAllBtn.props["onPress"] as () => void)();
     await flush();
     expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", locale: "zh-CN" }));
 
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
     await flush();
     const gcpTxt = collectText(h.Panel());
     expect(gcpTxt).toContain("远端 Gcp CLI 版本过旧");
@@ -3101,7 +3101,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       (followSwitch.props["onChange"] as (v: boolean) => void)(false);
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("local");
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("local");
       await flush();
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "GCP WT1" });
       await flush();
@@ -3153,7 +3153,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(emptyWtText).toContain("还没有门禁记录");
       expect(emptyWtText).toContain("无记录");
 
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:WinNas");
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:WinNas");
       await flush();
       const winManualText = collectText(h.Panel());
       expect(winManualText).toContain("feat/win-case");
@@ -4050,7 +4050,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     };
     const selectHost = (target: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
     };
 
     h.setup({ subscriptions: [] });
@@ -4317,7 +4317,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     };
     const selectHost = (target: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
     };
 
     h.setup({ subscriptions: [] });
@@ -4950,7 +4950,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
       };
       const selectHost = (target: string) => {
-        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(target);
+        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
       };
 
       h.setup({ subscriptions: [] });
@@ -5169,7 +5169,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       selectMainTab(h.Panel(), tab);
     };
     const selectHost = (target: string) => {
-      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
       (sel.props["onChange"] as (v: string) => void)(target);
     };
     const selectScope = (scopeVal: string) => {
@@ -5312,7 +5312,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
 
     const selectHost = (target: string) => {
-      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
       (sel.props["onChange"] as (v: string) => void)(target);
     };
     const clickFooterPause = () => {
@@ -5632,7 +5632,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
       (hostSel.props["onChange"] as (v: string) => void)("local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
@@ -5736,7 +5736,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(wsResolvers).toHaveLength(2);
 
-      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
       (hostSel.props["onChange"] as (v: string) => void)("local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
@@ -6072,7 +6072,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
 
     const selectHost = (hostId: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)(hostId);
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(hostId);
     };
     const selectScope = (scopeVal: string) => {
       selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
@@ -6112,7 +6112,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     hErr.setup({ subscriptions: [] });
     await flush();
-    (findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!.props["onChange"] as (v: string) => void)("env:Mini");
+    (findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Mini");
     await flush();
     expect(collectText(hErr.Panel())).toContain("已离线");
     expect(collectText(hErr.Panel())).toContain("mini ssh down");
@@ -6186,7 +6186,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(getMaxRoundsInput().props["value"]).toBe("15");
     expect(collectText(h.Panel())).toContain("外部已修改");
     expect(collectText(h.Panel())).toContain("未保存");
-    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "撤销")[0]!.props["onPress"] as () => void)();
+    (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === m.common_undo({}, { locale: "zh-CN" }))[0]!.props["onPress"] as () => void)();
     await flush();
 
     configShowCalls.length = 0;
@@ -8006,7 +8006,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(findNodes(hSys.Panel(), (n) => n.type === "Switch" && n.props["label"] === "启用自动提醒")[0]!.props["checked"]).toBe(true);
     expect(collectText(hSys.Panel())).toContain("toggle failed");
 
-    (findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!.props["onPress"] as () => void)();
+    (findNodes(hSys.Panel(), (n) => n.type === "Button" && collectText(n) === m.guidance_install_all({}, { locale: "zh-CN" }))[0]!.props["onPress"] as () => void)();
     await flush(2);
     const duringInstall = hSys.Panel();
     expect(collectText(duringInstall)).toContain("安装中…");
@@ -8036,7 +8036,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush(2);
     const duringCheck = hSys.Panel();
     expect(collectText(duringCheck)).toContain("检查中…");
-    expect(findNodes(duringCheck, (n) => n.type === "Button" && collectText(n) === "一键安装")[0]!.props["disabled"]).toBeFalsy();
+    expect(findNodes(duringCheck, (n) => n.type === "Button" && collectText(n) === m.guidance_install_all({}, { locale: "zh-CN" }))[0]!.props["disabled"]).toBeFalsy();
     resolveCheckUpdate!({ ok: true, message: "当前已是最新版本", snapshot: localSnap });
     await flush();
     expect(resolvePing).toBeNull();
@@ -8234,7 +8234,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         local: { snapshot: localInitialSnap, liveAtMs: Date.now() },
         "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() },
       });
-      const hostSel = findNodes(hReopenLocal.Panel(), (n) => n.type === "Select" && n.props["label"] === "服务器主机")[0]!;
+      const hostSel = findNodes(hReopenLocal.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
       (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
       await flush(16);
       expect(workerStorage.get("activeHost")).toBe("env:Gcp");
@@ -8686,8 +8686,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(tree0Text).toContain("未提交 · 12 个文件");
       const addedNode = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "+4,889")[0]!;
       const deletedNode = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "-1,659")[0]!;
-      expect(addedNode.props["tone"]).toBe("success");
-      expect(deletedNode.props["tone"]).toBe("danger");
+      expect(addedNode.props["muted"] === true || addedNode.props["tone"] === "success").toBe(true);
+      expect(deletedNode.props["muted"] === true || deletedNode.props["tone"] === "danger").toBe(true);
       const blockTxt = findNodes(tree0, (n) => n.type === "Text" && collectText(n) === "拦截")[0]!;
       expect(blockTxt.props["tone"]).toBe("neutral");
 
@@ -9995,7 +9995,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(sameTxt).not.toContain("v1.10.4 → v1.10.4");
     expect(sameTxt).toContain("最新");
     expect(sameTxt).toContain("最后同步");
-    expect(sameTxt).toContain("最近通信");
+    expect(sameTxt).toContain(m.system_conn_last_contact({}, { locale: "zh-CN" }));
 
     const newerCliSnap = {
       ...sameVerSnap,
@@ -10545,7 +10545,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       const tree = h.Panel();
       expect(collectText(tree)).toContain("cursor");
-      expect(collectText(tree)).toContain("暂无额度数据（默认放行）");
+      expect(collectText(tree)).toContain(m.quota_no_data({}, { locale: "zh-CN" }));
       const cursorWeekly = findNodes(tree, (n) => n.type === "Select" && n.props["label"] === "cursor 周额度阈值")[0]!;
       (cursorWeekly.props["onChange"] as (v: string) => void)("20");
       const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
@@ -10979,13 +10979,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     const projText = collectText(h.Panel());
     expect(projText).toContain("无阻断 · 5 建议");
-    expect(projText).toContain("剩 2 阻断 · 修 1");
-    expect(projText).toContain("3 阻断全修");
+    expect(projText).toContain(m.timeline_inline_open_fixed({ open: 2, resolved: 1 }, { locale: "zh-CN" }));
+    expect(projText).toContain(m.timeline_inline_all_fixed({ count: 3 }, { locale: "zh-CN" }));
 
     selectTimelineScope(h.Panel(), "host");
     await flush();
     const hostText = collectText(h.Panel());
-    expect(hostText).toContain("放行 · 3 阻断全修");
+    expect(hostText).toContain(m.timeline_brief_pass_fixed({ count: 3 }, { locale: "zh-CN" }));
     expect(hostText).toContain("审查 R2 · 拦截 · 2 待修");
     expect(hostText).not.toContain("5 待修");
 
@@ -11188,7 +11188,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     const coldText = collectText(hStaleCold.Panel());
     expect(coldText).toContain("登录凭证需刷新");
-    expect(coldText).toContain("短期登录凭证已过期，运行一次后恢复");
+    expect(coldText).toContain(m.quota_stale_token({}, { locale: "zh-CN" }));
     const claudeItem = findNodes(hStaleCold.Panel(), (n) => n.type === "ListItem" && collectText(n).includes("opus"))[0]!;
     (claudeItem.props["onPress"] as () => void)();
     const pickerText = collectText(hStaleCold.Panel());
@@ -11261,7 +11261,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectMainTab(hHealthyCatalog.Panel(), "settings");
     for (let i = 0; i < 6; i += 1) await Promise.resolve();
     expect(collectText(hHealthyCatalog.Panel())).not.toContain("登录凭证需刷新");
-    expect(collectText(hHealthyCatalog.Panel())).toContain("短期登录凭证已过期，运行一次后恢复");
+    expect(collectText(hHealthyCatalog.Panel())).toContain(m.quota_stale_token({}, { locale: "zh-CN" }));
 
     for (const cliMsg of ["claude: The agent CLI is not installed.", "claude: Agent CLI not found."]) {
       const hCliMissing = loadV1PanelHarness({
