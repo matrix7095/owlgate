@@ -1,7 +1,7 @@
 import type { CliOutput } from "../../contracts/index.js";
 import { defaultV1DbPath } from "../../adapters/sqlite/store.js";
 import { PROTOCOL_RANGE, PROTOCOL_VERSION } from "../../kernel/index.js";
-import { errorOutput, okOutput, parseCliArgs } from "./args.js";
+import { errorOutput, okOutput, parseCliArgs, requestsHelp } from "./args.js";
 import { handleBadge } from "./commands/badge-cmd.js";
 import { handleCheckPush, handleV1Doctor, handleV1Init } from "./commands/check-push-cmd.js";
 import { handleConfig } from "./commands/config-cmd.js";
@@ -45,14 +45,34 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
 export interface CliExecutionResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
 
 export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContext): Promise<CliExecutionResult> {
+  if (requestsHelp(argv)) {
+    const target = argv.find((t) => !t.startsWith("-") && Object.hasOwn(CLI_COMMANDS, t));
+    const commands = target ? { [target]: CLI_COMMANDS[target] } : CLI_COMMANDS;
+    const res = okOutput("help", { version: CLI_VERSION, commands });
+    return target && !argv.includes("--json")
+      ? { ...res, plainText: `owlgate ${target} — ${CLI_COMMANDS[target]!.summary}\n` }
+      : res;
+  }
   const envDbPath = !ctx.v1DbPath && (ctx.env?.["OWLGATE_V1_DB_PATH"]?.trim() || ctx.env?.["OWLGATE_STATE_DIR"]?.trim()) ? defaultV1DbPath(ctx.env) : undefined;
   const rCtx: CliRuntimeContext = { ...ctx, ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }), ...(envDbPath ? { v1DbPath: envDbPath } : {}) };
-  const parsed = parseCliArgs(argv), cmd = parsed.positionals[0] ?? "help";
+  const parsed = parseCliArgs(argv), cmd = parsed.positionals[0] ?? (parsed.flags.get("version") === true ? "version" : "help");
+  if (cmd === "pause" || cmd === "resume" || cmd === "report") {
+    const usage = `owlgate ${cmd}${cmd === "report" ? " [--since <iso>]" : ""} [--json]`;
+    const unknown = [...parsed.flags.keys()].find((key) => cmd !== "report" || key !== "since");
+    const extra = unknown === undefined ? parsed.positionals[1] : `--${unknown}`;
+    if (extra !== undefined) return errorOutput(cmd, "INVALID_ARGUMENT", `Unexpected argument "${extra}". Usage: ${usage}`, 2);
+    if (parsed.flags.has("since")) {
+      const since = parsed.flags.get("since");
+      if (typeof since !== "string" || !since.trim() || argv.filter((t) => t === "--since" || t.startsWith("--since=")).length > 1) {
+        return errorOutput(cmd, "INVALID_SINCE", `Expected one --since timestamp. Usage: ${usage}`, 2);
+      }
+    }
+  }
   try {
     const versionRes = () => okOutput("version", { version: CLI_VERSION, protocolVersion: PROTOCOL_VERSION, protocolRange: PROTOCOL_RANGE, nodeVersion: process.version });
     const helpRes = () => okOutput("help", { version: CLI_VERSION, commands: CLI_COMMANDS });
     const handlers: Readonly<Record<string, () => Promise<CliExecutionResult> | CliExecutionResult>> = {
-      version: versionRes, "--version": versionRes, "-v": versionRes, help: helpRes, "--help": helpRes, "-h": helpRes,
+      version: versionRes, "-v": versionRes, help: helpRes,
       init: () => handleV1Init(parsed, rCtx), doctor: () => handleV1Doctor(parsed, rCtx),
       config: () => handleConfig(parsed, rCtx), guidance: () => handleGuidance(parsed, rCtx),
       badge: () => handleBadge(parsed, rCtx),
