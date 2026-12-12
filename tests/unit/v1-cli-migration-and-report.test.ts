@@ -10,6 +10,53 @@ import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 
 describe("CLI unknown commands, status/report/config", () => {
+  it("counts all in-window cases and decisions and uses only plans approved when the review began", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-period-"));
+    const v1DbPath = join(cwd, "report.db");
+    const store = new SqliteV1Store(v1DbPath);
+    const since = "2026-10-01T00:00:00.000Z";
+    try {
+      const base = {
+        role: "reviewer", kind: "review", repo: "local/demo", branch: "feature", worktreePath: cwd,
+        status: "pass", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null,
+        createdAt: since, updatedAt: since,
+      } as const;
+      const addRound = store.db.prepare("INSERT INTO rounds(case_id, round, trigger, reason, result, started_at, ended_at) VALUES (?, 1, 'manual', 'test', ?, ?, ?)");
+      store.db.exec("BEGIN");
+      for (let i = 0; i < 501; i++) {
+        const caseId = "r-" + i;
+        store.upsertCase({ ...base, caseId, ...(i < 4 ? { planHash: "abc", planPath: "/p" } : {}), ...(i === 3 ? { round: 2 } : {}) });
+        addRound.run(caseId, '{"verdict":"PASS"}', i === 1 ? "2026-09-01T00:00:00Z" : since, since);
+      }
+      for (const [caseId, hash, ended] of [
+        ["earlier", "abc", "2026-09-30T23:59:59Z"],
+        ["different", "def", "2026-09-30T23:59:59.900Z"],
+        ["future", "abc", "2026-10-02T00:00:00Z"],
+      ] as const) {
+        store.upsertCase({ ...base, caseId, kind: "plan", role: "oracle", status: "approve", planHash: hash, planPath: "/p", updatedAt: ended });
+        addRound.run(caseId, JSON.stringify({ result: "APPROVE", plan_hash: hash }), ended, ended);
+      }
+      store.upsertCase({ ...base, caseId: "offset", updatedAt: "2026-10-01T00:30:00+01:00" });
+      for (let i = 0; i < 101; i++) {
+        const caseId = "d-" + i;
+        store.upsertCase({ ...base, caseId, role: "oracle", kind: "decide", status: "decided" });
+        store.upsertDelegationDecision({ caseId, leaseId: null, route: "oracle", optionId: "A", confidence: null, rationale: null,
+          compensationJson: null, reviewStatus: "pending", reviewedAt: null, createdAt: since });
+      }
+      store.db.exec("COMMIT");
+      const report = await runCli(["report", "--since", since], { cwd, v1DbPath });
+      expect(report.output.data?.["totalCases"]).toBe(603);
+      expect(report.output.data?.["delegationDecisions"]).toHaveLength(101);
+      expect(report.output.data?.["reviews"]).toMatchObject({ total: 501, withApprovedPlan: 2, withoutApprovedPlan: 499, unconfirmed: 2 });
+      expect(report.output.data?.["planCoverage"]).toEqual(expect.arrayContaining([
+        expect.objectContaining({ caseId: "r-0", planCaseId: "earlier" }),
+        expect.objectContaining({ caseId: "r-1", planCaseId: null }),
+        expect.objectContaining({ caseId: "r-3", planCaseId: null }),
+      ]));
+      expect(report.plainText).toContain("101 total (101 pending review)");
+    } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it("rejects unknown commands with exit code 1 and UNKNOWN_COMMAND", async () => {
     expect(typeof runCliMain).toBe("function");
 
