@@ -12,7 +12,7 @@ OwlGate selects a review policy and records the outcome. Orca runs the reviewer 
 | Ports | Describe the interfaces for external operations | `src/ports/forge.ts`, `src/ports/orca.ts`, `src/ports/store.ts` |
 | Contracts | Define and validate data exchanged across boundaries | `contracts/schemas/cli-output.schema.json`, `src/contracts/index.ts` |
 
-Each layer can import from its own row and the rows below it. The kernel cannot import Node APIs or third-party packages. See `tools/arch-check.ts` and `tests/arch/layering.test.ts`. Edit the source schemas and run `npm run contracts:generate` to refresh generated types and validators.
+Each layer can import from its own row and the rows below it. The kernel cannot import Node APIs or third-party packages. See `tools/arch-check.ts` and `tests/arch/layering.test.ts`. Edit the source schemas and run `pnpm run contracts:generate` to refresh generated types and validators.
 
 ## From a plan to a push
 
@@ -26,10 +26,10 @@ Each layer can import from its own row and the rows below it. The kernel cannot 
 
 `src/adapters/sqlite/store.ts` owns the SQLite database and its schema. By default it opens `~/.local/state/owlgate/owlgate.v1.sqlite`. The `OWLGATE_V1_DB_PATH` override takes precedence over `OWLGATE_STATE_DIR`. Cases hold current state. Rounds store per-attempt results. Findings, settings, delegation leases and decisions have separate tables. For a test, use an isolated home, state directory and database.
 
-The CLI starts at `bin/owlgate.mjs`. It prefers the local build when present and falls back to `bin/owlgate.bundle.mjs`. Run `npm run build` after changing bundled code. The panel in `src/apps/plugin/panel.tsx` requests snapshots from the worker. The local snapshot service reads SQLite and collects Git changes asynchronously in `src/apps/plugin/v1-panel-service.ts`.
+The CLI starts at `bin/owlgate.mjs`. It prefers the local build when present and falls back to `bin/owlgate.bundle.mjs`. Run `pnpm run build` after changing bundled code. The panel in `src/apps/plugin/panel.tsx` requests snapshots from the worker. The local snapshot service reads SQLite and collects Git changes asynchronously in `src/apps/plugin/v1-panel-service.ts`.
 
 For a paired host, `src/apps/plugin/remote-host-service.ts` requests a compact host summary and the selected repository policy. `src/apps/plugin/orca-env.ts` handles transport and compatibility. Eligible status requests can reuse a scoped CLI process. The process serves framed, compressed status replies and expires after inactivity. Its input accepts refresh requests only. See `src/apps/cli/panel-status.ts` and `src/apps/shared/panel-status.ts`.
 
 ## Verification
 
-Use `npm run docs:check` for command names and architecture file references. Run `npm run verify` for the full local suite. The [contributor guide](CONTRIBUTING.md) covers engineering rules and [active invariants](docs/invariants.md) list the behaviors that require extra review.
+Use `pnpm run docs:check` for command names and architecture file references. Run `pnpm run verify` for the full local suite. The [contributor guide](CONTRIBUTING.md) covers engineering rules and [active invariants](docs/invariants.md) list the behaviors that require extra review.

@@ -1,5 +1,6 @@
 export default {
-  packageManager: "npm",
+  packageManager: "pnpm",
+  plugins: [import.meta.resolve("@stryker-mutator/vitest-runner")],
   testRunner: "vitest",
   mutate: [
     "src/kernel/policy.ts",
