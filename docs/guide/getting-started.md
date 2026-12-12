@@ -13,7 +13,7 @@ owlgate init
 ```
 
 `owlgate init` performs three actions:
-1. Generates `.owlgate/policy.yaml` from the bundled `policy/default.yaml` (unless it already exists).
+1. Creates a minimal `.owlgate/policy.yaml` with `version: 1` when needed. It preserves existing settings and can inherit the primary worktree policy.
 2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`.
 3. Attempts to configure `owlgate/review` as a required status check on the default branch (printing manual steps if the current token lacks branch-protection permissions).
 
@@ -47,15 +47,14 @@ Commit your changes so `git status --porcelain` is empty, then run:
 owlgate review
 ```
 
-- **PASS (exit `0`)**: Publishes `owlgate/review = success`, records the round in `owlgate.v1.sqlite`, and closes the review tab (keeping the session in Orca history).
-- **BLOCK (exit `1`)**: Publishes `owlgate/review = failure` and keeps the review tab open. Fix the issues, commit, and re-run `owlgate review` — Round 2 reuses the same Reviewer terminal via `--terminal`.
-- **Tampered (exit `5`)**: If files or `HEAD` changed while Reviewer was running, the round is voided.
-- **Auto-Arbitration**: When consecutive `BLOCK` rounds reach `review.arbitrate_after`, OwlGate automatically invokes **Oracle** to rule `upheld` or `overruled` on each finding. If all findings are `overruled`, `owlgate/review` flips to `success`.
-- **Skip / Escape Hatch**: Every non-zero exit ends with:
-  ```bash
-  owlgate review --skip --reason "<reason>"
-  ```
-  Running it records `skipped` in `owlgate.v1.sqlite` and publishes `owlgate/review = success` with description `用户跳过：<reason>`.
+- **PASS** (exit `0`) records the outcome and attempts to publish success. Check `forgeStatus` in the JSON output if the required status is missing on the platform.
+- **BLOCK** (exit `1`) lists findings. Fix the blockers, commit and run `owlgate review` again. OwlGate can reuse a live reviewer session when rotation rules allow it.
+- **Worktree change** (exit `5`) voids the round. Inspect `git status` and confirm the intended commit before restarting.
+- **Arbitration** can resolve disputes or repeated blocks. Oracle rules on each finding. If all blocking findings are overturned, OwlGate can publish success for the reviewed commit.
+
+Inspect the recorded decision with `owlgate why HEAD`. Check the returned `source` field. A policy preview describes current conditions and does not establish a historical verdict.
+
+A manual override requires explicit authorization and a nonempty reason. It records `skipped` and attempts to publish success with a description starting with `User skipped:`. A worker cannot grant its own override.
 
 ## 5. Pre-Coding Plan Review & Layered Policy Config
 
@@ -75,7 +74,7 @@ owlgate config show
 owlgate config set --scope global --patch '{"cross_family":{"reviewer":"prefer_cross","oracle":"prefer_cross"}}'
 
 # Override a setting for one repo (with optimistic concurrency check)
-owlgate config set --scope repo --expect-hash <sha256|absent> review.max_rounds 4
+owlgate config set --scope repo --expect-hash "<sha256-or-absent>" review.max_rounds 4
 
 # Remove a repo override to inherit from global/default again
 owlgate config unset --scope repo review.max_rounds
