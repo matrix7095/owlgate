@@ -59,6 +59,8 @@ owlgate why HEAD
 
 ## v1 全部 CLI 命令
 
+用 `owlgate --help` 或 `owlgate <command> --help` 查看帮助。查看帮助不会执行命令。用 `owlgate --version` 查看版本。
+
 | 命令 | 说明 |
 |---|---|
 | `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |

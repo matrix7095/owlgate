@@ -59,6 +59,8 @@ For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the mat
 
 ## CLI Reference (v1)
 
+Use `owlgate --help` or `owlgate <command> --help` to inspect commands without running them. Use `owlgate --version` to check the CLI version.
+
 | Command | Description |
 |---|---|
 | `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
