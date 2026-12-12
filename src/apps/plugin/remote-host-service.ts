@@ -258,6 +258,35 @@ function mapRemoteWorktreeDiff(raw: unknown): WorktreeDiffSummaryView | null {
     : null;
 }
 
+function mapRemoteProjectQualityReport(raw: Record<string, unknown>) {
+  const [repo, worktreePath] = [asStr(raw["repo"]), asStr(raw["worktreePath"])];
+  if (!repo && !worktreePath) return null;
+  const reviewedCases = asCount(raw["reviewedCases"]);
+  if (reviewedCases <= 0) return null;
+  const avgRaw = raw["averageRounds"];
+  const averageRounds = typeof avgRaw === "number" && Number.isFinite(avgRaw) && avgRaw > 0 ? Math.round(avgRaw * 10) / 10 : null;
+  return {
+    repo: repo ?? "",
+    repoRoot: asStr(raw["repoRoot"]),
+    worktreePath: worktreePath ?? "",
+    worktreePaths: strArr(raw["worktreePaths"]),
+    windowDays: asCount(raw["windowDays"]) || 30,
+    reviewedCases,
+    firstPassCount: asCount(raw["firstPassCount"]),
+    averageRounds,
+    medianRoundDurationMs: asNumOrNull(raw["medianRoundDurationMs"]),
+    multiRoundBlockers: asCount(raw["multiRoundBlockers"]),
+    hotspotFiles: mapObjList(raw["hotspotFiles"], (hf) => {
+      const file = asStr(hf["file"]);
+      return file ? { file, casesCount: asCount(hf["casesCount"]), findingsCount: asCount(hf["findingsCount"]), blockerCount: asCount(hf["blockerCount"]) } : null;
+    }),
+    rubricStats: mapObjList(raw["rubricStats"], (rs) => {
+      const rubricId = asStr(rs["rubricId"]);
+      return rubricId ? { rubricId, total: asCount(rs["total"]), overruled: asCount(rs["overruled"]) } : null;
+    }),
+  };
+}
+
 function parseRemoteRubricsCatalog(raw: unknown): readonly RubricCatalogItemView[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: RubricCatalogItemView[] = [];
@@ -336,6 +365,7 @@ export async function buildPairedEnvSnapshot(
   const data = statusRes.output.data;
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
   const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
+  const projectReports = Array.isArray(data["projectReports"]) ? mapObjList(data["projectReports"], mapRemoteProjectQualityReport) : undefined;
   const liveCliVersion = normalizeVersion(asStr(data["cliVersion"]));
   const cliVersion = liveCliVersion;
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
@@ -438,6 +468,7 @@ export async function buildPairedEnvSnapshot(
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
     presence: delegation ? delegation.presence : rawPresence, ...(delegation ? { delegation } : {}), paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
+    ...(projectReports && projectReports.length > 0 ? { projectReports } : {}),
     ...(worktreeDiff ? { worktreeDiff } : {}), policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...(globalPolicy ? { globalPolicy } : {}),
     ...(rubricsCatalog ? { rubricsCatalog } : {}),

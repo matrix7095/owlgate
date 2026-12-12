@@ -8557,6 +8557,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(p0.totals.findings).toBe(1);
       expect(p0.totals.resolved).toBe(1);
       expect(p0.totals.open).toBe(0);
+      expect(localSnap.projectReports?.[0]).toMatchObject({
+        reviewedCases: 1,
+        firstPassCount: 0,
+        averageRounds: 2,
+        multiRoundBlockers: 1,
+      });
 
       const cliRes = handleV1Status(
         { positionals: [], flags: new Map([["all", true]]), json: false },
@@ -8566,11 +8572,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         reviewers: readonly Record<string, unknown>[];
         oracles: readonly Record<string, unknown>[];
         pipelines: readonly { steps: readonly unknown[] }[];
+        projectReports?: readonly unknown[];
       };
       expect(cliOut.reviewers.length).toBeGreaterThanOrEqual(1);
       expect(cliOut.oracles.length).toBeGreaterThanOrEqual(1);
       expect(cliOut.pipelines).toHaveLength(1);
       expect(cliOut.pipelines[0]!.steps).toHaveLength(3);
+      expect(cliOut.projectReports).toHaveLength(1);
 
       const remoteWithPipelines = await buildPairedEnvSnapshot("Gcp", {
         hostId: "env:Gcp",
@@ -8592,6 +8600,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                 reviewers: cliOut.reviewers,
                 oracles: cliOut.oracles,
                 pipelines: cliOut.pipelines,
+                projectReports: cliOut.projectReports,
               },
             },
           }),
@@ -8605,6 +8614,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         acceptanceCriteria: "传入 AbortSignal",
         evidence: "fetch 未传 signal",
         repro: "pnpm test cancel",
+      });
+      expect(remoteWithPipelines.projectReports?.[0]).toMatchObject({
+        reviewedCases: 1,
+        firstPassCount: 0,
+        averageRounds: 2,
+        multiRoundBlockers: 1,
       });
 
       const remoteOutdated = await buildPairedEnvSnapshot("Gcp", {

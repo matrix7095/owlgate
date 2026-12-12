@@ -736,6 +736,52 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                     Text[tone="success" weight="semibold"] "放行"
                     Badge[tone="success"] "R3 ✓"
                   Text[muted truncate] "14m09s · 7.4M tok · 2 阻断全修"
+        Separator
+        Collapsible[title="近 30 天审查"]
+          Stack
+            Box[columns=3]
+              Stack
+                Text[muted] "完成审查"
+                Text[weight="semibold" truncate] "20"
+              Stack
+                Text[muted] "首轮通过"
+                Text[weight="semibold" truncate] "14 / 20"
+              Stack
+                Text[muted] "平均轮数"
+                Text[weight="semibold" truncate] "1.4"
+            Row
+              Text[muted] "单轮耗时中位数"
+              Text[weight="medium"] "46s"
+            Row
+              Text[muted] "跨轮未解阻断"
+              Text[weight="medium"] "2"
+            Stack
+              Separator
+              Text[muted] "高频文件"
+              Row
+                Box
+                  Text[truncate] "src/apps/plugin/panel.tsx"
+                Box
+                  Text[muted] "4 次审查 · 5 项"
+              Row
+                Box
+                  Text[truncate] "src/apps/plugin/v1-panel-service.ts"
+                Box
+                  Text[muted] "3 次审查 · 3 项"
+            Stack
+              Separator
+              Text[muted] "准则记录"
+              Row
+                Box
+                  Text[truncate] "减少过度设计"
+                Box
+                  Text[muted] "12 条 · 驳回 2"
+              Row
+                Box
+                  Text[truncate] "清理多余注释"
+                Box
+                  Text[muted] "8 条 · 驳回 1"
+              Text[muted] "驳回数仅统计提出仲裁的问题，不代表总体误报率。"
   Box
     Separator
     Row

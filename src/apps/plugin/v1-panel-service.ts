@@ -29,11 +29,12 @@ import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
+import { buildProjectQualityReportViews, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
 
 export { buildWorktreePipelines };
 export type {
   HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView, GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload,
-  FindingView, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
+  FindingView, HotspotFileStat, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, ProjectQualityReportView, ProjectRubricBriefStat, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
 };
 
 export type PolicyFieldSource = "default" | "global" | "repo";
@@ -165,6 +166,7 @@ export interface V1PanelSnapshot {
   readonly localCliPath?: string | null; readonly connection?: string | null; readonly presence: "online" | "resting";
   readonly delegation?: DelegationSnapshotView;
   readonly paused: boolean; readonly worktreeBadge?: WorktreeBadgeConfig; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];
+  readonly projectReports?: readonly ProjectQualityReportView[];
   readonly worktreeDiff?: WorktreeDiffSummaryView | null; readonly policy: PolicySummaryView; readonly globalPolicy?: PolicySummaryView;
   readonly rubricsCatalog?: readonly RubricCatalogItemView[]; readonly rubricsWarnings?: readonly string[];
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
@@ -365,7 +367,7 @@ export async function buildV1PanelSnapshot(
       if (!primaryRoots.has(key)) primaryRoots.set(key, resolvePrimaryRepoRoot(path));
       return primaryRoots.get(key) ?? null;
     };
-    const paused = store.getSetting("paused") === "1";
+    const paused: boolean = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     const casesWithLast = history.map((entry) => ({ ...entry, lastRound: entry.rounds.at(-1) ?? null }));
     const tokenResolver = new LocalTranscriptTokenResolver();
@@ -421,11 +423,16 @@ export async function buildV1PanelSnapshot(
     const worktreeDiff = (activeWorkspace ?? repoRoot) ? await collectWorktreeDiffSummaryAsync((activeWorkspace ?? repoRoot)!) : null;
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
     const rubricsCatalog: RubricCatalogItemView[] = formatRubricCatalogViews(rubricCat.docs);
+    const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 86_400_000).toISOString();
+    const projectReports = buildProjectQualityReportViews(
+      store.readReviewerCasesHistory({ sinceIso: since30d, limit: 300 }),
+      { windowDays: 30, resolvePrimary: (wt) => (existsSync(wt) ? primaryRoot(wt) : null) },
+    );
     return {
       hostId: "local", hosts, repos, ...(effectiveHiddenRaw.length > 0 ? { hiddenRepoPaths: effectiveHiddenRaw } : {}),
       repoRoot, pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
       localCliPath: resolveLocalCliPath(), connection: m.common_local_cli({}, { locale }), presence, delegation, paused, worktreeBadge,
-      pipelines: buildWorktreePipelines(pipelineInputs), ...(worktreeDiff ? { worktreeDiff } : {}),
+      pipelines: buildWorktreePipelines(pipelineInputs), ...(projectReports.length > 0 ? { projectReports } : {}), ...(worktreeDiff ? { worktreeDiff } : {}),
       policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
       rubricsCatalog, ...(rubricCat.warnings.length > 0 ? { rubricsWarnings: rubricCat.warnings } : {}),
       refreshedAt: new Date(options.nowMs ?? Date.now()).toISOString(),

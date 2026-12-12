@@ -165,7 +165,10 @@ describe("CLI unknown commands, status/report/config", () => {
         expect((await runCli(args, ctx)).output, args.join(" ")).toMatchObject({ command: "help", ok: true });
       }
       for (const args of [["pause", "--typo"], ["resume", "now"], ["report", "--sinc", "today"],
-        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"]]) {
+        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"],
+        ["report", "--since", "not-a-date"], ["report", "--days"], ["report", "--days", "0"], ["report", "--days", "abc"],
+        ["report", "--days", "4000"], ["report", "--days=7", "--days=30"], ["report", "--since=2026-10-01", "--days=7"],
+        ["report", "--project=yes"], ["report", "--repo-root"], ["report", "--repo-root="], ["report", "--project"]]) {
         expect((await runCli(args, ctx)).exitCode, args.join(" ")).toBe(2);
       }
       expect(existsSync(ctx.v1DbPath)).toBe(false);
@@ -549,6 +552,169 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(roState).not.toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes `report --project --days 30` across linked worktrees, isolates same-name local/* repos, spans cross-window rounds, and excludes plan sections from hotspots", async () => {
+    const root = mkdtempSync(join(tmpdir(), "owlgate-proj-report-"));
+    const repoA = join(root, "ws-a", "demo");
+    const repoALinked = join(root, "ws-a", "demo-wt");
+    const repoARemoved = join(root, "ws-a-removed", "gone-wt");
+    const repoB = join(root, "ws-b", "demo");
+    const dbPath = join(root, "owlgate.v1.sqlite");
+    try {
+      mkdirSync(repoA, { recursive: true });
+      mkdirSync(repoB, { recursive: true });
+      for (const r of [repoA, repoB]) {
+        runGit(r, ["init", "-b", "main"]);
+        runGit(r, ["config", "user.name", "Tester"]);
+        runGit(r, ["config", "user.email", "test@owlgate.local"]);
+        writeFileSync(join(r, "index.ts"), "export const v = 1;\n", "utf8");
+        runGit(r, ["add", "."]);
+        runGit(r, ["commit", "-m", "init"]);
+      }
+      runGit(repoA, ["worktree", "add", "-b", "feat/linked", repoALinked]);
+
+      const nowMs = Date.now();
+      const isoDaysAgo = (d: number, addSec = 0) => new Date(nowMs - d * 86_400_000 + addSec * 1000).toISOString();
+      const store = new SqliteV1Store(dbPath);
+      try {
+        // Repo A primary: 1st-pass PASS
+        store.upsertCase({
+          caseId: "rev-a1", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/one",
+          worktreePath: repoA, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "222",
+          planPath: null, planHash: null, createdAt: isoDaysAgo(5), updatedAt: isoDaysAgo(5, 40),
+        });
+        store.upsertRound({
+          caseId: "rev-a1", round: 1, headSha: "222", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "clean" }),
+          startedAt: isoDaysAgo(5), endedAt: isoDaysAgo(5, 40),
+        });
+        store.upsertFinding({
+          caseId: "rev-a1", findingId: "F1", firstRound: 1, lastRound: 1, severity: "minor",
+          file: "src/shared.ts", line: 12, claim: "trim helper", acceptanceCriteria: null,
+          rubricId: "owlgate/reviewer-lean-diff", status: "open", dispute: null, rulingReason: null,
+        });
+
+        // Repo A linked worktree: cross-window 2-round case (R1 40 days ago BLOCK, R2 2 days ago PASS) + multi-round blocker
+        store.upsertCase({
+          caseId: "rev-a2", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/linked",
+          worktreePath: repoALinked, status: "pass", round: 2, baseSha: "111", lastReviewedSha: "333",
+          planPath: null, planHash: null, createdAt: isoDaysAgo(40), updatedAt: isoDaysAgo(2, 60),
+        });
+        store.upsertRound({
+          caseId: "rev-a2", round: 1, headSha: "223", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "BLOCK", summary: "1 blocker" }),
+          startedAt: isoDaysAgo(40), endedAt: isoDaysAgo(40, 50),
+        });
+        store.upsertRound({
+          caseId: "rev-a2", round: 2, headSha: "333", trigger: "manual", ruleIndex: 1, reason: "r2",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "fixed" }),
+          startedAt: isoDaysAgo(2), endedAt: isoDaysAgo(2, 60),
+        });
+        store.upsertFinding({
+          caseId: "rev-a2", findingId: "B1", firstRound: 1, lastRound: 2, severity: "blocker",
+          file: "src/shared.ts", line: 30, claim: "unhandled null", acceptanceCriteria: "guard null",
+          rubricId: null, status: "resolved", dispute: null, rulingReason: null,
+        });
+
+        // Repo A Oracle plan with section stored in `file` (must NOT pollute hotspotFiles)
+        store.upsertCase({
+          caseId: "plan-a1", role: "oracle", kind: "plan", repo: "local/demo", branch: "feat/linked",
+          worktreePath: repoALinked, status: "approve", round: 2, baseSha: null, lastReviewedSha: null,
+          planPath: "/tmp/p.md", planHash: "h1", createdAt: isoDaysAgo(3), updatedAt: isoDaysAgo(3, 20),
+        });
+        store.upsertFinding({
+          caseId: "plan-a1", findingId: "P1", firstRound: 1, lastRound: 2, severity: "blocker",
+          file: "3. Design", line: null, claim: "plan section", acceptanceCriteria: "fix",
+          rubricId: "owlgate/oracle-plan-sharpen", status: "open", dispute: null, rulingReason: null,
+        });
+        store.upsertCase({
+          caseId: "plan-a2", role: "oracle", kind: "plan", repo: "local/demo", branch: "feat/one",
+          worktreePath: repoA, status: "approve", round: 1, baseSha: null, lastReviewedSha: null,
+          planPath: "/tmp/p2.md", planHash: "h2", createdAt: isoDaysAgo(3), updatedAt: isoDaysAgo(3, 20),
+        });
+        store.upsertFinding({
+          caseId: "plan-a2", findingId: "P2", firstRound: 1, lastRound: 1, severity: "major",
+          file: "3. Design", line: null, claim: "plan section 2", acceptanceCriteria: null,
+          rubricId: "owlgate/oracle-plan-sharpen", status: "open", dispute: null, rulingReason: null,
+        });
+
+        // Ambiguous removed worktree under shared `local/demo` slug (because repoB also exists on disk!)
+        store.upsertCase({
+          caseId: "rev-removed", role: "reviewer", kind: "review", repo: "local/demo", branch: "feat/gone",
+          worktreePath: repoARemoved, status: "pass", round: 1, baseSha: "111", lastReviewedSha: "444",
+          planPath: null, planHash: null, createdAt: isoDaysAgo(4), updatedAt: isoDaysAgo(4, 30),
+        });
+        store.upsertRound({
+          caseId: "rev-removed", round: 1, headSha: "444", trigger: "manual", ruleIndex: 1, reason: "r1",
+          agent: "codex", model: "gpt-6.2", effort: "high", family: "openai",
+          orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+          result: JSON.stringify({ verdict: "PASS", summary: "gone" }),
+          startedAt: isoDaysAgo(4), endedAt: isoDaysAgo(4, 30),
+        });
+
+        // Repo B (same-name `local/demo` at a different path) + unrelated `other/svc`
+        for (const [cid, rp, wt] of [["rev-b1", "local/demo", repoB], ["rev-other", "other/svc", join(root, "other")]] as const) {
+          store.upsertCase({
+            caseId: cid, role: "reviewer", kind: "review", repo: rp, branch: "main",
+            worktreePath: wt, status: "block", round: 1, baseSha: "999", lastReviewedSha: "888",
+            planPath: null, planHash: null, createdAt: isoDaysAgo(1), updatedAt: isoDaysAgo(1, 20),
+          });
+          store.upsertRound({
+            caseId: cid, round: 1, headSha: "888", trigger: "manual", ruleIndex: 1, reason: "r1",
+            agent: "claude", model: "opus", effort: "high", family: "claude",
+            orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+            result: JSON.stringify({ verdict: "BLOCK", summary: "foreign" }),
+            startedAt: isoDaysAgo(1), endedAt: isoDaysAgo(1, 20),
+          });
+          store.upsertFinding({
+            caseId: cid, findingId: "FX", firstRound: 1, lastRound: 1, severity: "blocker",
+            file: "src/foreign.ts", line: 1, claim: "foreign bug", acceptanceCriteria: "fix",
+            rubricId: "owlgate/reviewer-new-comments", status: "overruled", dispute: "no", rulingReason: "ok",
+          });
+        }
+      } finally {
+        store.close();
+      }
+
+      // Run from linked worktree of Repo A: unifies Repo A + Repo A linked, excludes Repo B, excludes ambiguous removed worktree with warning
+      const resA = await runCli(["report", "--project", "--days", "30"], { cwd: repoALinked, v1DbPath: dbPath });
+      expect(resA.exitCode).toBe(0);
+      expect(resA.output.warnings?.[0]).toContain("Excluded 1 removed worktree path(s)");
+      expect(resA.output.data?.["scope"]).toMatchObject({ mode: "project", repo: "local/demo", days: 30 });
+      expect(resA.output.data?.["reviews"]).toMatchObject({ total: 2, passed: 2, blocked: 0 });
+      expect(resA.output.data?.["quality"]).toEqual({
+        reviewedCases: 2,
+        firstPassCount: 1,
+        averageRounds: 1.5,
+        medianRoundDurationMs: 50_000,
+        multiRoundBlockers: 1,
+        hotspotFiles: [{ file: "src/shared.ts", casesCount: 2, findingsCount: 2, blockerCount: 1 }],
+      });
+      const rubricsA = resA.output.data?.["rubricStats"] as readonly { rubricId: string }[];
+      expect(rubricsA.map((r) => r.rubricId).sort()).toEqual(["owlgate/oracle-plan-sharpen", "owlgate/reviewer-lean-diff"]);
+      expect(resA.plainText).toContain("Review quality: 1/2 first-pass, avg 1.5 round(s)");
+
+      // Without a conflicting second local/demo checkout in the ledger, unambiguous removed worktree of local/demo is retained
+      const cleanStore = new SqliteV1Store(dbPath);
+      try {
+        cleanStore.db.exec("DELETE FROM findings WHERE case_id='rev-b1'; DELETE FROM rounds WHERE case_id='rev-b1'; DELETE FROM cases WHERE case_id='rev-b1';");
+      } finally {
+        cleanStore.close();
+      }
+      const resUnambiguous = await runCli(["report", "--repo-root", repoA], { cwd: root, v1DbPath: dbPath });
+      expect(resUnambiguous.exitCode).toBe(0);
+      expect(resUnambiguous.output.warnings ?? []).toEqual([]);
+      expect((resUnambiguous.output.data?.["quality"] as { reviewedCases: number }).reviewedCases).toBe(3);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

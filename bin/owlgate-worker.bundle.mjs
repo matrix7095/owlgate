@@ -12073,7 +12073,7 @@ var SqliteV1Store = class {
         GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)
       ) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id` : "";
     const rows = this.allRows(`
-      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
+      SELECT r.*, c.repo, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
         ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model
       FROM rounds r JOIN cases c ON c.case_id = r.case_id
       LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
@@ -12083,6 +12083,7 @@ var SqliteV1Store = class {
     return rows.map((row) => ({
       round: mapRoundRow(row),
       mixedModel: Boolean(row["mixed_model"]),
+      repo: String(row["repo"]),
       role: String(row["role"]),
       status: String(row["status"]),
       worktreePath: String(row["worktree_path"]),
@@ -12142,6 +12143,75 @@ var SqliteV1Store = class {
         effectiveFalsePositiveRate: total > 0 ? overruled / total : 0
       };
     });
+  }
+  listDistinctWorktreesForRepo(repo) {
+    return this.allRows("SELECT DISTINCT worktree_path FROM cases WHERE repo = ?", repo).map((r) => String(r["worktree_path"])).filter(Boolean);
+  }
+  listRubricStatsForCases(caseIds) {
+    if (caseIds.length === 0) return [];
+    const byRubric = /* @__PURE__ */ new Map();
+    const chunkSize = 400;
+    for (let i = 0; i < caseIds.length; i += chunkSize) {
+      const chunk = caseIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.allRows(
+        `SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE case_id IN (${placeholders}) AND rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id`,
+        ...chunk
+      );
+      for (const r of rows) {
+        const rid = String(r["rubric_id"]);
+        const cur = byRubric.get(rid) ?? { total: 0, overruled: 0, resolved: 0, open: 0, upheld: 0 };
+        cur.total += Number(r["total"] ?? 0);
+        cur.overruled += Number(r["overruled"] ?? 0);
+        cur.resolved += Number(r["resolved"] ?? 0);
+        cur.open += Number(r["open_cnt"] ?? 0);
+        cur.upheld += Number(r["upheld"] ?? 0);
+        byRubric.set(rid, cur);
+      }
+    }
+    return [...byRubric.entries()].map(([rubricId, s]) => ({
+      rubricId,
+      ...s,
+      effectiveFalsePositiveRate: s.total > 0 ? s.overruled / s.total : 0
+    })).sort((a, b) => b.total - a.total || a.rubricId.localeCompare(b.rubricId));
+  }
+  readReviewerCasesHistory(filter) {
+    this.db.exec("BEGIN");
+    try {
+      const clauses = ["role = 'reviewer'", "kind = 'review'", "julianday(updated_at) >= julianday(?)"];
+      const params = [filter.sinceIso];
+      if (filter.repo) {
+        clauses.push("repo = ?");
+        params.push(filter.repo);
+      }
+      const limitSql = filter.limit ? ` LIMIT ${Math.max(1, Math.floor(filter.limit))}` : "";
+      const entries = this.allRows(
+        `SELECT * FROM cases WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC, rowid DESC${limitSql}`,
+        ...params
+      ).map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] }));
+      if (entries.length > 0) {
+        const byId = new Map(entries.map((e) => [e.c.caseId, e]));
+        const ids = [...byId.keys()];
+        const chunkSize = 400;
+        for (let i = 0; i < ids.length; i += chunkSize) {
+          const chunk = ids.slice(i, i + chunkSize);
+          const inSql = `WHERE case_id IN (${chunk.map(() => "?").join(",")})`;
+          for (const row of this.allRows(`SELECT * FROM rounds ${inSql} ORDER BY case_id, round`, ...chunk)) {
+            const round = mapRoundRow(row);
+            byId.get(round.caseId)?.rounds.push(round);
+          }
+          for (const row of this.allRows(`SELECT * FROM findings ${inSql} ORDER BY case_id, finding_id`, ...chunk)) {
+            const finding = mapFindingRow(row);
+            byId.get(finding.caseId)?.findings.push(finding);
+          }
+        }
+      }
+      this.db.exec("COMMIT");
+      return entries;
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
   getSetting(key) {
     const row = this.getRow("SELECT value FROM settings WHERE key = ?", key);
@@ -17210,6 +17280,18 @@ var CATALOG = {
   timeline_pill_block: ["{short} Block", "{short} \u62E6\u622A"],
   timeline_pill_block_count: ["{short} {count} blk", "{short} \u62E6 {count}"],
   timeline_project_empty: ["No gate runs in this project yet.", "\u8BE5\u9879\u76EE\u6682\u65E0 worktree \u95E8\u7981\u8BB0\u5F55\u3002"],
+  timeline_project_hotfile_counts: ["{cases} reviews \xB7 {findings} item(s)", "{cases} \u6B21\u5BA1\u67E5 \xB7 {findings} \u9879"],
+  timeline_project_hotfiles_heading: ["Frequent files", "\u9AD8\u9891\u6587\u4EF6"],
+  timeline_project_kpi_avg_rounds: ["Avg rounds", "\u5E73\u5747\u8F6E\u6570"],
+  timeline_project_kpi_first_pass: ["First-pass", "\u9996\u8F6E\u901A\u8FC7"],
+  timeline_project_kpi_reviews: ["Reviews", "\u5B8C\u6210\u5BA1\u67E5"],
+  timeline_project_median_round: ["Median round time", "\u5355\u8F6E\u8017\u65F6\u4E2D\u4F4D\u6570"],
+  timeline_project_multi_blockers: ["Multi-round blockers", "\u8DE8\u8F6E\u672A\u89E3\u963B\u65AD"],
+  timeline_project_report_desc: ["{firstPass}/{total} first-pass", "\u9996\u8F6E\u901A\u8FC7 {firstPass}/{total}"],
+  timeline_project_report_title: ["Last 30 days", "\u8FD1 30 \u5929\u5BA1\u67E5"],
+  timeline_project_rubric_counts: ["{total} hit(s) \xB7 {overruled} overruled", "{total} \u6761 \xB7 \u9A73\u56DE {overruled}"],
+  timeline_project_rubrics_caveat: ["Overruled counts reflect disputed items only, not true false-positive rate.", "\u9A73\u56DE\u6570\u4EC5\u7EDF\u8BA1\u63D0\u51FA\u4EF2\u88C1\u7684\u95EE\u9898\uFF0C\u4E0D\u4EE3\u8868\u603B\u4F53\u8BEF\u62A5\u7387\u3002"],
+  timeline_project_rubrics_heading: ["Rubric hits", "\u51C6\u5219\u8BB0\u5F55"],
   timeline_project_subtitle: ["{count} worktree(s) \xB7 today", "{count} \u4E2A worktree \xB7 \u4ECA\u5929"],
   timeline_remaining_heading: ["{count} remaining", "\u5F85\u4FEE {count} \u9879"],
   timeline_repro_label: ["Repro:", "\u590D\u73B0\uFF1A"],
@@ -21195,6 +21277,134 @@ function buildWorktreePipelines(inputs, options = {}) {
   return groups.sort((a, b) => parseMs(b.updatedAt) - parseMs(a.updatedAt) || a.worktreePath.localeCompare(b.worktreePath));
 }
 
+// src/apps/shared/project-report.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var normFindingFile = (raw) => {
+  const trimmed = nonEmptyString(raw);
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+  return cleaned || null;
+};
+function computeMedianMs2(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? Math.round(sorted[mid]) : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+}
+function computeReviewerQualitySummary(entries, maxHotspotFiles = 5) {
+  let reviewedCases = 0, firstPassCount = 0, totalValidRounds = 0, multiRoundBlockers = 0;
+  const timedDurations = [];
+  const fileMap = /* @__PURE__ */ new Map();
+  for (const { c, rounds, findings } of entries) {
+    if (c.role !== "reviewer" || c.kind !== "review") continue;
+    const orderedRounds = [...rounds].sort((a, b) => a.round - b.round);
+    const validVerdictRounds = [];
+    for (const r of orderedRounds) {
+      const parsed = parseRoundResultJson(r.result);
+      if (parsed?.["skipped"] === true || nonEmptyString(parsed?.["carried_forward_from"])) continue;
+      const verdict = parsed?.["verdict"];
+      const isVerdict = verdict === "PASS" || verdict === "BLOCK";
+      if (isVerdict) validVerdictRounds.push({ round: r.round, verdict });
+      if ((r.agent || isVerdict) && r.endedAt) {
+        const startMs = Date.parse(r.startedAt), endMs = Date.parse(r.endedAt);
+        if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+          timedDurations.push(endMs - startMs);
+        }
+      }
+    }
+    if (validVerdictRounds.length > 0) {
+      reviewedCases += 1;
+      totalValidRounds += validVerdictRounds.length;
+      if (c.status === "pass" && validVerdictRounds.length === 1 && validVerdictRounds[0].round === 1 && validVerdictRounds[0].verdict === "PASS") {
+        firstPassCount += 1;
+      }
+    }
+    const seenFindingIds = /* @__PURE__ */ new Set();
+    for (const f of findings) {
+      if (seenFindingIds.has(f.findingId) || f.status === "overruled") continue;
+      seenFindingIds.add(f.findingId);
+      if (f.severity === "blocker" && f.lastRound > f.firstRound) multiRoundBlockers += 1;
+      const normFile = normFindingFile(f.file);
+      if (!normFile) continue;
+      const bucket = fileMap.get(normFile) ?? { cases: /* @__PURE__ */ new Set(), findingsCount: 0, blockerCount: 0 };
+      bucket.cases.add(c.caseId);
+      bucket.findingsCount += 1;
+      if (f.severity === "blocker") bucket.blockerCount += 1;
+      fileMap.set(normFile, bucket);
+    }
+  }
+  const hotspotFiles = [...fileMap.entries()].filter(([, b]) => b.cases.size >= 2).map(([file, b]) => ({ file, casesCount: b.cases.size, findingsCount: b.findingsCount, blockerCount: b.blockerCount })).sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || b.blockerCount - a.blockerCount || a.file.localeCompare(b.file)).slice(0, Math.max(1, maxHotspotFiles));
+  return {
+    reviewedCases,
+    firstPassCount,
+    averageRounds: reviewedCases > 0 ? Math.round(totalValidRounds / reviewedCases * 10) / 10 : null,
+    medianRoundDurationMs: computeMedianMs2(timedDurations),
+    multiRoundBlockers,
+    hotspotFiles
+  };
+}
+function buildProjectQualityReportViews(entries, opts = {}) {
+  const windowDays = opts.windowDays ?? 30;
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    const { c } = entry;
+    if (c.role !== "reviewer" || c.kind !== "review") continue;
+    const primary = opts.resolvePrimary ? opts.resolvePrimary(c.worktreePath) : null;
+    const normPrimary = primary ? normalizeWorktreePath2(primary) : "";
+    const normWt = normalizeWorktreePath2(c.worktreePath);
+    const verifiedRepo = Boolean(c.repo && !/^local\//i.test(c.repo));
+    const groupKey = normPrimary || (verifiedRepo ? `repo:${c.repo.toLowerCase()}` : normWt || c.repo);
+    let bucket = groups.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        repo: c.repo,
+        repoRoot: primary ?? null,
+        worktreePath: primary ?? c.worktreePath,
+        worktreePaths: /* @__PURE__ */ new Set(),
+        entries: []
+      };
+      groups.set(groupKey, bucket);
+    }
+    if (!bucket.repoRoot && primary) {
+      bucket.repoRoot = primary;
+      bucket.worktreePath = primary;
+    }
+    if (normWt) bucket.worktreePaths.add(c.worktreePath);
+    if (primary) bucket.worktreePaths.add(primary);
+    bucket.entries.push(entry);
+  }
+  const out = [];
+  for (const bucket of groups.values()) {
+    const summary = computeReviewerQualitySummary(bucket.entries, 5);
+    if (summary.reviewedCases === 0) continue;
+    const rubricMap = /* @__PURE__ */ new Map();
+    for (const { findings } of bucket.entries) {
+      const seen = /* @__PURE__ */ new Set();
+      for (const f of findings) {
+        if (seen.has(f.findingId)) continue;
+        seen.add(f.findingId);
+        const rid = nonEmptyString(f.rubricId);
+        if (!rid) continue;
+        const cur = rubricMap.get(rid) ?? { total: 0, overruled: 0 };
+        cur.total += 1;
+        if (f.status === "overruled") cur.overruled += 1;
+        rubricMap.set(rid, cur);
+      }
+    }
+    const rubricStats = [...rubricMap.entries()].map(([rubricId, s]) => ({ rubricId, total: s.total, overruled: s.overruled })).sort((a, b) => b.overruled - a.overruled || b.total - a.total || a.rubricId.localeCompare(b.rubricId)).slice(0, 5);
+    out.push({
+      ...summary,
+      repo: bucket.repo,
+      repoRoot: bucket.repoRoot,
+      worktreePath: bucket.worktreePath,
+      worktreePaths: [...bucket.worktreePaths],
+      windowDays,
+      rubricStats
+    });
+  }
+  return out;
+}
+
 // src/apps/plugin/v1-panel-service.ts
 var policyHasRepoOverride = (pol) => !pol ? void 0 : pol.layers !== void 0 ? Boolean(pol.layers.repo) : pol.source === "repo" ? true : void 0;
 var firstStr = (o, ...keys) => {
@@ -21461,6 +21671,11 @@ async function buildV1PanelSnapshot(orca, options = {}) {
     const worktreeDiff = activeWorkspace ?? repoRoot ? await collectWorktreeDiffSummaryAsync(activeWorkspace ?? repoRoot) : null;
     const rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" });
     const rubricsCatalog = formatRubricCatalogViews(rubricCat.docs);
+    const since30d = new Date((options.nowMs ?? Date.now()) - 30 * 864e5).toISOString();
+    const projectReports = buildProjectQualityReportViews(
+      store.readReviewerCasesHistory({ sinceIso: since30d, limit: 300 }),
+      { windowDays: 30, resolvePrimary: (wt) => existsSync17(wt) ? primaryRoot(wt) : null }
+    );
     return {
       hostId: "local",
       hosts,
@@ -21478,6 +21693,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       paused,
       worktreeBadge,
       pipelines: buildWorktreePipelines(pipelineInputs),
+      ...projectReports.length > 0 ? { projectReports } : {},
       ...worktreeDiff ? { worktreeDiff } : {},
       policy: repoRoot ? buildPolicySummary(loadedPolicyForDelegation, locale) : emptyPolicySummary("default", "policy/default.yaml"),
       rubricsCatalog,
@@ -22059,6 +22275,34 @@ function mapRemoteWorktreeDiff(raw) {
   const [worktreePath, scope] = [asStr(raw["worktreePath"]), asStr(raw["scope"])];
   return worktreePath && (scope === "working" || scope === "branch" || scope === "clean") ? { worktreePath, scope, files: asCount(raw["files"]), added: asCount(raw["added"]), deleted: asCount(raw["deleted"]) } : null;
 }
+function mapRemoteProjectQualityReport(raw) {
+  const [repo, worktreePath] = [asStr(raw["repo"]), asStr(raw["worktreePath"])];
+  if (!repo && !worktreePath) return null;
+  const reviewedCases = asCount(raw["reviewedCases"]);
+  if (reviewedCases <= 0) return null;
+  const avgRaw = raw["averageRounds"];
+  const averageRounds = typeof avgRaw === "number" && Number.isFinite(avgRaw) && avgRaw > 0 ? Math.round(avgRaw * 10) / 10 : null;
+  return {
+    repo: repo ?? "",
+    repoRoot: asStr(raw["repoRoot"]),
+    worktreePath: worktreePath ?? "",
+    worktreePaths: strArr(raw["worktreePaths"]),
+    windowDays: asCount(raw["windowDays"]) || 30,
+    reviewedCases,
+    firstPassCount: asCount(raw["firstPassCount"]),
+    averageRounds,
+    medianRoundDurationMs: asNumOrNull(raw["medianRoundDurationMs"]),
+    multiRoundBlockers: asCount(raw["multiRoundBlockers"]),
+    hotspotFiles: mapObjList(raw["hotspotFiles"], (hf) => {
+      const file = asStr(hf["file"]);
+      return file ? { file, casesCount: asCount(hf["casesCount"]), findingsCount: asCount(hf["findingsCount"]), blockerCount: asCount(hf["blockerCount"]) } : null;
+    }),
+    rubricStats: mapObjList(raw["rubricStats"], (rs) => {
+      const rubricId = asStr(rs["rubricId"]);
+      return rubricId ? { rubricId, total: asCount(rs["total"]), overruled: asCount(rs["overruled"]) } : null;
+    })
+  };
+}
 function parseRemoteRubricsCatalog(raw) {
   if (!Array.isArray(raw)) return void 0;
   const out = [];
@@ -22146,6 +22390,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const data = statusRes.output.data;
   const hasRemotePipelines = Array.isArray(data["pipelines"]);
   const pipelines = hasRemotePipelines ? mapObjList(data["pipelines"], mapRemotePipeline) : [];
+  const projectReports = Array.isArray(data["projectReports"]) ? mapObjList(data["projectReports"], mapRemoteProjectQualityReport) : void 0;
   const liveCliVersion = normalizeVersion(asStr(data["cliVersion"]));
   const cliVersion = liveCliVersion;
   const [policy, globalPolicy] = [parsePolicyPayload(data["policy"]), parseGlobalPolicyPayload(data["globalPolicy"])];
@@ -22254,6 +22499,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     worktreeBadge,
     hostError,
     pipelines,
+    ...projectReports && projectReports.length > 0 ? { projectReports } : {},
     ...worktreeDiff ? { worktreeDiff } : {},
     policy: policy ?? emptyPolicySummary("default", "policy/default.yaml"),
     ...globalPolicy ? { globalPolicy } : {},

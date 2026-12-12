@@ -3,12 +3,17 @@ import { existsSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
+import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
+import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import {
+  buildProjectQualityReportViews, computeReviewerQualitySummary, matchesReportProjectScope,
+  type ReportProjectScope,
+} from "../../shared/project-report.js";
 import { actionList, summarizeActivity } from "./report-activity.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
@@ -175,11 +180,23 @@ export function handleV1Status(
     for (const warning of warnings) lines.push(`Warning: ${warning}`);
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
+    const primaryCache = new Map<string, string | null>();
+    const cachedPrimary = (wt: string): string | null => {
+      const k = normalizeWorktreePath(wt);
+      if (!primaryCache.has(k)) primaryCache.set(k, existsSync(wt) ? resolvePrimaryRepoRoot(wt) : null);
+      return primaryCache.get(k) ?? null;
+    };
+    const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    const projectReports = buildProjectQualityReportViews(
+      store.readReviewerCasesHistory({ sinceIso: since30d, ...(repoFilter ? { repo: repoFilter } : { limit: 300 }) }),
+      { windowDays: 30, resolvePrimary: cachedPrimary },
+    );
     return {
       ...okOutput("status", {
         ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
         ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
+        ...(projectReports.length > 0 ? { projectReports } : {}),
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
         ...(rubricsCatalogPayload ? { rubricsCatalog: rubricsCatalogPayload } : {}),
@@ -208,12 +225,80 @@ export async function handleV1StatusAsync(
 export function handleV1Report(
   args: ParsedArgs, ctx: CliRuntimeContext,
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
-  const sinceRaw = stringFlag(args.flags, "since"), sinceMs = sinceRaw ? Date.parse(sinceRaw) : Date.now() - 24 * 60 * 60 * 1000;
+  const sinceRaw = stringFlag(args.flags, "since"), daysRaw = stringFlag(args.flags, "days");
+  const projectFlag = boolFlag(args.flags, "project"), repoRootFlag = stringFlag(args.flags, "repo-root");
+  if (sinceRaw && daysRaw) return errorOutput("report", "INVALID_ARGUMENT", "Cannot combine --since and --days.", 2);
+  let daysWindow: number | null = null;
+  if (daysRaw !== undefined) {
+    if (!/^[1-9]\d*$/.test(daysRaw.trim()) || Number(daysRaw.trim()) > 3650) {
+      return errorOutput("report", "INVALID_DAYS", `Invalid --days "${daysRaw}" (expected integer 1..3650).`, 2);
+    }
+    daysWindow = Number(daysRaw.trim());
+  }
+  const wantProject = projectFlag || args.flags.has("repo-root");
+  let baseScope: Omit<ReportProjectScope, "hasConflictingLocalSlug"> | null = null;
+  if (wantProject) {
+    if (args.flags.has("repo-root") && !repoRootFlag?.trim()) {
+      return errorOutput("report", "INVALID_REPO_ROOT", "Expected a directory path after --repo-root.", 2);
+    }
+    const targetDir = repoRootFlag?.trim() ? resolve(ctx.cwd, repoRootFlag) : ctx.cwd;
+    try {
+      if (!statSync(targetDir).isDirectory()) throw new Error("Not a directory");
+      const resolvedRoot = resolveRepoRoot(targetDir);
+      const originUrl = resolveOriginUrl(resolvedRoot);
+      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRoot));
+      const verifiedOrigin = Boolean(originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug));
+      const primary = resolvePrimaryRepoRoot(resolvedRoot) ?? resolvedRoot;
+      baseScope = {
+        repo: slug,
+        verifiedOrigin,
+        repoRoot: normalizeWorktreePath(resolvedRoot),
+        primaryRoot: normalizeWorktreePath(primary),
+      };
+    } catch {
+      return errorOutput("report", "INVALID_REPO_ROOT", `Cannot resolve Git repository at "${targetDir}".`, 2);
+    }
+  }
+  const defaultWindowDays = wantProject ? 30 : null;
+  const effectiveDays = daysWindow ?? defaultWindowDays;
+  const sinceMs = sinceRaw
+    ? Date.parse(sinceRaw)
+    : Date.now() - (effectiveDays !== null ? effectiveDays * 86_400_000 : 24 * 60 * 60 * 1000);
   if (sinceRaw && Number.isNaN(sinceMs)) return errorOutput("report", "INVALID_SINCE", `Invalid --since ISO timestamp: "${sinceRaw}".`, 2);
   const sinceIso = new Date(sinceMs).toISOString();
 
   return withV1Store(ctx, (store) => {
-    const cases = store.listCases({ sinceIso });
+    const primaryCache = new Map<string, string | null>();
+    const cachedPrimary = (wt: string): string | null => {
+      const k = normalizeWorktreePath(wt);
+      if (!primaryCache.has(k)) primaryCache.set(k, existsSync(wt) ? resolvePrimaryRepoRoot(wt) : null);
+      return primaryCache.get(k) ?? null;
+    };
+    let projectScope: ReportProjectScope | null = null;
+    if (baseScope) {
+      let hasConflictingLocalSlug = false;
+      if (!baseScope.verifiedOrigin) {
+        for (const wt of store.listDistinctWorktreesForRepo(baseScope.repo)) {
+          if (!existsSync(wt)) continue;
+          const normWt = normalizeWorktreePath(wt);
+          const prim = normalizeWorktreePath(cachedPrimary(wt) ?? wt);
+          if (prim && prim !== baseScope.primaryRoot && normWt !== baseScope.repoRoot && !normWt.startsWith(`${baseScope.primaryRoot}/`)) {
+            hasConflictingLocalSlug = true;
+            break;
+          }
+        }
+      }
+      projectScope = { ...baseScope, hasConflictingLocalSlug };
+    }
+    const ambiguousRemovedPaths = new Set<string>();
+    const inScope = (target: { readonly repo: string; readonly worktreePath: string }): boolean =>
+      !projectScope || matchesReportProjectScope(target, projectScope, {
+        resolvePrimary: cachedPrimary,
+        pathExists: existsSync,
+        onAmbiguousRemovedWorktree: (wt) => { ambiguousRemovedPaths.add(normalizeWorktreePath(wt) || wt); },
+      });
+
+    const cases = store.listCases({ sinceIso }).filter(inScope);
     const rounds = store.reportRounds(sinceIso);
     const priorVerdicts = store.reportPriorVerdicts(sinceIso);
     const watchpoints = store.reportWatchpoints(sinceIso);
@@ -224,7 +309,7 @@ export function handleV1Report(
 
     const planKey = (c: CaseRecord) => JSON.stringify([c.repo, c.planPath, c.planHash]);
     const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
-    for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" })) {
+    for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(inScope)) {
       const last = rounds.get(c.caseId);
       if (!c.planHash || !c.planPath || !last?.endedAt) continue;
       const result = parseRoundResultJson(last.result);
@@ -271,28 +356,45 @@ export function handleV1Report(
     });
 
     const decisionCases = store.reportDecisionCases(sinceIso);
-    const delegationDecisions = store.listDelegationDecisions({ sinceIso }).map((d) => {
-      const c = decisionCases.get(d.caseId);
-      let compensation: Record<string, unknown> | null = null;
-      if (d.compensationJson) try { compensation = JSON.parse(d.compensationJson) as Record<string, unknown>; } catch {}
-      return {
-        caseId: d.caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route: d.route, optionId: d.optionId,
-        confidence: d.confidence, rationale: d.rationale, compensation, reviewStatus: d.reviewStatus,
-        reviewedAt: d.reviewedAt, createdAt: d.createdAt,
-      };
-    });
+    const delegationDecisions = store.listDelegationDecisions({ sinceIso })
+      .filter((d) => {
+        const c = decisionCases.get(d.caseId);
+        return !projectScope || (c !== undefined && inScope(c));
+      })
+      .map((d) => {
+        const c = decisionCases.get(d.caseId);
+        let compensation: Record<string, unknown> | null = null;
+        if (d.compensationJson) try { compensation = JSON.parse(d.compensationJson) as Record<string, unknown>; } catch {}
+        return {
+          caseId: d.caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route: d.route, optionId: d.optionId,
+          confidence: d.confidence, rationale: d.rationale, compensation, reviewStatus: d.reviewStatus,
+          reviewedAt: d.reviewedAt, createdAt: d.createdAt,
+        };
+      });
 
-    const rubricStats = store.listRubricStats(sinceIso);
+    const rubricStats = projectScope
+      ? store.listRubricStatsForCases(cases.map((c) => c.caseId))
+      : store.listRubricStats(sinceIso);
     const ranked = [...rubricStats].sort((a, b) => b.overruled - a.overruled || b.total - a.total);
     const attention = actionList(cases, delegationDecisions);
     const includeUsage = boolFlag(args.flags, "usage");
-    const { activity, usage } = summarizeActivity(store.reportActivity(sinceIso, includeUsage), includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
+    const activityRows = store.reportActivity(sinceIso, includeUsage).filter((row) => inScope({ repo: row.repo, worktreePath: row.worktreePath }));
+    const { activity, usage } = summarizeActivity(activityRows, includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
+    const reviewerHistory = store.readReviewerCasesHistory({ sinceIso }).filter(({ c }) => inScope(c));
+    const quality = computeReviewerQualitySummary(reviewerHistory);
+    const warnings = ambiguousRemovedPaths.size > 0 && projectScope
+      ? [`Excluded ${ambiguousRemovedPaths.size} removed worktree path(s) under shared slug "${projectScope.repo}" that could not be disambiguated.`]
+      : [];
 
     const summary = {
       since: sinceIso, totalCases: cases.length,
+      scope: projectScope
+        ? { mode: "project" as const, repo: projectScope.repo, repoRoot: projectScope.primaryRoot, days: effectiveDays }
+        : { mode: "all" as const, days: effectiveDays },
       windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
       attention, activity, ...(usage ? { usage } : {}),
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
+      quality,
       planCoverage: reviewPlanCoverage,
       oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
       delegationDecisions,
@@ -302,7 +404,7 @@ export function handleV1Report(
     };
 
     const lines = [
-      `OwlGate Report (since ${sinceIso})`,
+      `OwlGate Report (${projectScope ? `${projectScope.repo}, ` : ""}since ${sinceIso})`,
       `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
       ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
       `- Rounds started since cutoff: ${activity.dispatchedReviewerRounds} dispatched reviewer rounds, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
@@ -314,6 +416,10 @@ export function handleV1Report(
         `  · Excluded: ${usage.ambiguousModelSessions} sessions with mixed or missing models, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
       ] : []),
       `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
+      ...(quality.reviewedCases > 0 ? [
+        `- Review quality: ${quality.firstPassCount}/${quality.reviewedCases} first-pass, avg ${quality.averageRounds} round(s)${quality.medianRoundDurationMs !== null ? `, median ${(quality.medianRoundDurationMs / 1000).toFixed(1)}s/round` : ""}, ${quality.multiRoundBlockers} multi-round blocker(s)`,
+        ...quality.hotspotFiles.map((hf) => `  · hotspot ${hf.file}: ${hf.casesCount} reviews, ${hf.findingsCount} finding(s) (${hf.blockerCount} blocker)`),
+      ] : []),
       `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount} (including ${unconfirmed} unconfirmed)`,
       `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
       ...(rubricStats.length > 0 ? [
@@ -339,7 +445,8 @@ export function handleV1Report(
       ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : r.unconfirmed ? "unconfirmed" : "unplanned"}`),
       ...skipDetails.map((s) => `  · Skipped ${s.branch ?? s.caseId}: ${s.reason}`),
       ...humanNeeded.map((h) => `  · Human needed [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
+      ...warnings.map((w) => `Warning: ${w}`),
     ];
-    return { ...okOutput("report", summary), plainText: `${lines.join("\n")}\n` };
+    return { ...okOutput("report", summary, warnings), plainText: `${lines.join("\n")}\n` };
   });
 }

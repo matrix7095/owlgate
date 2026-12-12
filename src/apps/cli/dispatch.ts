@@ -28,7 +28,7 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   policy: { stability: "stable", summary: "Dry-run policy against the current diff (`policy test [--explain]`)" },
   why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
   status: { stability: "stable", summary: "List branch review statuses and recent Oracle cases" },
-  report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`, `--usage`)" },
+  report: { stability: "stable", summary: "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)" },
   presence: { stability: "stable", summary: "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)" },
   "decide-review": { stability: "stable", summary: "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)" },
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
@@ -58,14 +58,34 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
   const rCtx: CliRuntimeContext = { ...ctx, ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }), ...(envDbPath ? { v1DbPath: envDbPath } : {}) };
   const parsed = parseCliArgs(argv), cmd = parsed.positionals[0] ?? (parsed.flags.get("version") === true ? "version" : "help");
   if (cmd === "pause" || cmd === "resume" || cmd === "report") {
-    const usage = `owlgate ${cmd}${cmd === "report" ? " [--since <iso>] [--usage]" : ""} [--json]`;
-    const unknown = [...parsed.flags.keys()].find((key) => cmd !== "report" || (key !== "since" && !(key === "usage" && parsed.flags.get(key) === true)));
+    const usage = `owlgate ${cmd}${cmd === "report" ? " [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage]" : ""} [--json]`;
+    const validReportFlag = (key: string): boolean =>
+      key === "since" || key === "days" || key === "repo-root" || ((key === "usage" || key === "project") && parsed.flags.get(key) === true);
+    const unknown = [...parsed.flags.keys()].find((key) => cmd !== "report" || !validReportFlag(key));
     const extra = unknown === undefined ? parsed.positionals[1] : `--${unknown}`;
     if (extra !== undefined) return errorOutput(cmd, "INVALID_ARGUMENT", `Unexpected argument "${extra}". Usage: ${usage}`, 2);
+    if (parsed.flags.has("since") && parsed.flags.has("days")) {
+      return errorOutput(cmd, "INVALID_ARGUMENT", `Cannot combine --since and --days. Usage: ${usage}`, 2);
+    }
     if (parsed.flags.has("since")) {
       const since = parsed.flags.get("since");
       if (typeof since !== "string" || !since.trim() || argv.filter((t) => t === "--since" || t.startsWith("--since=")).length > 1) {
         return errorOutput(cmd, "INVALID_SINCE", `Expected one --since timestamp. Usage: ${usage}`, 2);
+      }
+      if (Number.isNaN(Date.parse(since))) {
+        return errorOutput(cmd, "INVALID_SINCE", `Invalid --since ISO timestamp: "${since}".`, 2);
+      }
+    }
+    if (parsed.flags.has("days")) {
+      const days = parsed.flags.get("days");
+      if (typeof days !== "string" || !/^[1-9]\d*$/.test(days.trim()) || Number(days.trim()) > 3650 || argv.filter((t) => t === "--days" || t.startsWith("--days=")).length > 1) {
+        return errorOutput(cmd, "INVALID_DAYS", `Expected one integer --days between 1 and 3650. Usage: ${usage}`, 2);
+      }
+    }
+    if (parsed.flags.has("repo-root")) {
+      const rr = parsed.flags.get("repo-root");
+      if (typeof rr !== "string" || !rr.trim() || argv.filter((t) => t === "--repo-root" || t.startsWith("--repo-root=")).length > 1) {
+        return errorOutput(cmd, "INVALID_REPO_ROOT", `Expected one directory path after --repo-root. Usage: ${usage}`, 2);
       }
     }
   }
