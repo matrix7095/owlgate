@@ -21,6 +21,7 @@ export declare const m: {
   readonly common_refresh: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_remove: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_repair: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly common_retry: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_save: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_settings: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly common_submitting: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -239,6 +240,7 @@ export declare const m: {
   readonly notice_host_conn_error_title: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly notice_host_switch_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_jump_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_load_error_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_load_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_models_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_open_file_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -525,6 +527,7 @@ export declare const m: {
   readonly system_conn_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_clear_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_clear_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_diag_cleared: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_copied: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_desc: (params: { readonly count: string | number; readonly warns: string | number }, opts?: I18nOptions) => string;
   readonly system_diag_desc_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;

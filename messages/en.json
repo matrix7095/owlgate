@@ -753,5 +753,8 @@
   "timeline_why_label": "Inspect:",
   "timeline_why_remote_label": "On {host}:",
   "timeline_why_copied": "Copied {cmd}",
-  "delegation_rollback_tip": "Marks decision rolled back and runs its recorded rollback step"
+  "delegation_rollback_tip": "Marks decision rolled back and runs its recorded rollback step",
+  "common_retry": "Retry",
+  "notice_load_error_title": "Unable to load OwlGate status",
+  "system_diag_cleared": "Cleared diagnostic logs"
 }

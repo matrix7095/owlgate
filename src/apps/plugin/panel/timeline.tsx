@@ -42,6 +42,7 @@ export interface TimelineViewProps {
   readonly onOpenPolicySettings?: () => void;
   readonly onCopyCommand?: (cmd: string) => void;
   readonly hideInlineStale?: boolean;
+  readonly suppressAccentPrimary?: boolean;
   readonly reviewingCaseId?: string | null;
   readonly onReviewDecision?: (caseId: string, action: "accept" | "rollback") => void;
 }
@@ -64,8 +65,7 @@ export function Chip(p: { readonly tone?: PanelTone; readonly label: string; rea
     <Box
       direction="row"
       align="center"
-      shrink={false}
-      {...(p.fit ? { minWidth: 0, maxWidth: "100%" as const } : {})}
+      {...(p.fit ? { minWidth: 0, maxWidth: "100%" as const } : { shrink: false })}
       paddingX={p.pill ? "sm" : "xs"}
       paddingY="none"
       radius={p.pill ? "full" : "sm"}
@@ -79,7 +79,7 @@ export function Chip(p: { readonly tone?: PanelTone; readonly label: string; rea
   );
 }
 export const Segmented = (p: {
-  readonly columns?: 2 | 3 | 4;
+  readonly columns?: 1 | 2 | 3 | 4;
   readonly items: readonly { readonly id: string; readonly label: string; readonly active: boolean; readonly disabled?: boolean; readonly onPress: () => void }[];
 }) => (
   <Box columns={p.columns ?? 2} gap="xs" padding="xs" radius="md" background="muted">
@@ -135,14 +135,16 @@ const TotalsGrid = ({
           ? <Text size="sm" weight="semibold" tone="success" truncate>{m.common_none({}, o)}</Text>
           : <Text size="sm" weight="semibold">—</Text>;
   return (
-    <Box columns={3} gap="sm">
-      <Stack gap="none"><Text size="xs" muted>{m.timeline_totals_time({}, o)}</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack>
-      <Stack gap="none"><Text size="xs" muted>{m.timeline_totals_tokens({}, o)}</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack>
-      <Stack gap="none">
-        <Text size="xs" muted>{m.timeline_totals_issues({}, o)}</Text>
-        {issueCell}
-      </Stack>
-    </Box>
+    <Row gap="md" align="start">
+      <NoShrink><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_time({}, o)}</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack></NoShrink>
+      <NoShrink><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_tokens({}, o)}</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack></NoShrink>
+      <Grow>
+        <Stack gap="none">
+          <Text size="xs" muted>{m.timeline_totals_issues({}, o)}</Text>
+          {issueCell}
+        </Stack>
+      </Grow>
+    </Row>
   );
 };
 
@@ -261,18 +263,19 @@ const WhyCommandRow = ({ caseId, hostId, hostLabel, locale, onCopyCommand }: {
   );
 };
 
-const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, locale, onJumpStep }: {
+const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, suppressAccentPrimary = false, locale, onJumpStep }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly alive: boolean;
-  readonly jumpingStepKey?: string | null | undefined; readonly locale: SupportedLocale;
+  readonly jumpingStepKey?: string | null | undefined; readonly suppressAccentPrimary?: boolean; readonly locale: SupportedLocale;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
 }) => {
   const o = { locale }, busy = jumpingStepKey === step.key;
   const busyLabel = alive ? m.timeline_btn_opening({}, o) : m.timeline_btn_resuming({}, o);
+  const useAccent = alive && !suppressAccentPrimary;
   return (
     <HRow>
       {busy ? <Spinner label={busyLabel} labelHidden /> : null}
       <Button
-        variant={alive ? "solid" : "outline"} tone={alive ? "accent" : "neutral"} size="xs"
+        variant={useAccent ? "solid" : "outline"} tone={useAccent ? "accent" : "neutral"} size="xs"
         disabled={Boolean(jumpingStepKey)} onPress={() => onJumpStep(step, worktreePath, alive ? "open" : "resume")}
       >
         {busy ? busyLabel : alive ? m.timeline_btn_open({}, o) : m.timeline_btn_resume({}, o)}
@@ -297,7 +300,7 @@ function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string 
 }
 
 function StepDetailBox({
-  step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, hostId, hostLabel, cliMissing, locale,
+  step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, hostId, hostLabel, cliMissing, suppressAccentPrimary = false, locale,
   onJumpStep, onOpenFile, onCopyCommand, onReviewDecision,
 }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
@@ -307,6 +310,7 @@ function StepDetailBox({
   readonly hostId: string;
   readonly hostLabel: string;
   readonly cliMissing?: boolean;
+  readonly suppressAccentPrimary?: boolean;
   readonly locale: SupportedLocale;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
   readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
@@ -428,6 +432,7 @@ function StepDetailBox({
           worktreePath={worktreePath}
           alive={step.attention !== "invalid_conclusion" && step.sessionAlive}
           jumpingStepKey={jumpingStepKey}
+          suppressAccentPrimary={suppressAccentPrimary}
           locale={locale}
           onJumpStep={onJumpStep}
         />
@@ -438,7 +443,7 @@ function StepDetailBox({
 
 export function TimelineView({
   locale = DEFAULT_LOCALE, localePref = "auto", snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
-  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, lastSuccessClock, emptyPreview,
+  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, suppressAccentPrimary = false, lastSuccessClock, emptyPreview,
   onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, onOpenPolicySettings, onCopyCommand,
   reviewingCaseId = null, onReviewDecision,
 }: TimelineViewProps) {
@@ -541,8 +546,8 @@ export function TimelineView({
       <HRow wrap>
         <Text size="xs" muted>{m.timeline_diff_label({}, o)}</Text>
         <Text size="xs" muted>{m.timeline_diff_files({ scope: diff.scope === "working" ? m.timeline_diff_working({}, o) : m.timeline_diff_branch({}, o), files: diff.files }, o)}</Text>
-        <Text size="xs" weight="semibold" tone="success">{`+${diff.added.toLocaleString("en-US")}`}</Text>
-        <Text size="xs" weight="semibold" tone="danger">{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" muted>{`+${diff.added.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" muted>{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
       </HRow>
     );
 
@@ -667,6 +672,7 @@ export function TimelineView({
                         worktreePath={currentPipeline!.worktreePath}
                         alive
                         jumpingStepKey={jumpingStepKey}
+                        suppressAccentPrimary={suppressAccentPrimary}
                         locale={locale}
                         onJumpStep={onJumpStep}
                       />
@@ -684,6 +690,7 @@ export function TimelineView({
                     hostId={hostId}
                     hostLabel={hostLabel}
                     cliMissing={snap.cliMissing}
+                    suppressAccentPrimary={suppressAccentPrimary}
                     locale={locale}
                     onJumpStep={onJumpStep}
                     {...(onOpenFile ? { onOpenFile } : {})}

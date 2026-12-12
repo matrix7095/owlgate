@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import { m } from "../../src/apps/plugin/i18n/index.js";
@@ -30,9 +32,21 @@ const KNOWN_SCENARIO_NAMES = [
   "settings_system",
   "settings_system_en",
   "cli_missing",
+  "cli_missing_en",
   "offline",
+  "offline_en",
   "delegation_active",
   "delegation_active_en",
+  "settings_policy_dirty",
+  "settings_policy_dirty_en",
+  "policy_error",
+  "policy_error_en",
+  "error_no_snapshot",
+  "error_no_snapshot_en",
+  "paused",
+  "paused_en",
+  "lease_drawer",
+  "lease_drawer_en",
 ] as const;
 
 const scenarios = loadPanelCheckScenarios();
@@ -1137,6 +1151,159 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       expect(copied).toContain("owlgate why rev-001");
     } finally {
       hBlocked.dispose();
+    }
+  });
+
+  it("keeps panel.tsx modular (<1200 LOC, Panel() <400 lines) and enforces W1 status/receipt separation, alert dedup, docked Save bar, Field.error, and single accent CTA (R-22)", async () => {
+    const panelSource = readFileSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), "utf8");
+    const panelLines = panelSource.split(/\r?\n/);
+    expect(panelLines.length).toBeLessThan(1200);
+    const panelFnStart = panelLines.findIndex((line) => line.includes("export default function Panel("));
+    expect(panelFnStart).toBeGreaterThanOrEqual(0);
+    expect(panelLines.length - panelFnStart).toBeLessThan(400);
+
+    const countDangerNodes = (tree: unknown) =>
+      findNodes(tree, (n) => n.props["tone"] === "danger" || n.props["background"] === "danger").length;
+
+    const countNonSegmentedAccentSolidButtons = (tree: unknown): number => {
+      let count = 0;
+      const walk = (node: unknown, insideSegmented: boolean): void => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) walk(item, insideSegmented);
+          return;
+        }
+        const vn = node as VNode;
+        if (typeof vn.type === "function") {
+          walk((vn.type as (props: Record<string, unknown>) => unknown)(vn.props ?? {}), insideSegmented);
+          return;
+        }
+        const isSegBox = vn.type === "Box" && vn.props["background"] === "muted" && typeof vn.props["columns"] === "number";
+        const nextSeg = insideSegmented || isSegBox;
+        if (!nextSeg && vn.type === "Button" && vn.props["variant"] === "solid" && vn.props["tone"] === "accent") {
+          count += 1;
+        }
+        if (vn.props?.["children"] !== undefined) walk(vn.props["children"], nextSeg);
+      };
+      walk(tree, false);
+      return count;
+    };
+
+    for (const [name, locale] of [["cli_missing", "zh-CN"], ["cli_missing_en", "en"]] as const) {
+      const h = mountScenario(scenarios[name]!);
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`w1:${name}`);
+        const text = collectText(tree);
+        const lo = { locale };
+        expect(countDangerNodes(tree)).toBeLessThanOrEqual(1);
+        expect(countNonSegmentedAccentSolidButtons(tree)).toBe(1);
+        expect(text).toContain(m.header_status_disconnected({}, lo));
+        expect(text).toContain(m.notice_cli_missing_title({ host: "WinNas" }, lo));
+        expect(text).not.toContain(m.system_footer_cli_missing({}, lo));
+      } finally {
+        h.dispose();
+      }
+    }
+
+    for (const [name, locale] of [["offline", "zh-CN"], ["offline_en", "en"]] as const) {
+      const h = mountScenario(scenarios[name]!);
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`w1:${name}`);
+        const text = collectText(tree);
+        const lo = { locale };
+        expect(countDangerNodes(tree)).toBeLessThanOrEqual(1);
+        expect(countNonSegmentedAccentSolidButtons(tree)).toBeLessThanOrEqual(1);
+        expect(text).toContain(m.common_retry({}, lo));
+        expect(text).not.toContain(m.header_host_offline({ label: "Gcp" }, lo));
+        const hostSelect = mustFind(tree, (n) => n.type === "Select" && n.props["value"] === "env:Gcp", "host select");
+        const activeOpt = (hostSelect.props["options"] as readonly { value: string; label: string }[]).find((o) => o.value === "env:Gcp");
+        expect(activeOpt?.label).toBe("Gcp");
+      } finally {
+        h.dispose();
+      }
+    }
+
+    for (const [name, locale] of [["error_no_snapshot", "zh-CN"], ["error_no_snapshot_en", "en"], ["policy_error", "zh-CN"], ["policy_error_en", "en"]] as const) {
+      const h = mountScenario(scenarios[name]!);
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`w1:${name}`);
+        const lo = { locale };
+        expect(countDangerNodes(tree)).toBeLessThanOrEqual(1);
+        expect(countNonSegmentedAccentSolidButtons(tree)).toBe(1);
+        const retryBtn = mustFind(tree, (n) => n.type === "Button" && collectText(n) === m.common_retry({}, lo), `retry button on ${name}`);
+        const beforeCalls = h.requestsSent.filter((r) => r.method === "v1.snapshot").length;
+        h.press(retryBtn);
+        await h.flush();
+        expect(h.requestsSent.filter((r) => r.method === "v1.snapshot").length).toBeGreaterThan(beforeCalls);
+      } finally {
+        h.dispose();
+      }
+    }
+
+    for (const [name, locale] of [["settings_policy_dirty", "zh-CN"], ["settings_policy_dirty_en", "en"]] as const) {
+      const h = mountScenario(scenarios[name]!);
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`w1:${name}`) as VNode;
+        const lo = { locale };
+        const rootChildren = (tree.props["children"] as readonly VNode[]).filter(Boolean);
+        const scrollPane = rootChildren.find((c) => c.type === "Box" && c.props["scroll"] === "y");
+        const footerPane = rootChildren[rootChildren.length - 1];
+        expect(scrollPane).toBeDefined();
+        expect(findNodes(scrollPane, (n) => n.type === "Button" && collectText(n) === m.common_save({}, lo))).toHaveLength(0);
+        expect(findNodes(footerPane, (n) => n.type === "Button" && collectText(n) === m.common_save({}, lo))).toHaveLength(1);
+        expect(findNodes(footerPane, (n) => n.type === "Button" && collectText(n) === m.common_undo({}, lo))).toHaveLength(1);
+        expect(countNonSegmentedAccentSolidButtons(tree)).toBe(1);
+        const errFields = findNodes(scrollPane, (n) => n.type === "Field" && typeof n.props["error"] === "string" && (n.props["error"] as string).length > 0);
+        expect(errFields.length).toBeGreaterThanOrEqual(1);
+        const invalidInputs = findNodes(scrollPane, (n) => n.type === "Input" && n.props["invalid"] === true);
+        expect(invalidInputs.length).toBeGreaterThanOrEqual(1);
+      } finally {
+        h.dispose();
+      }
+    }
+
+    for (const [name] of [["lease_drawer"], ["lease_drawer_en"]] as const) {
+      const h = mountScenario(scenarios[name]!);
+      try {
+        h.setup();
+        await h.flush();
+        const tree = h.render(`w1:${name}`);
+        expect(countNonSegmentedAccentSolidButtons(tree)).toBe(1);
+        expect(findNodes(tree, (n) => n.type === "Box" && n.props["columns"] === 4)).toHaveLength(1);
+      } finally {
+        h.dispose();
+      }
+    }
+
+    const hCoexist = mountScenario(scenarios["policy_error_en"]!, {
+      requests: { "diagnostics.copy": () => ({ ok: true }) },
+    });
+    try {
+      hCoexist.setup();
+      await hCoexist.flush();
+      const beforeTree = hCoexist.render("w1:coexist:before");
+      expect(findNodes(beforeTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")).toHaveLength(1);
+      const stepRow = mustFind(beforeTree, (n) => n.type === "ListItem" && collectText(n).includes("R2"), "blocked step");
+      hCoexist.press(stepRow);
+      await hCoexist.flush();
+      const expandedTree = hCoexist.render("w1:coexist:expanded");
+      const copyBtn = mustFind(expandedTree, (n) => n.type === "Button" && collectText(n) === m.common_copy({}, { locale: "en" }), "copy why button");
+      hCoexist.press(copyBtn);
+      await hCoexist.flush();
+      const afterCopyTree = hCoexist.render("w1:coexist:after-copy");
+      expect(findNodes(afterCopyTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")).toHaveLength(1);
+      expect(collectText(afterCopyTree)).toContain("Copied owlgate why rev-001");
+      expect(findNodes(afterCopyTree, (n) => n.type === "Callout")).toHaveLength(1);
+    } finally {
+      hCoexist.dispose();
     }
   });
 

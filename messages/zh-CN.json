@@ -753,5 +753,8 @@
   "timeline_why_label": "排查：",
   "timeline_why_remote_label": "在 {host} 运行：",
   "timeline_why_copied": "已复制 {cmd}",
-  "delegation_rollback_tip": "将该决策标为已回滚，并执行已记录的回滚步骤"
+  "delegation_rollback_tip": "将该决策标为已回滚，并执行已记录的回滚步骤",
+  "common_retry": "重试",
+  "notice_load_error_title": "无法加载 OwlGate 状态",
+  "system_diag_cleared": "已清空诊断日志"
 }
