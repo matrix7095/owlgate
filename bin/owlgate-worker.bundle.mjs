@@ -9968,10 +9968,10 @@ var OrcaCliPort = class {
 };
 
 // src/adapters/orca-cli/index.ts
-var ORCA_BIN_CACHE = /* @__PURE__ */ new Map();
+var ORCA_BIN_CACHE = /* @__PURE__ */ new Map(), ORCA_BIN_FOUND_TTL_MS = 3e4, ORCA_BIN_FALLBACK_TTL_MS = 2e3;
 function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5(), env = process.env) {
-  let dataDir = env.ORCA_USER_DATA_PATH, appDataRaw = env.APPDATA, localAppDataRaw = env.LOCALAPPDATA, xdgRaw = env.XDG_CONFIG_HOME, cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`, hit = ORCA_BIN_CACHE.get(cacheKey);
-  if (hit) return hit;
+  let dataDir = env.ORCA_USER_DATA_PATH, appDataRaw = env.APPDATA, localAppDataRaw = env.LOCALAPPDATA, xdgRaw = env.XDG_CONFIG_HOME, cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`, now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
+  if (hit && now < hit.expiresAt) return hit.bin;
   let candidates = [];
   if (dataDir && candidates.push(...platform === "win32" ? [join8(dataDir, "cli", "bin", "orca.exe"), join8(dataDir, "cli", "bin", "orca.cmd")] : [join8(dataDir, "cli", "bin", "orca")]), platform === "darwin")
     candidates.push(join8(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join8(homeDir, ".local", "bin", "orca"));
@@ -9980,8 +9980,8 @@ function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5(), en
     candidates.push(join8(appData, "orca", "cli", "bin", "orca.exe"), join8(appData, "orca", "cli", "bin", "orca.cmd"), join8(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else
     candidates.push(join8(xdgRaw ?? join8(homeDir, ".config"), "orca", "cli", "bin", "orca"), join8(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  let found = candidates.find((p) => existsSync6(p));
-  return found ? (ORCA_BIN_CACHE.size >= 32 && ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value), ORCA_BIN_CACHE.set(cacheKey, found), found) : "orca";
+  let found = candidates.find((p) => existsSync6(p)), bin = found ?? "orca";
+  return ORCA_BIN_CACHE.size >= 32 && ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value), ORCA_BIN_CACHE.set(cacheKey, { bin, expiresAt: now + (found ? ORCA_BIN_FOUND_TTL_MS : ORCA_BIN_FALLBACK_TTL_MS) }), bin;
 }
 function defaultOrcaExec(args) {
   let res = spawnSync3(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4, windowsHide: !0, stdio: ["ignore", "pipe", "pipe"] });
@@ -16732,7 +16732,7 @@ async function runBatchConfigPathOnPairedEnv(envName, paths, opts = {}) {
     let [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], combined = /* @__PURE__ */ new Map(), viaHost = opts.hostApi ? await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 1e4, { runtimeId: opts.runtimeId ?? null }) : null, isWin = viaHost?.ok ? viaHost.wt.isWindows : !1, runSubBatch = async (chunk) => {
       let wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, !1, opts.onWorktrees);
       if (!wt) return null;
-      let nonce = randomBytes3(4).toString("hex"), cmd2 = buildPairedBatchConfigPathCommand(chunk, wt.isWindows, { nonce }), run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", cmd2, {
+      let nonce = randomBytes4(4).toString("hex"), cmd2 = buildPairedBatchConfigPathCommand(chunk, wt.isWindows, { nonce }), run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", cmd2, {
         timeoutMs: Math.max(opts.timeoutMs ?? 2e4, chunk.length * 6e3),
         pollIntervalMs: opts.pollIntervalMs ?? 250,
         reuse: !0,
@@ -17078,6 +17078,14 @@ function extractOracleSummary(lastRound, findings) {
 
 // src/apps/shared/pipeline-compact.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+function normalizeWorktreePathKey2(p) {
+  if (typeof p != "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/\/\?\/UNC\//i.test(s) ? s = `//${s.slice(8)}` : /^\/\/\?\/[A-Za-z]:/.test(s) && (s = s.slice(4)), /^\/+$/.test(s)) return "/";
+  let isUnc = s.startsWith("//");
+  return s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/"), /^[A-Za-z]:\/+$/.test(s) ? `${s[0].toLowerCase()}:/` : (s !== "//" && (s = s.replace(/\/+$/, "")), /^[A-Za-z]:(\/|$)/.test(s) || isUnc ? s.toLowerCase() : s);
+}
 function estimateLegacyBlockerCountsFromFindings(findings, steps) {
   let approvedPlanCases = new Set((steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)), blockers = 0, resolved = 0, open = 0, advisories = 0;
   for (let f of findings) {
@@ -17301,7 +17309,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
 function buildWorktreePipelines(inputs, options = {}) {
   let nowMs = options.nowMs ?? Date.now(), byWt = /* @__PURE__ */ new Map();
   for (let item of inputs) {
-    let norm = normalizeWorktreePathKey(item.caseRecord.worktreePath);
+    let norm = normalizeWorktreePathKey2(item.caseRecord.worktreePath);
     if (!norm) continue;
     let list = byWt.get(norm);
     list ? list.push(item) : byWt.set(norm, [item]);
