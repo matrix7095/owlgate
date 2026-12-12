@@ -32,14 +32,17 @@ export function resolvePackagedAsset(...segments: readonly string[]): string | n
   return existsSync(candidate) ? candidate : null;
 }
 
+let cachedDiskAssets: Readonly<Record<string, string>> | null = null;
+
 export function getEmbeddedPackagedAssets(): Readonly<Record<string, string>> {
   if (typeof __OWLGATE_EMBEDDED_ASSETS__ !== "undefined" && __OWLGATE_EMBEDDED_ASSETS__) {
     return __OWLGATE_EMBEDDED_ASSETS__;
   }
+  if (cachedDiskAssets) return cachedDiskAssets;
   const assets: Record<string, string> = {};
   for (const rel of PACKAGED_ASSET_REL_PATHS) {
     const abs = join(PACKAGE_ROOT, ...rel.split("/"));
     if (existsSync(abs)) assets[rel] = readFileSync(abs, "utf8");
   }
-  return assets;
+  return (cachedDiskAssets = Object.freeze(assets));
 }
