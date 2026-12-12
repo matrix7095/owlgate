@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { normalizeWorktreePath } from "../fs/path.js";
@@ -122,6 +122,62 @@ export class SqliteV1Store implements StorePort {
 
   private getRow(sql: string, ...params: (string | number | null)[]): RowObj | undefined { return this.db.prepare(sql).get(...params) as RowObj | undefined; }
   private allRows(sql: string, ...params: (string | number | null)[]): RowObj[] { return this.db.prepare(sql).all(...params) as RowObj[]; }
+
+  private readonly ownedRounds = new Map<string, string>();
+  private readonly finishOwnedRounds = () => {
+    for (const [key, value] of this.ownedRounds) this.finishOwner(key, value);
+    this.ownedRounds.clear();
+  };
+
+  private finishOwner(key: string, value: string): void {
+    const { caseId, round, updatedAt, previous } = JSON.parse(value) as
+      Pick<CaseRecord, "caseId" | "round" | "updatedAt"> & { previous?: CaseRecord };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.getSetting(key) === value) {
+        const changed = this.db.prepare("UPDATE cases SET status='error' WHERE case_id=? AND round=? AND status='running' AND updated_at=?")
+          .run(caseId, round, updatedAt).changes;
+        if (changed) {
+          if (previous?.caseId === caseId && previous.round === round - 1 &&
+              ((previous.kind === "review" && previous.status === "block") || (previous.kind === "plan" && previous.status === "revise"))) {
+            this.upsertCase({ ...previous, updatedAt });
+          }
+          this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL")
+            .run(new Date().toISOString(), caseId, round);
+        }
+        this.deleteSetting(key);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+
+  recoverInterruptedCases(): void {
+    const prefix = "round-owner:", host = hostname();
+    for (const { key, value } of this.listSettingsByPrefix(prefix)) {
+      let owner: { host?: string; pid?: number; caseId?: string; round?: number; updatedAt?: string };
+      try { owner = JSON.parse(value) as typeof owner; } catch { continue; }
+      if (owner?.host !== host || !Number.isSafeInteger(owner.pid) || !(owner.pid! > 0) ||
+          key !== prefix + owner.caseId || typeof owner.updatedAt !== "string" || !Number.isInteger(owner.round)) continue;
+      try { process.kill(owner.pid!, 0); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") this.finishOwner(key, value); }
+    }
+  }
+
+  beginRunningCase(record: CaseRecord): void {
+    const { caseId, round, updatedAt } = record;
+    const key = "round-owner:" + caseId;
+    let value: string;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = round > 1 ? this.getCase(caseId) : null;
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, previous });
+      this.upsertCase(record);
+      this.setSetting(key, value);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
+    this.ownedRounds.set(key, value);
+  }
 
   upsertCase(r: CaseRecord): void {
     this.db.prepare(
@@ -429,5 +485,8 @@ export class SqliteV1Store implements StorePort {
       .filter((r): r is { key: string; value: string } => typeof r["key"] === "string" && typeof r["value"] === "string")
       .map((r) => ({ key: r.key, value: r.value }));
   }
-  close(): void { this.db.close(); }
+  close(): void {
+    process.off("exit", this.finishOwnedRounds);
+    try { this.finishOwnedRounds(); } finally { this.db.close(); }
+  }
 }

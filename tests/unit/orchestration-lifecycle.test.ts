@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,11 @@ import {
   closeCaseLastTerminal,
   drainOwnedRunInbox,
   loadPromptTemplate,
+  makeCaseRecord,
+  makeRoundRecord,
+  pollWorkerUntilDone,
+  resolveApprovedPlanPath,
+  watchCompletion,
   resolveOrcaPort,
   runWorkerSessionLoop,
   teardownWorker,
@@ -45,6 +51,97 @@ afterEach(() => {
 });
 
 describe("orchestration lifecycle & prompt loading", () => {
+  it("waits for dispatch settlement even when worker activity says done or lost", async () => {
+    let reads = 0;
+    const orca = {
+      workerRead: async () => {
+        const completed = ++reads === 3;
+        return { ok: true, dispatchId: "d", attention: [], activity: "done",
+          workerState: completed ? "succeeded" : "lost", dispatchState: completed ? "completed" : "dispatched",
+          outcome: completed ? "succeeded" : "in_progress" };
+      },
+    } as unknown as OrcaPort;
+    const result = await pollWorkerUntilDone({ orca, repoRoot: ".", dispatchId: "d", runId: "r", headSha: "",
+      checkTamper: false, timeoutMs: 1000, pollIntervalMs: 1 });
+    expect(result.kind).toBe("settled");
+    expect(reads).toBe(3);
+  });
+
+  it("watches completion read-only and rechecks the unfiltered batch before collecting", async () => {
+    const controller = new AbortController();
+    const calls: OrcaCheckMessagesRequest[] = [];
+    const own = { type: "worker_done", id: "m", dispatchId: "d", body: "" };
+    const orca = { checkMessages: async (req: OrcaCheckMessagesRequest) => {
+      calls.push(req);
+      return { ok: true, messages: req.waitForDone ? [own] : [own, { ...own, type: "question", id: "q" }] };
+    } } as unknown as OrcaPort;
+    await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
+    expect(calls.map((x) => x.peek)).toEqual([true, true]);
+    expect(buildCheckMessagesArgs(calls[0]!)).toEqual(["orchestration", "check", "--peek", "--wait", "--types",
+      "worker_done", "--timeout-ms", "1000", "--run", "r", "--terminal", "t", "--json"]);
+    expect(buildCheckMessagesArgs(calls[1]!)).not.toContain("--types");
+    controller.abort();
+    await watchCompletion(orca, "r", "t", new Set(["d"]), controller.signal, 1000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("preserves a completion once Orca has sent its pointer, including on a late drain", async () => {
+    const own = { type: "worker_done", id: "m", dispatchId: "d", body: "report" };
+    for (const deliveredAt of ["2026-12-12T02:58:31Z", undefined, null]) {
+      let consumed = false;
+      const orca = {
+        checkMessages: async (req: OrcaCheckMessagesRequest) => {
+          const messages = consumed ? [] : [own];
+          if (!req.peek) consumed = true;
+          return { ok: true, messages };
+        },
+        readInbox: async () => [{ ...own, deliveredAt }],
+      } as unknown as OrcaPort;
+      await watchCompletion(orca, "r", "t", new Set(["d"]), new AbortController().signal, 1000);
+      await drainOwnedRunInbox(orca, { runId: "r", fromTerminal: "t", ownedDispatchIds: new Set(["d"]) });
+      expect(consumed).toBe(deliveredAt === null);
+    }
+  });
+
+  it("uses the approved snapshot after the temporary plan disappears and rejects changed content", () => {
+    const dir = makeTempDir("owlgate-approved-");
+    const roundDir = join(dir, "cases", "plan-a", "round-2");
+    mkdirSync(roundDir, { recursive: true });
+    const plan = makeCaseRecord({ caseId: "plan-a", role: "oracle", kind: "plan", repo: "o/r", branch: "feat",
+      worktreePath: dir, round: 2, status: "approve", planPath: join(dir, "deleted.md"),
+      planHash: createHash("sha256").update("approved").digest("hex") });
+    const snapshot = join(roundDir, "plan-snapshot.md");
+    writeFileSync(snapshot, "approved");
+    expect(resolveApprovedPlanPath(dir, plan)).toBe(snapshot);
+    writeFileSync(snapshot, "changed");
+    expect(() => resolveApprovedPlanPath(dir, plan)).toThrow("Approved plan unavailable");
+  });
+
+  it("ends only the interrupted round and keeps newer results and concurrent owners", () => {
+    const dir = makeTempDir("owlgate-owner-"), path = join(dir, "ledger.sqlite");
+    const store = new SqliteV1Store(path), concurrent = new SqliteV1Store(path);
+    const rec = makeCaseRecord({ caseId: "rev-a", role: "reviewer", kind: "review", repo: "o/r", branch: "feat",
+      worktreePath: dir, round: 1, status: "running" });
+    store.beginRunningCase(rec);
+    store.upsertRound(makeRoundRecord({ caseId: rec.caseId, round: 1, startedAt: rec.updatedAt, trigger: "manual", reason: "test" }));
+    store.beginRunningCase({ ...rec, caseId: "rev-b" });
+    store.upsertCase({ ...rec, caseId: "rev-reuse", status: "block" });
+    store.beginRunningCase({ ...rec, caseId: "rev-reuse", round: 2 });
+    concurrent.recoverInterruptedCases();
+    concurrent.beginRunningCase({ ...rec, caseId: "rev-c" });
+    expect(concurrent.getCase(rec.caseId)?.status).toBe("running");
+    concurrent.upsertCase({ ...rec, caseId: "rev-b", round: 2, status: "pass" });
+    store.close();
+    try {
+      expect(concurrent.getCase(rec.caseId)?.status).toBe("error");
+      expect(concurrent.getRound(rec.caseId, 1)?.endedAt).toBeTruthy();
+      expect(concurrent.getCase("rev-b")?.status).toBe("pass");
+      expect(concurrent.getCase("rev-c")?.status).toBe("running");
+      expect(concurrent.getCase("rev-reuse")).toMatchObject({ status: "block", round: 1 });
+      expect(concurrent.listSettingsByPrefix("round-owner:")).toHaveLength(1);
+    } finally { concurrent.close(); }
+  });
+
   it("loadPromptTemplate prefers packaged prompts over target repo prompts and rejects unknown files", () => {
     const repo = makeTempDir("owlgate-prompt-repo-");
     mkdirSync(join(repo, "prompts"), { recursive: true });
@@ -610,7 +707,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       const secondStartIdx = events.indexOf("start:ctx_2:term_worker");
       expect(idleIdx).toBeGreaterThan(-1);
       expect(secondStartIdx).toBeGreaterThan(idleIdx);
-      expect(events).toContain("check:consume:2");
+      expect(events.filter((e) => e === "check:consume:1")).toHaveLength(2);
     } finally {
       store.close();
     }

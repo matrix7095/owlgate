@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
@@ -46,9 +46,9 @@ export class OrcaCliPort implements OrcaPort {
 
   constructor(options: OrcaCliPortOptions = {}) { this.cliBin = options.cliBin ?? resolveOrcaCliBin(); this.defaultCwd = options.defaultCwd; }
 
-  private async run(args: readonly string[], opts: { readonly cwd?: string; readonly timeoutMs?: number } = {}): Promise<ExecOutcome> {
+  private async run(args: readonly string[], opts: { readonly cwd?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<ExecOutcome> {
     try {
-      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15_000 });
+      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15_000 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: false };
     } catch (err) {
       const e = err as { stdout?: unknown; stderr?: unknown; code?: unknown; signal?: NodeJS.Signals | null; killed?: boolean };
@@ -76,8 +76,8 @@ export class OrcaCliPort implements OrcaPort {
     } catch { return { ok: res.exitCode === 0, ...(res.stderr.trim() ? { errorMessage: res.stderr.trim() } : {}) }; }
   }
 
-  private async runEnvelope<T>(args: readonly string[], label: string, timeoutMs = 20_000): Promise<{ readonly ok: true; readonly parsed: OrcaJsonEnvelope<T> } | { readonly ok: false; readonly errorMessage: string }> {
-    const res = await this.run(args, { timeoutMs });
+  private async runEnvelope<T>(args: readonly string[], label: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<{ readonly ok: true; readonly parsed: OrcaJsonEnvelope<T> } | { readonly ok: false; readonly errorMessage: string }> {
+    const res = await this.run(args, { timeoutMs, ...(signal ? { signal } : {}) });
     if (!res.stdout.trim()) return { ok: false, errorMessage: res.stderr.trim() || `${label} exited with ${String(res.exitCode)}` };
     try { return { ok: true, parsed: JSON.parse(res.stdout.trim()) as OrcaJsonEnvelope<T> }; } catch (err) { return { ok: false, errorMessage: err instanceof Error ? err.message : String(err) }; }
   }
@@ -123,15 +123,17 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async workerRead(req: OrcaWorkerReadRequest): Promise<OrcaWorkerReadResult> {
-    const env = await this.runEnvelope<{ status?: { worker?: string; liveness?: string; terminal?: string }; projection?: { outcome?: string | null; stage?: { worker?: string; dispatch?: string; activity?: string } }; attention?: unknown[]; sourceIdentity?: string | null; autoReleaseAt?: string | null }>(buildWorkerReadArgs(req), "worker-read");
+    const env = await this.runEnvelope<{ status?: { worker?: string; liveness?: string; terminal?: string }; projection?: { attention?: { categories?: unknown[] }; outcome?: string | null; stage?: { worker?: string; dispatch?: string; activity?: string } }; attention?: unknown[]; sourceIdentity?: string | null; autoReleaseAt?: string | null }>(buildWorkerReadArgs(req), "worker-read");
     if (!env.ok) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.errorMessage };
     if (!env.parsed.ok || !env.parsed.result) return { ok: false, dispatchId: req.dispatchId, attention: [], errorMessage: env.parsed.error?.message ?? "worker-read returned ok=false" };
+    const categories = env.parsed.result.projection?.attention?.categories;
+    const attention = [env.parsed.result.attention, categories].filter(Array.isArray).flat();
     const r = env.parsed.result, stage = r.projection?.stage, workerState = stage?.worker ?? r.status?.worker;
     return {
       ok: true, dispatchId: req.dispatchId, ...(workerState ? { workerState } : {}), ...(stage?.dispatch ? { dispatchState: stage.dispatch } : {}),
       ...(stage?.activity ? { activity: stage.activity } : {}), ...(r.projection?.outcome !== undefined ? { outcome: r.projection.outcome } : {}),
       ...(r.status?.liveness ? { liveness: r.status.liveness } : {}), ...(r.status?.terminal ? { terminalState: r.status.terminal } : {}),
-      attention: Array.isArray(r.attention) ? r.attention.filter((x): x is string => typeof x === "string") : [],
+      attention: attention.filter((x): x is string => typeof x === "string"),
       ...(r.sourceIdentity !== undefined ? { sourceIdentity: r.sourceIdentity } : {}), ...(r.autoReleaseAt !== undefined ? { autoReleaseAt: r.autoReleaseAt } : {}),
     };
   }
@@ -151,7 +153,8 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async checkMessages(req: OrcaCheckMessagesRequest): Promise<OrcaCheckMessagesResult> {
-    const env = await this.runEnvelope<{ deliveryId?: string; messages?: unknown[] }>(buildCheckMessagesArgs(req), "check");
+    const env = await this.runEnvelope<{ deliveryId?: string; messages?: unknown[] }>(buildCheckMessagesArgs(req), "check",
+      req.waitForDone ? req.waitForDone.timeoutMs + 5000 : undefined, req.waitForDone?.signal);
     if (!env.ok) return { ok: false, messages: [], errorMessage: env.errorMessage };
     if (!env.parsed.ok || !env.parsed.result) return { ok: false, messages: [], errorMessage: env.parsed.error?.message ?? "check returned ok=false" };
     return { ok: true, ...(typeof env.parsed.result.deliveryId === "string" ? { deliveryId: env.parsed.result.deliveryId } : {}), messages: parseOrcaInboxMessages(env.parsed.result.messages) };
@@ -167,6 +170,12 @@ export class OrcaCliPort implements OrcaPort {
     if (!env.ok) return { ok: false, dispatchId: req.dispatchId, errorMessage: env.errorMessage };
     const { parsed } = env;
     return { ok: Boolean(parsed.ok), dispatchId: req.dispatchId, ...(typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}), ...(typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}), ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}) };
+  }
+
+  stopOnExit(dispatchId: string): void {
+    spawnSync(this.cliBin, buildWorkerStopArgs({ dispatchId }), {
+      cwd: this.defaultCwd, stdio: "ignore", windowsHide: true, timeout: 5000, killSignal: "SIGKILL",
+    });
   }
 
   async workerStop(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult> {
