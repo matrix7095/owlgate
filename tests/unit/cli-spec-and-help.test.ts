@@ -59,32 +59,25 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
     try {
       for (const cmd of ["pause", "resume", "report"] as const) {
         for (const bad of ["--help=true", "--help=false", "--help=bad", "--json=true", "--json=false", "--json="]) {
-          const r = await runCli([cmd, bad], { cwd: tmp, v1DbPath: noDb, env });
-          expect(r.exitCode, `${cmd} ${bad}`).toBe(2);
-          expect(r.output.error?.code, `${cmd} ${bad}`).toBe("INVALID_ARGUMENT");
+          expect(await runCli([cmd, bad], { cwd: tmp, v1DbPath: noDb, env }), `${cmd} ${bad}`).toMatchObject({ exitCode: 2, output: { error: { code: "INVALID_ARGUMENT" } } });
         }
       }
       expect((await runCli(["report", "--project", "false"], { cwd: tmp, v1DbPath: noDb, env })).exitCode).toBe(2);
       expect(existsSync(noDb)).toBe(false);
-
       const pausedDb = join(tmp, "paused.sqlite");
       await runCli(["pause"], { cwd: tmp, v1DbPath: pausedDb, env });
       expect((await runCli(["resume", "--json=true"], { cwd: tmp, v1DbPath: pausedDb, env })).exitCode).toBe(2);
       expect((await runCli(["pause", "--help=true"], { cwd: tmp, v1DbPath: pausedDb, env })).exitCode).toBe(2);
       const s1 = new SqliteV1Store(pausedDb);
       try { expect(s1.getSetting("paused")).toBe("1"); } finally { s1.close(); }
-
       expect((await runCli(["upgrade", "--sync-assets", "false", "--json"], { cwd: tmp, v1DbPath: noDb, env })).output.error?.code).toBe("UPGRADE_MANUAL_REQUIRED");
-
       const repo = join(tmp, "repo");
-      execFileSync("git", ["init", "-b", "main", repo], { stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: repo, stdio: "ignore" });
+      for (const g of [["init", "-b", "main", repo], ["-C", repo, "config", "user.email", "t@e.com"], ["-C", repo, "config", "user.name", "T"]]) execFileSync("git", g, { stdio: "ignore" });
       writeFileSync(join(repo, "a.ts"), "export const x = 1;\n");
-      execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "add", "."], { stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "commit", "-m", "init"], { stdio: "ignore" });
       writeFileSync(join(repo, "a.ts"), "export const x = 2;\n");
-      execFileSync("git", ["commit", "-am", "c2"], { cwd: repo, stdio: "ignore" });
+      execFileSync("git", ["-C", repo, "commit", "-am", "c2"], { stdio: "ignore" });
       const statuses: string[] = [], revDb = join(tmp, "rev.sqlite");
       const revRes = await runCli(["review", "--skip", "false", "--reason", "routine", "--json"], {
         cwd: repo, v1DbPath: revDb, env: { ...env },
@@ -100,12 +93,8 @@ describe("CLI command-spec, help, near-miss validation, and non-TTY contracts", 
         s2.upsertCase({ caseId: "dec-1", role: "oracle", kind: "decide", repo: "local/repo", branch: "main", worktreePath: repo, status: "decided", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         s2.upsertDelegationDecision({ caseId: "dec-1", leaseId: null, route: "lease", optionId: "A", confidence: "high", rationale: "r", compensationJson: JSON.stringify({ kind: "manual_steps", summary: "undo A" }), reviewStatus: "pending", reviewedAt: null, createdAt: now });
       } finally { s2.close(); }
-
-      const rbFalse = await runCli(["decide-review", "dec-1", "--rollback", "false", "--json"], { cwd: repo, v1DbPath: revDb, env });
-      expect(rbFalse.exitCode).toBe(2);
-      expect(rbFalse.output.error?.code).toBe("INVALID_ARGS");
-      const cmFalse = await runCli(["decide-review", "dec-1", "--rollback", "--confirm-manual", "false", "--json"], { cwd: repo, v1DbPath: revDb, env });
-      expect(cmFalse.exitCode).toBe(3);
+      expect(await runCli(["decide-review", "dec-1", "--rollback", "false", "--json"], { cwd: repo, v1DbPath: revDb, env })).toMatchObject({ exitCode: 2, output: { error: { code: "INVALID_ARGS" } } });
+      expect((await runCli(["decide-review", "dec-1", "--rollback", "--confirm-manual", "false", "--json"], { cwd: repo, v1DbPath: revDb, env })).exitCode).toBe(3);
       const s3 = new SqliteV1Store(revDb);
       try { expect(s3.getDelegationDecision("dec-1")?.reviewStatus).toBe("pending"); } finally { s3.close(); }
     } finally { rmSync(tmp, { recursive: true, force: true }); }

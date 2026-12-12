@@ -51,22 +51,10 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
     ],
   }),
   dispute: cmd("dispute", "dispute <case_id> <finding_id>", "Review & Resolve", "Dispute a Reviewer finding and escalate to Oracle arbitration", "owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate] [--from <handle>] [--repo-root <dir>] [--json]", ['owlgate dispute rev-1a2b3c4d F1 --reason "Validated at adapter boundary"', 'owlgate dispute rev-1a2b3c4d F1 --reason "Per ADR-0006" --arbitrate'], { maxPositionals: 3, flags: [sFlag("reason", "<text>", "Technical explanation for disputing the finding"), bFlag("arbitrate", "Immediately trigger Oracle arbitration after recording the dispute"), F_FROM, F_REPO_ROOT] }),
-  policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], {
-    requireSubcommand: true,
-    subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])],
-  }),
+  policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], { requireSubcommand: true, subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])] }),
   why: cmd("why", "why [ref|case_id]", "Plan & Policy", "Explain which policy rule matched and why a model was chosen", "owlgate why [HEAD | <sha> | <case_id>] [--event <push|pr_create|pr_merge|manual>] [--repo-root <dir>] [--json]", ["owlgate why HEAD", "owlgate why rev-1a2b3c4d", "owlgate policy test --json | owlgate why"], { flags: [sFlag("event", "<push|pr_create|pr_merge|manual>", "Event to evaluate when previewing workspace policy"), F_REPO_ROOT] }),
   status: cmd("status", "status", "Delegation & Ops", "List branch review statuses and recent Oracle cases", "owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]", ["owlgate status", "owlgate status --all", "owlgate status --json"], { flags: [bFlag("all", "Include cases across all repositories in the local ledger"), bFlag("include-policy", "Include effective/global policy and rubric catalog payloads"), bFlag("compact", "Omit top-level reviewers/oracles arrays and compact inactive pipelines"), F_REPO_ROOT] }),
-  report: cmd("report", "report", "Delegation & Ops", "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)", "owlgate report [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]", ["owlgate report", "owlgate report --days 7 --project", "owlgate report --since 2026-01-15T00:00:00Z --usage"], {
-    strictFlags: true, maxPositionals: 1, mutuallyExclusiveFlags: [["since", "days"]],
-    flags: [
-      { name: "since", kind: "iso", placeholder: "<iso>", description: "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", missingValueCode: "INVALID_SINCE" },
-      { name: "days", kind: "int", placeholder: "<n>", description: "Lookback window in days (integer 1..3650)", intRange: [1, 3650], missingValueCode: "INVALID_DAYS" },
-      bFlag("project", "Scope report to the current Git project (defaults to 30 days)"),
-      sFlag("repo-root", "<dir>", "Repository root directory override", "INVALID_REPO_ROOT"),
-      bFlag("usage", "Estimate whole-session token usage from local agent transcripts"),
-    ],
-  }),
+  report: cmd("report", "report", "Delegation & Ops", "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)", "owlgate report [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]", ["owlgate report", "owlgate report --days 7 --project", "owlgate report --since 2026-01-15T00:00:00Z --usage"], { strictFlags: true, maxPositionals: 1, mutuallyExclusiveFlags: [["since", "days"]], flags: [{ name: "since", kind: "iso", placeholder: "<iso>", description: "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", missingValueCode: "INVALID_SINCE" }, { name: "days", kind: "int", placeholder: "<n>", description: "Lookback window in days (integer 1..3650)", intRange: [1, 3650], missingValueCode: "INVALID_DAYS" }, bFlag("project", "Scope report to the current Git project (defaults to 30 days)"), sFlag("repo-root", "<dir>", "Repository root directory override", "INVALID_REPO_ROOT"), bFlag("usage", "Estimate whole-session token usage from local agent transcripts")] }),
   presence: cmd("presence", "presence [subcommand]", "Delegation & Ops", "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)", "owlgate presence [status | resting [--for <dur> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]", ["owlgate presence status", "owlgate presence resting --for 4h --repo", "owlgate presence online"], {
     defaultSubcommand: "status", invalidSubcommandCode: "INVALID_PRESENCE", maxPositionals: 2, flags: [F_REPO_ROOT],
     subcommands: [
@@ -77,9 +65,7 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
       sub("test-script", "Execute custom delegation availability probe script bypassing cache", "owlgate presence test-script [--script <path>] [--repo-root <dir>] [--json]", ["owlgate presence test-script"], [sFlag("script", "<path>", "Probe script path override")]),
     ],
   }),
-  "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], {
-    maxPositionals: 2, flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")],
-  }),
+  "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], { maxPositionals: 2, flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")] }),
   pause: cmd("pause", "pause", "Delegation & Ops", "Pause new Reviewer/Oracle dispatches", "owlgate pause [--json]", ["owlgate pause"], { strictFlags: true, maxPositionals: 1 }),
   resume: cmd("resume", "resume", "Delegation & Ops", "Resume paused dispatches", "owlgate resume [--json]", ["owlgate resume"], { strictFlags: true, maxPositionals: 1 }),
   "check-push": cmd("check-push", "check-push [remote]", "Review & Resolve", "pre-push hook entrypoint (reads pushed refs from stdin)", "owlgate check-push [<remote> [<url>]] [--stdin] [--repo-root <dir>] [--json]", ["owlgate check-push --stdin"], { flags: [bFlag("stdin", "Read pushed ref tuples from stdin (Git pre-push hook protocol)"), F_REPO_ROOT] }),
@@ -104,23 +90,10 @@ export const CLI_COMMAND_SPECS: Readonly<Record<string, CliCommandSpec>> = {
       sub("off", "Pause user-level workflow reminders without uninstalling hooks", "owlgate guidance off [--json]", ["owlgate guidance off"]),
     ],
   }),
-  badge: cmd("badge", "badge [subcommand]", "Delegation & Ops", "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)", "owlgate badge <status | on | off | style <emoji|minimal|text> | set [--enabled <on|off>] [--style <emoji|minimal|text>]> [--json]", ["owlgate badge status", "owlgate badge style minimal", "owlgate badge off"], {
-    defaultSubcommand: "status",
-    subcommands: [
-      sub("status", "Show worktree status badge setting and active leases", "owlgate badge status [--json]", ["owlgate badge status"], undefined, ["show"]),
-      sub("on", "Enable live worktree status badges", "owlgate badge on [--json]", ["owlgate badge on"], undefined, ["enable"]),
-      sub("off", "Disable live worktree status badges and restore active titles", "owlgate badge off [--json]", ["owlgate badge off"], undefined, ["disable"]),
-      sub("style", "Switch badge prefix style (`emoji` | `minimal` | `text`)", "owlgate badge style <emoji|minimal|text> [--json]", ["owlgate badge style minimal"]),
-      sub("set", "Update badge enabled state and/or style in one command", "owlgate badge set [--enabled <on|off>] [--style <emoji|minimal|text>] [--json]", ["owlgate badge set --enabled on --style minimal"], [sFlag("enabled", "<on|off>", "Enable or disable live worktree badges (on | off | true | false)"), sFlag("style", "<emoji|minimal|text>", "Badge prefix style (emoji | minimal | text)")]),
-    ],
-  }),
+  badge: cmd("badge", "badge [subcommand]", "Delegation & Ops", "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)", "owlgate badge <status | on | off | style <emoji|minimal|text> | set [--enabled <on|off>] [--style <emoji|minimal|text>]> [--json]", ["owlgate badge status", "owlgate badge style minimal", "owlgate badge off"], { defaultSubcommand: "status", subcommands: [sub("status", "Show worktree status badge setting and active leases", "owlgate badge status [--json]", ["owlgate badge status"], undefined, ["show"]), sub("on", "Enable live worktree status badges", "owlgate badge on [--json]", ["owlgate badge on"], undefined, ["enable"]), sub("off", "Disable live worktree status badges and restore active titles", "owlgate badge off [--json]", ["owlgate badge off"], undefined, ["disable"]), sub("style", "Switch badge prefix style (`emoji` | `minimal` | `text`)", "owlgate badge style <emoji|minimal|text> [--json]", ["owlgate badge style minimal"]), sub("set", "Update badge enabled state and/or style in one command", "owlgate badge set [--enabled <on|off>] [--style <emoji|minimal|text>] [--json]", ["owlgate badge set --enabled on --style minimal"], [sFlag("enabled", "<on|off>", "Enable or disable live worktree badges (on | off | true | false)"), sFlag("style", "<emoji|minimal|text>", "Badge prefix style (emoji | minimal | text)")])] }),
   quotas: cmd("quotas", "quotas", "Delegation & Ops", "Show live per-agent subscription quotas from Orca (`orca account list --json`)", "owlgate quotas [--json]", ["owlgate quotas", "owlgate quotas --json"]),
-  remind: cmd("remind", "remind", "Delegation & Ops", "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders", "owlgate remind [--client <claude|codex|agy|opencode|pi>] [--event <session_start|turn_start>] [--json]", ["owlgate remind --client claude --event session_start"], {
-    stability: "experimental", failOpenFlags: true, flags: [sFlag("client", "<id>", "Calling agent hook client format (default: claude)"), sFlag("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")],
-  }),
-  upgrade: cmd("upgrade", "upgrade", "Setup", "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)", "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"], {
-    flags: [bFlag("check", "Check for updates and print manual upgrade instructions"), sFlag("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), sFlag("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), bFlag("force", "Show manual upgrade instructions even when already on target version"), bFlag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")],
-  }),
+  remind: cmd("remind", "remind", "Delegation & Ops", "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders", "owlgate remind [--client <claude|codex|agy|opencode|pi>] [--event <session_start|turn_start>] [--json]", ["owlgate remind --client claude --event session_start"], { stability: "experimental", failOpenFlags: true, flags: [sFlag("client", "<id>", "Calling agent hook client format (default: claude)"), sFlag("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")] }),
+  upgrade: cmd("upgrade", "upgrade", "Setup", "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)", "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"], { flags: [bFlag("check", "Check for updates and print manual upgrade instructions"), sFlag("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), sFlag("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), bFlag("force", "Show manual upgrade instructions even when already on target version"), bFlag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")] }),
   version: cmd("version", "version", "Setup", "Print CLI version and protocolRange", "owlgate version [--json]", ["owlgate version", "owlgate --version"], { flags: [bFlag("version", "Print CLI version and protocolRange")] }),
 };
 
@@ -142,11 +115,8 @@ function buildFlagTables() {
 const { alwaysBool: ALWAYS_BOOLEAN_FLAGS, valueFlags: KNOWN_VALUE_FLAGS, perCmdBool: COMMAND_BOOLEAN_FLAGS } = buildFlagTables();
 const DEFAULT_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([...ALWAYS_BOOLEAN_FLAGS, "version"]);
 export const sanitizeCliInline = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-export function parseBooleanLiteralToken(raw: string | undefined): "true" | "false" | undefined {
-  if (raw === undefined) return undefined;
-  const l = raw.toLowerCase();
-  return l === "true" || l === "false" ? l : undefined;
-}
+export const parseBooleanLiteralToken = (raw: string | undefined): "true" | "false" | undefined =>
+  raw === undefined ? undefined : raw.toLowerCase() === "true" ? "true" : raw.toLowerCase() === "false" ? "false" : undefined;
 
 export function detectCliCommand(argv: readonly string[]): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -155,44 +125,33 @@ export function detectCliCommand(argv: readonly string[]): string | undefined {
     if (!t.startsWith("--")) return t;
     if (t.includes("=")) continue;
     const k = t.slice(2);
-    if (k === "version" || ALWAYS_BOOLEAN_FLAGS.has(k)) {
-      if (k !== "json" && k !== "help" && parseBooleanLiteralToken(argv[i + 1]) !== undefined) i += 1;
-      continue;
-    }
+    if (k === "version" || ALWAYS_BOOLEAN_FLAGS.has(k)) { if (k !== "json" && k !== "help" && parseBooleanLiteralToken(argv[i + 1]) !== undefined) i += 1; continue; }
     if (KNOWN_VALUE_FLAGS.has(k) && argv[i + 1] !== undefined && !argv[i + 1]!.startsWith("--")) i += 1;
   }
   return undefined;
 }
-
 export const getCommandBooleanFlags = (commandName: string | undefined): ReadonlySet<string> =>
   !commandName ? DEFAULT_BOOLEAN_FLAGS : (COMMAND_BOOLEAN_FLAGS.get(commandName) ?? ALWAYS_BOOLEAN_FLAGS);
-
 export function getCommandKnownFlags(commandName: string, subcommandName?: string): readonly string[] {
   const spec = CLI_COMMAND_SPECS[commandName];
   if (!spec) return GLOBAL_CLI_FLAGS.map((f) => f.name);
   const matchedSub = subcommandName ? spec.subcommands?.find((s) => s.name === subcommandName || s.aliases?.includes(subcommandName)) : undefined;
-  const list = subcommandName && matchedSub
-    ? [...GLOBAL_CLI_FLAGS, ...(spec.flags ?? []), ...(matchedSub.flags ?? [])]
-    : [...GLOBAL_CLI_FLAGS, ...(spec.flags ?? []), ...(spec.subcommands?.flatMap((s) => s.flags ?? []) ?? [])];
+  const list = subcommandName && matchedSub ? [...GLOBAL_CLI_FLAGS, ...(spec.flags ?? []), ...(matchedSub.flags ?? [])] : [...GLOBAL_CLI_FLAGS, ...(spec.flags ?? []), ...(spec.subcommands?.flatMap((s) => s.flags ?? []) ?? [])];
   return [...new Set(list.map((f) => f.name))];
 }
-
 export function damerauLevenshtein(a: string, b: string): number {
   const la = a.length, lb = b.length;
   if (!la || !lb) return la || lb;
   const dp: number[][] = Array.from({ length: la + 1 }, () => Array<number>(lb + 1).fill(0));
   for (let i = 0; i <= la; i++) dp[i]![0] = i;
   for (let j = 0; j <= lb; j++) dp[0]![j] = j;
-  for (let i = 1; i <= la; i++) {
-    for (let j = 1; j <= lb; j++) {
-      let best = Math.min(dp[i - 1]![j]! + 1, dp[i]![j - 1]! + 1, dp[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) best = Math.min(best, dp[i - 2]![j - 2]! + 1);
-      dp[i]![j] = best;
-    }
+  for (let i = 1; i <= la; i++) for (let j = 1; j <= lb; j++) {
+    let best = Math.min(dp[i - 1]![j]! + 1, dp[i]![j - 1]! + 1, dp[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) best = Math.min(best, dp[i - 2]![j - 2]! + 1);
+    dp[i]![j] = best;
   }
   return dp[la]![lb]!;
 }
-
 export function findNearMiss(input: string, candidates: readonly string[]): string | undefined {
   const norm = input.trim().toLowerCase();
   if (!norm) return undefined;
@@ -205,12 +164,10 @@ export function findNearMiss(input: string, candidates: readonly string[]): stri
   }
   return best;
 }
-
-export function suggestCommand(raw: string): string | undefined {
+export const suggestCommand = (raw: string): string | undefined => {
   const norm = raw.trim().toLowerCase();
-  if (!norm) return undefined;
-  return Object.hasOwn(COMMAND_CONCEPT_ALIASES, norm) ? COMMAND_CONCEPT_ALIASES[norm] : findNearMiss(norm, [...Object.keys(CLI_COMMAND_SPECS), "help"]);
-}
+  return !norm ? undefined : Object.hasOwn(COMMAND_CONCEPT_ALIASES, norm) ? COMMAND_CONCEPT_ALIASES[norm] : findNearMiss(norm, [...Object.keys(CLI_COMMAND_SPECS), "help"]);
+};
 
 export interface CliValidationError { readonly ok: false; readonly command: string; readonly code: string; readonly message: string; readonly exitCode: number; readonly nextCommand: string; }
 export type CliInvocationValidation = { readonly ok: true; readonly warnings: readonly string[] } | CliValidationError;
@@ -337,19 +294,14 @@ export function renderCliHelpText(version: string, commandName?: string, subcomm
       const items = Object.values(CLI_COMMAND_SPECS).filter((s) => s.group === group);
       if (items.length) lines.push("", `${group}:`, ...items.map((i) => `  ${i.syntax.padEnd(32)} ${i.summary}${i.stability === "experimental" ? " [experimental]" : ""}`));
     }
-    lines.push("", "Global flags:", ...GLOBAL_CLI_FLAGS.map(formatFlagRow), "", "Run `owlgate <command> --help` or `owlgate <command> <subcommand> --help` for flags and examples.");
-    return `${lines.join("\n")}\n`;
+    return `${[...lines, "", "Global flags:", ...GLOBAL_CLI_FLAGS.map(formatFlagRow), "", "Run `owlgate <command> --help` or `owlgate <command> <subcommand> --help` for flags and examples."].join("\n")}\n`;
   }
   const spec = CLI_COMMAND_SPECS[commandName]!, normSub = subcommandName?.trim().toLowerCase();
   const matchedSub = normSub ? spec.subcommands?.find((s) => s.name === normSub || s.aliases?.includes(normSub)) : undefined;
   if (matchedSub) {
-    const flags = [...(matchedSub.flags ?? []), ...(spec.flags ?? []), ...GLOBAL_CLI_FLAGS], examples = matchedSub.examples ?? spec.examples;
-    return `${[`owlgate ${spec.name} ${matchedSub.name} — ${matchedSub.summary}`, "", "Usage:", `  ${matchedSub.usage}`, "", "Flags:", ...flags.map(formatFlagRow), ...(examples.length ? ["", "Examples:", ...examples.map((ex) => `  ${ex}`)] : [])].join("\n")}\n`;
+    const flags = [...(matchedSub.flags ?? []), ...(spec.flags ?? []), ...GLOBAL_CLI_FLAGS], exs = matchedSub.examples ?? spec.examples;
+    return `${[`owlgate ${spec.name} ${matchedSub.name} — ${matchedSub.summary}`, "", "Usage:", `  ${matchedSub.usage}`, "", "Flags:", ...flags.map(formatFlagRow), ...(exs.length ? ["", "Examples:", ...exs.map((e) => `  ${e}`)] : [])].join("\n")}\n`;
   }
   const flags = [...(spec.flags ?? []), ...GLOBAL_CLI_FLAGS];
-  return `${[
-    `owlgate ${spec.name} — ${spec.summary}${spec.stability === "experimental" ? " [experimental]" : ""}`, "", "Usage:", `  ${spec.usage}`,
-    ...(spec.subcommands?.length ? ["", "Subcommands:", ...spec.subcommands.map((s) => `  ${s.name.padEnd(20)} ${s.summary}${s.aliases?.length ? ` (alias: ${s.aliases.join(", ")})` : ""}`)] : []),
-    "", "Flags:", ...flags.map(formatFlagRow), ...(spec.examples.length ? ["", "Examples:", ...spec.examples.map((ex) => `  ${ex}`)] : []),
-  ].join("\n")}\n`;
+  return `${[`owlgate ${spec.name} — ${spec.summary}${spec.stability === "experimental" ? " [experimental]" : ""}`, "", "Usage:", `  ${spec.usage}`, ...(spec.subcommands?.length ? ["", "Subcommands:", ...spec.subcommands.map((s) => `  ${s.name.padEnd(20)} ${s.summary}${s.aliases?.length ? ` (alias: ${s.aliases.join(", ")})` : ""}`)] : []), "", "Flags:", ...flags.map(formatFlagRow), ...(spec.examples.length ? ["", "Examples:", ...spec.examples.map((e) => `  ${e}`)] : [])].join("\n")}\n`;
 }

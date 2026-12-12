@@ -13908,24 +13908,10 @@ var CLI_COMMAND_SPECS = {
     ]
   }),
   dispute: cmd("dispute", "dispute <case_id> <finding_id>", "Review & Resolve", "Dispute a Reviewer finding and escalate to Oracle arbitration", "owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate] [--from <handle>] [--repo-root <dir>] [--json]", ['owlgate dispute rev-1a2b3c4d F1 --reason "Validated at adapter boundary"', 'owlgate dispute rev-1a2b3c4d F1 --reason "Per ADR-0006" --arbitrate'], { maxPositionals: 3, flags: [sFlag("reason", "<text>", "Technical explanation for disputing the finding"), bFlag("arbitrate", "Immediately trigger Oracle arbitration after recording the dispute"), F_FROM, F_REPO_ROOT] }),
-  policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], {
-    requireSubcommand: true,
-    subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])]
-  }),
+  policy: cmd("policy", "policy test", "Plan & Policy", "Dry-run policy against the current diff (`policy test [--explain]`)", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --json"], { requireSubcommand: true, subcommands: [sub("test", "Evaluate risk tier, matched rule, Reviewer/Oracle candidates, and rubrics without dispatching", "owlgate policy test [--event <push|pr_create|pr_merge|manual>] [--stage <review|plan|decide>] [--paths <p1,p2>] [--explain] [--repo-root <dir>] [--json]", ["owlgate policy test --explain", "owlgate policy test --event push --paths src/kernel/policy.ts --explain"], [sFlag("event", "<push|pr_create|pr_merge|manual>", "Lifecycle trigger event to simulate (default: manual)"), sFlag("stage", "<review|plan|decide>", "Rubric evaluation stage (default: review)"), sFlag("paths", "<p1,p2>", "Comma-separated file paths to simulate instead of Git diff"), bFlag("explain", "Render human-readable multi-line policy preview with quotas and rubrics"), F_REPO_ROOT])] }),
   why: cmd("why", "why [ref|case_id]", "Plan & Policy", "Explain which policy rule matched and why a model was chosen", "owlgate why [HEAD | <sha> | <case_id>] [--event <push|pr_create|pr_merge|manual>] [--repo-root <dir>] [--json]", ["owlgate why HEAD", "owlgate why rev-1a2b3c4d", "owlgate policy test --json | owlgate why"], { flags: [sFlag("event", "<push|pr_create|pr_merge|manual>", "Event to evaluate when previewing workspace policy"), F_REPO_ROOT] }),
   status: cmd("status", "status", "Delegation & Ops", "List branch review statuses and recent Oracle cases", "owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]", ["owlgate status", "owlgate status --all", "owlgate status --json"], { flags: [bFlag("all", "Include cases across all repositories in the local ledger"), bFlag("include-policy", "Include effective/global policy and rubric catalog payloads"), bFlag("compact", "Omit top-level reviewers/oracles arrays and compact inactive pipelines"), F_REPO_ROOT] }),
-  report: cmd("report", "report", "Delegation & Ops", "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)", "owlgate report [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]", ["owlgate report", "owlgate report --days 7 --project", "owlgate report --since 2026-01-15T00:00:00Z --usage"], {
-    strictFlags: true,
-    maxPositionals: 1,
-    mutuallyExclusiveFlags: [["since", "days"]],
-    flags: [
-      { name: "since", kind: "iso", placeholder: "<iso>", description: "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", missingValueCode: "INVALID_SINCE" },
-      { name: "days", kind: "int", placeholder: "<n>", description: "Lookback window in days (integer 1..3650)", intRange: [1, 3650], missingValueCode: "INVALID_DAYS" },
-      bFlag("project", "Scope report to the current Git project (defaults to 30 days)"),
-      sFlag("repo-root", "<dir>", "Repository root directory override", "INVALID_REPO_ROOT"),
-      bFlag("usage", "Estimate whole-session token usage from local agent transcripts")
-    ]
-  }),
+  report: cmd("report", "report", "Delegation & Ops", "Generate morning/period or 30-day project quality summary (`--since <iso>` | `--days <n>`, `--project`, `--repo-root <dir>`, `--usage`)", "owlgate report [--since <iso> | --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]", ["owlgate report", "owlgate report --days 7 --project", "owlgate report --since 2026-01-15T00:00:00Z --usage"], { strictFlags: true, maxPositionals: 1, mutuallyExclusiveFlags: [["since", "days"]], flags: [{ name: "since", kind: "iso", placeholder: "<iso>", description: "ISO-8601 cutoff timestamp (e.g. 2026-01-15T00:00:00Z)", missingValueCode: "INVALID_SINCE" }, { name: "days", kind: "int", placeholder: "<n>", description: "Lookback window in days (integer 1..3650)", intRange: [1, 3650], missingValueCode: "INVALID_DAYS" }, bFlag("project", "Scope report to the current Git project (defaults to 30 days)"), sFlag("repo-root", "<dir>", "Repository root directory override", "INVALID_REPO_ROOT"), bFlag("usage", "Estimate whole-session token usage from local agent transcripts")] }),
   presence: cmd("presence", "presence [subcommand]", "Delegation & Ops", "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)", "owlgate presence [status | resting [--for <dur> | --until <HH:MM>] [--repo | --global] [--max-decisions <n>] | online [--repo] | revoke [--repo] | test-script [--script <path>]] [--repo-root <dir>] [--json]", ["owlgate presence status", "owlgate presence resting --for 4h --repo", "owlgate presence online"], {
     defaultSubcommand: "status",
     invalidSubcommandCode: "INVALID_PRESENCE",
@@ -13939,10 +13925,7 @@ var CLI_COMMAND_SPECS = {
       sub("test-script", "Execute custom delegation availability probe script bypassing cache", "owlgate presence test-script [--script <path>] [--repo-root <dir>] [--json]", ["owlgate presence test-script"], [sFlag("script", "<path>", "Probe script path override")])
     ]
   }),
-  "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], {
-    maxPositionals: 2,
-    flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")]
-  }),
+  "decide-review": cmd("decide-review", "decide-review <case_id>", "Delegation & Ops", "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)", "owlgate decide-review <case_id> (--accept | --rollback [--confirm-manual]) [--json]", ["owlgate decide-review dec-1a2b3c4d --accept", "owlgate decide-review dec-1a2b3c4d --rollback"], { maxPositionals: 2, flags: [bFlag("accept", "Mark the delegated L1 decision as accepted"), bFlag("rollback", "Revert attributed decision commits or display manual rollback steps"), bFlag("confirm-manual", "Confirm completion of manual rollback steps")] }),
   pause: cmd("pause", "pause", "Delegation & Ops", "Pause new Reviewer/Oracle dispatches", "owlgate pause [--json]", ["owlgate pause"], { strictFlags: true, maxPositionals: 1 }),
   resume: cmd("resume", "resume", "Delegation & Ops", "Resume paused dispatches", "owlgate resume [--json]", ["owlgate resume"], { strictFlags: true, maxPositionals: 1 }),
   "check-push": cmd("check-push", "check-push [remote]", "Review & Resolve", "pre-push hook entrypoint (reads pushed refs from stdin)", "owlgate check-push [<remote> [<url>]] [--stdin] [--repo-root <dir>] [--json]", ["owlgate check-push --stdin"], { flags: [bFlag("stdin", "Read pushed ref tuples from stdin (Git pre-push hook protocol)"), F_REPO_ROOT] }),
@@ -13968,25 +13951,10 @@ var CLI_COMMAND_SPECS = {
       sub("off", "Pause user-level workflow reminders without uninstalling hooks", "owlgate guidance off [--json]", ["owlgate guidance off"])
     ]
   }),
-  badge: cmd("badge", "badge [subcommand]", "Delegation & Ops", "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)", "owlgate badge <status | on | off | style <emoji|minimal|text> | set [--enabled <on|off>] [--style <emoji|minimal|text>]> [--json]", ["owlgate badge status", "owlgate badge style minimal", "owlgate badge off"], {
-    defaultSubcommand: "status",
-    subcommands: [
-      sub("status", "Show worktree status badge setting and active leases", "owlgate badge status [--json]", ["owlgate badge status"], void 0, ["show"]),
-      sub("on", "Enable live worktree status badges", "owlgate badge on [--json]", ["owlgate badge on"], void 0, ["enable"]),
-      sub("off", "Disable live worktree status badges and restore active titles", "owlgate badge off [--json]", ["owlgate badge off"], void 0, ["disable"]),
-      sub("style", "Switch badge prefix style (`emoji` | `minimal` | `text`)", "owlgate badge style <emoji|minimal|text> [--json]", ["owlgate badge style minimal"]),
-      sub("set", "Update badge enabled state and/or style in one command", "owlgate badge set [--enabled <on|off>] [--style <emoji|minimal|text>] [--json]", ["owlgate badge set --enabled on --style minimal"], [sFlag("enabled", "<on|off>", "Enable or disable live worktree badges (on | off | true | false)"), sFlag("style", "<emoji|minimal|text>", "Badge prefix style (emoji | minimal | text)")])
-    ]
-  }),
+  badge: cmd("badge", "badge [subcommand]", "Delegation & Ops", "Configure Orca worktree live status icon (`status` | `on` | `off` | `style <emoji|minimal|text>` | `set`)", "owlgate badge <status | on | off | style <emoji|minimal|text> | set [--enabled <on|off>] [--style <emoji|minimal|text>]> [--json]", ["owlgate badge status", "owlgate badge style minimal", "owlgate badge off"], { defaultSubcommand: "status", subcommands: [sub("status", "Show worktree status badge setting and active leases", "owlgate badge status [--json]", ["owlgate badge status"], void 0, ["show"]), sub("on", "Enable live worktree status badges", "owlgate badge on [--json]", ["owlgate badge on"], void 0, ["enable"]), sub("off", "Disable live worktree status badges and restore active titles", "owlgate badge off [--json]", ["owlgate badge off"], void 0, ["disable"]), sub("style", "Switch badge prefix style (`emoji` | `minimal` | `text`)", "owlgate badge style <emoji|minimal|text> [--json]", ["owlgate badge style minimal"]), sub("set", "Update badge enabled state and/or style in one command", "owlgate badge set [--enabled <on|off>] [--style <emoji|minimal|text>] [--json]", ["owlgate badge set --enabled on --style minimal"], [sFlag("enabled", "<on|off>", "Enable or disable live worktree badges (on | off | true | false)"), sFlag("style", "<emoji|minimal|text>", "Badge prefix style (emoji | minimal | text)")])] }),
   quotas: cmd("quotas", "quotas", "Delegation & Ops", "Show live per-agent subscription quotas from Orca (`orca account list --json`)", "owlgate quotas [--json]", ["owlgate quotas", "owlgate quotas --json"]),
-  remind: cmd("remind", "remind", "Delegation & Ops", "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders", "owlgate remind [--client <claude|codex|agy|opencode|pi>] [--event <session_start|turn_start>] [--json]", ["owlgate remind --client claude --event session_start"], {
-    stability: "experimental",
-    failOpenFlags: true,
-    flags: [sFlag("client", "<id>", "Calling agent hook client format (default: claude)"), sFlag("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")]
-  }),
-  upgrade: cmd("upgrade", "upgrade", "Setup", "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)", "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"], {
-    flags: [bFlag("check", "Check for updates and print manual upgrade instructions"), sFlag("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), sFlag("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), bFlag("force", "Show manual upgrade instructions even when already on target version"), bFlag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")]
-  }),
+  remind: cmd("remind", "remind", "Delegation & Ops", "Non-blocking agent hook entrypoint for just-in-time Oracle/Reviewer reminders", "owlgate remind [--client <claude|codex|agy|opencode|pi>] [--event <session_start|turn_start>] [--json]", ["owlgate remind --client claude --event session_start"], { stability: "experimental", failOpenFlags: true, flags: [sFlag("client", "<id>", "Calling agent hook client format (default: claude)"), sFlag("event", "<session_start|turn_start>", "Agent lifecycle hook event (default: session_start)")] }),
+  upgrade: cmd("upgrade", "upgrade", "Setup", "Check latest OwlGate CLI version and print manual upgrade instructions (`--check`, `--version`)", "owlgate upgrade [--check] [--version <x.y.z>] [--source <auto|github|npm>] [--force] [--json]", ["owlgate upgrade --check", "owlgate upgrade --version 4.1.0"], { flags: [bFlag("check", "Check for updates and print manual upgrade instructions"), sFlag("version", "<x.y.z>", "Target SemVer version to inspect instead of latest release"), sFlag("source", "<auto|github|npm>", "Install channel override (auto | github | npm)"), bFlag("force", "Show manual upgrade instructions even when already on target version"), bFlag("sync-assets", "Deprecated removed flag (prints manual upgrade instructions)")] }),
   version: cmd("version", "version", "Setup", "Print CLI version and protocolRange", "owlgate version [--json]", ["owlgate version", "owlgate --version"], { flags: [bFlag("version", "Print CLI version and protocolRange")] })
 };
 function buildFlagTables() {
@@ -14005,11 +13973,7 @@ function buildFlagTables() {
 }
 var { alwaysBool: ALWAYS_BOOLEAN_FLAGS, valueFlags: KNOWN_VALUE_FLAGS, perCmdBool: COMMAND_BOOLEAN_FLAGS } = buildFlagTables();
 var DEFAULT_BOOLEAN_FLAGS = /* @__PURE__ */ new Set([...ALWAYS_BOOLEAN_FLAGS, "version"]);
-function parseBooleanLiteralToken(raw) {
-  if (raw === void 0) return void 0;
-  const l = raw.toLowerCase();
-  return l === "true" || l === "false" ? l : void 0;
-}
+var parseBooleanLiteralToken = (raw) => raw === void 0 ? void 0 : raw.toLowerCase() === "true" ? "true" : raw.toLowerCase() === "false" ? "false" : void 0;
 function detectCliCommand(argv) {
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
