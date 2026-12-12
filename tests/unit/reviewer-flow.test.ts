@@ -1383,7 +1383,7 @@ describe("Phase 3: Ported Orca receipt classification & retry UUID (orca-cli/rec
 });
 
 describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
-  it("persists cases, rounds, findings, and settings in WAL mode", () => {
+  it("persists cases, rounds, findings, and settings in WAL mode", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-v1-store-"));
     const dbPath = join(dir, "owlgate.v1.sqlite");
     const store = new SqliteV1Store(dbPath);
@@ -1455,6 +1455,32 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
       );
       expect(store.getSetting("presence")).toBe("resting");
       expect(store.findByShaOrCaseId(SHA2.slice(0, 8))?.caseRecord.caseId).toBe("rev-abc");
+      const ctx = { cwd: dir, v1DbPath: dbPath };
+      const existing = store.getCase("rev-abc")!, round = store.getRound("rev-abc", 1)!;
+      store.upsertCase({ ...existing, status: "pass" });
+      store.upsertCase({ ...existing, caseId: "oracle", role: "oracle", kind: "arbitrate", status: "approve" });
+      store.upsertRound({ ...round, caseId: "oracle", startedAt: "2026-12-08T00:00:00Z" });
+      expect((await runCli(["why", SHA2], ctx)).output.data).toMatchObject({ caseId: "rev-abc", status: "block", caseStatus: "pass" });
+      store.upsertRound({ ...round, result: "broken" });
+      expect((await runCli(["why", SHA2], ctx)).output.data).toMatchObject({ status: "unknown", caseStatus: "pass" });
+      for (const policySkip of [false, true]) {
+        store.upsertRound({ ...round, result: JSON.stringify({ skipped: true, policySkip }) });
+        expect((await runCli(["why", SHA2], ctx)).output.data).toMatchObject({ status: "skipped", policySkip });
+      }
+      store.upsertRound({ ...round, round: 2, headSha: SHA2.slice(0, 8) + SHA1.slice(8) });
+      expect((await runCli(["why", SHA2.slice(0, 8)], ctx)).output.error?.code).toBe("AMBIGUOUS_SHA");
+      expect((await runCli(["why", "HEAD"], ctx)).output.error?.code).toBe("UNRESOLVED_REF");
+      expect(store.findByCommit("%")).toBeNull();
+      expect(store.findByCommit(SHA2, "another/repo")).toBeNull();
+      const plan = { ...existing, caseId: "plan-history", role: "oracle", kind: "plan", status: "approve", round: 2, lastReviewedSha: SHA1 } as const;
+      const prior = "a".repeat(40);
+      store.upsertCase(plan);
+      store.upsertRound({ ...round, caseId: plan.caseId, headSha: prior, result: '{"result":"REVISE"}' });
+      store.upsertRound({ ...round, caseId: plan.caseId, round: 2, headSha: SHA1, result: '{"result":"REVISE","effective_result":"APPROVE"}' });
+      expect((await runCli(["why", prior], ctx)).output.data).toMatchObject({ status: "revise", action: "revise", caseStatus: "approve" });
+      expect((await runCli(["why", SHA1], ctx)).output.data).toMatchObject({ status: "approve", round: 2 });
+      store.upsertRound({ ...round, caseId: plan.caseId, headSha: prior, result: null });
+      expect((await runCli(["why", prior], ctx)).output.data).toMatchObject({ status: "unknown" });
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1703,6 +1729,17 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(closedTerminals).toContain("term_review_1");
 
       const whyRes = await runCli(["why", sha2.slice(0, 8), "--json"], ctx);
+      const old = await runCli(["why", sha1], ctx);
+      expect(old.output.data).toMatchObject({
+        source: "store", headSha: sha1, round: 1, action: "block", status: "block", caseStatus: "pass",
+        summary: expect.stringContaining("Decision: block"),
+      });
+      expect((await runCli(["why", "HEAD"], ctx)).output.data).toMatchObject({ headSha: sha2, status: "pass", round: 2 });
+      expect((await runCli(["why", String(old.output.data?.["caseId"])], ctx)).output.data).toMatchObject({ status: "pass", round: 2 });
+      for (const [sha, exit] of [[sha1, 1], [sha2, 0]] as const) {
+        const stdinText = `refs/heads/feat/bug ${sha} refs/heads/feat/bug ${"0".repeat(40)}\n`;
+        expect((await runCli(["check-push", "--stdin"], { ...ctx, stdinText })).exitCode).toBe(exit);
+      }
       expect(whyRes.exitCode).toBe(0);
       expect(whyRes.output.data).toEqual(
         expect.objectContaining({ source: "store", status: "pass", model: "gpt-6.2-astra" }),

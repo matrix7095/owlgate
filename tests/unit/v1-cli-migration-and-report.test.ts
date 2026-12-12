@@ -8,6 +8,7 @@ import { runGit } from "../../src/adapters/git/index.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli, runCliMain } from "../../src/apps/cli/index.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
 
 describe("CLI unknown commands, status/report/config", () => {
   it("keeps approval lineage and the last reviewed round across skips and escalation", async () => {
@@ -95,6 +96,30 @@ describe("CLI unknown commands, status/report/config", () => {
       ]));
       expect(report.plainText).toContain("101 total (101 pending review)");
     } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
+  it("shows help before dispatch and validates pause, resume and report before opening the ledger", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-help-"));
+    const ctx = { cwd, v1DbPath: join(cwd, "test.sqlite") };
+    try {
+      for (const args of [["pause", "--help"], ["resume", "-h"], ["init", "--help"], ["review", "-h"],
+        ["policy", "test", "--help"], ["oracle", "plan", "--help"], ["report", "--since", "--help"]]) {
+        expect((await runCli(args, ctx)).output, args.join(" ")).toMatchObject({ command: "help", ok: true });
+      }
+      for (const args of [["pause", "--typo"], ["resume", "now"], ["report", "--sinc", "today"],
+        ["report", "--since"], ["report", "--since="], ["report", "--since=--help"], ["report", "--since", "--since=2026-10-01"]]) {
+        expect((await runCli(args, ctx)).exitCode, args.join(" ")).toBe(2);
+      }
+      expect(existsSync(ctx.v1DbPath)).toBe(false);
+      expect(existsSync(join(cwd, ".owlgate"))).toBe(false);
+      expect(parseCliArgs(["review", "--reason=-h"]).flags.get("reason")).toBe("-h");
+      expect((await runCli(["--version"], ctx)).output).toEqual((await runCli(["version"], ctx)).output);
+      expect((await runCli(["report", "--since=2026-10-01"], ctx)).exitCode).toBe(0);
+      await runCli(["pause"], ctx);
+      await runCli(["resume", "--help"], ctx);
+      const store = new SqliteV1Store(ctx.v1DbPath);
+      try { expect(store.getSetting("paused")).toBe("1"); } finally { store.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   it("rejects unknown commands with exit code 1 and UNKNOWN_COMMAND", async () => {
@@ -280,11 +305,11 @@ describe("CLI unknown commands, status/report/config", () => {
     }
   });
 
-  it("does not read stdin or hang on non-stdin commands when stdin is an open non-TTY pipe", async () => {
+  it.each(["version", "why", "check-push", "remind"])("does not wait for an open pipe on %s version/help", async (cmd) => {
     const cliEntry = join(process.cwd(), "src", "apps", "cli", "index.ts");
     const result = await new Promise<{ readonly code: number | null; readonly stdout: string; readonly timedOut: boolean }>(
       (resolvePromise) => {
-        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, "version", "--json"], {
+        const child = spawn(process.execPath, ["--import", "tsx", cliEntry, cmd, ...(cmd === "version" ? [] : ["--help"]), "--json"], {
           cwd: process.cwd(),
           stdio: ["pipe", "pipe", "pipe"],
         });
@@ -300,7 +325,7 @@ describe("CLI unknown commands, status/report/config", () => {
           child.kill("SIGKILL");
           resolvePromise({ code: null, stdout, timedOut: true });
         }, 5_000);
-        child.once("exit", (code) => {
+        child.once("close", (code) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -312,7 +337,7 @@ describe("CLI unknown commands, status/report/config", () => {
     expect(result.code).toBe(0);
     const parsed = JSON.parse(result.stdout) as { ok?: boolean; command?: string };
     expect(parsed.ok).toBe(true);
-    expect(parsed.command).toBe("version");
+    expect(parsed.command).toBe(cmd === "version" ? "version" : "help");
   });
 
   it("supports config show/set/unset/promote, --expect-hash conflict, OWLGATE_ACTIVE block, and minimal init inheritance", async () => {
