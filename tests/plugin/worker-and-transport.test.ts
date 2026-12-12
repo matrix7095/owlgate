@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
@@ -1253,6 +1253,7 @@ if (args[0] === "worktree" && args[1] === "list") {
   it.each(["host", "cli"])("isolates paired status from writes, recovers expired sessions and unloads (%s)", async (transport) => {
     activateSyncTerminals();
     await clearSyncTerminals({ close: false });
+    vi.useFakeTimers();
     const env = "Status-" + transport;
     const terminals = new Map<string, string>();
     const sent: Array<[string, string]> = [];
@@ -1309,24 +1310,34 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect((await run(status)).ok).toBe(true);
       expect((await run(status)).ok).toBe(true);
       expect((await run(["pause"])).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect((await run(status)).ok).toBe(true);
       expect(sent.some(([id, text]) => id === "term-0" && text.includes("'pause'"))).toBe(true);
       expect(sent.at(-1)).toEqual(["term-1", expect.stringMatching(/^: og-status-[a-f0-9]{16}$/)]);
       expect(diags.at(-1)).toMatchObject({ command: "status session", mode: "send", spawns: transport === "host" ? 0 : 2 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(closed).toEqual([]);
       const other = [...PANEL_STATUS_ARGS, "--repo-root", "/other"];
       expect((await run(other)).ok).toBe(true);
-      expect(closed).toContain("term-1");
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(closed).toEqual(["term-1"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(closed).toEqual(["term-1", "term-2"]);
+      expect((await run(other)).ok).toBe(true);
       expired = true;
       expect((await run(other)).ok).toBe(true);
-      expect(closed).toContain("term-2");
+      expect(closed).toContain("term-3");
       expect(diags.at(-1)?.command).toBe("status --all");
       await clearSyncTerminals();
       expired = false;
       await run(status);
       await run(status);
       await clearSyncTerminals({ deactivate: true });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(closed).toHaveLength(terminals.size);
       expect(new Set(closed)).toEqual(new Set(terminals.keys()));
     } finally {
+      vi.useRealTimers();
       activateSyncTerminals();
       await clearSyncTerminals();
     }

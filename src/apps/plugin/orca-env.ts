@@ -100,7 +100,7 @@ const envSyncTerminals = new Map<string, SyncTerminalHandle>();
 const hostApiSyncTerminals = new Map<string, HostApiSyncTerminalHandle>();
 const envStatusTerminals = new Map<string, SyncTerminalHandle>();
 const hostStatusTerminals = new Map<string, HostApiSyncTerminalHandle>();
-interface StatusSession { readonly scope: string; readonly lastUsed: number }
+interface StatusSession { readonly scope: string; readonly expiry: ReturnType<typeof setTimeout> }
 const statusSessions = new Map<string, StatusSession>();
 const statusCapabilities = new Map<string, { identity: string; retryAt: number }>();
 const inFlightSyncTerminals = new Map<string, InFlightSyncTerminal>();
@@ -436,6 +436,8 @@ export function activateSyncTerminals(): void { syncTransportDeactivated = false
 
 export async function clearSyncTerminals(opts: { readonly close?: boolean; readonly deactivate?: boolean; readonly timeoutMs?: number } = {}): Promise<void> {
   syncTerminalEpoch += 1;
+  for (const session of statusSessions.values()) clearTimeout(session.expiry);
+  statusSessions.clear();
   if (opts.deactivate) syncTransportDeactivated = true;
   const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1_800 : 6_000);
   const deadline = Date.now() + closeTimeoutMs;
@@ -448,7 +450,7 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
   for (const [envName, h] of [...envSyncTerminals, ...envStatusTerminals]) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
   const hostTargets = new Map<string, { readonly terminalId: string; readonly hostApi: HostApiBridge }>(inFlightHostApiTerminals);
   for (const h of [...hostApiSyncTerminals.values(), ...hostStatusTerminals.values()]) hostTargets.set(h.terminalId, { terminalId: h.terminalId, hostApi: h.hostApi });
-  envStatusTerminals.clear(); hostStatusTerminals.clear(); statusSessions.clear(); statusCapabilities.clear();
+  envStatusTerminals.clear(); hostStatusTerminals.clear(); statusCapabilities.clear();
   envSyncTerminals.clear(); hostApiSyncTerminals.clear(); inFlightSyncTerminals.clear(); inFlightHostApiTerminals.clear(); sweptOrphanEpochs.clear();
   if (opts.close !== false) {
     const closeBudget = remaining();
@@ -509,6 +511,7 @@ function closeTerminals(envName: string, cli: Map<string, SyncTerminalHandle>, h
 }
 
 function closeStatusSession(envName: string): void {
+  clearTimeout(statusSessions.get(envName)?.expiry);
   statusSessions.delete(envName);
   closeTerminals(envName, envStatusTerminals, hostStatusTerminals);
 }
@@ -2057,8 +2060,7 @@ async function runPanelStatusSession(
   if (viaHost && (!hasHostMethod(hostApi, "terminal.sendText") || hostApiSendTextUnsupported.has(hostApi))) return null;
   const scope = JSON.stringify([identity, viaHost ? "host" : "cli", viaHost ? wt.workspaceId : wt.selector, wt.stamp, args]);
   const previous = statusSessions.get(envName);
-  const started = Date.now();
-  const warm = previous?.scope === scope && started - previous.lastUsed < STATUS_SESSION_IDLE_MS - 30_000
+  const warm = previous?.scope === scope
     && (viaHost ? hostStatusTerminals.has(envName) : envStatusTerminals.has(envName));
   if (!warm) closeStatusSession(envName);
 
@@ -2066,6 +2068,8 @@ async function runPanelStatusSession(
   const root = args[5] ? " " + Buffer.from(args[5]).toString("base64url") : "";
   const command = `PATH="$HOME/.local/bin:$PATH"; exec owlgate ${STATUS_SESSION_FLAG} ${nonce}${root}`;
   if (command.length > POSIX_SEND_MAX_INLINE_BYTES) return null;
+  clearTimeout(previous?.expiry);
+  statusSessions.delete(envName);
   const opts = {
     startEpoch, reuse: true, statusToken: `: og-status-${nonce}`,
     timeoutMs: Math.min(transport.timeoutMs ?? 20_000, viaHost && warm ? 4_000 : 8_000),
@@ -2082,7 +2086,11 @@ async function runPanelStatusSession(
     if (frame.ok) {
       const result = finalizeRemoteCliOutput(frame, () => {});
       if (result.output?.command === "status" && result.output.data?.["cliVersion"] === PLUGIN_VERSION && result.output.data["panelStatusSession"] === 1) {
-        statusSessions.set(envName, { scope, lastUsed: started });
+        const expiry = setTimeout(() => {
+          if (statusSessions.get(envName)?.expiry === expiry) closeStatusSession(envName);
+        }, STATUS_SESSION_IDLE_MS - 30_000);
+        expiry.unref?.();
+        statusSessions.set(envName, { scope, expiry });
         return { result, metrics: run.metrics };
       }
     }

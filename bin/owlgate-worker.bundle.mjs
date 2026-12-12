@@ -18399,6 +18399,8 @@ function activateSyncTerminals() {
 }
 async function clearSyncTerminals(opts = {}) {
   syncTerminalEpoch += 1;
+  for (const session of statusSessions.values()) clearTimeout(session.expiry);
+  statusSessions.clear();
   if (opts.deactivate) syncTransportDeactivated = true;
   const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1800 : 6e3);
   const deadline = Date.now() + closeTimeoutMs;
@@ -18414,7 +18416,6 @@ async function clearSyncTerminals(opts = {}) {
   for (const h of [...hostApiSyncTerminals.values(), ...hostStatusTerminals.values()]) hostTargets.set(h.terminalId, { terminalId: h.terminalId, hostApi: h.hostApi });
   envStatusTerminals.clear();
   hostStatusTerminals.clear();
-  statusSessions.clear();
   statusCapabilities.clear();
   envSyncTerminals.clear();
   hostApiSyncTerminals.clear();
@@ -18479,6 +18480,7 @@ function closeTerminals(envName, cli, host) {
   }
 }
 function closeStatusSession(envName) {
+  clearTimeout(statusSessions.get(envName)?.expiry);
   statusSessions.delete(envName);
   closeTerminals(envName, envStatusTerminals, hostStatusTerminals);
 }
@@ -20065,13 +20067,14 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
   if (viaHost && (!hasHostMethod(hostApi, "terminal.sendText") || hostApiSendTextUnsupported.has(hostApi))) return null;
   const scope = JSON.stringify([identity, viaHost ? "host" : "cli", viaHost ? wt.workspaceId : wt.selector, wt.stamp, args]);
   const previous = statusSessions.get(envName);
-  const started = Date.now();
-  const warm = previous?.scope === scope && started - previous.lastUsed < STATUS_SESSION_IDLE_MS - 3e4 && (viaHost ? hostStatusTerminals.has(envName) : envStatusTerminals.has(envName));
+  const warm = previous?.scope === scope && (viaHost ? hostStatusTerminals.has(envName) : envStatusTerminals.has(envName));
   if (!warm) closeStatusSession(envName);
   const nonce = randomBytes3(8).toString("hex");
   const root = args[5] ? " " + Buffer.from(args[5]).toString("base64url") : "";
   const command = `PATH="$HOME/.local/bin:$PATH"; exec owlgate ${STATUS_SESSION_FLAG} ${nonce}${root}`;
   if (command.length > POSIX_SEND_MAX_INLINE_BYTES) return null;
+  clearTimeout(previous?.expiry);
+  statusSessions.delete(envName);
   const opts = {
     startEpoch,
     reuse: true,
@@ -20091,7 +20094,11 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
       const result = finalizeRemoteCliOutput(frame, () => {
       });
       if (result.output?.command === "status" && result.output.data?.["cliVersion"] === PLUGIN_VERSION && result.output.data["panelStatusSession"] === 1) {
-        statusSessions.set(envName, { scope, lastUsed: started });
+        const expiry = setTimeout(() => {
+          if (statusSessions.get(envName)?.expiry === expiry) closeStatusSession(envName);
+        }, STATUS_SESSION_IDLE_MS - 3e4);
+        expiry.unref?.();
+        statusSessions.set(envName, { scope, expiry });
         return { result, metrics: run.metrics };
       }
     }
