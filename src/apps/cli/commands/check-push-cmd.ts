@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { loadPolicy, POLICY_REL_PATH } from "../../../adapters/fs/policy.js";
-import { installPrePushHook, resolveDefaultBranch, resolveGitDir, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
+import { installPrePushHook, resolveDefaultBranch, resolveGitDir, resolveHeadSha, resolvePrimaryRepoRoot, resolveRepoRoot, runGit } from "../../../adapters/git/index.js";
 import { getOrcaVersion, isOrcaVersionSupported, MIN_ORCA_VERSION } from "../../../adapters/orca-cli/index.js";
 import { pickModel } from "../../../kernel/policy.js";
 import { resolveQuotaConfig } from "../../../kernel/quota.js";
@@ -11,6 +11,7 @@ import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx } from "./review-helpers.js";
+import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
 const ZERO_SHA = "0000000000000000000000000000000000000000";
 export interface PushRefUpdate { readonly localRef: string; readonly localSha: string; readonly remoteRef: string; readonly remoteSha: string; }
@@ -51,8 +52,16 @@ export function handleCheckPush(
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
     if (gate.decision !== "allow") {
-      const msg = gate.denyMessage ?? "owlgate: HEAD has not passed Reviewer.";
       const isPolicyErr = gate.reason === "policy_config_error";
+      let current: string | null = null;
+      if (!isPolicyErr) {
+        try { current = resolveHeadSha(repoRoot); } catch { /* The checkout may not have a HEAD yet. */ }
+      }
+      const sameHead = current === gate.headSha ? current : null;
+      const next = isPolicyErr ? "owlgate policy test" : sameHead ? "owlgate review" : "git rev-parse HEAD";
+      const msg = isPolicyErr ? gate.denyMessage ?? "Invalid review policy." : sameHead
+        ? `owlgate: HEAD ${sameHead.slice(0, 7)} has not passed Reviewer. Run \`owlgate review\`. Manual override only with explicit authorization: \`${SKIP_ESCAPE_COMMAND}\`.`
+        : `owlgate: Verify the checkout with \`git rev-parse HEAD\`. Open the worktree for ${gate.headSha ?? "the pushed commit"} before running \`owlgate review\`.`;
       const lines = warnings.includes(msg) ? warnings : [...warnings, msg];
       return {
         ...errorOutput(
@@ -60,9 +69,7 @@ export function handleCheckPush(
           isPolicyErr ? "POLICY_CONFIG_ERROR" : "UNREVIEWED_HEAD",
           msg,
           1,
-          isPolicyErr
-            ? "owlgate policy test"
-            : 'owlgate review --skip --reason "<reason>"',
+          next,
           { ...(gate.headSha ? { headSha: gate.headSha } : {}), ...(warnings.length ? { warnings } : {}), elapsedMs: gate.elapsedMs },
         ),
         plainText: `${lines.join("\n")}\n`,

@@ -47,9 +47,13 @@ owlgate review
 owlgate why HEAD
 ```
 
-### Escape Hatches (Never Deadlocking)
+### Review progress and recovery
 
-- Every non-zero exit of `owlgate review` prints a ready-to-run skip command on its last line:
+In an interactive terminal, `owlgate review` sends progress to stderr. It shows the round, model, dispatch, validation and publication stages. While waiting for a reviewer, it reports elapsed and remaining time about every 30 seconds. Redirecting stdout or stderr, or using `--json`, disables this progress.
+
+On failure, follow the suggested recovery step. JSON callers can read `error.details.recovery` and the optional `error.next_command`. For a blocked verdict, see `data.recovery` and `data.findings`. A manual override is separate and requires explicit authorization. It appears on the last line of plain-text failures and in `error.details.skipCommand` or `data.skipCommand`.
+
+- Only use the following command when explicitly authorized.
   ```bash
   owlgate review --skip --reason "<reason>"
   ```

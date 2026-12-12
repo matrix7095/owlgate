@@ -14793,6 +14793,9 @@ var LocalTranscriptTokenResolver = class {
   }
 };
 
+// src/apps/cli/commands/review-output.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
 // src/apps/cli/commands/review-helpers.ts
 function withV1Store(dbPathOrCtx, fn) {
   const store = new SqliteV1Store(typeof dbPathOrCtx === "string" ? dbPathOrCtx : dbPathOrCtx.v1DbPath ?? defaultV1DbPath());

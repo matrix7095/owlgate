@@ -11,6 +11,7 @@ import { handleOracle, handleV1Dispute, handleV1PauseResume } from "./commands/o
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
+import { failReview } from "./commands/review-output.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cmd.js";
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
@@ -92,9 +93,10 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
     const keepPlain = cmd === "remind" ? res.plainText !== undefined : !parsed.json && Boolean(res.plainText);
     return { exitCode: res.exitCode, output: res.output, ...(keepPlain ? { plainText: res.plainText } : {}) };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err), isReview = cmd === "review";
-    const res = errorOutput(cmd || "unknown", "COMMAND_ERROR", msg, isReview ? 10 : 1, isReview ? 'owlgate review --skip --reason "<reason>"' : undefined);
-    return { ...res, ...(isReview && !parsed.json ? { plainText: `owlgate review [COMMAND_ERROR]: ${msg}\nowlgate review --skip --reason "<reason>"\n` } : {}) };
+    const msg = err instanceof Error ? err.message : String(err);
+    if (cmd !== "review") return errorOutput(cmd || "unknown", "COMMAND_ERROR", msg, 1);
+    const { plainText, ...failure } = failReview("COMMAND_ERROR", msg, 10);
+    return parsed.json ? failure : { ...failure, plainText };
   }
 }
 
