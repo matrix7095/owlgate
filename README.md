@@ -109,7 +109,7 @@ Reports count all cases updated and delegated decisions created since the cutoff
 
 `owlgate report` starts with cases needing attention and pending delegated decisions. The cutoff applies to case updates, round starts and decision creation separately. Repeated blocks can belong to a case that has since passed. Dispatched reviewer rounds count each stored round once, including when the worker retried it. The session reuse estimate compares consecutive reviewer session IDs or terminal handles. A carried pass requires no reviewer dispatch. Model times sum measured rounds. The overrule fraction describes recorded rulings and does not establish the true error rate.
 
-Use `owlgate report --usage` to estimate whole-session token totals from local transcripts. The estimate can include activity outside the window. It excludes unmatched IDs and sessions with multiple observed models. Missing totals are unknown. The default report reads the ledger only.
+Use `owlgate report --usage` to estimate whole-session token totals from local transcripts. The estimate can include activity outside the window. It excludes unmatched IDs and sessions with missing or multiple model names. Missing totals are unknown. The default report reads the ledger only.
 
 ## Orca Plugin Panel
 

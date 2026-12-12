@@ -311,7 +311,7 @@ export function handleV1Report(
       ...(usage ? [
         `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions`,
         ...usage.models.map((m) => `  · ${m.model} · ${m.tokens} tokens across ${m.sessions} sessions`),
-        `  · Excluded: ${usage.mixedModelSessions} mixed-model sessions, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
+        `  · Excluded: ${usage.ambiguousModelSessions} sessions with mixed or missing models, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
       ] : []),
       `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
       `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount} (including ${unconfirmed} unconfirmed)`,

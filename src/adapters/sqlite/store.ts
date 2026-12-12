@@ -212,7 +212,7 @@ export class SqliteV1Store implements StorePort {
     const history = includeSessionHistory ? `
       LEFT JOIN (
         SELECT agent, session_id FROM rounds WHERE agent IS NOT NULL AND session_id IS NOT NULL
-        GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(model) < COUNT(*)
+        GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)
       ) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id` : "";
     const rows = this.allRows(`
       SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,

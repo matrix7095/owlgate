@@ -53,13 +53,17 @@ describe("CLI unknown commands, status/report/config", () => {
       expect(JSON.stringify(estimate.output)).not.toContain("shared-session");
       store.db.exec("UPDATE rounds SET model='two' WHERE case_id='b'");
       const mixed = await runCli([...args, "--usage"], ctx);
-      expect(mixed.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, mixedModelSessions: 1 });
+      expect(mixed.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 1 });
       expect(mixed.plainText).toContain("unknown");
       store.db.exec("UPDATE rounds SET started_at='2026-12-10T10:00:00Z' WHERE case_id='b'");
       const before = await runCli([...args, "--usage"], ctx);
-      expect(before.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, mixedModelSessions: 1 });
+      expect(before.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 1 });
       expect(before.output.data?.["activity"]).toMatchObject({ dispatchedReviewerRounds: 3 });
       expect(before.plainText).toContain("3 dispatched reviewer rounds");
+      insert.run("c", 2, "codex", null, "missing-model", null, since, end);
+      const incomplete = await runCli([...args, "--usage"], ctx);
+      expect(incomplete.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 2 });
+      expect(incomplete.plainText).toContain("2 sessions with mixed or missing models");
       expect((await runCli([...args, "--usage=yes"], ctx)).exitCode).toBe(2);
     } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
   });

@@ -26,7 +26,7 @@ function estimateUsage(sessions: Map<string, Session>, home?: string) {
   }
   return {
     basis: "whole_session_estimate", sessions: counted, totalTokens: counted ? total : null,
-    mixedModelSessions: mixed, unmatchedSessions: sessions.size - counted - mixed,
+    ambiguousModelSessions: mixed, unmatchedSessions: sessions.size - counted - mixed,
     models: [...byModel.values()].sort((a, b) => b.tokens - a.tokens),
   };
 }
