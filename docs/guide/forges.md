@@ -4,7 +4,7 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 
 - **Context**: `owlgate/review`
 - **States**: `pending`, `success`, `failure`
-- **Description**: concise conclusion summary + case ID (marks `[同家族]` on same-family fallback and `用户跳过：<reason>` on `--skip`).
+- **Description**: concise conclusion summary + case ID (marks `[same-family]` on same-family fallback and `User skipped: <reason>` on `--skip`).
 
 ## Supported Forges
 
@@ -33,4 +33,4 @@ If your forge setup prefers a CI job checking the `owlgate/review` status, see:
 
 ## Security Trade-Off
 
-Any credential with repository write/status permissions can post a commit status. OwlGate v1 accepts this trade-off (see [ADR-0003](../adr/0003-oracle-reviewer-policy-layer.md)) instead of managing local HMAC keys on the developer workstation, and keeps audit transparency by labeling `同家族` and `用户跳过` in status descriptions, `owlgate why`, the plugin panel, and `owlgate report`.
+Any credential with repository write/status permissions can post a commit status. OwlGate v1 accepts this trade-off (see [ADR-0003](../adr/0003-oracle-reviewer-policy-layer.md)) instead of managing local HMAC keys on the developer workstation, and keeps audit transparency by labeling `[same-family]` and `User skipped:` in status descriptions, `owlgate why`, the plugin panel, and `owlgate report`.

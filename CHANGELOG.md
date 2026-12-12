@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.1.1
+
+### Patch Changes
+
+- 0ac001a: Improve interactive `owlgate why` and `owlgate policy test` terminal readability, unify CLI quota and integer flag formatting, add recovery command hints, and sync CLI flag documentation.
+- 7ab56c1: Fix `gh` value-flag bypass in `matchGatedShellCommand`, reject duplicate finding and arbitration ruling IDs in conclusion validators, cache `Intl.DateTimeFormat` in `parseUntilMs` while splitting `src/kernel/delegation.ts` below 400 lines, unify cross-family candidate selection, cache L2 command regexes, and add `.mts`/`.cts`/`.cjs`/`.yaml`/`.yml` comment-precheck and `.generated.d.ts`/`.generated.d.mts` marker support.
+- e4e7ded: Add SQLite expression/lookup indexes and bounded prepared-statement caching, fast-path cold `--version`/`-v` startup, and minify whitespace/syntax in the bundled plugin worker while preserving identifier names.
+
 ## 4.1.0
 
 ### Minor Changes

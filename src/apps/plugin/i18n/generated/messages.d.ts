@@ -103,6 +103,7 @@ export declare const m: {
   readonly delegation_revoke_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_revoked: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_rollback: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_rollback_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_rolled_back: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_save_file: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_scope_global: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -256,6 +257,7 @@ export declare const m: {
   readonly notice_stale_with_err: (params: { readonly err: string | number; readonly lead: string | number }, opts?: I18nOptions) => string;
   readonly notice_update_check_done: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_update_check_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly panel_no_snapshot_body: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly policy_action_deep_effort: (params: { readonly effort: string | number }, opts?: I18nOptions) => string;
   readonly policy_action_fast_effort: (params: { readonly effort: string | number }, opts?: I18nOptions) => string;
   readonly policy_action_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -584,6 +586,7 @@ export declare const m: {
   readonly timeline_diff_working: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_dispute_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_empty_hint_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_open_policy: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -659,6 +662,9 @@ export declare const m: {
   readonly timeline_totals_tokens: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_trigger_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ungrouped: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_why_copied: (params: { readonly cmd: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_why_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_why_remote_label: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly worker_cli_check_failed: (params: { readonly error: string | number }, opts?: I18nOptions) => string;
   readonly worker_cli_check_missing: (params: { readonly plugin: string | number }, opts?: I18nOptions) => string;
   readonly worker_cli_check_newer: (params: { readonly latest: string | number; readonly plugin: string | number }, opts?: I18nOptions) => string;
@@ -743,7 +749,6 @@ export declare const m: {
   readonly worker_remote_jump_running_focused: (params: { readonly envName: string | number }, opts?: I18nOptions) => string;
   readonly worker_script_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_session_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly worker_session_open_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly worker_session_remote_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly worker_session_remote_focused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_session_remote_focused_resume_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;

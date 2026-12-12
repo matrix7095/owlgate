@@ -591,11 +591,10 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Box
                   Text[weight="semibold"] "3 left ·"
                 Box
-                  Text[tone="success" weight="semibold"] "3 fixed"
+                  Text[tone="success" weight="semibold" truncate] "3 fixed"
         Row
-          Badge[tone="danger"] "1 human"
-          Badge[tone="neutral"] "1 running"
-          Badge[tone="success"] "1 passed"
+          Text[muted] "1 running"
+          Text[tone="success" weight="medium"] "1 passed"
         Stack
           Collapsible[defaultOpen title="owlgate"]
             List[label="Project owlgate"]
@@ -687,55 +686,50 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Box
                   Text[weight="semibold"] "剩 2 ·"
                 Box
-                  Text[tone="success" weight="semibold"] "修 3"
+                  Text[tone="success" weight="semibold" truncate] "修 3"
         Separator
-        Stack
-          Stack
-            List[label="工作区 ratfish"]
-              ListItem[current]
-                Stack
+        List[label="项目 owlgate"]
+          ListItem[current]
+            Stack
+              Row
+                Box
                   Row
+                    Text[tone="neutral"] "●"
                     Box
-                      Row
-                        Text[tone="neutral"] "●"
-                        Box
-                          Text[weight="semibold"] "ratfish"
-                        Badge[tone="accent"] "当前"
-                        Box
-                          Text[muted truncate] "fix/panel-host-cache"
+                      Text[weight="semibold"] "ratfish"
+                    Badge[tone="accent"] "当前"
                     Box
-                      Text[muted] "刚刚"
+                      Text[muted truncate] "fix/panel-host-cache"
+                Box
+                  Text[muted] "刚刚"
+              Row
+                Row
+                  Spinner[label="进行中"]
+                  Text[tone="neutral" weight="semibold"] "进行中"
+                Box[background="card" border radius="full"]
+                  Text[tone="neutral" weight="medium"] "R3 进行中"
+                Box[background="card" border radius="full"]
+                  Text[tone="neutral" weight="medium"] "R2 拦截"
+                Box[background="card" border radius="full"]
+                  Text[tone="neutral" weight="medium"] "R1 拦 3"
+                Text[tone="success" weight="medium"] "方案 批准"
+              Text[muted truncate] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
+          ListItem
+            Stack
+              Row
+                Box
                   Row
-                    Row
-                      Spinner[label="进行中"]
-                      Text[tone="neutral" weight="semibold"] "进行中"
-                    Box[background="card" border radius="full"]
-                      Text[tone="neutral" weight="medium"] "R3 进行中"
-                    Box[background="card" border radius="full"]
-                      Text[tone="neutral" weight="medium"] "R2 拦截"
-                    Box[background="card" border radius="full"]
-                      Text[tone="neutral" weight="medium"] "R1 拦 3"
-                    Badge[tone="success"] "方案 ✓"
-                  Text[muted truncate] "13m49s · 7.6M tok · 剩 2 阻断 · 修 1"
-            Separator
-          Stack
-            List[label="工作区 amphipod"]
-              ListItem
-                Stack
-                  Row
+                    Text[tone="success"] "●"
                     Box
-                      Row
-                        Text[tone="success"] "●"
-                        Box
-                          Text[weight="semibold"] "amphipod"
-                        Box
-                          Text[muted truncate] "feat/opencode-guidance"
+                      Text[weight="semibold"] "amphipod"
                     Box
-                      Text[muted] "8分钟前"
-                  Row
-                    Text[tone="success" weight="semibold"] "放行"
-                    Badge[tone="success"] "R3 ✓"
-                  Text[muted truncate] "14m09s · 7.4M tok · 2 阻断全修"
+                      Text[muted truncate] "feat/opencode-guidance"
+                Box
+                  Text[muted] "8分钟前"
+              Row
+                Text[tone="success" weight="semibold"] "放行"
+                Text[tone="success" weight="medium"] "R3 放行"
+              Text[muted truncate] "14m09s · 7.4M tok · 2 阻断全修"
         Separator
         Collapsible[title="近 30 天审查"]
           Stack
@@ -841,7 +835,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Box
                   Text[weight="semibold"] "剩 2 ·"
                 Box
-                  Text[tone="success" weight="semibold"] "修 1"
+                  Text[tone="success" weight="semibold" truncate] "修 1"
           Row
             Text[muted] "改动"
             Text[muted] "未提交 · 12 个文件 ·"
@@ -874,66 +868,58 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               Box
                 Row
                   Button[tone="accent" variant="solid"] "打开终端"
-          Stack
-            Box[background="none" radius="sm"]
-              List[label="步骤 审查 R2"]
-                ListItem
-                  Stack
+          List[label="步骤 ratfish"]
+            ListItem
+              Stack
+                Row
+                  Box
                     Row
+                      Text[tone="neutral"] "●"
                       Box
-                        Row
-                          Text[tone="neutral"] "●"
-                          Box
-                            Text[weight="semibold"] "▸ 审查 R2"
-                          Box
-                            Text[muted truncate] "Codex · gpt-6.2-astra"
+                        Text[weight="semibold"] "▸ 审查 R2"
                       Box
-                        Text[tone="neutral" weight="semibold"] "拦截"
+                        Text[muted truncate] "Codex · gpt-6.2-astra"
+                  Box
+                    Text[tone="neutral" weight="semibold"] "拦截"
+                Row
+                  Box
+                    Text[muted truncate] "3m12s · 修 1 剩 2"
+                  Box
+                    Text[muted] "6分钟前"
+            ListItem
+              Stack
+                Row
+                  Box
                     Row
+                      Text[tone="neutral"] "●"
                       Box
-                        Text[muted truncate] "3m12s · 修 1 剩 2"
+                        Text[weight="semibold"] "▸ 审查 R1"
                       Box
-                        Text[muted] "6分钟前"
-          Stack
-            Box[background="none" radius="sm"]
-              List[label="步骤 审查 R1"]
-                ListItem
-                  Stack
+                        Text[muted truncate] "Codex · gpt-6.2-astra"
+                  Box
+                    Text[tone="neutral" weight="semibold"] "拦截"
+                Row
+                  Box
+                    Text[muted truncate] "4m49s · 5.1M · 发现 3 项问题"
+                  Box
+                    Text[muted] "11分钟前"
+            ListItem
+              Stack
+                Row
+                  Box
                     Row
+                      Text[tone="success"] "●"
                       Box
-                        Row
-                          Text[tone="neutral"] "●"
-                          Box
-                            Text[weight="semibold"] "▸ 审查 R1"
-                          Box
-                            Text[muted truncate] "Codex · gpt-6.2-astra"
+                        Text[weight="semibold"] "▸ 方案"
                       Box
-                        Text[tone="neutral" weight="semibold"] "拦截"
-                    Row
-                      Box
-                        Text[muted truncate] "4m49s · 5.1M · 发现 3 项问题"
-                      Box
-                        Text[muted] "11分钟前"
-          Stack
-            Box[background="none" radius="sm"]
-              List[label="步骤 方案"]
-                ListItem
-                  Stack
-                    Row
-                      Box
-                        Row
-                          Text[tone="success"] "●"
-                          Box
-                            Text[weight="semibold"] "▸ 方案"
-                          Box
-                            Text[muted truncate] "Claude · opus-5-5"
-                      Box
-                        Text[tone="success" weight="semibold"] "批准"
-                    Row
-                      Box
-                        Text[muted truncate] "4m36s · 2.2M · 附 1 条观察项"
-                      Box
-                        Text[muted] "17分钟前"
+                        Text[muted truncate] "Claude · opus-5-5"
+                  Box
+                    Text[tone="success" weight="semibold"] "批准"
+                Row
+                  Box
+                    Text[muted truncate] "4m36s · 2.2M · 附 1 条观察项"
+                  Box
+                    Text[muted] "17分钟前"
   Box
     Separator
     Row
@@ -979,9 +965,15 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
         Separator
         Stack
           Text[weight="semibold"] "No gate runs yet"
+          Box[background="muted" radius="md"]
+            Text[muted] "Preview for current diff"
+            Text[weight="medium"] "Next push triggers code review"
+            Text[muted truncate] "Rule #2 · src/** changed · Codex · gpt-6.2-astra"
           Row
             Text[muted] "Before schema or protocol edits, run"
             Code "owlgate oracle plan"
+          Row
+            Button[tone="accent" variant="ghost"] "View policy ›"
   Box
     Separator
     Row

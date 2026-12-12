@@ -160,7 +160,12 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         if (!stale) expect(text).toContain(m.timeline_sync_unknown({}, lo));
         else {
           expect(text).not.toContain(m.timeline_last_sync({}, lo));
-          expect(text).toMatch(/Stale · last OK \d{2}:\d{2}/);
+          const stalePattern = new RegExp(
+            m.timeline_stale_prior({ clock: "00:00" }, lo)
+              .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+              .replace("00:00", "\\d{2}:\\d{2}"),
+          );
+          expect(text).toMatch(stalePattern);
         }
         if (expected === m.timeline_next_invalid({}, lo)) {
           h.press(mustFind(tree, (n) => n.type === "ListItem" && collectText(n).includes("R3"), "invalid review"));
@@ -203,6 +208,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
             if (labelPart.endsWith("R2")) {
               expect(expandedText).toContain(m.timeline_remaining_heading({ count: 2 }, lo));
               expect(expandedText).toContain("pnpm exec vitest run tests/plugin/v1-panel.test.ts");
+              expect(expandedText).toContain("owlgate why rev-001");
             }
             if (labelPart.endsWith("R1")) {
               expect(expandedText).toContain(locale === "zh-CN" ? "修复条件：" : "Fix criteria:");
@@ -271,7 +277,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           hDel.setup();
           await hDel.flush();
           let tree = hDel.render(`timeline:${locale}:${colorScheme}:delegation_active:initial`);
-          const lease = locale === "zh-CN" ? "托管中 2h30m" : "Auto 2h30m";
+          const lease = m.header_status_delegated_rem({ rem: "2h30m" }, lo);
           const title = mustFind(tree, (n) => n.type === "Row" && n.props["wrap"] === true &&
             collectText(n).includes("OwlGate") && collectText(n).includes(lease), "wrapping title and lease");
           mustFind(title, (n) => n.type === "Text" && n.props["truncate"] === true && collectText(n) === lease, "bounded lease text");
@@ -898,7 +904,10 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         expect(innerText?.props["tone"]).toBe("neutral");
       }
       const successStepBadges = findNodes(projTree, (n) => n.type === "Badge" && n.props["tone"] === "success");
-      expect(successStepBadges.length).toBeGreaterThanOrEqual(1);
+      expect(successStepBadges).toHaveLength(0);
+      const successStepTexts = findNodes(projTree, (n) => n.type === "Text" && n.props["tone"] === "success" && collectText(n).includes("R3"));
+      expect(successStepTexts.length).toBeGreaterThanOrEqual(1);
+      expect(findNodes(projTree, (n) => n.type === "List")).toHaveLength(1);
     } finally {
       hProj.dispose();
     }
@@ -1050,10 +1059,84 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       const tree = h.render("pseudoloc:timeline_worktree");
       assertDesignSystemInvariants(tree, "pseudoloc:timeline_worktree", { locale: "en" });
       const truncatedTexts = findNodes(tree, (n) => n.type === "Text" && n.props["truncate"] === true);
-      expect(truncatedTexts.some((n) => collectText(n) === "Auto 999h59m")).toBe(true);
+      expect(truncatedTexts.some((n) => collectText(n) === m.header_status_delegated_rem({ rem: "999h59m" }, { locale: "en" }))).toBe(true);
       expect(truncatedTexts.length).toBeGreaterThanOrEqual(4);
     } finally {
       h.dispose();
+    }
+  });
+
+  it("renders copyable owlgate why recovery, opens policy settings from empty worktree, groups settled steps into one List, and makes zero render-time policyTest calls", async () => {
+    const lo = { locale: "en" as const };
+    const copied: string[] = [];
+    const baseEmpty = scenarios["timeline_worktree_empty_en"]!;
+    const hEmpty = mountScenario(baseEmpty, {
+      requests: {
+        "diagnostics.copy": (p: unknown) => {
+          copied.push(String((p as { text?: string })?.text ?? ""));
+          return { ok: true };
+        },
+      },
+    });
+    try {
+      hEmpty.setup();
+      await hEmpty.flush();
+      const countBeforeRender = hEmpty.requestsSent.filter((r) => r.method === "v1.policyTest").length;
+      expect(countBeforeRender).toBe(1);
+      const emptyTree = hEmpty.render("w2:empty:pure-render");
+      hEmpty.render("w2:empty:pure-render-repeat");
+      expect(hEmpty.requestsSent.filter((r) => r.method === "v1.policyTest").length).toBe(countBeforeRender);
+
+      const viewPolicyBtn = mustFind(
+        emptyTree,
+        (n) => n.type === "Button" && collectText(n) === m.timeline_empty_open_policy({}, lo),
+        "View policy button in empty worktree",
+      );
+      hEmpty.press(viewPolicyBtn);
+      await hEmpty.flush();
+      const settingsTree = hEmpty.render("w2:empty:opened-policy");
+      expect(collectText(settingsTree)).toContain(m.settings_title({}, lo));
+    } finally {
+      hEmpty.dispose();
+    }
+
+    const baseWt = scenarios["timeline_worktree_en"]!;
+    const baseSnap = baseWt.requests!["v1.snapshot"] as V1PanelSnapshot;
+    const settledBlockedSnap: V1PanelSnapshot = {
+      ...baseSnap,
+      hostId: "env:Gcp",
+      pipelines: baseSnap.pipelines.map((p, idx) =>
+        idx !== 0 ? p : { ...p, state: "blocked", steps: p.steps.slice(1) },
+      ),
+    };
+    const hBlocked = mountScenario(baseWt, {
+      storage: { activeHost: "env:Gcp" },
+      requests: {
+        "v1.workspaceHost": { hostId: "env:Gcp", workspaceId: "ws-b", repoRoot: "/repo", worktreePath: "/repo/ratfish", displayName: "ratfish", branch: "fix/panel-host-cache" },
+        "v1.snapshot": settledBlockedSnap,
+        "diagnostics.copy": (p: unknown) => {
+          copied.push(String((p as { text?: string })?.text ?? ""));
+          return { ok: true };
+        },
+      },
+    });
+    try {
+      hBlocked.setup();
+      await hBlocked.flush();
+      const tree = hBlocked.render("w2:blocked:collapsed");
+      expect(collectText(tree)).toContain(m.timeline_why_remote_label({ host: "Gcp" }, lo));
+      expect(collectText(tree)).toContain("owlgate why rev-001");
+      expect(findNodes(tree, (n) => n.type === "List")).toHaveLength(2);
+      const copyWhyBtn = mustFind(
+        tree,
+        (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo),
+        "Copy owlgate why button",
+      );
+      hBlocked.press(copyWhyBtn);
+      await hBlocked.flush();
+      expect(copied).toContain("owlgate why rev-001");
+    } finally {
+      hBlocked.dispose();
     }
   });
 

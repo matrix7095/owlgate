@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -183,8 +183,8 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(policyText).toContain("Scope");
     expect(policyText).toContain("Global default");
     expect(policyText).toContain("Delegation");
-    expect(policyText).toContain("Quota Floor");
-    expect(policyText).toContain("Loop & Rotation");
+    expect(policyText).toContain("Quota floor");
+    expect(policyText).toContain("Loop & rotation");
   });
 
   it("persists worker locale via v1.setLocale, refreshes statusBar in chosen locale, and never forwards locale into remote CLI argv (Oracle P2)", async () => {
@@ -1134,5 +1134,163 @@ if (args[0] === "worktree" && args[1] === "list") {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("enforces design-system §8 status words, terminology unification, static m.<key> coverage, and 360px single-line label length", () => {
+    const repoRoot = resolve(import.meta.dirname, "../..");
+    const en = JSON.parse(readFileSync(join(repoRoot, "messages/en.json"), "utf8")) as Record<string, string>;
+    const zh = JSON.parse(readFileSync(join(repoRoot, "messages/zh-CN.json"), "utf8")) as Record<string, string>;
+    const keys = Object.keys(en).filter((k) => k !== "$schema").sort();
+
+    const DESIGN_SYSTEM_STATUS_WHITELIST: Readonly<Record<string, readonly [string, string]>> = {
+      status_approve: ["Approve", "批准"],
+      status_block: ["Block", "拦截"],
+      status_decided: ["Decided", "已决策"],
+      status_decided_opt: ["Chose {option}", "选 {option}"],
+      status_error: ["Error", "出错"],
+      status_human: ["Human", "需人工"],
+      status_idle: ["No runs", "无记录"],
+      status_pass: ["Pass", "放行"],
+      status_revise: ["Revise", "打回"],
+      status_ruled: ["Ruled", "已裁决"],
+      status_running: ["Running", "进行中"],
+      status_skipped: ["Skipped", "跳过"],
+      status_tampered: ["Tampered", "被篡改"],
+    };
+    for (const [k, [expectedEn, expectedZh]] of Object.entries(DESIGN_SYSTEM_STATUS_WHITELIST)) {
+      expect(en[k], `${k} (en)`).toBe(expectedEn);
+      expect(zh[k], `${k} (zh-CN)`).toBe(expectedZh);
+    }
+    for (const k of keys.filter((key) => key.startsWith("status_"))) {
+      expect(Object.prototype.hasOwnProperty.call(DESIGN_SYSTEM_STATUS_WHITELIST, k), `unlisted status key ${k}`).toBe(true);
+    }
+
+    const DESIGN_SYSTEM_STEP_WHITELIST: Readonly<Record<string, readonly [string, string]>> = {
+      step_arbitrate: ["Arbitrate", "仲裁"],
+      step_decide: ["Decide", "决策"],
+      step_plan: ["Plan", "方案"],
+      step_review: ["Review R{round}", "审查 R{round}"],
+    };
+    for (const [k, [expectedEn, expectedZh]] of Object.entries(DESIGN_SYSTEM_STEP_WHITELIST)) {
+      expect(en[k], `${k} (en)`).toBe(expectedEn);
+      expect(zh[k], `${k} (zh-CN)`).toBe(expectedZh);
+    }
+
+    const collectPluginSourceFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const name of readdirSync(dir).sort()) {
+        if (name === "generated") continue;
+        const full = join(dir, name);
+        if (statSync(full).isDirectory()) out.push(...collectPluginSourceFiles(full));
+        else if (/\.(?:ts|tsx)$/.test(name)) out.push(full);
+      }
+      return out;
+    };
+    const pluginSources = collectPluginSourceFiles(join(repoRoot, "src/apps/plugin"));
+    const referencedKeys = new Set<string>();
+    for (const file of pluginSources) {
+      const content = readFileSync(file, "utf8");
+      for (const match of content.matchAll(/\bm\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        if (match[1]) referencedKeys.add(match[1]);
+      }
+    }
+    const deadKeys = keys.filter((k) => !referencedKeys.has(k));
+    expect(deadKeys, "unreferenced message keys (every key must have a static m.<key> reference)").toEqual([]);
+
+    const BANNED_CATALOG_JARGON: readonly RegExp[] = [
+      /\bcaseId\b/,
+      /\bcase_id\b/,
+      /\bbase_sha\b/,
+      /\bPEP\b/,
+      /\bUpheld\b/,
+      /\bRubric slug\b/i,
+    ];
+    const BANNED_BARE_STATE_COPY = /^(?:暂无记录|No logs yet|读取中…|Loading…)[。.…]?$/;
+    const DEFERRED_EXTERNAL_TEST_KEYS = new Set([
+      "delegation_repo_hint",
+      "statusbar_stage_review",
+      "timeline_list_worktree_aria",
+    ]);
+    const WORKTREE_REFERENT_ZH_KEYS = [
+      "scope_worktree",
+      "statusbar_tip_human",
+      "timeline_host_subtitle",
+      "timeline_project_subtitle",
+      "worker_config_missing_repo",
+      "worker_config_missing_repo_save",
+      "worker_decision_reason_worktree_unverified",
+    ] as const;
+
+    const violations: string[] = [];
+    for (const k of keys) {
+      const enVal = en[k]!;
+      const zhVal = zh[k]!;
+      if (/[!！]/.test(enVal) || /[!！]/.test(zhVal)) violations.push(`${k}: exclamation mark forbidden by §8`);
+      const enProse = enVal.replace(/\{[A-Za-z_][A-Za-z0-9_]*\}/g, "");
+      const zhProse = zhVal.replace(/\{[A-Za-z_][A-Za-z0-9_]*\}/g, "");
+      for (const re of BANNED_CATALOG_JARGON) {
+        if (re.test(enProse)) violations.push(`${k} (en): banned internal jargon ${re}`);
+        if (re.test(zhProse)) violations.push(`${k} (zh-CN): banned internal jargon ${re}`);
+      }
+      if (BANNED_BARE_STATE_COPY.test(enVal) || BANNED_BARE_STATE_COPY.test(zhVal)) {
+        violations.push(`${k}: bare §9 empty/loading placeholder without context`);
+      }
+      if (/配额|决策额度/.test(zhVal)) violations.push(`${k} (zh-CN): use 额度 for Agent quota and 次数 for lease limit`);
+      if (/\b(?:decision quota|remaining quota)\b/i.test(enVal)) violations.push(`${k} (en): use decisions left / decision limit for lease budget`);
+      if (/\bPaired env\b/.test(enVal) || /配对环境/.test(zhVal)) violations.push(`${k}: use Paired host / 配对主机`);
+      if (/保存或撤销/.test(zhVal)) violations.push(`${k} (zh-CN): use 保存或放弃修改`);
+      if (/\bReviewing plan\b/.test(enVal) || /方案评审中|审查运行中/.test(zhVal)) violations.push(`${k}: use Planning / 方案中 and Reviewing / 审查中`);
+      if (!DEFERRED_EXTERNAL_TEST_KEYS.has(k)) {
+        if (/代决|代理决策/.test(zhVal)) violations.push(`${k} (zh-CN): use 托管 / 决策 instead of 代决 / 代理决策`);
+        if (/审核/.test(zhVal)) violations.push(`${k} (zh-CN): use 审查 instead of 审核`);
+      }
+    }
+    for (const k of ["statusbar_running_many", "statusbar_running_more"] as const) {
+      if (/运行中/.test(zh[k] ?? "")) violations.push(`${k} (zh-CN): gate progress must use 进行中, not 运行中`);
+    }
+    for (const k of WORKTREE_REFERENT_ZH_KEYS) {
+      const zhVal = zh[k] ?? "";
+      if (/工作区/.test(zhVal) || !/worktree/.test(zhVal)) {
+        violations.push(`${k} (zh-CN): git worktree copy must use "worktree", not "工作区"`);
+      }
+    }
+    expect(violations).toEqual([]);
+
+    const SINGLE_LINE_KEY_RE =
+      /^(?:common_(?!operation_failed$|paired_env$|unknown_time$)|scope_|header_status_|settings_tab_|settings_loop_.*_label$|rubrics_builtin_.*_title$|timeline_btn_|footer_|.*_btn$|.*_switch$)/;
+    const SINGLE_LINE_EXTRA_KEYS = new Set([
+      "delegation_allow_repo",
+      "delegation_custom_script_label",
+      "delegation_custom_tz_label",
+      "delegation_drawer_title",
+      "delegation_quiet_window_label",
+      "delegation_section_title",
+      "delegation_sync_remote",
+      "delegation_tz_label",
+      "guidance_card_title",
+      "quota_section_title",
+      "rubrics_baseline_title",
+      "rubrics_new_template",
+      "rubrics_title",
+      "settings_add_candidate",
+      "settings_badge_title",
+      "settings_clear_overrides",
+      "settings_loop_title",
+      "system_conn_title",
+      "system_diag_title",
+      "system_env_title",
+      "system_follow_workspace",
+      "system_version_title",
+    ]);
+    const MAX_SINGLE_LINE_EN_CHARS = 32;
+    const overlongLabels: string[] = [];
+    for (const k of keys) {
+      if (!SINGLE_LINE_KEY_RE.test(k) && !SINGLE_LINE_EXTRA_KEYS.has(k)) continue;
+      const sampleEn = en[k]!.replace(/\{[A-Za-z_][A-Za-z0-9_]*\}/g, "2h30m");
+      if (sampleEn.length > MAX_SINGLE_LINE_EN_CHARS) {
+        overlongLabels.push(`${k} (${sampleEn.length} > ${MAX_SINGLE_LINE_EN_CHARS}): "${en[k]}"`);
+      }
+    }
+    expect(overlongLabels).toEqual([]);
   });
 });
