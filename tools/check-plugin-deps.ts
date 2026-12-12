@@ -20,6 +20,18 @@ export interface PluginDepCheckResult {
   readonly violations: readonly PluginDepViolation[];
 }
 
+export function extractLexicalJsSpecifiers(text: string): readonly { readonly specifier: string; readonly pos: number }[] {
+  return ts.preProcessFile(text, true, true).importedFiles.map((r) => ({ specifier: r.fileName, pos: r.pos }));
+}
+
+function lineAtOffset(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0, end = Math.min(Math.max(0, offset), text.length); i < end; i += 1) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
 function isAllowedExternalSpecifier(spec: string): boolean {
   return spec.startsWith("node:") || spec === "orca" || spec.startsWith("orca/");
 }
@@ -122,24 +134,15 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
 
       const relFile = relative(root, filePath).replace(/\\/g, "/");
       const text = readFileSync(filePath, "utf8");
-      const kind = filePath.endsWith(".tsx")
-        ? ts.ScriptKind.TSX
-        : filePath.endsWith(".ts") || filePath.endsWith(".mts")
-          ? ts.ScriptKind.TS
-          : ts.ScriptKind.JS;
-      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, false, kind);
 
-      const lineOf = (node: ts.Node): number =>
-        sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-
-      const checkSpecifier = (spec: string, node: ts.Node): void => {
+      const checkSpecAt = (spec: string, getLine: () => number): void => {
         if (spec.startsWith(".")) {
           const target = resolveRelativeModule(filePath, spec);
           if (!target) {
             violations.push({
               entry: entryRel,
               file: relFile,
-              line: lineOf(node),
+              line: getLine(),
               specifier: spec,
               reason: `Unresolved relative import "${spec}" from plugin entrypoint graph.`,
             });
@@ -152,12 +155,28 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
           violations.push({
             entry: entryRel,
             file: relFile,
-            line: lineOf(node),
+            line: getLine(),
             specifier: spec,
             reason: `External package "${spec}" is forbidden in Orca plugin runtime graph (installed plugins have no node_modules/). Bundle it or use only node:* / orca.`,
           });
         }
       };
+
+      if (/\.(?:mjs|cjs|js)$/.test(filePath)) {
+        for (const ref of extractLexicalJsSpecifiers(text)) {
+          checkSpecAt(ref.specifier, () => lineAtOffset(text, ref.pos));
+        }
+        return;
+      }
+
+      const kind = filePath.endsWith(".tsx")
+        ? ts.ScriptKind.TSX
+        : filePath.endsWith(".ts") || filePath.endsWith(".mts")
+          ? ts.ScriptKind.TS
+          : ts.ScriptKind.JS;
+      const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.ESNext, false, kind);
+      const checkSpecifier = (spec: string, node: ts.Node): void =>
+        checkSpecAt(spec, () => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
 
       const visit = (node: ts.Node): void => {
         if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {

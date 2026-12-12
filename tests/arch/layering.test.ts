@@ -67,4 +67,19 @@ describe("Architecture: dependency direction and kernel purity (6.1)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("flags globalThis.{Date,Math,process} in kernel/ and skips /generated/ directories in soft line-limit warnings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-arch-global-gen-"));
+    try {
+      mkdirSync(join(dir, "kernel"), { recursive: true });
+      mkdirSync(join(dir, "apps", "plugin", "i18n", "generated"), { recursive: true });
+      writeFileSync(join(dir, "kernel", "clock.ts"), "export const bad = () => [globalThis.Date.now(), globalThis.Math.random(), globalThis.process.env.X, new globalThis.Date()];\n", "utf8");
+      writeFileSync(join(dir, "apps", "plugin", "i18n", "generated", "messages.ts"), `${Array.from({ length: 450 }, (_, i) => `export const k${i} = ${i};`).join("\n")}\n`, "utf8");
+      const report = analyzeArchitecture(dir);
+      expect(report.violations).toHaveLength(4);
+      expect(report.warnings).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -10,6 +10,21 @@ export interface RulesCheckResult {
   readonly errors: readonly string[];
 }
 
+function loadTsconfigCompilerOptions(repoRoot: string): Readonly<Record<string, unknown>> {
+  const tsconfigPath = join(repoRoot, "tsconfig.json");
+  if (!existsSync(tsconfigPath)) return {};
+  try {
+    const noComments = readFileSync(tsconfigPath, "utf8").replace(
+      /"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+      (m) => (m.startsWith('"') ? m : ""),
+    );
+    const parsed = JSON.parse(noComments.replace(/,(\s*[}\]])/g, "$1")) as { compilerOptions?: Record<string, unknown> };
+    return parsed.compilerOptions && typeof parsed.compilerOptions === "object" ? parsed.compilerOptions : {};
+  } catch {
+    return {};
+  }
+}
+
 export function checkRulesTable(
   rulesDocPath: string = join(ROOT, "docs", "rules.md"),
   repoRoot: string = ROOT,
@@ -19,6 +34,7 @@ export function checkRulesTable(
     scripts?: Record<string, string>;
   };
   const scripts = new Set(Object.keys(pkg.scripts ?? {}));
+  let compilerOptions: Readonly<Record<string, unknown>> | null = null;
   const errors: string[] = [];
   let checkedCount = 0;
 
@@ -62,8 +78,8 @@ export function checkRulesTable(
         }
       } else if (target.startsWith("tsconfig:")) {
         const flag = target.slice("tsconfig:".length);
-        const tsconfig = readFileSync(join(repoRoot, "tsconfig.json"), "utf8");
-        if (!tsconfig.includes(`"${flag}": true`)) {
+        if (compilerOptions === null) compilerOptions = loadTsconfigCompilerOptions(repoRoot);
+        if (compilerOptions[flag] !== true) {
           errors.push(`${ruleId}: tsconfig option "${flag}: true" not found in tsconfig.json.`);
         }
       } else {

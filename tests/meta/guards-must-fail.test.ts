@@ -6,21 +6,18 @@ import { analyzeArchitecture } from "../../tools/arch-check.js";
 import { checkDependenciesPolicy } from "../../tools/check-deps.js";
 import { checkInlineExceptions } from "../../tools/check-exceptions.js";
 import { checkInvariantSync } from "../../tools/check-invariants.js";
-import { checkPluginZeroNodeModulesDeps } from "../../tools/check-plugin-deps.js";
+import { checkPluginZeroNodeModulesDeps, extractLexicalJsSpecifiers } from "../../tools/check-plugin-deps.js";
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
-import { checkI18nCatalogs, compileI18nToDir, validateMessageCatalogPair } from "../../tools/compile-i18n.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
 import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
-import { checkDocsConsistency } from "../../tools/showcase-sync.js";
-import { auditDesignSystemInvariants, validateOrcaDeclarativeTree } from "../plugin/helpers/orca-layout-validator.js";
-import { jumpToV1Session } from "../../src/apps/plugin/v1-panel-service.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
   it("rejects ambiguous terminal identities even if two tabs claim the same session", async () => {
+    const { jumpToV1Session } = await import("../../src/apps/plugin/v1-panel-service.js");
     const calls: string[] = [];
     const result = await jumpToV1Session({
       log: () => {}, panels: { handle: () => {}, post: () => {} }, hooks: { on: () => {} },
@@ -90,7 +87,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-rules-"));
     try {
       writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: {} }), "utf8");
-      writeFileSync(join(dir, "tsconfig.json"), "{}", "utf8");
+      writeFileSync(join(dir, "tsconfig.json"), '{\n  // "strict": true\n  "compilerOptions": {}\n}\n', "utf8");
       const rulesDoc = join(dir, "rules.md");
       writeFileSync(
         rulesDoc,
@@ -99,12 +96,13 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
           "|---|---|---|---|",
           "| `R-01` | 3 | Missing file rule | `tools/does-not-exist.ts` |",
           "| `R-02` | 2 | Bad layer without enforcer | `无` |",
+          "| `R-03` | 2 | Commented out tsconfig flag | `tsconfig:strict` |",
         ].join("\n"),
         "utf8",
       );
       const res = checkRulesTable(rulesDoc, dir);
       expect(res.ok).toBe(false);
-      expect(res.errors.length).toBe(2);
+      expect(res.errors.length).toBe(3);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -120,17 +118,24 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
           "// owlgate-allow(R-01): missing expiry",
           "// owlgate-allow(R-02): expired; expires=2025-01-01; approved-by=matrix7095",
           "// owlgate-allow(R-03): exceeds baseline; expires=2028-01-01; approved-by=matrix7095",
+          "export const x = 1; // owlgate-allow(R-04): trailing expired; expires=2025-02-01; approved-by=matrix7095",
+          'export const safe = "// owlgate-allow(R-05): inside string literal";',
         ].join("\n"),
         "utf8",
       );
+      mkdirSync(join(dir, "policy"), { recursive: true });
+      writeFileSync(join(dir, "policy", "p.yaml"), "version: 1 # owlgate-allow(R-12): yaml expired; expires=2025-03-01; approved-by=matrix7095\n", "utf8");
       const res = checkInlineExceptions({
-        roots: [join(dir, "src")],
+        roots: [join(dir, "src"), join(dir, "policy")],
         repoRoot: dir,
-        baselineCounts: {},
+        baselineCounts: { "R-99": 1 },
         todayIsoDate: "2026-12-06",
       });
       expect(res.ok).toBe(false);
-      expect(res.errors.length).toBeGreaterThanOrEqual(3);
+      expect(res.errors.some((e) => e.includes("R-04"))).toBe(true);
+      expect(res.errors.some((e) => e.includes("R-12"))).toBe(true);
+      expect(res.errors.some((e) => e.includes('not ratcheted down for "R-99"'))).toBe(true);
+      expect(res.errors.some((e) => e.includes("R-05"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -168,6 +173,18 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       { type: "object", properties: { x: { type: "string" } } },
     );
     expect(unionNarrowed).toHaveLength(1);
+
+    const defs = { Loose: { type: "object", properties: { a: { type: "string" } } }, Strict: { type: "object", required: ["a"], properties: { a: { type: "string" } } }, Alt: { type: "object", properties: { b: { type: "number" } } } };
+    const tightened = diffSchemas(
+      "tightened.schema.json",
+      { type: "object", properties: { s: { type: "string" }, arr: { type: "array", items: { type: "string" } }, refProp: { $ref: "#/definitions/Loose" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }, { $ref: "#/definitions/Alt" }] } }, definitions: defs },
+      { type: "object", properties: { s: { type: "string", minLength: 3, pattern: "^[a-z]+$" }, arr: { type: "array", minItems: 1, items: { type: "string" } }, refProp: { $ref: "#/definitions/Strict" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }] } }, definitions: defs },
+    );
+    for (const frag of ["minLength constraint added", "pattern constraint", "minItems constraint added", 'field "a" added to required', "oneOf branches reduced"]) {
+      expect(tightened.some((b) => b.reason.includes(frag)), frag).toBe(true);
+    }
+    const compatible = diffSchemas("compat.schema.json", { type: "object", properties: { mode: { type: "string", enum: ["a", "b"], minLength: 2 }, nested: { type: "object", properties: { k: { type: "string" } } } } }, { type: "object", properties: { mode: { type: "string", enum: ["a", "b", "c"], minLength: 1 }, nested: { $ref: "#/definitions/N" }, opt: { type: "boolean" } }, definitions: { N: { type: "object", properties: { k: { type: "string" } } } } });
+    expect(compatible).toEqual([]);
   });
 
   it("isBreakingSchemaChangeCovered permits major changeset or consumed major bump, and rejects same-major changes", () => {
@@ -308,11 +325,13 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const dir = mkdtempSync(join(tmpdir(), "orca-meta-plugin-deps-"));
     try {
       mkdirSync(join(dir, "src"), { recursive: true });
+      const mjsSample = 'import fs from "node:fs";\nimport a from "bad-static";\nexport { x } from "bad-reexport";\nconst d = () => import("bad-dyn");\nconst r = () => require("bad-req");\nconst s = "require(\\"ignored\\")";\nexport default [fs, a, d, r, s];\n';
+      writeFileSync(join(dir, "src", "bundle.mjs"), mjsSample, "utf8");
       writeFileSync(
         join(dir, "orca-plugin.json"),
         JSON.stringify({
-          main: "src/worker.ts",
-          contributes: { panels: [{ id: "p", entry: "src/panel.tsx" }] },
+          main: "src/bundle.mjs",
+          contributes: { panels: [{ id: "p", entry: "src/panel.tsx" }, { id: "w", entry: "src/worker.ts" }] },
         }),
         "utf8",
       );
@@ -324,12 +343,18 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       expect(res.ok).toBe(false);
       expect(res.violations.some((v) => v.specifier === "picomatch" && v.entry === "src/worker.ts")).toBe(true);
       expect(res.violations.some((v) => v.specifier === "yaml" && v.entry === "src/panel.tsx")).toBe(true);
+      for (const bad of ["bad-static", "bad-reexport", "bad-dyn", "bad-req"]) {
+        expect(res.violations.some((v) => v.specifier === bad && v.entry === "src/bundle.mjs"), bad).toBe(true);
+      }
+      expect(res.violations.some((v) => v.specifier === "ignored")).toBe(false);
+      expect(extractLexicalJsSpecifiers(mjsSample).map((x) => x.specifier)).toEqual(findExternalImports(mjsSample));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it("validateMessageCatalogPair fails on missing/extra/forbidden keys, empty strings, placeholder mismatches, and ICU/malformed braces; checkI18nCatalogs catches stray files (R-15)", async () => {
+    const { checkI18nCatalogs, compileI18nToDir, validateMessageCatalogPair } = await import("../../tools/compile-i18n.js");
     const res = validateMessageCatalogPair(
       {
         ok_key: "Hello {name}",
@@ -401,7 +426,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(relaxations[0]).toContain("blocking rubric weakened");
   });
 
-  it("checkDocsConsistency fails on missing commands, unknown CLI examples, leaked CJK, missing watermark, and bad cover PNG", () => {
+  it("checkDocsConsistency fails on missing commands, unknown CLI examples, leaked CJK, missing watermark, and bad cover PNG", async () => {
+    const { checkDocsConsistency } = await import("../../tools/showcase-sync.js");
     const fakePng = (w: number, h: number): Buffer => {
       const buf = Buffer.alloc(24);
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
@@ -475,7 +501,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(sizeRes.errors.some((e) => e.includes("1048576-byte artifact limit"))).toBe(true);
   });
 
-  it("validateOrcaDeclarativeTree (R-21) rejects every Orca 1.4.304 hard refusal and strict warning class", () => {
+  it("validateOrcaDeclarativeTree (R-21) rejects every Orca 1.4.304 hard refusal and strict warning class", async () => {
+    const { validateOrcaDeclarativeTree } = await import("../plugin/helpers/orca-layout-validator.js");
     const el = (type: string, props: Record<string, unknown> = {}, children?: unknown, key?: string) => ({
       type,
       ...(key !== undefined ? { key } : {}),
@@ -575,7 +602,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(dupKeys.issues.some((i) => i.severity === "refusal" && i.code === "duplicate-key")).toBe(true);
   });
 
-  it("auditDesignSystemInvariants (R-22) rejects contrast, semantic-tone, EN-CJK, interpolation, and duplicate-header violations", () => {
+  it("auditDesignSystemInvariants (R-22) rejects contrast, semantic-tone, EN-CJK, interpolation, and duplicate-header violations", async () => {
+    const { auditDesignSystemInvariants } = await import("../plugin/helpers/orca-layout-validator.js");
     const el = (type: string, props: Record<string, unknown> = {}, children?: unknown) => ({
       type,
       props: children !== undefined ? { ...props, children } : props,

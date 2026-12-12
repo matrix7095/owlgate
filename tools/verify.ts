@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { cpus, loadavg, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const NODE = process.execPath;
@@ -8,29 +11,50 @@ const VITEST_BIN = resolve(ROOT, "node_modules", "vitest", "vitest.mjs");
 
 type VerifyArtifact = "sources" | "bundles" | "dist";
 
+type InProcOut = { readonly ok: boolean; readonly summary: string; readonly errors: readonly string[] };
+
 interface TaskSpec {
   readonly name: string;
-  readonly args: readonly string[];
+  readonly args?: readonly string[];
+  readonly run?: () => Promise<InProcOut>;
   readonly reads: readonly VerifyArtifact[];
   readonly writes: readonly VerifyArtifact[];
 }
 
-const PHASE1_READONLY_TASKS: readonly TaskSpec[] = [
+const loadMod = (rel: string) => import(pathToFileURL(resolve(ROOT, rel)).href) as Promise<Record<string, (...a: unknown[]) => unknown>>;
+const inProc = (name: string, run: () => Promise<InProcOut>): TaskSpec => ({ name, run, reads: ["sources"], writes: [] });
+
+const PHASE1_SUBPROCESS_TASKS: readonly TaskSpec[] = [
   { name: "typecheck", args: [TSC_BIN, "--noEmit"], reads: ["sources"], writes: [] },
-  { name: "contracts:check", args: ["--import", "tsx", "tools/generate-contracts.ts", "--check"], reads: ["sources"], writes: [] },
+  { name: "contracts:check", args: ["tools/generate-contracts.ts", "--check"], reads: ["sources"], writes: [] },
   { name: "i18n:check", args: ["--import", "tsx", "tools/compile-i18n.ts", "--check"], reads: ["sources"], writes: [] },
-  { name: "check:deps", args: ["--import", "tsx", "tools/check-deps.ts"], reads: ["sources"], writes: [] },
-  { name: "check:workflows", args: ["--import", "tsx", "tools/check-workflows.ts"], reads: ["sources"], writes: [] },
-  { name: "check:invariants", args: ["--import", "tsx", "tools/check-invariants.ts"], reads: ["sources"], writes: [] },
-  { name: "check:rules", args: ["--import", "tsx", "tools/check-rules.ts"], reads: ["sources"], writes: [] },
-  { name: "check:exceptions", args: ["--import", "tsx", "tools/check-exceptions.ts"], reads: ["sources"], writes: [] },
-  { name: "check:schema-compat", args: ["--import", "tsx", "tools/check-schema-compat.ts"], reads: ["sources"], writes: [] },
   { name: "docs:check", args: ["tools/showcase-sync.ts", "--check"], reads: ["sources"], writes: [] },
 ];
 
+const PHASE1_INPROCESS_TASKS: readonly TaskSpec[] = [
+  inProc("check:deps", async () => {
+    const m = await loadMod("tools/check-deps.ts"), r = (m["runDependenciesCheck"] as (root: string) => { ok: boolean; runtimeCount: number; errors: readonly string[] })(ROOT);
+    return { ok: r.ok, summary: `OK: Dependency policy passed (${r.runtimeCount}/${String(m["MAX_RUNTIME_DEPENDENCIES"])} runtime deps, 0 install scripts).`, errors: r.errors };
+  }),
+  inProc("check:workflows", async () => {
+    const r = ((await loadMod("tools/check-workflows.ts"))["checkWorkflows"] as (root: string) => { ok: boolean; checkedFiles: number; errors: readonly string[] })(ROOT);
+    return { ok: r.ok, summary: `OK: ${r.checkedFiles} GitHub workflow(s) passed SHA pin, script, and injection checks.`, errors: r.errors };
+  }),
+  inProc("check:invariants", async () => {
+    const r = ((await loadMod("tools/check-invariants.ts"))["checkInvariantSync"] as () => { ok: boolean; docIds: readonly string[]; missingTests: readonly string[]; undocumentedTests: readonly string[] })();
+    return { ok: r.ok, summary: `OK: ${r.docIds.length} invariants matched 1:1 with tests/invariants/INV-*.test.ts.`, errors: [...r.missingTests.map((id) => `Missing: ${id}`), ...r.undocumentedTests.map((id) => `Undocumented: ${id}`)] };
+  }),
+  inProc("check:rules", async () => {
+    const r = ((await loadMod("tools/check-rules.ts"))["checkRulesTable"] as () => { ok: boolean; checkedCount: number; errors: readonly string[] })();
+    return { ok: r.ok, summary: `OK: ${r.checkedCount} rules in docs/rules.md have valid enforcers.`, errors: r.errors };
+  }),
+  inProc("check:exceptions", async () => ((await loadMod("tools/check-exceptions.ts"))["runExceptionsCheck"] as (root: string) => InProcOut)(ROOT)),
+  inProc("check:schema-compat", async () => ((await loadMod("tools/check-schema-compat.ts"))["runSchemaCompatCheck"] as (root: string) => InProcOut)(ROOT)),
+];
+
 const BUILD_LANE_TASKS: readonly TaskSpec[] = [
-  { name: "build", args: ["--import", "tsx", "tools/build.ts"], reads: ["sources"], writes: ["bundles", "dist"] },
-  { name: "check:plugin-deps", args: ["--import", "tsx", "tools/check-plugin-deps.ts"], reads: ["sources", "bundles"], writes: [] },
+  { name: "build", args: ["tools/build.ts"], reads: ["sources"], writes: ["bundles", "dist"] },
+  { name: "check:plugin-deps", args: ["tools/check-plugin-deps.ts"], reads: ["sources", "bundles"], writes: [] },
 ];
 
 function assertNoConcurrentArtifactOverlap(
@@ -57,9 +81,16 @@ interface TaskResult {
 }
 
 function runBuffered(task: TaskSpec): Promise<TaskResult> {
+  if (task.run) {
+    const start = Date.now();
+    return task.run().then(
+      (res) => ({ name: task.name, code: res.ok ? 0 : 1, output: res.ok ? res.summary : `ERROR: ${task.name}\n${res.errors.map((e) => `  - ${e}`).join("\n")}`, ms: Date.now() - start }),
+      (err: unknown) => ({ name: task.name, code: 1, output: err instanceof Error ? err.stack ?? err.message : String(err), ms: Date.now() - start }),
+    );
+  }
   return new Promise((resolveTask) => {
     const start = Date.now();
-    const child = spawn(NODE, [...task.args], {
+    const child = spawn(NODE, [...(task.args ?? [])], {
       cwd: ROOT,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -98,11 +129,11 @@ async function runChain(tasks: readonly TaskSpec[]): Promise<TaskResult[]> {
   return results;
 }
 
-function runInherited(args: readonly string[]): Promise<number> {
+function runInherited(args: readonly string[], extraEnv?: Record<string, string>): Promise<number> {
   return new Promise((resolveCode) => {
     const child = spawn(NODE, [...args], {
       cwd: ROOT,
-      env: process.env,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
       stdio: "inherit",
     });
     child.on("error", () => resolveCode(1));
@@ -111,14 +142,15 @@ function runInherited(args: readonly string[]): Promise<number> {
 }
 
 async function main(): Promise<void> {
-  assertNoConcurrentArtifactOverlap(PHASE1_READONLY_TASKS, BUILD_LANE_TASKS);
+  assertNoConcurrentArtifactOverlap([...PHASE1_SUBPROCESS_TASKS, ...PHASE1_INPROCESS_TASKS], BUILD_LANE_TASKS);
   const t0 = Date.now();
-  const [readonlyResults, buildLaneResults] = await Promise.all([
-    Promise.all(PHASE1_READONLY_TASKS.map(runBuffered)),
+  const [subResults, inProcResults, buildLaneResults] = await Promise.all([
+    Promise.all(PHASE1_SUBPROCESS_TASKS.map(runBuffered)),
+    runChain(PHASE1_INPROCESS_TASKS),
     runChain(BUILD_LANE_TASKS),
   ]);
 
-  const allPhase1 = [...readonlyResults, ...buildLaneResults];
+  const allPhase1 = [...subResults, ...inProcResults, ...buildLaneResults];
   const failed = allPhase1.filter((r) => r.code !== 0);
 
   for (const r of allPhase1) {
@@ -138,8 +170,15 @@ async function main(): Promise<void> {
   }
 
   console.log(`[verify] Phase 1 passed in ${Date.now() - t0}ms; running vitest...`);
-  const testExit = await runInherited([VITEST_BIN, "run"]);
-  process.exit(testExit);
+  const isolatedTmp = mkdtempSync(join(tmpdir(), "owlgate-verify-tmp-"));
+  const overloaded = (loadavg()[0] ?? 0) > Math.max(2, cpus().length) * 2;
+  const vitestArgs = [VITEST_BIN, "run", ...(overloaded ? ["--maxWorkers=2", "--testTimeout=45000"] : [])];
+  try {
+    const testExit = await runInherited(vitestArgs, { TMPDIR: isolatedTmp, TMP: isolatedTmp, TEMP: isolatedTmp });
+    process.exit(testExit);
+  } finally {
+    rmSync(isolatedTmp, { recursive: true, force: true });
+  }
 }
 
 await main();
