@@ -91,6 +91,8 @@ owlgate why HEAD
 
 `0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
 
+晨报统计起始时刻以来更新的所有任务和创建的托管决定。方案覆盖率只计入审查开始时有批准依据的方案。`reviews.unconfirmed` 是 `withoutApprovedPlan` 中缺少证据的数量，明细见 `planCoverage[].unconfirmed`。
+
 ## Orca 插件面板
 
 侧栏面板（`src/apps/plugin/panel.tsx`）采用跟随 Orca 当前 worktree 的时间线检查器设计，不重复渲染对话内容，并内置编译期中英文双语界面（自动跟随 Orca 语言或手动切换）：

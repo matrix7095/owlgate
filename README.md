@@ -91,6 +91,8 @@ Use `owlgate --help` or `owlgate <command> --help` to inspect commands without r
 
 `0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
 
+Reports count all cases updated and delegated decisions created since the cutoff. Plan coverage uses recorded approvals available when the review began. `reviews.unconfirmed` is a subset of `withoutApprovedPlan`. See `planCoverage[].unconfirmed` for missing evidence.
+
 ## Orca Plugin Panel
 
 The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):
