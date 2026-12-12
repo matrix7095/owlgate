@@ -1270,7 +1270,7 @@ if (args[0] === "worktree" && args[1] === "list") {
     try {
       const [r1, r2] = await Promise.all([
         runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) }),
-        runCliOnPairedEnv("GcpReuse", ["status"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) }),
+        runCliOnPairedEnv("GcpReuse", ["config", "show"], { runJson: fakeRunJson, onExecDiag: (d) => diags.push(d) }),
       ]);
       expect(r1.ok && r2.ok).toBe(true);
       expect([r1.output?.data?.["n"], r2.output?.data?.["n"]]).toEqual([1, 2]);

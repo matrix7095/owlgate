@@ -18,6 +18,7 @@ import { stripManagedWorktreeBadgePrefix } from "../../kernel/worktree-badge.js"
 import type { OrcaWorktreeAgent } from "../../ports/orca.js";
 import { isPanelStatus, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG, STATUS_SESSION_IDLE_MS } from "../shared/panel-status.js";
 import { hasHostMethod } from "./host-capabilities.js";
+import { callHost } from "./host-rpc.js";
 import { PAIRED_ENV_PREFIX } from "./host-key.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { normRepoPathKey } from "./policy-utils.js";
@@ -117,8 +118,37 @@ const inFlightCreatePromises = new Set<Promise<void>>();
 const inFlightClosePromises = new Set<Promise<void>>();
 const envCommandQueues = new Map<string, EnvQueueState>();
 const sweptOrphanEpochs = new Map<string, number>();
+const activeExecControllers = new Set<{ readonly controller: AbortController; readonly epoch: number }>();
+interface CoalescedReadOnlyEntry {
+  readonly envName: string;
+  readonly promise: Promise<RemoteCliResult>;
+  readonly diagListeners: Array<(diag: RemoteExecDiag) => void>;
+}
+const inFlightReadOnlyEnvCommands = new Map<string, CoalescedReadOnlyEntry>();
+const coalesceObjIds = new WeakMap<object, number>();
+let nextCoalesceObjId = 1;
+const coalesceObjKey = (obj: object | undefined): string => {
+  if (!obj) return "0";
+  let id = coalesceObjIds.get(obj);
+  if (!id) { id = nextCoalesceObjId++; coalesceObjIds.set(obj, id); }
+  return String(id);
+};
+const clearReadOnlyCoalesceForEnv = (envName: string): void => {
+  for (const [k, entry] of inFlightReadOnlyEnvCommands) if (entry.envName === envName) inFlightReadOnlyEnvCommands.delete(k);
+};
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+export function computePollSleepMs(attempt: number, elapsedMs: number, baseIntervalMs: number): number {
+  if (baseIntervalMs <= 0) return 0;
+  if (baseIntervalMs < 100) return baseIntervalMs;
+  if (attempt <= 0) return Math.min(80, baseIntervalMs);
+  if (attempt === 1) return Math.min(150, baseIntervalMs);
+  if (elapsedMs < 1_100) return 300;
+  if (elapsedMs < 3_500) return 600;
+  return 1_000;
+}
+
+const sleep = (ms: number, opts?: { readonly unref?: boolean }): Promise<void> =>
+  new Promise((r) => { const t = setTimeout(r, ms); if (opts?.unref) t.unref?.(); });
 const pathSegments = (p: string): string[] => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
 const normalizeWinPath = (p: string): string => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
 const trimOpt = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
@@ -327,8 +357,12 @@ export function resolveOrcaExecSpec(file: string, args: readonly string[], baseE
 
 function execFileAsync(file: string, args: readonly string[], opts: { readonly encoding: "utf8"; readonly timeout: number }): Promise<{ readonly stdout: string; readonly stderr: string }> {
   const spec = resolveOrcaExecSpec(file, args);
+  const controller = new AbortController();
+  const entry = { controller, epoch: syncTerminalEpoch };
+  activeExecControllers.add(entry);
   return new Promise((res, rej) => {
-    const child = execFile(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, ...opts }, (err, stdout, stderr) => {
+    const child = execFile(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, signal: controller.signal, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+      activeExecControllers.delete(entry);
       if (err) {
         const enriched = err as Error & { stdout?: string; stderr?: string };
         if (enriched.stdout === undefined && stdout) enriched.stdout = String(stdout);
@@ -436,10 +470,15 @@ export function parseOrcaHostListJson(rawJson: string): readonly OrcaCliHostEntr
 export function activateSyncTerminals(): void { syncTransportDeactivated = false; }
 
 export async function clearSyncTerminals(opts: { readonly close?: boolean; readonly deactivate?: boolean; readonly timeoutMs?: number } = {}): Promise<void> {
+  const prevEpoch = syncTerminalEpoch;
   syncTerminalEpoch += 1;
+  inFlightReadOnlyEnvCommands.clear();
   for (const session of statusSessions.values()) clearTimeout(session.expiry);
   statusSessions.clear();
-  if (opts.deactivate) syncTransportDeactivated = true;
+  if (opts.deactivate) {
+    syncTransportDeactivated = true;
+    for (const entry of activeExecControllers) if (entry.epoch <= prevEpoch) entry.controller.abort();
+  }
   const closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1_800 : 6_000);
   const deadline = Date.now() + closeTimeoutMs;
   const remaining = () => Math.max(50, deadline - Date.now());
@@ -457,7 +496,7 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
     const closeBudget = remaining();
     await withCallTimeout(Promise.all([
       ...[...targets.values()].map((t) => t.runJson(t.orcaBin, subTermArgs("close", t.envName, t.handle), closeBudget).catch(() => {})),
-      ...[...hostTargets.values()].map((t) => withCallTimeout(t.hostApi.call("terminal.close", { terminalId: t.terminalId }), closeBudget, "terminal.close").catch(() => {})),
+      ...[...hostTargets.values()].map((t) => withCallTimeout(callHost(t.hostApi, "terminal.close", { terminalId: t.terminalId }), closeBudget, "terminal.close").catch(() => {})),
       ...[...inFlightClosePromises],
     ]), closeBudget, "clearSyncTerminals").catch(() => {});
   }
@@ -508,7 +547,7 @@ function closeTerminals(envName: string, cli: Map<string, SyncTerminalHandle>, h
   const h = cli.get(envName);
   if (h) { cli.delete(envName); trackClose(h.runJson(h.orcaBin, subTermArgs("close", envName, h.handle), 6_000)); }
   const hh = host.get(envName);
-  if (hh) { host.delete(envName); trackClose(withCallTimeout(hh.hostApi.call("terminal.close", { terminalId: hh.terminalId }), 6_000, "terminal.close")); }
+  if (hh) { host.delete(envName); trackClose(withCallTimeout(callHost(hh.hostApi, "terminal.close", { terminalId: hh.terminalId }), 6_000, "terminal.close")); }
 }
 
 function closeStatusSession(envName: string): void {
@@ -524,7 +563,7 @@ export function closeSyncTerminalForEnv(envName: string): void {
 }
 
 export function invalidateHostApiWorkspaceCache(): void { hostApiWorkspaceCacheEpoch += 1; }
-export function clearOrcaEnvCaches(): void { cacheEpoch += 1; hostApiWorkspaceCacheEpoch += 1; cliHostsCache = null; envWorktreeCache.clear(); envProjectSetupsCache.clear(); envReposStale.clear(); }
+export function clearOrcaEnvCaches(): void { cacheEpoch += 1; hostApiWorkspaceCacheEpoch += 1; cliHostsCache = null; envWorktreeCache.clear(); envProjectSetupsCache.clear(); envReposStale.clear(); inFlightReadOnlyEnvCommands.clear(); }
 export function invalidatePairedEnvRepos(envName?: string): void {
   hostApiWorkspaceCacheEpoch += 1;
   if (envName) envReposStale.add(envName);
@@ -545,7 +584,9 @@ export function enqueueEnvCommand<T>(
   envName: string,
   fn: () => Promise<T>,
   priority: EnvCommandPriority = "high",
+  opts: { readonly isReadOnly?: boolean } = {},
 ): Promise<T> {
+  if (!opts.isReadOnly) clearReadOnlyCoalesceForEnv(envName);
   let state = envCommandQueues.get(envName);
   if (!state) {
     state = { running: false, high: [], low: [] };
@@ -895,8 +936,9 @@ async function fetchHostApiMatchedRows<T extends { readonly hostId?: string | nu
   };
   const fetchFresh = async (): Promise<readonly T[]> => {
     const epochBefore = hostApiWorkspaceCacheEpoch;
-    const listed = (await withCallTimeout(opts.hostApi.call(opts.method, {}), opts.timeoutMs, opts.method)) as Record<string, readonly T[] | undefined> | null;
-    const rows = (listed?.[opts.listKey] ?? []).filter(opts.isValid);
+    const listed = await withCallTimeout(callHost(opts.hostApi, opts.method, {}), opts.timeoutMs, opts.method);
+    const rawList = listed && opts.listKey in listed ? (listed as Record<string, readonly T[] | undefined>)[opts.listKey] : undefined;
+    const rows = (rawList ?? []).filter(opts.isValid);
     if (hostApiWorkspaceCacheEpoch === epochBefore) {
       opts.cache.set(opts.hostApi, { epoch: epochBefore, atMs: Date.now(), rows });
       if (rows.length > 0 && !rows.some((r) => isPairedHostApiWorkspaceHost(r.hostId))) opts.noPairedCache.set(opts.hostApi, { epoch: epochBefore, hostIdsSummary: summarizeRowHostIds(rows), logged: false });
@@ -1700,7 +1742,7 @@ function runPairedTerminalOnce(
               sendAttempted = true;
               // Raw trailing CR bypasses Orca's Agent prompt-submission pipeline (~2.86s saved/call).
               const sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]!}\r`), 12_000);
-              const sent = opts.statusToken ? await Promise.race([sending, sleep(1_000)]) : await sending;
+              const sent = opts.statusToken ? await Promise.race([sending, sleep(1_000, { unref: true })]) : await sending;
               if (!sent) { pendingRefresh = sending; break; }
               if (sent?.["ok"] === false) {
                 throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
@@ -1729,11 +1771,14 @@ function runPairedTerminalOnce(
       },
       poll: async (handle) => {
         const accumulated: string[] = [];
+        const pollStartedAt = Date.now();
         try {
           const polling = pollSubprocessTerminal({
             orcaBin, envName, handle, runJson, accumulated, state: pollState, rewindInitialCursor: 0, isDone: opts.isDone,
             deadline: Date.now() + opts.timeoutMs, pollIntervalMs: opts.pollIntervalMs,
-            sleepStep: (a) => (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs),
+            sleepStep: (a) => opts.statusToken
+              ? (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs)
+              : computePollSleepMs(a, Date.now() - pollStartedAt, opts.pollIntervalMs),
             checkAborted: () => { if (ctx.isAborted()) throw new Error("Plugin unloaded; remote read aborted."); },
             onRead: (ms) => { ctx.addSpawn(); ctx.addRead(ms); },
           });
@@ -1764,14 +1809,14 @@ function runPairedTerminalViaHostApi(
 ): Promise<UnifiedTermResult> {
   const cache = opts.statusToken ? hostStatusTerminals : hostApiSyncTerminals;
   return runOnPairedTerminal(opts.startEpoch, (ctx) => {
-    const closeTerm = (id: string) => { inFlightHostApiTerminals.delete(id); trackClose(withCallTimeout(hostApi.call("terminal.close", { terminalId: id }), 6_000, "terminal.close")); };
+    const closeTerm = (id: string) => { inFlightHostApiTerminals.delete(id); trackClose(withCallTimeout(callHost(hostApi, "terminal.close", { terminalId: id }), 6_000, "terminal.close")); };
     const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"));
     const attemptSendText = async (tid: string, isCachedReuse: boolean): Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly fallback: boolean; readonly error: string }> => {
       const [sendDeadline, tSend] = [Date.now() + (opts.createTimeoutMs ?? 12_000), Date.now()];
       try {
         let sent: { readonly accepted?: unknown } | null = null;
         for (let attempt = 0; attempt < 3; attempt += 1) {
-          try { sent = (await withCallTimeout(hostApi.call("terminal.sendText", { terminalId: tid, text: isCachedReuse && opts.statusToken ? opts.statusToken : command, enter: true }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText")) as { readonly accepted?: unknown } | null; break; }
+          try { sent = await withCallTimeout(callHost(hostApi, "terminal.sendText", { terminalId: tid, text: isCachedReuse && opts.statusToken ? opts.statusToken : command, enter: true }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText"); break; }
           catch (err) {
             const retryAfterMs = extractRateLimitRetryAfterMs(err);
             if (retryAfterMs !== null && attempt < 2 && Date.now() < sendDeadline && !ctx.isAborted()) { await sleep(Math.min(retryAfterMs, Math.max(50, sendDeadline - Date.now()))); continue; }
@@ -1792,10 +1837,10 @@ function runPairedTerminalViaHostApi(
         return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText failed: ${extractExecErrorDetail(err)}` };
       }
     };
-    const createHostTerminal = async (params: Record<string, unknown>): Promise<{ readonly ok: true; readonly terminalId: string } | { readonly ok: false; readonly fallback: boolean; readonly error: string }> => {
+    const createHostTerminal = async (params: { readonly workspaceId: string; readonly title?: string; readonly command?: string }): Promise<{ readonly ok: true; readonly terminalId: string } | { readonly ok: false; readonly fallback: boolean; readonly error: string }> => {
       let createTimedOut = false; const tCreate = Date.now();
       try {
-        const rawCreateP = hostApi.call("terminal.create", params) as Promise<{ readonly terminalId?: string } | null>;
+        const rawCreateP = callHost(hostApi, "terminal.create", params);
         void rawCreateP.then((late) => { const lateId = trimOpt(late?.terminalId); if (createTimedOut && lateId) closeTerm(lateId); }, () => {});
         const tid = await trackCreate((async () => {
           const id = trimOpt((await withCallTimeout(rawCreateP, opts.createTimeoutMs ?? 12_000, "terminal.create"))?.terminalId) ?? "";
@@ -1831,14 +1876,14 @@ function runPairedTerminalViaHostApi(
         return oneShot.ok ? { ok: true, id: oneShot.terminalId, reusable: false } : oneShot;
       },
       poll: async (terminalId, reusable) => {
-        const deadline = Date.now() + opts.timeoutMs; let pollAttempt = 0; let consecutiveReadTimeouts = 0;
+        const pollStartedAt = Date.now(), deadline = pollStartedAt + opts.timeoutMs; let pollAttempt = 0; let consecutiveReadTimeouts = 0;
         let lastLines: readonly string[] = [], lastTruncated = false;
         while (true) {
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const tRead = Date.now(); let res: { readonly lines?: readonly string[]; readonly truncated?: boolean } | null;
-          try { res = (await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2000 }), Math.min(12_000, Math.max(1_000, remainingMs)), "terminal.read")) as typeof res; }
+          try { res = await withCallTimeout(callHost(hostApi, "terminal.read", { terminalId, maxLines: 2000 }), Math.min(12_000, Math.max(1_000, remainingMs)), "terminal.read"); }
           catch (err) {
             ctx.addRead(Date.now() - tRead);
             const retryAfterMs = extractRateLimitRetryAfterMs(err);
@@ -1846,7 +1891,10 @@ function runPairedTerminalViaHostApi(
             const isReadTimeout = err instanceof Error && (err.message.startsWith("terminal.read timed out") || isExecTimeoutError(err));
             if (isReadTimeout && consecutiveReadTimeouts < 2 && Date.now() < deadline && !ctx.isAborted()) {
               consecutiveReadTimeouts += 1;
-              const retryWaitMs = Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs, Math.max(0, deadline - Date.now()));
+              const stepMs = opts.statusToken
+                ? Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs)
+                : computePollSleepMs(pollAttempt, Date.now() - pollStartedAt, opts.pollIntervalMs);
+              const retryWaitMs = Math.min(stepMs, Math.max(0, deadline - Date.now()));
               if (retryWaitMs > 0) await sleep(retryWaitMs);
               pollAttempt += 1;
               continue;
@@ -1861,7 +1909,13 @@ function runPairedTerminalViaHostApi(
           if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           if (opts.pollIntervalMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
-          await sleep(Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs));
+          const waitMs = Math.min(
+            opts.statusToken
+              ? Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs)
+              : computePollSleepMs(pollAttempt, Date.now() - pollStartedAt, opts.pollIntervalMs),
+            Math.max(0, deadline - Date.now()),
+          );
+          if (waitMs > 0) await sleep(waitMs);
           pollAttempt += 1;
         }
       },
@@ -1923,7 +1977,7 @@ async function runMarkedHostApiCommand(opts: {
             timeoutMs: opts.timeoutMs, ...(opts.createTimeoutMs !== undefined ? { createTimeoutMs: opts.createTimeoutMs } : {}),
             pollIntervalMs: opts.pollIntervalMs, startEpoch: opts.startEpoch, isReadOnly: opts.isReadOnly, reuse: true, isDone: (lines) => isMarkedCommandDone(lines, nonce),
           });
-    return opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run();
+    return opts.enqueue ? enqueueEnvCommand(opts.envName, run, "high", { isReadOnly: opts.isReadOnly }) : run();
   };
   const attempt = async () => {
     const nonce = randomBytes(4).toString("hex");
@@ -2034,12 +2088,25 @@ export async function runCliOnPairedEnv(
 ): Promise<RemoteCliResult> {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
   if (syncTransportDeactivated) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
-  const priority = opts.priority ?? classifyRemoteCommandPriority(args);
-  return enqueueEnvCommand(envName, async () => {
+  const [priority, isReadOnly] = [opts.priority ?? classifyRemoteCommandPriority(args), isReadOnlyRemoteArgs(args)];
+  const identity = JSON.stringify([opts.envId ?? null, opts.runtimeId ?? null]);
+  if (!isReadOnly) clearReadOnlyCoalesceForEnv(envName);
+  const coalesceKey = isReadOnly
+    ? JSON.stringify([startEpoch, envName, identity, coalesceObjKey(opts.hostApi), opts.orcaBin ?? "", coalesceObjKey(opts.runJson), priority, opts.timeoutMs ?? 20_000, opts.createTimeoutMs ?? 12_000, opts.pollIntervalMs ?? null, opts.sweepOrphans ?? null, args])
+    : null;
+  if (coalesceKey) {
+    const existing = inFlightReadOnlyEnvCommands.get(coalesceKey);
+    if (existing) {
+      if (opts.onExecDiag) existing.diagListeners.push(opts.onExecDiag);
+      return existing.promise;
+    }
+  }
+  const diagListeners: Array<(diag: RemoteExecDiag) => void> = opts.onExecDiag ? [opts.onExecDiag] : [];
+  const emitExecDiag = (diag: RemoteExecDiag): void => { for (const fn of diagListeners) fn(diag); };
+  const execPromise = enqueueEnvCommand(envName, async () => {
     if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
-    const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
+    const cmdLabel = args.slice(0, 2).join(" ") || "cli";
     const panelStatus = isPanelStatus(args);
-    const identity = JSON.stringify([opts.envId, opts.runtimeId]);
     const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
     const observeStatus = (result: RemoteCliResult) => {
       if (panelStatus && !isSyncAborted(startEpoch) && result.ok) {
@@ -2063,7 +2130,7 @@ export async function runCliOnPairedEnv(
       if (!response) return null;
       const { metrics, result } = response;
       const totalMs = Date.now() - tTotal;
-      opts.onExecDiag?.({
+      emitExecDiag({
         envName, command: "status session", transport: "workspaceId" in wt ? "host_api" : "orca_subprocess",
         ...metrics, totalMs, spawns: metrics.spawns + wtSpawns, ok: result.ok,
       });
@@ -2088,7 +2155,7 @@ export async function runCliOnPairedEnv(
         });
         if (res) {
           const { hostRun, extracted } = res;
-          const reportHost = (ok: boolean, error?: string) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...(error ? { error } : {}) });
+          const reportHost = (ok: boolean, error?: string) => emitExecDiag({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...(error ? { error } : {}) });
           if (hostRun.ok && extracted) return observeStatus(finalizeRemoteCliOutput(extracted, reportHost));
           if (!hostRun.ok) {
             if (!hostRun.fallback) { reportHost(false, hostRun.error); return { ok: false, output: null, error: hostRun.error }; }
@@ -2104,7 +2171,7 @@ export async function runCliOnPairedEnv(
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     if (!wt) {
       const error = `No usable workspace found or host unreachable on ${envName}.`;
-      opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
+      emitExecDiag({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
     const session = await trySession(wt, wtSpawns);
@@ -2148,13 +2215,160 @@ export async function runCliOnPairedEnv(
       }
     }
     const report = (ok: boolean, error?: string) =>
-      opts.onExecDiag?.({
+      emitExecDiag({
         envName, command: cmdLabel, transport: "orca_subprocess", ...run.metrics,
         totalMs: Date.now() - tTotal, spawns: run.metrics.spawns + wtSpawns + extraSpawns, ok, ...(error ? { error } : {}),
       });
     if (!run.ok || !extracted) { report(false, !run.ok ? run.error : "Remote command failed."); return { ok: false, output: null, error: !run.ok ? run.error : "Remote command failed." }; }
     return observeStatus(finalizeRemoteCliOutput(extracted, report));
-  }, priority);
+  }, priority, { isReadOnly });
+  if (coalesceKey) {
+    const entry: CoalescedReadOnlyEntry = { envName, promise: execPromise, diagListeners };
+    inFlightReadOnlyEnvCommands.set(coalesceKey, entry);
+    void execPromise.finally(() => { if (inFlightReadOnlyEnvCommands.get(coalesceKey) === entry) inFlightReadOnlyEnvCommands.delete(coalesceKey); });
+  }
+  return execPromise;
+}
+
+const MAX_POSIX_BATCH_ROOT_PATHS = 8;
+
+export function buildPairedBatchConfigPathCommand(
+  paths: readonly string[], isWindows: boolean, opts: { readonly nonce?: string } = {},
+): string {
+  const suffix = opts.nonce ? `:${opts.nonce}` : "";
+  const [beginSuffix, beginGzSuffix, endSuffix, errSuffix] = [`-BEGIN-B64${suffix}`, `-BEGIN-GZB64${suffix}`, `-END${suffix}`, `-ERR${suffix}`];
+  if (isWindows) {
+    const psPaths = paths.map((p) => `'${p.replace(/'/g, "''")}'`).join(",");
+    return [
+      `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
+      `$x=Test-Path $b;if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n){$script:_ogN=$n}};`,
+      `$ps=@(${psPaths});$o=@();for($i=0;$i -lt $ps.Count;$i++){$a=@('config','path','--scope','repo','--repo-root',$ps[$i],'--json');$r=$null;$rc=127;`,
+      `if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};`,
+      `$o+=@{i=$i;rc=$rc;raw=if($null -eq $r){''}else{$r}}};`,
+      `$j=@{schema_version=1;ok=$true;command='config';protocol_version=1;data=@{results=@($o)}}|ConvertTo-Json -Compress -Depth 6;`,
+      `$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Compress);$u=[Text.Encoding]::UTF8.GetBytes($j);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());`,
+      `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"`,
+    ].join("");
+  }
+  const pathsB64 = Buffer.from(JSON.stringify(paths), "utf8").toString("base64");
+  const nodeScript = [
+    `const fs=require('fs'),cp=require('child_process');`,
+    `const b=process.env._OG_B||'',useB=Boolean(b&&fs.existsSync(b));`,
+    `const ps=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));`,
+    `const res=ps.map((p,i)=>{const a=[...(useB?[b]:[]),'config','path','--scope','repo','--repo-root',p,'--json'];const r=cp.spawnSync(useB?process.execPath:'owlgate',a,{encoding:'utf8',env:{...process.env,NODE_USE_ENV_PROXY:'1'},timeout:8000});return{i,rc:r.status===null?1:r.status,raw:r.stdout||''};});`,
+    `const out=Buffer.from(JSON.stringify({schema_version:1,ok:true,command:'config',protocol_version:1,data:{results:res}})).toString('base64');`,
+    `process.stdout.write('\\n@@OG${beginSuffix}\\n'+out.replace(/(.{100})/g,'$1\\n')+'\\n@@OG${endSuffix} 0\\n');`,
+  ].join("");
+  return [
+    `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; export _OG_B;`,
+    `if [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_N="$c"; break; }; done; fi;`,
+    `if [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then "$_OG_N" -e '${nodeScript.replace(/'/g, "'\\''")}' '${pathsB64}'; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
+  ].join(" ");
+}
+
+export function chunkBatchConfigPathPaths(paths: readonly string[], isWindows: boolean): readonly (readonly string[])[] {
+  if (paths.length === 0) return [];
+  if (!isWindows) {
+    const out: string[][] = [];
+    for (let i = 0; i < paths.length; i += MAX_POSIX_BATCH_ROOT_PATHS) out.push(paths.slice(i, i + MAX_POSIX_BATCH_ROOT_PATHS));
+    return out;
+  }
+  const out: string[][] = [];
+  let cur: string[] = [];
+  for (const p of paths) {
+    const cand = [...cur, p];
+    if (cur.length > 0 && (cand.length > MAX_POSIX_BATCH_ROOT_PATHS || !wrapWindowsHostApiCommand(buildPairedBatchConfigPathCommand(cand, true, { nonce: "00000000" })))) {
+      out.push(cur);
+      cur = [p];
+    } else cur = cand;
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+export function parseBatchConfigPathResults(paths: readonly string[], payload: unknown): Map<string, RemoteCliResult> | null {
+  if (!payload || typeof payload !== "object") return null;
+  const data = (payload as { readonly data?: unknown }).data;
+  if (!data || typeof data !== "object") return null;
+  const rawResults = (data as { readonly results?: unknown }).results;
+  const rows = Array.isArray(rawResults) ? rawResults : rawResults && typeof rawResults === "object" ? [rawResults] : null;
+  if (!rows) return null;
+  const out = new Map<string, RemoteCliResult>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const r = row as { readonly i?: unknown; readonly rc?: unknown; readonly raw?: unknown; readonly output?: unknown };
+    const idx = typeof r.i === "number" && Number.isInteger(r.i) ? r.i : -1;
+    const path = idx >= 0 && idx < paths.length ? paths[idx] : undefined;
+    if (!path) continue;
+    let parsed: unknown = r.output ?? null;
+    if (parsed === null && typeof r.raw === "string" && r.raw.trim()) {
+      try { parsed = JSON.parse(r.raw.trim()) as unknown; } catch { parsed = null; }
+    }
+    if (parsed === null) { out.set(path, { ok: false, output: null }); continue; }
+    const checked = validateCliOutput(parsed);
+    if (!checked.ok) { out.set(path, { ok: false, output: null }); continue; }
+    const rc = typeof r.rc === "number" ? r.rc : (checked.value.ok ? 0 : 1);
+    const ok = rc === 0 && checked.value.ok;
+    out.set(path, { ok, output: checked.value, ...(ok ? {} : { error: checked.value.error?.message ?? "Remote command failed." }) });
+  }
+  return out;
+}
+
+export async function runBatchConfigPathOnPairedEnv(
+  envName: string,
+  paths: readonly string[],
+  opts: {
+    readonly orcaBin?: string; readonly timeoutMs?: number; readonly createTimeoutMs?: number; readonly pollIntervalMs?: number;
+    readonly sweepOrphans?: boolean; readonly runJson?: RunOrcaJsonFn; readonly hostApi?: HostApiBridge;
+    readonly envId?: string | null; readonly runtimeId?: string | null;
+    readonly onExecDiag?: (diag: RemoteExecDiag) => void; readonly onDiag?: (level: "info" | "warn" | "error", detail: string) => void;
+    readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
+  } = {},
+): Promise<ReadonlyMap<string, RemoteCliResult> | null> {
+  if (paths.length === 0 || syncTransportDeactivated) return null;
+  const startEpoch = syncTerminalEpoch;
+  return enqueueEnvCommand(envName, async () => {
+    if (isSyncAborted(startEpoch)) return null;
+    const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
+    const combined = new Map<string, RemoteCliResult>();
+    const viaHost = opts.hostApi ? await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 10_000, { runtimeId: opts.runtimeId ?? null }) : null;
+    const isWin = viaHost?.ok ? viaHost.wt.isWindows : false;
+    const runSubBatch = async (chunk: readonly string[]): Promise<Map<string, RemoteCliResult> | null> => {
+      const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
+      if (!wt) return null;
+      const nonce = randomBytes(4).toString("hex");
+      const cmd = buildPairedBatchConfigPathCommand(chunk, wt.isWindows, { nonce });
+      const run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate · sync]", cmd, {
+        timeoutMs: Math.max(opts.timeoutMs ?? 20_000, chunk.length * 6_000), pollIntervalMs: opts.pollIntervalMs ?? 250,
+        reuse: true, sendCommands: [cmd], ...(opts.sweepOrphans !== undefined ? { sweepOrphans: opts.sweepOrphans } : {}),
+        runJson, startEpoch, isDone: (lines) => isMarkedCommandDone(lines, nonce),
+      });
+      if (!run.ok) return null;
+      const ext = extractMarkedCliJson(run.lines, { nonce, truncated: run.truncated });
+      if (!ext.ok) return null;
+      try { return parseBatchConfigPathResults(chunk, JSON.parse(ext.jsonText)); } catch { return null; }
+    };
+    const chunks = chunkBatchConfigPathPaths(paths, isWin);
+    for (const chunk of chunks) {
+      if (isSyncAborted(startEpoch)) return null;
+      let chunkMap: Map<string, RemoteCliResult> | null = null;
+      if (opts.hostApi && viaHost?.ok) {
+        const res = await runMarkedHostApiCommand({
+          hostApi: opts.hostApi, envName, wt: viaHost.wt,
+          buildCmd: (nonce) => buildPairedBatchConfigPathCommand(chunk, viaHost.wt.isWindows, { nonce }),
+          timeoutMs: Math.max(opts.timeoutMs ?? 20_000, chunk.length * 6_000), createTimeoutMs: opts.createTimeoutMs,
+          pollIntervalMs: opts.pollIntervalMs ?? 200, startEpoch, isReadOnly: true,
+        });
+        if (res?.hostRun.ok && res.extracted?.ok) {
+          try { chunkMap = parseBatchConfigPathResults(chunk, JSON.parse(res.extracted.jsonText)); } catch { chunkMap = null; }
+        }
+      }
+      if (!chunkMap) chunkMap = await runSubBatch(chunk);
+      if (!chunkMap) return combined.size > 0 ? combined : null;
+      for (const [k, v] of chunkMap) combined.set(k, v);
+    }
+    return combined;
+  }, "low", { isReadOnly: true });
 }
 
 export const resolveInstallChunkSize = (orcaBin: string, explicitChunkSize?: number, platform: NodeJS.Platform = process.platform): number =>

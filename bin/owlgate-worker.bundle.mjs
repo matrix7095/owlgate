@@ -14025,6 +14025,12 @@ function normalizeFindingPathForEditor(worktreePath, rawFile) {
   return fileParsed.segments.length > 0 ? fileParsed.segments.join("/") : null;
 }
 
+// src/apps/plugin/host-rpc.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function callHost(host, method, params) {
+  return host.call(method, params);
+}
+
 // src/apps/plugin/host-key.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var PAIRED_ENV_PREFIX = "env:";
@@ -14814,7 +14820,20 @@ var DEFAULT_RELEASE_TAG = "v4.1.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace
   "policy/rubrics/reviewer-new-comments.md",
   "policy/rubrics/oracle-plan-sharpen.md",
   "policy/rubrics/oracle-decide-premortem.md"
-], HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i, HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i, cacheEpoch = 0, hostApiWorkspaceCacheEpoch = 0, syncTerminalEpoch = 0, syncTransportDeactivated = !1, cliHostsCache = null, envWorktreeCache = /* @__PURE__ */ new Map(), envProjectSetupsCache = /* @__PURE__ */ new Map(), envReposStale = /* @__PURE__ */ new Set(), hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap(), hostApiProjectCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap(), hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet(), envSyncTerminals = /* @__PURE__ */ new Map(), hostApiSyncTerminals = /* @__PURE__ */ new Map(), envStatusTerminals = /* @__PURE__ */ new Map(), hostStatusTerminals = /* @__PURE__ */ new Map(), statusSessions = /* @__PURE__ */ new Map(), statusCapabilities = /* @__PURE__ */ new Map(), inFlightSyncTerminals = /* @__PURE__ */ new Map(), inFlightHostApiTerminals = /* @__PURE__ */ new Map(), inFlightCreatePromises = /* @__PURE__ */ new Set(), inFlightClosePromises = /* @__PURE__ */ new Set(), envCommandQueues = /* @__PURE__ */ new Map(), sweptOrphanEpochs = /* @__PURE__ */ new Map(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pathSegments = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean), normalizeWinPath = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase(), trimOpt = (v) => typeof v == "string" && v.trim() ? v.trim() : void 0, isSyncAborted = (startEpoch) => syncTransportDeactivated || syncTerminalEpoch !== startEpoch, subTermArgs = (op, envName, handle, ...extra) => ["terminal", op, "--environment", envName, "--terminal", handle, ...extra], nestedWorktreeParent = (p) => {
+], HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i, HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i, cacheEpoch = 0, hostApiWorkspaceCacheEpoch = 0, syncTerminalEpoch = 0, syncTransportDeactivated = !1, cliHostsCache = null, envWorktreeCache = /* @__PURE__ */ new Map(), envProjectSetupsCache = /* @__PURE__ */ new Map(), envReposStale = /* @__PURE__ */ new Set(), hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap(), hostApiProjectCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap(), hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet(), envSyncTerminals = /* @__PURE__ */ new Map(), hostApiSyncTerminals = /* @__PURE__ */ new Map(), envStatusTerminals = /* @__PURE__ */ new Map(), hostStatusTerminals = /* @__PURE__ */ new Map(), statusSessions = /* @__PURE__ */ new Map(), statusCapabilities = /* @__PURE__ */ new Map(), inFlightSyncTerminals = /* @__PURE__ */ new Map(), inFlightHostApiTerminals = /* @__PURE__ */ new Map(), inFlightCreatePromises = /* @__PURE__ */ new Set(), inFlightClosePromises = /* @__PURE__ */ new Set(), envCommandQueues = /* @__PURE__ */ new Map(), sweptOrphanEpochs = /* @__PURE__ */ new Map(), activeExecControllers = /* @__PURE__ */ new Set(), inFlightReadOnlyEnvCommands = /* @__PURE__ */ new Map(), coalesceObjIds = /* @__PURE__ */ new WeakMap(), nextCoalesceObjId = 1, coalesceObjKey = (obj) => {
+  if (!obj) return "0";
+  let id = coalesceObjIds.get(obj);
+  return id || (id = nextCoalesceObjId++, coalesceObjIds.set(obj, id)), String(id);
+}, clearReadOnlyCoalesceForEnv = (envName) => {
+  for (let [k, entry] of inFlightReadOnlyEnvCommands) entry.envName === envName && inFlightReadOnlyEnvCommands.delete(k);
+};
+function computePollSleepMs(attempt, elapsedMs, baseIntervalMs) {
+  return baseIntervalMs <= 0 ? 0 : baseIntervalMs < 100 ? baseIntervalMs : attempt <= 0 ? Math.min(80, baseIntervalMs) : attempt === 1 ? Math.min(150, baseIntervalMs) : elapsedMs < 1100 ? 300 : elapsedMs < 3500 ? 600 : 1e3;
+}
+var sleep = (ms, opts) => new Promise((r) => {
+  let t = setTimeout(r, ms);
+  opts?.unref && t.unref?.();
+}), pathSegments = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean), normalizeWinPath = (p) => p.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase(), trimOpt = (v) => typeof v == "string" && v.trim() ? v.trim() : void 0, isSyncAborted = (startEpoch) => syncTransportDeactivated || syncTerminalEpoch !== startEpoch, subTermArgs = (op, envName, handle, ...extra) => ["terminal", op, "--environment", envName, "--terminal", handle, ...extra], nestedWorktreeParent = (p) => {
   let parts = pathSegments(p), gp = parts.length >= 3 ? parts[parts.length - 3].toLowerCase() : "";
   return gp === "workspaces" || gp === "worktrees" ? parts[parts.length - 2] ?? "" : "";
 }, trackClose = (p) => {
@@ -14988,10 +15007,10 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
   return { file, args, env: withHappyEyeballsEnv(baseEnv) };
 }
 function execFileAsync2(file, args, opts) {
-  let spec = resolveOrcaExecSpec(file, args);
-  return new Promise((res, rej) => {
-    execFile3(spec.file, [...spec.args], { maxBuffer: 16777216, env: spec.env, ...opts }, (err, stdout, stderr) => {
-      if (err) {
+  let spec = resolveOrcaExecSpec(file, args), controller = new AbortController(), entry = { controller, epoch: syncTerminalEpoch };
+  return activeExecControllers.add(entry), new Promise((res, rej) => {
+    execFile3(spec.file, [...spec.args], { maxBuffer: 16777216, env: spec.env, signal: controller.signal, windowsHide: !0, ...opts }, (err, stdout, stderr) => {
+      if (activeExecControllers.delete(entry), err) {
         let enriched = err;
         enriched.stdout === void 0 && stdout && (enriched.stdout = String(stdout)), enriched.stderr === void 0 && stderr && (enriched.stderr = String(stderr)), rej(enriched);
       } else res({ stdout: String(stdout), stderr: String(stderr) });
@@ -15080,9 +15099,13 @@ function activateSyncTerminals() {
   syncTransportDeactivated = !1;
 }
 async function clearSyncTerminals(opts = {}) {
-  syncTerminalEpoch += 1;
+  let prevEpoch = syncTerminalEpoch;
+  syncTerminalEpoch += 1, inFlightReadOnlyEnvCommands.clear();
   for (let session of statusSessions.values()) clearTimeout(session.expiry);
-  statusSessions.clear(), opts.deactivate && (syncTransportDeactivated = !0);
+  if (statusSessions.clear(), opts.deactivate) {
+    syncTransportDeactivated = !0;
+    for (let entry of activeExecControllers) entry.epoch <= prevEpoch && entry.controller.abort();
+  }
   let closeTimeoutMs = opts.timeoutMs ?? (opts.deactivate ? 1800 : 6e3), deadline = Date.now() + closeTimeoutMs, remaining = () => Math.max(50, deadline - Date.now());
   if (inFlightCreatePromises.size > 0) {
     let budget = opts.deactivate ? Math.min(Math.max(50, Math.floor(closeTimeoutMs / 2)), remaining()) : remaining();
@@ -15098,7 +15121,7 @@ async function clearSyncTerminals(opts = {}) {
     await withCallTimeout(Promise.all([
       ...[...targets.values()].map((t) => t.runJson(t.orcaBin, subTermArgs("close", t.envName, t.handle), closeBudget).catch(() => {
       })),
-      ...[...hostTargets.values()].map((t) => withCallTimeout(t.hostApi.call("terminal.close", { terminalId: t.terminalId }), closeBudget, "terminal.close").catch(() => {
+      ...[...hostTargets.values()].map((t) => withCallTimeout(callHost(t.hostApi, "terminal.close", { terminalId: t.terminalId }), closeBudget, "terminal.close").catch(() => {
       })),
       ...inFlightClosePromises
     ]), closeBudget, "clearSyncTerminals").catch(() => {
@@ -15132,7 +15155,7 @@ function closeTerminals(envName, cli, host) {
   let h = cli.get(envName);
   h && (cli.delete(envName), trackClose(h.runJson(h.orcaBin, subTermArgs("close", envName, h.handle), 6e3)));
   let hh = host.get(envName);
-  hh && (host.delete(envName), trackClose(withCallTimeout(hh.hostApi.call("terminal.close", { terminalId: hh.terminalId }), 6e3, "terminal.close")));
+  hh && (host.delete(envName), trackClose(withCallTimeout(callHost(hh.hostApi, "terminal.close", { terminalId: hh.terminalId }), 6e3, "terminal.close")));
 }
 function closeStatusSession(envName) {
   clearTimeout(statusSessions.get(envName)?.expiry), statusSessions.delete(envName), closeTerminals(envName, envStatusTerminals, hostStatusTerminals);
@@ -15155,7 +15178,8 @@ function classifyRemoteCommandPriority(args) {
   let [cmd2 = "", sub2 = ""] = args;
   return cmd2 === "quotas" || cmd2 === "policy" && sub2 === "test" || cmd2 === "guidance" && (sub2 === "" || sub2 === "status") || cmd2 === "config" && sub2 === "path" ? "low" : "high";
 }
-function enqueueEnvCommand(envName, fn, priority = "high") {
+function enqueueEnvCommand(envName, fn, priority = "high", opts = {}) {
+  opts.isReadOnly || clearReadOnlyCoalesceForEnv(envName);
   let state = envCommandQueues.get(envName);
   state || (state = { running: !1, high: [], low: [] }, envCommandQueues.set(envName, state));
   let q = state, pump = () => {
@@ -15395,7 +15419,7 @@ async function fetchHostApiMatchedRows(opts) {
     let exact = hasExplicitId ? rows.filter((r) => matchesPairedHostIdByExactId(r.hostId, opts.envId, opts.runtimeId)) : [];
     return exact.length > 0 ? exact : rows.filter((r) => matchesPairedHostIdByName(r.hostId, opts.envName, !hasExplicitId));
   }, fetchFresh = async () => {
-    let epochBefore = hostApiWorkspaceCacheEpoch, rows = ((await withCallTimeout(opts.hostApi.call(opts.method, {}), opts.timeoutMs, opts.method))?.[opts.listKey] ?? []).filter(opts.isValid);
+    let epochBefore = hostApiWorkspaceCacheEpoch, listed = await withCallTimeout(callHost(opts.hostApi, opts.method, {}), opts.timeoutMs, opts.method), rows = ((listed && opts.listKey in listed ? listed[opts.listKey] : void 0) ?? []).filter(opts.isValid);
     return hostApiWorkspaceCacheEpoch === epochBefore && (opts.cache.set(opts.hostApi, { epoch: epochBefore, atMs: Date.now(), rows }), rows.length > 0 && !rows.some((r) => isPairedHostApiWorkspaceHost(r.hostId)) ? opts.noPairedCache.set(opts.hostApi, { epoch: epochBefore, hostIdsSummary: summarizeRowHostIds(rows), logged: !1 }) : opts.noPairedCache.delete(opts.hostApi)), rows;
   }, cached = opts.force ? void 0 : opts.cache.get(opts.hostApi), cacheValid = !!(cached && cached.epoch === hostApiWorkspaceCacheEpoch && Date.now() - cached.atMs < HOST_API_WORKSPACES_TTL_MS), initialRows = cacheValid ? cached.rows : await fetchFresh(), afterInitial = consumeShortCircuit();
   if (afterInitial) return afterInitial;
@@ -16022,7 +16046,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           try {
             for (let i = 0; i < sendLines.length; i += 1) {
               ctx.addSpawn(), sendAttempted = !0;
-              let sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]}\r`), 12e3), sent = opts.statusToken ? await Promise.race([sending, sleep(1e3)]) : await sending;
+              let sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]}\r`), 12e3), sent = opts.statusToken ? await Promise.race([sending, sleep(1e3, { unref: !0 })]) : await sending;
               if (!sent) {
                 pendingRefresh = sending;
                 break;
@@ -16052,7 +16076,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
         }
       },
       poll: async (handle) => {
-        let accumulated = [];
+        let accumulated = [], pollStartedAt = Date.now();
         try {
           let polling = pollSubprocessTerminal({
             orcaBin,
@@ -16065,7 +16089,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
             isDone: opts.isDone,
             deadline: Date.now() + opts.timeoutMs,
             pollIntervalMs: opts.pollIntervalMs,
-            sleepStep: (a) => a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs,
+            sleepStep: (a) => opts.statusToken ? a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs : computePollSleepMs(a, Date.now() - pollStartedAt, opts.pollIntervalMs),
             checkAborted: () => {
               if (ctx.isAborted()) throw new Error("Plugin unloaded; remote read aborted.");
             },
@@ -16096,14 +16120,14 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
   let cache = opts.statusToken ? hostStatusTerminals : hostApiSyncTerminals;
   return runOnPairedTerminal(opts.startEpoch, (ctx) => {
     let closeTerm = (id) => {
-      inFlightHostApiTerminals.delete(id), trackClose(withCallTimeout(hostApi.call("terminal.close", { terminalId: id }), 6e3, "terminal.close"));
+      inFlightHostApiTerminals.delete(id), trackClose(withCallTimeout(callHost(hostApi, "terminal.close", { terminalId: id }), 6e3, "terminal.close"));
     }, canUseSendText = () => !!(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText")), attemptSendText = async (tid, isCachedReuse) => {
       let [sendDeadline, tSend] = [Date.now() + (opts.createTimeoutMs ?? 12e3), Date.now()];
       try {
         let sent = null;
         for (let attempt = 0; attempt < 3; attempt += 1)
           try {
-            sent = await withCallTimeout(hostApi.call("terminal.sendText", { terminalId: tid, text: isCachedReuse && opts.statusToken ? opts.statusToken : command, enter: !0 }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText");
+            sent = await withCallTimeout(callHost(hostApi, "terminal.sendText", { terminalId: tid, text: isCachedReuse && opts.statusToken ? opts.statusToken : command, enter: !0 }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText");
             break;
           } catch (err) {
             let retryAfterMs = extractRateLimitRetryAfterMs(err);
@@ -16120,7 +16144,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
     }, createHostTerminal = async (params) => {
       let createTimedOut = !1, tCreate = Date.now();
       try {
-        let rawCreateP = hostApi.call("terminal.create", params);
+        let rawCreateP = callHost(hostApi, "terminal.create", params);
         rawCreateP.then((late) => {
           let lateId = trimOpt(late?.terminalId);
           createTimedOut && lateId && closeTerm(lateId);
@@ -16163,14 +16187,14 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         return oneShot.ok ? { ok: !0, id: oneShot.terminalId, reusable: !1 } : oneShot;
       },
       poll: async (terminalId, reusable) => {
-        let deadline = Date.now() + opts.timeoutMs, pollAttempt = 0, consecutiveReadTimeouts = 0, lastLines = [], lastTruncated = !1;
+        let pollStartedAt = Date.now(), deadline = pollStartedAt + opts.timeoutMs, pollAttempt = 0, consecutiveReadTimeouts = 0, lastLines = [], lastTruncated = !1;
         for (; ; ) {
           if (ctx.isAborted()) return { ok: !1, fallback: !1, error: "Plugin unloaded; remote read aborted." };
           let remainingMs = deadline - Date.now();
           if (remainingMs <= 0) return { ok: !0, lines: lastLines, truncated: lastTruncated, keepReusable: !1 };
           let tRead = Date.now(), res;
           try {
-            res = await withCallTimeout(hostApi.call("terminal.read", { terminalId, maxLines: 2e3 }), Math.min(12e3, Math.max(1e3, remainingMs)), "terminal.read");
+            res = await withCallTimeout(callHost(hostApi, "terminal.read", { terminalId, maxLines: 2e3 }), Math.min(12e3, Math.max(1e3, remainingMs)), "terminal.read");
           } catch (err) {
             ctx.addRead(Date.now() - tRead);
             let retryAfterMs = extractRateLimitRetryAfterMs(err);
@@ -16180,7 +16204,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
             }
             if (err instanceof Error && (err.message.startsWith("terminal.read timed out") || isExecTimeoutError(err)) && consecutiveReadTimeouts < 2 && Date.now() < deadline && !ctx.isAborted()) {
               consecutiveReadTimeouts += 1;
-              let retryWaitMs = Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs, Math.max(0, deadline - Date.now()));
+              let stepMs = opts.statusToken ? Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs) : computePollSleepMs(pollAttempt, Date.now() - pollStartedAt, opts.pollIntervalMs), retryWaitMs = Math.min(stepMs, Math.max(0, deadline - Date.now()));
               retryWaitMs > 0 && await sleep(retryWaitMs), pollAttempt += 1;
               continue;
             }
@@ -16191,7 +16215,11 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
           if (done || Date.now() >= deadline) return { ok: !0, lines: lastLines, truncated: lastTruncated, keepReusable: !!(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
           if (ctx.isAborted()) return { ok: !1, fallback: !1, error: "Plugin unloaded; remote read aborted." };
           if (opts.pollIntervalMs <= 0) return { ok: !0, lines: lastLines, truncated: lastTruncated, keepReusable: !1 };
-          await sleep(Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs)), pollAttempt += 1;
+          let waitMs = Math.min(
+            opts.statusToken ? Math.min(pollAttempt === 0 ? 40 : pollAttempt === 1 ? 80 : pollAttempt === 2 ? 120 : 200, opts.pollIntervalMs) : computePollSleepMs(pollAttempt, Date.now() - pollStartedAt, opts.pollIntervalMs),
+            Math.max(0, deadline - Date.now())
+          );
+          waitMs > 0 && await sleep(waitMs), pollAttempt += 1;
         }
       },
       saveReusable: (terminalId) => {
@@ -16246,7 +16274,7 @@ async function runMarkedHostApiCommand(opts) {
       reuse: !0,
       isDone: (lines) => isMarkedCommandDone(lines, nonce)
     });
-    return opts.enqueue ? enqueueEnvCommand(opts.envName, run) : run();
+    return opts.enqueue ? enqueueEnvCommand(opts.envName, run, "high", { isReadOnly: opts.isReadOnly }) : run();
   }, attempt = async () => {
     let nonce = randomBytes3(4).toString("hex"), hostRun = await runSingleHostStep(opts.buildCmd(nonce), nonce);
     if (!hostRun) return null;
@@ -16317,10 +16345,19 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
 async function runCliOnPairedEnv(envName, args, opts = {}) {
   let [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
   if (syncTransportDeactivated) return { ok: !1, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
-  let priority = opts.priority ?? classifyRemoteCommandPriority(args);
-  return enqueueEnvCommand(envName, async () => {
+  let [priority, isReadOnly] = [opts.priority ?? classifyRemoteCommandPriority(args), isReadOnlyRemoteArgs(args)], identity = JSON.stringify([opts.envId ?? null, opts.runtimeId ?? null]);
+  isReadOnly || clearReadOnlyCoalesceForEnv(envName);
+  let coalesceKey = isReadOnly ? JSON.stringify([startEpoch, envName, identity, coalesceObjKey(opts.hostApi), opts.orcaBin ?? "", coalesceObjKey(opts.runJson), priority, opts.timeoutMs ?? 2e4, opts.createTimeoutMs ?? 12e3, opts.pollIntervalMs ?? null, opts.sweepOrphans ?? null, args]) : null;
+  if (coalesceKey) {
+    let existing = inFlightReadOnlyEnvCommands.get(coalesceKey);
+    if (existing)
+      return opts.onExecDiag && existing.diagListeners.push(opts.onExecDiag), existing.promise;
+  }
+  let diagListeners = opts.onExecDiag ? [opts.onExecDiag] : [], emitExecDiag = (diag) => {
+    for (let fn of diagListeners) fn(diag);
+  }, execPromise = enqueueEnvCommand(envName, async () => {
     if (isSyncAborted(startEpoch)) return { ok: !1, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
-    let [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)], panelStatus = isPanelStatus(args), identity = JSON.stringify([opts.envId, opts.runtimeId]), [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], observeStatus = (result) => {
+    let cmdLabel = args.slice(0, 2).join(" ") || "cli", panelStatus = isPanelStatus(args), [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], observeStatus = (result) => {
       if (panelStatus && !isSyncAborted(startEpoch) && result.ok) {
         let data = result.output?.data, prev = statusCapabilities.get(envName);
         data?.panelStatusSession === 1 && data.cliVersion === PLUGIN_VERSION ? prev?.identity !== identity && statusCapabilities.set(envName, { identity, retryAt: 0 }) : (statusCapabilities.delete(envName), closeStatusSession(envName));
@@ -16337,7 +16374,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       if (isSyncAborted(startEpoch)) return { ok: !1, output: null, error: "Plugin unloaded; cancelled status." };
       if (!response) return null;
       let { metrics, result } = response, totalMs = Date.now() - tTotal;
-      return opts.onExecDiag?.({
+      return emitExecDiag({
         envName,
         command: "status session",
         transport: "workspaceId" in wt2 ? "host_api" : "orca_subprocess",
@@ -16365,7 +16402,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
           isReadOnly
         });
         if (res) {
-          let { hostRun, extracted: extracted2 } = res, reportHost = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...error ? { error } : {} });
+          let { hostRun, extracted: extracted2 } = res, reportHost = (ok, error) => emitExecDiag({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...error ? { error } : {} });
           if (hostRun.ok && extracted2) return observeStatus(finalizeRemoteCliOutput(extracted2, reportHost));
           if (!hostRun.ok) {
             if (!hostRun.fallback)
@@ -16378,7 +16415,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
     let [cachedWt, curStamp] = [envWorktreeCache.get(envName), environmentsConfigFingerprint()], wtSpawns = cachedWt?.selector && (curStamp === null || cachedWt.stamp === curStamp) ? 0 : 1, wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, !1, opts.onWorktrees);
     if (!wt) {
       let error = `No usable workspace found or host unreachable on ${envName}.`;
-      return opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: !1, error }), { ok: !1, output: null, error };
+      return emitExecDiag({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: !1, error }), { ok: !1, output: null, error };
     }
     let session = await trySession(wt, wtSpawns);
     if (session) return session;
@@ -16405,7 +16442,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       let retried = await runAttempt();
       run = retried.stepRun, extracted = retried.extracted;
     }
-    let report = (ok, error) => opts.onExecDiag?.({
+    let report = (ok, error) => emitExecDiag({
       envName,
       command: cmdLabel,
       transport: "orca_subprocess",
@@ -16416,7 +16453,143 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       ...error ? { error } : {}
     });
     return !run.ok || !extracted ? (report(!1, run.ok ? "Remote command failed." : run.error), { ok: !1, output: null, error: run.ok ? "Remote command failed." : run.error }) : observeStatus(finalizeRemoteCliOutput(extracted, report));
-  }, priority);
+  }, priority, { isReadOnly });
+  if (coalesceKey) {
+    let entry = { envName, promise: execPromise, diagListeners };
+    inFlightReadOnlyEnvCommands.set(coalesceKey, entry), execPromise.finally(() => {
+      inFlightReadOnlyEnvCommands.get(coalesceKey) === entry && inFlightReadOnlyEnvCommands.delete(coalesceKey);
+    });
+  }
+  return execPromise;
+}
+var MAX_POSIX_BATCH_ROOT_PATHS = 8;
+function buildPairedBatchConfigPathCommand(paths, isWindows, opts = {}) {
+  let suffix = opts.nonce ? `:${opts.nonce}` : "", [beginSuffix, beginGzSuffix, endSuffix, errSuffix] = [`-BEGIN-B64${suffix}`, `-BEGIN-GZB64${suffix}`, `-END${suffix}`, `-ERR${suffix}`];
+  if (isWindows)
+    return [
+      '$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};',
+      "$x=Test-Path $b;if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n){$script:_ogN=$n}};",
+      `$ps=@(${paths.map((p) => `'${p.replace(/'/g, "''")}'`).join(",")});$o=@();for($i=0;$i -lt $ps.Count;$i++){$a=@('config','path','--scope','repo','--repo-root',$ps[$i],'--json');$r=$null;$rc=127;`,
+      "if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};",
+      "$o+=@{i=$i;rc=$rc;raw=if($null -eq $r){''}else{$r}}};",
+      "$j=@{schema_version=1;ok=$true;command='config';protocol_version=1;data=@{results=@($o)}}|ConvertTo-Json -Compress -Depth 6;",
+      "$m=[IO.MemoryStream]::new();$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Compress);$u=[Text.Encoding]::UTF8.GetBytes($j);$g.Write($u,0,$u.Length);$g.Close();$z=[Convert]::ToBase64String($m.ToArray());",
+      `"@@OG"+"${beginGzSuffix}";($z -split "(.{100})") -ne "";"@@OG"+"${endSuffix} 0"`
+    ].join("");
+  let pathsB64 = Buffer.from(JSON.stringify(paths), "utf8").toString("base64");
+  return [
+    'case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; export _OG_B;',
+    'if [ -z "${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_N="$c"; break; }; done; fi;',
+    `if [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then "$_OG_N" -e '${[
+      "const fs=require('fs'),cp=require('child_process');",
+      "const b=process.env._OG_B||'',useB=Boolean(b&&fs.existsSync(b));",
+      "const ps=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));",
+      "const res=ps.map((p,i)=>{const a=[...(useB?[b]:[]),'config','path','--scope','repo','--repo-root',p,'--json'];const r=cp.spawnSync(useB?process.execPath:'owlgate',a,{encoding:'utf8',env:{...process.env,NODE_USE_ENV_PROXY:'1'},timeout:8000});return{i,rc:r.status===null?1:r.status,raw:r.stdout||''};});",
+      "const out=Buffer.from(JSON.stringify({schema_version:1,ok:true,command:'config',protocol_version:1,data:{results:res}})).toString('base64');",
+      `process.stdout.write('\\n@@OG${beginSuffix}\\n'+out.replace(/(.{100})/g,'$1\\n')+'\\n@@OG${endSuffix} 0\\n');`
+    ].join("").replace(/'/g, "'\\''")}' '${pathsB64}'; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`
+  ].join(" ");
+}
+function chunkBatchConfigPathPaths(paths, isWindows) {
+  if (paths.length === 0) return [];
+  if (!isWindows) {
+    let out2 = [];
+    for (let i = 0; i < paths.length; i += MAX_POSIX_BATCH_ROOT_PATHS) out2.push(paths.slice(i, i + MAX_POSIX_BATCH_ROOT_PATHS));
+    return out2;
+  }
+  let out = [], cur = [];
+  for (let p of paths) {
+    let cand = [...cur, p];
+    cur.length > 0 && (cand.length > MAX_POSIX_BATCH_ROOT_PATHS || !wrapWindowsHostApiCommand(buildPairedBatchConfigPathCommand(cand, !0, { nonce: "00000000" }))) ? (out.push(cur), cur = [p]) : cur = cand;
+  }
+  return cur.length > 0 && out.push(cur), out;
+}
+function parseBatchConfigPathResults(paths, payload) {
+  if (!payload || typeof payload != "object") return null;
+  let data = payload.data;
+  if (!data || typeof data != "object") return null;
+  let rawResults = data.results, rows = Array.isArray(rawResults) ? rawResults : rawResults && typeof rawResults == "object" ? [rawResults] : null;
+  if (!rows) return null;
+  let out = /* @__PURE__ */ new Map();
+  for (let row of rows) {
+    if (!row || typeof row != "object") continue;
+    let r = row, idx = typeof r.i == "number" && Number.isInteger(r.i) ? r.i : -1, path = idx >= 0 && idx < paths.length ? paths[idx] : void 0;
+    if (!path) continue;
+    let parsed = r.output ?? null;
+    if (parsed === null && typeof r.raw == "string" && r.raw.trim())
+      try {
+        parsed = JSON.parse(r.raw.trim());
+      } catch {
+        parsed = null;
+      }
+    if (parsed === null) {
+      out.set(path, { ok: !1, output: null });
+      continue;
+    }
+    let checked = validateCliOutput2(parsed);
+    if (!checked.ok) {
+      out.set(path, { ok: !1, output: null });
+      continue;
+    }
+    let ok = (typeof r.rc == "number" ? r.rc : checked.value.ok ? 0 : 1) === 0 && checked.value.ok;
+    out.set(path, { ok, output: checked.value, ...ok ? {} : { error: checked.value.error?.message ?? "Remote command failed." } });
+  }
+  return out;
+}
+async function runBatchConfigPathOnPairedEnv(envName, paths, opts = {}) {
+  if (paths.length === 0 || syncTransportDeactivated) return null;
+  let startEpoch = syncTerminalEpoch;
+  return enqueueEnvCommand(envName, async () => {
+    if (isSyncAborted(startEpoch)) return null;
+    let [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], combined = /* @__PURE__ */ new Map(), viaHost = opts.hostApi ? await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 1e4, { runtimeId: opts.runtimeId ?? null }) : null, isWin = viaHost?.ok ? viaHost.wt.isWindows : !1, runSubBatch = async (chunk) => {
+      let wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, !1, opts.onWorktrees);
+      if (!wt) return null;
+      let nonce = randomBytes3(4).toString("hex"), cmd2 = buildPairedBatchConfigPathCommand(chunk, wt.isWindows, { nonce }), run = await runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", cmd2, {
+        timeoutMs: Math.max(opts.timeoutMs ?? 2e4, chunk.length * 6e3),
+        pollIntervalMs: opts.pollIntervalMs ?? 250,
+        reuse: !0,
+        sendCommands: [cmd2],
+        ...opts.sweepOrphans !== void 0 ? { sweepOrphans: opts.sweepOrphans } : {},
+        runJson,
+        startEpoch,
+        isDone: (lines) => isMarkedCommandDone(lines, nonce)
+      });
+      if (!run.ok) return null;
+      let ext = extractMarkedCliJson(run.lines, { nonce, truncated: run.truncated });
+      if (!ext.ok) return null;
+      try {
+        return parseBatchConfigPathResults(chunk, JSON.parse(ext.jsonText));
+      } catch {
+        return null;
+      }
+    }, chunks = chunkBatchConfigPathPaths(paths, isWin);
+    for (let chunk of chunks) {
+      if (isSyncAborted(startEpoch)) return null;
+      let chunkMap = null;
+      if (opts.hostApi && viaHost?.ok) {
+        let res = await runMarkedHostApiCommand({
+          hostApi: opts.hostApi,
+          envName,
+          wt: viaHost.wt,
+          buildCmd: (nonce) => buildPairedBatchConfigPathCommand(chunk, viaHost.wt.isWindows, { nonce }),
+          timeoutMs: Math.max(opts.timeoutMs ?? 2e4, chunk.length * 6e3),
+          createTimeoutMs: opts.createTimeoutMs,
+          pollIntervalMs: opts.pollIntervalMs ?? 200,
+          startEpoch,
+          isReadOnly: !0
+        });
+        if (res?.hostRun.ok && res.extracted?.ok)
+          try {
+            chunkMap = parseBatchConfigPathResults(chunk, JSON.parse(res.extracted.jsonText));
+          } catch {
+            chunkMap = null;
+          }
+      }
+      if (chunkMap || (chunkMap = await runSubBatch(chunk)), !chunkMap) return combined.size > 0 ? combined : null;
+      for (let [k, v] of chunkMap) combined.set(k, v);
+    }
+    return combined;
+  }, "low", { isReadOnly: !0 });
 }
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3, REMOTE_BUNDLED_INSTALLER_JS = [
   String.raw`const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),payloadFile=process.argv[2],nodeBin=process.execPath,isWin=process.platform==="win32";`,
@@ -17203,15 +17376,15 @@ function normalizeSessions(raw) {
 }
 var listOrcaSessionsSafe = async (orca) => {
   try {
-    return normalizeSessions(await orca.host.call("agent.listSessions", { limit: 200 }));
+    return normalizeSessions(await callHost(orca.host, "agent.listSessions", { limit: 200 }));
   } catch {
     return [];
   }
 };
 async function listLocalWorkspacesSafe(orca, opts = {}) {
   let pathsById = /* @__PURE__ */ new Map(), localWorkspaces = [], seenPaths = /* @__PURE__ */ new Set(), wantProjects = opts.includeProjects !== !1 && (!orca.host.has || orca.host.has("project.list")), [listed, listedProjects] = await Promise.all([
-    orca.host.call("workspace.list", {}).catch(() => null),
-    wantProjects ? orca.host.call("project.list", {}).catch(() => null) : Promise.resolve(null)
+    callHost(orca.host, "workspace.list", {}).catch(() => null),
+    wantProjects ? callHost(orca.host, "project.list", {}).catch(() => null) : Promise.resolve(null)
   ]);
   for (let w of listed?.workspaces ?? []) {
     if (!w?.path) continue;
@@ -17482,14 +17655,14 @@ async function findRunningTerminalIdSafe(orca, opts) {
 }
 var tryFocusTerminalSafe = async (orca, terminalId) => {
   try {
-    return (await orca.host.call("terminal.focus", { terminalId }))?.focused !== !1;
+    return (await callHost(orca.host, "terminal.focus", { terminalId }))?.focused !== !1;
   } catch {
     return !1;
   }
 };
 async function resumeOrcaSession(orca, workspaceId, agent, sessionId) {
-  let resumed = await orca.host.call("agent.resume", { workspaceId, agent, sessionId }), terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
-  return terminalId && await orca.host.call("terminal.focus", { terminalId }).catch(() => {
+  let resumed = await callHost(orca.host, "agent.resume", { workspaceId, agent, sessionId }), terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
+  return terminalId && await callHost(orca.host, "terminal.focus", { terminalId }).catch(() => {
   }), resumed;
 }
 async function jumpToV1Session(orca, req, opts = {}) {
@@ -18045,7 +18218,7 @@ async function buildPairedEnvSnapshot(envName, options) {
     n && !effectiveHiddenPaths.has(n) && (effectiveHiddenPaths.add(n), effectiveHiddenRawPaths.push(rawPath));
   }, remoteReportedRepoRoot = "repoRoot" in data ? asStr(data.repoRoot) : void 0, activeIsNonGitOrNestedSubdir = !!(effectiveRepo && "repoRoot" in data && (data.repoRoot === null || remoteReportedRepoRoot && isStrictSubdirOf(effectiveRepo, remoteReportedRepoRoot)));
   if (effectiveRepo && (activeIsNonGitOrNestedSubdir || matchesHiddenPolicyPath(activePolicyRepoPath, hiddenPathsSet)) && markHiddenPath(effectiveRepo), repoDiscovery.fromWorkspaceFallback && repos.length > 0) {
-    let [normTarget, nowMs] = [targetRepo ? normRepoPathKey(targetRepo) : "", Date.now()];
+    let [normTarget, nowMs] = [targetRepo ? normRepoPathKey(targetRepo) : "", Date.now()], uncachedRepos = [];
     for (let r of repos) {
       let normR = normRepoPathKey(r.path);
       if (effectiveHiddenPaths.has(normR)) continue;
@@ -18059,7 +18232,19 @@ async function buildPairedEnvSnapshot(envName, options) {
         cached.valid || markHiddenPath(r.path);
         continue;
       }
-      let probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null);
+      uncachedRepos.push(r);
+    }
+    let batchProbed = uncachedRepos.length >= 2 && (options.ops?.probeRepoRoots || !options.ops?.runRemote) ? await (options.ops?.probeRepoRoots ? options.ops.probeRepoRoots(envName, uncachedRepos.map((r) => r.path)) : runBatchConfigPathOnPairedEnv(envName, uncachedRepos.map((r) => r.path), {
+      ...options.ops?.orcaBin ? { orcaBin: options.ops.orcaBin } : {},
+      ...options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {},
+      ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {},
+      ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {},
+      ...options.ops?.onExecDiag ? { onExecDiag: options.ops.onExecDiag } : {},
+      ...options.ops?.onDiag ? { onDiag: (level, detail) => options.ops.onDiag(level, "remote.transport", options.hostId, detail) } : {},
+      ...options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}
+    })).catch(() => null) : null;
+    for (let r of uncachedRepos) {
+      let normR = normRepoPathKey(r.path), cacheKey = `${options.hostId}\0${normR}`, probe = batchProbed?.get(r.path) ?? await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null);
       if (!probe || probe.output === null) continue;
       let reported = probe.ok && probe.output.ok !== !1 ? asStr(probe.output.data?.repoRoot) : null, valid = probe.ok && probe.output.ok !== !1 && (!reported || !isStrictSubdirOf(r.path, reported));
       valid || markHiddenPath(r.path), remoteRootProbeCache.set(cacheKey, { valid, atMs: nowMs });
@@ -18573,7 +18758,7 @@ function createPluginWorker(deps = {}) {
     })), installLocalCliFn = deps.installLocalCli ?? (() => ensureLocalCliAutoInstalled()), repairLocalCliShimFn = deps.repairLocalCliShim ?? (deps.autoRepairLocalCliShim ? () => repairStaleManagedLocalCliShim() : null), listInstalledAgentsFn = deps.listInstalledAgents ?? (() => listInstalledOrcaAgentsAsync()), fetchLatestTagFn = deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag()), copyClipboardFn = deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text)), localDbOpts = deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}, resolveTargetHost = (hostId) => toHostKey(hostId ?? activeHostId), isFresh = (atMs, ttlMs) => atMs !== void 0 && nowFn() - atMs >= 0 && nowFn() - atMs < ttlMs, freshMeta = (nowIso) => ({ refreshedAt: nowIso, lastSuccessAt: nowIso, dataStale: !1, hostError: null }), latestCliVer = () => latestRemoteVersion && compareSemver(latestRemoteVersion, PLUGIN_VERSION) > 0 ? latestRemoteVersion : PLUGIN_VERSION, currentLocale = detectRuntimeLocale(), localeExplicitlySet = !1, lo = (locale = currentLocale) => ({ locale }), reqLocale = (req) => isSupportedLocale(req?.locale) ? req.locale : currentLocale, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), syncStatusBar = (snap) => {
       if (!orca.host.has?.("statusBar.update")) return;
       let activeWtPath = snap ? activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null, payload = deriveStatusBarUpdate(snap, activeWtPath, currentLocale), key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
-      key !== lastStatusBarKey && (lastStatusBarKey = key, orca.host.call("statusBar.update", payload).catch(() => {
+      key !== lastStatusBarKey && (lastStatusBarKey = key, callHost(orca.host, "statusBar.update", payload).catch(() => {
       }));
     }, setActiveHost = (hostId, repoRoot) => {
       let targetHost = resolveTargetHost(hostId);
@@ -18884,7 +19069,7 @@ function createPluginWorker(deps = {}) {
       !runtimeIdByName.has(key) && !discoveredEnvNames.has(key) && await loadHostsWithEntries(!1);
     }, refreshWorkspaceIndex = async () => {
       try {
-        let listed = await orca.host.call("workspace.list", {});
+        let listed = await callHost(orca.host, "workspace.list", {});
         if (!Array.isArray(listed?.workspaces)) return;
         wtIdx.workspaceLoaded = !0, wtIdx.workspacePathById.clear(), wtIdx.workspaceHostById.clear(), wtIdx.localRepoIdSet.clear();
         let localNormPaths = [];
@@ -18921,7 +19106,7 @@ function createPluginWorker(deps = {}) {
       wtIdx.unresolvedRefreshInFlight.has(unresolvedWsId) || wtIdx.unresolvedRefreshInFlight.set(unresolvedWsId, (async () => {
         try {
           let entries = await discoverHostEntries(!1);
-          if (await Promise.all(entries.filter((h) => h.kind === "environment" && h.envName).map((h) => listWorktreesForEnv(h.envName, !0).catch(() => []))), (await orca.host.call("workspace.readContext", {}).catch(() => null))?.workspaceId?.trim() !== unresolvedWsId) return;
+          if (await Promise.all(entries.filter((h) => h.kind === "environment" && h.envName).map((h) => listWorktreesForEnv(h.envName, !0).catch(() => []))), (await callHost(orca.host, "workspace.readContext", {}).catch(() => null))?.workspaceId?.trim() !== unresolvedWsId) return;
           let resolved = await resolveActiveWorkspaceHost({ skipUnresolvedRefresh: !0, preloadedHosts: entries });
           resolved.hostId && !resolved.unresolved && resolved.workspaceId === unresolvedWsId && orca.panels.post("v1.workspaceHost.changed", { ...resolved, ...displayName && !resolved.displayName ? { displayName } : {} });
         } catch {
@@ -18931,7 +19116,7 @@ function createPluginWorker(deps = {}) {
       })());
     }, resolveActiveWorkspaceHost = async (opts = {}) => {
       try {
-        let ctx = await orca.host.call("workspace.readContext", {}), wsId = ctx?.workspaceId?.trim() || null;
+        let ctx = await callHost(orca.host, "workspace.readContext", {}), wsId = ctx?.workspaceId?.trim() || null;
         lastFocusedWorkspaceId = wsId;
         let displayName = typeof ctx?.displayName == "string" && ctx.displayName.trim() ? stripManagedWorktreeBadgePrefix(ctx.displayName.trim()) : null, branch = typeof ctx?.branch == "string" && ctx.branch.trim() ? ctx.branch.trim() : null;
         if (!wsId) return { hostId: activeHostId, workspaceId: null, repoRoot: null, ...branch ? { branch } : {} };
@@ -19977,7 +20162,7 @@ function createPluginWorker(deps = {}) {
               let targetWsId = [...wtIdx.workspacePathById].find(([id, p]) => p === repoRoot && (wtIdx.workspaceHostById.get(id) ?? "local") === "local")?.[0];
               if (targetWsId && (!orca.host.has || orca.host.has("agents.list")))
                 try {
-                  let mapped = ((await orca.host.call("agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {}))?.agents ?? []).filter((a) => typeof a?.agent == "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot)).map((a) => ({ agent: a.agent.trim(), ...a.state ? { state: a.state } : {} }));
+                  let mapped = ((await callHost(orca.host, "agents.list", supportsHostApiMinor(orca.api, 10) ? { workspaceId: targetWsId } : {}))?.agents ?? []).filter((a) => typeof a?.agent == "string" && a.agent.trim().length > 0 && (!a.workspaceId || a.workspaceId === targetWsId) && (!a.worktreePath || a.worktreePath === repoRoot)).map((a) => ({ agent: a.agent.trim(), ...a.state ? { state: a.state } : {} }));
                   if (mapped.length > 0) return mapped;
                 } catch {
                 }

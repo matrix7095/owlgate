@@ -5,7 +5,7 @@ import { DEFAULT_WORKTREE_BADGE_CONFIG, isWorktreeBadgeStyle, type WorktreeBadge
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import type { DelegationDecisionRecord } from "../../ports/store.js";
 import {
-  canOverlapPairedStatus, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runCliOnPairedEnv,
+  canOverlapPairedStatus, compareSemver, installCliOnPairedEnv, listPairedEnvReposWithMetaAsync, normalizeVersion, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, runBatchConfigPathOnPairedEnv, runCliOnPairedEnv,
   type HostApiBridge, type PairedEnvWorktreeEntry, type RemoteCliResult, type RemoteExecDiag, type RepoOptionView,
 } from "./orca-env.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
@@ -27,6 +27,7 @@ const VALID_PIPELINE_STATES = new Set<PipelineGroupState>(["running", "pass", "b
 
 export interface RemoteHostOps {
   readonly runRemote?: (envName: string, args: readonly string[]) => Promise<RemoteCliResult>;
+  readonly probeRepoRoots?: (envName: string, paths: readonly string[]) => Promise<ReadonlyMap<string, RemoteCliResult> | null>;
   readonly listRepos?: (envName: string) => Promise<readonly RepoOptionView[]>;
   readonly listWorktrees?: (envName: string, opts?: { readonly force?: boolean }) => Promise<readonly PairedEnvWorktreeEntry[]>;
   readonly installCli?: (envName: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
@@ -390,6 +391,7 @@ export async function buildPairedEnvSnapshot(
 
   if (repoDiscovery.fromWorkspaceFallback && repos.length > 0) {
     const [normTarget, nowMs] = [targetRepo ? normRepoPathKey(targetRepo) : "", Date.now()];
+    const uncachedRepos: RepoOptionView[] = [];
     for (const r of repos) {
       const normR = normRepoPathKey(r.path);
       if (effectiveHiddenPaths.has(normR)) continue;
@@ -401,7 +403,26 @@ export async function buildPairedEnvSnapshot(
       }
       const cached = remoteRootProbeCache.get(cacheKey);
       if (cached && nowMs - cached.atMs < REMOTE_ROOT_PROBE_TTL_MS) { if (!cached.valid) markHiddenPath(r.path); continue; }
-      const probe = await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null);
+      uncachedRepos.push(r);
+    }
+    const batchProbed = uncachedRepos.length >= 2 && (options.ops?.probeRepoRoots || !options.ops?.runRemote)
+      ? await (options.ops?.probeRepoRoots
+          ? options.ops.probeRepoRoots(envName, uncachedRepos.map((r) => r.path))
+          : runBatchConfigPathOnPairedEnv(envName, uncachedRepos.map((r) => r.path), {
+              ...(options.ops?.orcaBin ? { orcaBin: options.ops.orcaBin } : {}),
+              ...(options.ops?.hostApi ? { hostApi: options.ops.hostApi } : {}),
+              ...(options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {}),
+              ...(options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {}),
+              ...(options.ops?.onExecDiag ? { onExecDiag: options.ops.onExecDiag } : {}),
+              ...(options.ops?.onDiag ? { onDiag: (level, detail) => options.ops!.onDiag!(level, "remote.transport", options.hostId, detail) } : {}),
+              ...(options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}),
+            })
+        ).catch(() => null)
+      : null;
+    for (const r of uncachedRepos) {
+      const normR = normRepoPathKey(r.path);
+      const cacheKey = `${options.hostId}\0${normR}`;
+      const probe = batchProbed?.get(r.path) ?? (await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null));
       if (!probe || probe.output === null) continue;
       const reported = probe.ok && probe.output.ok !== false ? asStr(probe.output.data?.["repoRoot"]) : null;
       const valid = probe.ok && probe.output.ok !== false && (!reported || !isStrictSubdirOf(r.path, reported));

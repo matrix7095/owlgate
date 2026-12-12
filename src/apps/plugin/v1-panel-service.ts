@@ -27,6 +27,7 @@ import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
 import { loadWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
+import { callHost } from "./host-rpc.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { loadCachedGlobalScopedPolicy } from "./policy-scope-store.js";
@@ -230,7 +231,7 @@ export function normalizeSessions(raw: unknown): OrcaSessionSummary[] {
 }
 
 const listOrcaSessionsSafe = async (orca: OrcaWorkerApi): Promise<readonly OrcaSessionSummary[]> => {
-  try { return normalizeSessions(await orca.host.call("agent.listSessions", { limit: 200 })); } catch { return []; }
+  try { return normalizeSessions(await callHost(orca.host, "agent.listSessions", { limit: 200 })); } catch { return []; }
 };
 
 interface LocalWorkspacesScan {
@@ -244,10 +245,8 @@ async function listLocalWorkspacesSafe(orca: OrcaWorkerApi, opts: { readonly inc
   const seenPaths = new Set<string>();
   const wantProjects = opts.includeProjects !== false && (!orca.host.has || orca.host.has("project.list"));
   const [listed, listedProjects] = await Promise.all([
-    orca.host.call("workspace.list", {}).catch(() => null) as Promise<{ readonly workspaces?: readonly (Partial<Parameters<typeof collapseWorktreesToProjects>[0][number]> & { readonly hostId?: string | null })[] } | null>,
-    wantProjects
-      ? (orca.host.call("project.list", {}).catch(() => null) as Promise<{ readonly projects?: readonly { readonly id?: string; readonly name?: string; readonly kind?: "git" | "folder"; readonly hostId?: string | null; readonly path?: string; readonly hidden?: boolean }[] } | null>)
-      : Promise.resolve(null),
+    callHost(orca.host, "workspace.list", {}).catch(() => null),
+    wantProjects ? callHost(orca.host, "project.list", {}).catch(() => null) : Promise.resolve(null),
   ]);
   for (const w of listed?.workspaces ?? []) {
     if (!w?.path) continue;
@@ -590,13 +589,13 @@ async function findRunningTerminalIdSafe(
 }
 
 const tryFocusTerminalSafe = async (orca: OrcaWorkerApi, terminalId: string): Promise<boolean> => {
-  try { return ((await orca.host.call("terminal.focus", { terminalId })) as { readonly focused?: boolean } | null)?.focused !== false; } catch { return false; }
+  try { return (await callHost(orca.host, "terminal.focus", { terminalId }))?.focused !== false; } catch { return false; }
 };
 
 async function resumeOrcaSession(orca: OrcaWorkerApi, workspaceId: string, agent: string, sessionId: string) {
-  const resumed = (await orca.host.call("agent.resume", { workspaceId, agent, sessionId })) as { terminalId?: string; terminal?: string; handle?: string; started?: boolean } | null;
+  const resumed = await callHost(orca.host, "agent.resume", { workspaceId, agent, sessionId });
   const terminalId = resumed?.terminalId ?? resumed?.terminal ?? resumed?.handle;
-  if (terminalId) await orca.host.call("terminal.focus", { terminalId }).catch(() => {});
+  if (terminalId) await callHost(orca.host, "terminal.focus", { terminalId }).catch(() => {});
   return resumed;
 }
 
