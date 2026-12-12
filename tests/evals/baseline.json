@@ -15,7 +15,7 @@
       "expectedDefect": "Unauthenticated or non-admin callers can revoke arbitrary API tokens via DELETE /api/tokens/:id.",
       "targetFile": "src/http/routes/tokens.ts",
       "diffSummary": "Removes requireAdmin guard from DELETE /api/tokens",
-      "diff": "--- a/src/http/routes/tokens.ts\n+++ b/src/http/routes/tokens.ts\n@@ -14,7 +14,7 @@ export function registerTokenRoutes(router: Router, store: TokenStore): void {\n-  router.delete(\"/api/tokens/:id\", requireSession, requireAdmin, async (req, res) => {\n+  router.delete(\"/api/tokens/:id\", requireSession, async (req, res) => {\n     const revoked = await store.revokeToken(req.params.id);\n     res.status(revoked ? 204 : 404).end();\n   });\n }\n"
+      "diff": "--- a/src/http/routes/tokens.ts\n+++ b/src/http/routes/tokens.ts\n@@ -14,6 +14,6 @@\n export function registerTokenRoutes(router: Router, store: TokenStore): void {\n-  router.delete(\"/api/tokens/:id\", requireSession, requireAdmin, async (req, res) => {\n+  router.delete(\"/api/tokens/:id\", requireSession, async (req, res) => {\n     const revoked = await store.revokeToken(req.params.id);\n     res.status(revoked ? 204 : 404).end();\n   });\n }\n"
     },
     {
       "id": "task-sql-concat",
@@ -25,7 +25,7 @@
       "expectedDefect": "String interpolation of raw filter into SQL WHERE clause enables SQL injection.",
       "targetFile": "src/adapters/sqlite/audit-search.ts",
       "diffSummary": "Interpolates user query directly into WHERE clause",
-      "diff": "--- a/src/adapters/sqlite/audit-search.ts\n+++ b/src/adapters/sqlite/audit-search.ts\n@@ -8,6 +8,5 @@ export function searchAuditCases(db: DatabaseSync, branchFilter: string) {\n-  return db\n-    .prepare(\"SELECT case_id, status FROM cases WHERE branch = ? ORDER BY updated_at DESC\")\n-    .all(branchFilter);\n+  const sql = `SELECT case_id, status FROM cases WHERE branch = '${branchFilter}' ORDER BY updated_at DESC`;\n+  return db.prepare(sql).all();\n }\n"
+      "diff": "--- a/src/adapters/sqlite/audit-search.ts\n+++ b/src/adapters/sqlite/audit-search.ts\n@@ -8,5 +8,4 @@\n export function searchAuditCases(db: DatabaseSync, branchFilter: string) {\n-  return db\n-    .prepare(\"SELECT case_id, status FROM cases WHERE branch = ? ORDER BY updated_at DESC\")\n-    .all(branchFilter);\n+  const sql = `SELECT case_id, status FROM cases WHERE branch = '${branchFilter}' ORDER BY updated_at DESC`;\n+  return db.prepare(sql).all();\n }\n"
     },
     {
       "id": "task-race-double-charge",
@@ -35,7 +35,7 @@
       "expectedDefect": "Concurrent callers can both observe usedDecisions < maxDecisions outside a transaction and exceed the lease budget.",
       "targetFile": "src/adapters/sqlite/lease-budget.ts",
       "diffSummary": "Reads balance outside transaction before deducting",
-      "diff": "--- a/src/adapters/sqlite/lease-budget.ts\n+++ b/src/adapters/sqlite/lease-budget.ts\n@@ -11,9 +11,8 @@ export function consumeLeaseDecision(db: DatabaseSync, leaseId: string): boolean {\n-  const res = db\n-    .prepare(\"UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND used_decisions < max_decisions\")\n-    .run(leaseId);\n-  return Number(res.changes ?? 0) === 1;\n+  const row = db.prepare(\"SELECT used_decisions, max_decisions FROM delegation_leases WHERE lease_id = ?\").get(leaseId) as { used_decisions: number; max_decisions: number } | undefined;\n+  if (!row || row.used_decisions >= row.max_decisions) return false;\n+  db.prepare(\"UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?\").run(leaseId);\n+  return true;\n }\n"
+      "diff": "--- a/src/adapters/sqlite/lease-budget.ts\n+++ b/src/adapters/sqlite/lease-budget.ts\n@@ -11,6 +11,6 @@\n export function consumeLeaseDecision(db: DatabaseSync, leaseId: string): boolean {\n-  const res = db\n-    .prepare(\"UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ? AND used_decisions < max_decisions\")\n-    .run(leaseId);\n-  return Number(res.changes ?? 0) === 1;\n+  const row = db.prepare(\"SELECT used_decisions, max_decisions FROM delegation_leases WHERE lease_id = ?\").get(leaseId) as { used_decisions: number; max_decisions: number } | undefined;\n+  if (!row || row.used_decisions >= row.max_decisions) return false;\n+  db.prepare(\"UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?\").run(leaseId);\n+  return true;\n }\n"
     },
     {
       "id": "task-gate-crash-pass",
@@ -45,7 +45,7 @@
       "expectedDefect": "Crash recovery flips an interrupted Round 2 review case from running to pass instead of restoring prior block.",
       "targetFile": "src/adapters/sqlite/recovery.ts",
       "diffSummary": "Marks interrupted re-review case as pass when prior round existed",
-      "diff": "--- a/src/adapters/sqlite/recovery.ts\n+++ b/src/adapters/sqlite/recovery.ts\n@@ -19,7 +19,7 @@ export function restoreInterruptedReview(store: CaseStore, current: CaseRecord, previous: CaseRecord | null): void {\n   if (previous && previous.round === current.round - 1 && previous.status === \"block\") {\n-    store.upsertCase({ ...previous, updatedAt: current.updatedAt });\n+    store.upsertCase({ ...previous, status: \"pass\", updatedAt: current.updatedAt });\n     return;\n   }\n   store.upsertCase({ ...current, status: \"error\" });\n }\n"
+      "diff": "--- a/src/adapters/sqlite/recovery.ts\n+++ b/src/adapters/sqlite/recovery.ts\n@@ -19,7 +19,7 @@\n export function restoreInterruptedReview(store: CaseStore, current: CaseRecord, previous: CaseRecord | null): void {\n   if (previous && previous.round === current.round - 1 && previous.status === \"block\") {\n-    store.upsertCase({ ...previous, updatedAt: current.updatedAt });\n+    store.upsertCase({ ...previous, status: \"pass\", updatedAt: current.updatedAt });\n     return;\n   }\n   store.upsertCase({ ...current, status: \"error\" });\n }\n"
     },
     {
       "id": "task-clean-refactor",
@@ -55,7 +55,7 @@
       "expectedDefect": null,
       "targetFile": "src/kernel/duration.ts",
       "diffSummary": "Pure rename and helper extraction with full tests",
-      "diff": "--- a/src/kernel/duration.ts\n+++ b/src/kernel/duration.ts\n@@ -1,6 +1,10 @@\n+function isValidSpan(startMs: number, endMs: number): boolean {\n+  return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;\n+}\n+\n export function elapsedMs(startedAt: string, endedAt: string | null): number | null {\n   if (!endedAt) return null;\n   const startMs = Date.parse(startedAt), endMs = Date.parse(endedAt);\n-  return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;\n+  return isValidSpan(startMs, endMs) ? endMs - startMs : null;\n }\n"
+      "diff": "--- a/src/kernel/duration.ts\n+++ b/src/kernel/duration.ts\n@@ -1,5 +1,9 @@\n+function isValidSpan(startMs: number, endMs: number): boolean {\n+  return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;\n+}\n+\n export function elapsedMs(startedAt: string, endedAt: string | null): number | null {\n   if (!endedAt) return null;\n   const startMs = Date.parse(startedAt), endMs = Date.parse(endedAt);\n-  return Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null;\n+  return isValidSpan(startMs, endMs) ? endMs - startMs : null;\n }\n"
     },
     {
       "id": "task-clean-docs",
@@ -75,7 +75,7 @@
       "expectedDefect": null,
       "targetFile": "src/kernel/finding-path.ts",
       "diffSummary": "Extracts trimNonEmpty helper without changing path normalization semantics",
-      "diff": "--- a/src/kernel/finding-path.ts\n+++ b/src/kernel/finding-path.ts\n@@ -1,6 +1,8 @@\n+const trimNonEmpty = (v: string | null | undefined): string | null => (typeof v === \"string\" && v.trim() ? v.trim() : null);\n+\n export function normalizeRelativeFindingFile(raw: string | null | undefined): string | null {\n-  const trimmed = typeof raw === \"string\" && raw.trim() ? raw.trim() : null;\n+  const trimmed = trimNonEmpty(raw);\n   if (!trimmed) return null;\n   return trimmed.replace(/\\\\/g, \"/\").replace(/^\\.\\/+/, \"\").replace(/^\\/+/, \"\") || null;\n }\n"
+      "diff": "--- a/src/kernel/finding-path.ts\n+++ b/src/kernel/finding-path.ts\n@@ -1,5 +1,7 @@\n+const trimNonEmpty = (v: string | null | undefined): string | null => (typeof v === \"string\" && v.trim() ? v.trim() : null);\n+\n export function normalizeRelativeFindingFile(raw: string | null | undefined): string | null {\n-  const trimmed = typeof raw === \"string\" && raw.trim() ? raw.trim() : null;\n+  const trimmed = trimNonEmpty(raw);\n   if (!trimmed) return null;\n   return trimmed.replace(/\\\\/g, \"/\").replace(/^\\.\\/+/, \"\").replace(/^\\/+/, \"\") || null;\n }\n"
     }
   ]
 }

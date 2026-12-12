@@ -11,6 +11,55 @@ const V1_PROMPT_FILES = [
   "prompts/oracle-arbitrate.md",
 ] as const;
 
+function validateUnifiedDiff(diff: string | undefined, targetFile: string | undefined): { readonly ok: boolean; readonly error?: string } {
+  if (!diff || !targetFile?.trim()) return { ok: false, error: "Missing diff or targetFile" };
+  const rawLines = diff.endsWith("\n") ? diff.slice(0, -1).split("\n") : diff.split("\n");
+  if (rawLines.length < 4) return { ok: false, error: "Diff has fewer than 4 lines" };
+  if (rawLines[0] !== `--- a/${targetFile}`) return { ok: false, error: `Invalid old file header: ${rawLines[0]}` };
+  if (rawLines[1] !== `+++ b/${targetFile}`) return { ok: false, error: `Invalid new file header: ${rawLines[1]}` };
+
+  let idx = 2;
+  let hunkCount = 0;
+  let changedLines = 0;
+  while (idx < rawLines.length) {
+    const header = rawLines[idx]!;
+    const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/.exec(header);
+    if (!m) return { ok: false, error: `Invalid hunk header at line ${idx + 1}: "${header}"` };
+    const expectedOld = m[2] !== undefined ? Number(m[2]) : 1;
+    const expectedNew = m[4] !== undefined ? Number(m[4]) : 1;
+    hunkCount += 1;
+    idx += 1;
+
+    let actualOld = 0;
+    let actualNew = 0;
+    while (idx < rawLines.length && !rawLines[idx]!.startsWith("@@ ")) {
+      const line = rawLines[idx]!;
+      const prefix = line[0];
+      if (prefix === " ") {
+        actualOld += 1;
+        actualNew += 1;
+      } else if (prefix === "-") {
+        actualOld += 1;
+        changedLines += 1;
+      } else if (prefix === "+") {
+        actualNew += 1;
+        changedLines += 1;
+      } else {
+        return { ok: false, error: `Invalid hunk body prefix at line ${idx + 1}: "${line}"` };
+      }
+      idx += 1;
+    }
+    if (actualOld !== expectedOld || actualNew !== expectedNew) {
+      return {
+        ok: false,
+        error: `Hunk ${hunkCount} line-count mismatch: declared -${expectedOld}/+${expectedNew}, actual -${actualOld}/+${actualNew}`,
+      };
+    }
+  }
+  if (hunkCount === 0 || changedLines === 0) return { ok: false, error: "Diff contains no changed lines" };
+  return { ok: true };
+}
+
 describe("v1 Quality Evals baseline & threshold scorer", () => {
   it("validates real unified diff fixtures and enforces baseline thresholds across control and candidate trials", () => {
     const tasks = baselineJson.tasks as readonly SeededBugTask[];
@@ -19,10 +68,7 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
     expect(tasks.filter((t) => !t.hasSeededBug).length).toBeGreaterThanOrEqual(3);
 
     for (const task of tasks) {
-      expect(task.targetFile?.trim().length, task.id).toBeGreaterThan(0);
-      expect(task.diff).toContain(`--- a/${task.targetFile}`);
-      expect(task.diff).toContain(`+++ b/${task.targetFile}`);
-      expect(task.diff).toMatch(/@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/);
+      expect(validateUnifiedDiff(task.diff, task.targetFile), task.id).toEqual({ ok: true });
       if (task.hasSeededBug) {
         expect(task.expectedCategory?.trim().length, task.id).toBeGreaterThan(0);
         expect(task.expectedDefect?.trim().length, task.id).toBeGreaterThan(10);
@@ -31,6 +77,20 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
         expect(task.expectedDefect).toBeNull();
       }
     }
+
+    const truncatedPatch = [
+      "--- a/src/example.ts",
+      "+++ b/src/example.ts",
+      "@@ -10,6 +10,6 @@",
+      " export function demo() {",
+      "-  return 1;",
+      "+  return 2;",
+      " }",
+      "",
+    ].join("\n");
+    const badValidation = validateUnifiedDiff(truncatedPatch, "src/example.ts");
+    expect(badValidation.ok).toBe(false);
+    expect(badValidation.error).toContain("line-count mismatch: declared -6/+6, actual -3/+3");
 
     const opts = thresholdsFromBaselinePp(baselineJson.thresholds, baselineJson.k_min_trials_per_cell);
     const goodTrials: EvalTrialResult[] = tasks.flatMap((t) => [
