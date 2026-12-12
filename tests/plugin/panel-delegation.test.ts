@@ -400,11 +400,13 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           listRepos: async (envName) => {
             if (envName === "ExactMatchRenamed") return [{ path: "/srv/renamed-checkout", name: "renamed-checkout" }];
             if (envName === "ChangedOriginStalePipe") return [{ path: "/srv/owlgate", name: "owlgate" }];
-            return [{ path: "/srv/service", name: "service" }];
+            return [{ path: "/srv/service", name: "service" }, { path: "/srv/missing", name: "missing" }, { path: "/srv/old", name: "old" }];
           },
           runRemote: async (envName, args) => {
             remoteCmds.push({ env: envName, args: [...args] });
             if (args[0] === "status") {
+              if (args.includes("/srv/missing")) return { ok: false, output: null, error: "INVALID_REPO_ROOT" };
+              if (args.includes("/srv/old")) return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { repo: null } } };
               const isRenamed = envName === "ExactMatchRenamed";
               const isChanged = envName === "ChangedOriginStalePipe";
               return {
@@ -469,6 +471,9 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
         syncRemoteHosts: true,
       })) as V1DelegationLeaseActionResult;
       expect(repoSync.ok).toBe(true);
+      for (const path of ["/srv/missing", "/srv/old"]) {
+        expect(remoteCmds.some((c) => c.args[0] === "status" && c.args.includes(path))).toBe(true);
+      }
       const exactGrant = remoteCmds.find((c) => c.env === "ExactMatchRenamed" && c.args[0] === "presence" && c.args[1] === "resting");
       expect(exactGrant?.args).toContain("--repo");
       expect(exactGrant?.args).toContain("--repo-root");

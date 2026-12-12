@@ -3859,6 +3859,32 @@ if (args[0] === "worktree" && args[1] === "list") {
     }
   });
 
+  it("omits a comparison without a base and counts changes against origin/HEAD locally", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-snapshot-base-"));
+    const repoRoot = join(dir, "checkout");
+    const fake = createFakeOrca({});
+    const snapshot = () => buildV1PanelSnapshot(fake.api, { repoRoot, v1DbPath: join(dir, "db.sqlite") });
+    try {
+      execFileSync("git", ["init", "-b", "feature", repoRoot], { stdio: "ignore" });
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: repoRoot, stdio: "ignore" });
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      git("commit", "--allow-empty", "-m", "init");
+      expect((await snapshot()).worktreeDiff).toBeUndefined();
+      git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+      git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+      expect((await snapshot()).worktreeDiff?.scope).toBe("clean");
+      writeFileSync(join(repoRoot, "a.txt"), "a\n");
+      git("add", ".");
+      git("commit", "-m", "add file");
+      expect((await snapshot()).worktreeDiff).toMatchObject({ scope: "branch", files: 1, added: 1 });
+      git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+      git("branch", "main", "HEAD~1");
+      git("tag", "main", "HEAD");
+      expect((await snapshot()).worktreeDiff).toMatchObject({ scope: "branch", files: 1, added: 1 });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("F4: authoritative project.list returning only hidden projects does not fall back to workspace.list, while Host API <1.7 falls back", async () => {
     clearOrcaEnvCaches();
     let workspaceListCalls = 0;

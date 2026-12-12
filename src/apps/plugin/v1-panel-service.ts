@@ -8,7 +8,7 @@ import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
-import { parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
+import { detectDefaultBranch, parseNumstatZ, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
@@ -578,7 +578,7 @@ function countBufferLines(buf: Buffer): number {
   return buf[buf.length - 1] === 0x0a ? count - 1 : count;
 }
 
-async function collectChangedFileStatsAsync(repoRoot: string): Promise<{ readonly changedFiles: readonly ChangedFileStat[]; readonly baseRef: string | null; readonly targetRef: "WORKING" | "HEAD" | null }> {
+async function collectChangedFileStatsAsync(repoRoot: string, requireKnownBase = false): Promise<{ readonly changedFiles: readonly ChangedFileStat[]; readonly baseRef: string | null; readonly targetRef: "WORKING" | "HEAD" | null }> {
   if ((await execGitAsync(repoRoot, ["status", "--porcelain"])).trim().length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
     const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
@@ -594,10 +594,9 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<{ readonl
   const allRefsRaw = await execGitAsync(repoRoot, ["for-each-ref", "--format=%(refname)\t%(symref)\t%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]).catch(() => "");
   const refMap = new Map<string, { readonly sym: string; readonly sha: string }>();
   for (const line of allRefsRaw.split(/\r?\n/)) { const [ref, sym = "", sha = ""] = line.split("\t"); if (ref) refMap.set(ref, { sym, sha }); }
-  const ohSym = refMap.get("refs/remotes/origin/HEAD")?.sym ?? "";
-  const branch =
-    (ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "") ||
-    ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) || ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) ||
+  const detected = detectDefaultBranch(new Map(Array.from(refMap, ([name, ref]) => [name, ref.sym])));
+  if (!detected && requireKnownBase) return { changedFiles: [], baseRef: null, targetRef: null };
+  const branch = detected ||
     (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
   let targetRef = branch;
   if (!branch.includes("/")) {
@@ -612,7 +611,8 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<{ readonl
       targetRef = !(await isAnc(localSha, remoteSha)) && (await isAnc(remoteSha, localSha)) ? branch : `refs/remotes/origin/${branch}`;
     }
   }
-  const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
+  const comparisonRef = requireKnownBase && targetRef === branch ? `refs/heads/${branch}` : targetRef;
+  const baseSha = (await execGitAsync(repoRoot, ["merge-base", comparisonRef, "HEAD"]).catch(() => "")).trim();
   const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
@@ -620,7 +620,8 @@ async function collectChangedFileStatsAsync(repoRoot: string): Promise<{ readonl
 async function collectWorktreeDiffSummaryAsync(worktreePath: string): Promise<WorktreeDiffSummaryView | null> {
   if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
   try {
-    const stats = await collectChangedFileStatsAsync(worktreePath);
+    const stats = await collectChangedFileStatsAsync(worktreePath, true);
+    if (!stats.targetRef) return null;
     if (stats.changedFiles.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
     return { worktreePath, scope: stats.targetRef === "WORKING" ? "working" : "branch", files: stats.changedFiles.length, added: stats.changedFiles.reduce((s, f) => s + f.added, 0), deleted: stats.changedFiles.reduce((s, f) => s + f.deleted, 0) };
   } catch { return null; }

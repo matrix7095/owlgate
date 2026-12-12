@@ -10505,6 +10505,15 @@ function resolveRepoRoot(cwd) {
   }
   return runGit(cwd, ["rev-parse", "--show-toplevel"]);
 }
+function detectDefaultBranch(refs) {
+  const originHead = refs.get("refs/remotes/origin/HEAD");
+  const prefix = "refs/remotes/origin/";
+  if (originHead?.startsWith(prefix) && originHead.length > prefix.length) return originHead.slice(prefix.length);
+  for (const root of ["refs/heads/", prefix]) {
+    for (const name of ["main", "master"]) if (refs.has(root + name)) return name;
+  }
+  return null;
+}
 function resolveDefaultBranch(cwd, fallbackBranch) {
   const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
   if (raw !== null) {
@@ -10513,12 +10522,8 @@ function resolveDefaultBranch(cwd, fallbackBranch) {
       const [refname, symref = ""] = line.split("	");
       if (refname) refs.set(refname, symref);
     }
-    const originHead = refs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) return name;
-    }
-    for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) for (const cand of ["main", "master"]) if (refs.has(`${prefix}${cand}`)) return cand;
+    const detected = detectDefaultBranch(refs);
+    if (detected) return detected;
   }
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
@@ -10534,23 +10539,8 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
         if (oid) oids.set(refname, oid);
       }
     }
-    let defaultBranch2 = null;
-    const originHead = symrefs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) defaultBranch2 = name;
-    }
-    if (!defaultBranch2) {
-      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
-        for (const cand of ["main", "master"]) {
-          if (symrefs.has(`${prefix}${cand}`)) {
-            defaultBranch2 = cand;
-            break;
-          }
-        }
-        if (defaultBranch2) break;
-      }
-    }
+    let defaultBranch2 = detectDefaultBranch(symrefs);
+    const source = defaultBranch2 ? {} : { fallback: true };
     if (!defaultBranch2) defaultBranch2 = fallbackBranch || (() => {
       try {
         return resolveCurrentBranch(cwd);
@@ -10562,11 +10552,11 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
       const localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null;
       const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
       if (localSha && remoteSha) {
-        return { defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
+        return { ...source, defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
       }
-      return { defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
+      return { ...source, defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
     }
-    return { defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
+    return { ...source, defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
   }
   const defaultBranch = fallbackBranch || (() => {
     try {
@@ -10575,7 +10565,7 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
       return null;
     }
   })() || "main";
-  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+  return { fallback: true, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
 }
 function readLinkedGitDirs(repoRoot) {
   try {
@@ -11928,7 +11918,7 @@ var SqliteV1Store = class {
       ["branch = ?", filter.branch],
       ["worktree_path = ?", filter.worktreePath ? normalizeWorktreePath(filter.worktreePath) : void 0],
       ["status = ?", filter.status],
-      ["updated_at >= ?", filter.sinceIso]
+      ["julianday(updated_at) >= julianday(?)", filter.sinceIso]
     ]) if (val) {
       clauses.push(clause);
       params.push(val);
@@ -11992,8 +11982,44 @@ var SqliteV1Store = class {
     const rows = status ? this.allRows("SELECT * FROM findings WHERE case_id = ? AND status = ? ORDER BY finding_id ASC", caseId, status) : this.allRows("SELECT * FROM findings WHERE case_id = ? ORDER BY finding_id ASC", caseId);
     return rows.map(mapFindingRow);
   }
+  reportPriorVerdicts(sinceIso) {
+    const rows = this.allRows(`
+      WITH evidence AS (
+        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority
+        FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round
+        WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human')
+          AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')
+      ) SELECT * FROM evidence WHERE priority = 1`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapRoundRow(row)]));
+  }
+  reportRounds(sinceIso) {
+    const rows = this.allRows(`
+      SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+      WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapRoundRow(row)]));
+  }
+  reportDecisionCases(sinceIso) {
+    const rows = this.allRows(`
+      SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id
+      WHERE julianday(d.created_at) >= julianday(?)`, sinceIso);
+    return new Map(rows.map((row) => [String(row["case_id"]), mapCaseRow(row)]));
+  }
+  reportWatchpoints(sinceIso) {
+    const rows = this.allRows(`
+      SELECT f.* FROM findings f JOIN cases c ON f.case_id = c.case_id
+      WHERE julianday(c.updated_at) >= julianday(?) AND c.kind = 'plan' AND f.status = 'open' AND f.severity = 'blocker'
+      ORDER BY f.finding_id`, sinceIso);
+    const byCase = /* @__PURE__ */ new Map();
+    for (const row of rows) {
+      const finding = mapFindingRow(row);
+      const list = byCase.get(finding.caseId) ?? [];
+      list.push(finding);
+      byCase.set(finding.caseId, list);
+    }
+    return byCase;
+  }
   listRubricStats(sinceIso) {
-    const sql = sinceIso ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND c.updated_at >= ? GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC" : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
+    const sql = sinceIso ? "SELECT f.rubric_id, COUNT(*) AS total, SUM(CASE WHEN f.status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN f.status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN f.status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN f.status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings f JOIN cases c ON c.case_id = f.case_id WHERE f.rubric_id IS NOT NULL AND f.rubric_id != '' AND julianday(c.updated_at) >= julianday(?) GROUP BY f.rubric_id ORDER BY total DESC, f.rubric_id ASC" : "SELECT rubric_id, COUNT(*) AS total, SUM(CASE WHEN status = 'overruled' THEN 1 ELSE 0 END) AS overruled, SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) AS resolved, SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open_cnt, SUM(CASE WHEN status = 'upheld' THEN 1 ELSE 0 END) AS upheld FROM findings WHERE rubric_id IS NOT NULL AND rubric_id != '' GROUP BY rubric_id ORDER BY total DESC, rubric_id ASC";
     const rows = sinceIso ? this.allRows(sql, sinceIso) : this.allRows(sql);
     return rows.map((r) => {
       const total = Number(r["total"] ?? 0);
@@ -12090,7 +12116,7 @@ var SqliteV1Store = class {
   listDelegationDecisions(filter = {}) {
     const clauses = [], params = [];
     if (filter.sinceIso) {
-      clauses.push("created_at >= ?");
+      clauses.push("julianday(created_at) >= julianday(?)");
       params.push(filter.sinceIso);
     }
     if (filter.reviewStatus) {
@@ -21325,7 +21351,7 @@ function countBufferLines(buf) {
   }
   return buf[buf.length - 1] === 10 ? count - 1 : count;
 }
-async function collectChangedFileStatsAsync(repoRoot) {
+async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) {
   if ((await execGitAsync(repoRoot, ["status", "--porcelain"])).trim().length > 0) {
     const byPath = /* @__PURE__ */ new Map();
     const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
@@ -21344,8 +21370,9 @@ async function collectChangedFileStatsAsync(repoRoot) {
     const [ref, sym = "", sha = ""] = line.split("	");
     if (ref) refMap.set(ref, { sym, sha });
   }
-  const ohSym = refMap.get("refs/remotes/origin/HEAD")?.sym ?? "";
-  const branch = (ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "") || ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) || ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) || (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
+  const detected = detectDefaultBranch(new Map(Array.from(refMap, ([name, ref]) => [name, ref.sym])));
+  if (!detected && requireKnownBase) return { changedFiles: [], baseRef: null, targetRef: null };
+  const branch = detected || (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
   let targetRef = branch;
   if (!branch.includes("/")) {
     let [localSha, remoteSha] = [refMap.get(`refs/heads/${branch}`)?.sha ?? "", refMap.get(`refs/remotes/origin/${branch}`)?.sha ?? ""];
@@ -21363,14 +21390,16 @@ async function collectChangedFileStatsAsync(repoRoot) {
       targetRef = !await isAnc(localSha, remoteSha) && await isAnc(remoteSha, localSha) ? branch : `refs/remotes/origin/${branch}`;
     }
   }
-  const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
+  const comparisonRef = requireKnownBase && targetRef === branch ? `refs/heads/${branch}` : targetRef;
+  const baseSha = (await execGitAsync(repoRoot, ["merge-base", comparisonRef, "HEAD"]).catch(() => "")).trim();
   const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
   if (!worktreePath || !existsSync17(join15(worktreePath, ".git"))) return null;
   try {
-    const stats = await collectChangedFileStatsAsync(worktreePath);
+    const stats = await collectChangedFileStatsAsync(worktreePath, true);
+    if (!stats.targetRef) return null;
     if (stats.changedFiles.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
     return { worktreePath, scope: stats.targetRef === "WORKING" ? "working" : "branch", files: stats.changedFiles.length, added: stats.changedFiles.reduce((s, f) => s + f.added, 0), deleted: stats.changedFiles.reduce((s, f) => s + f.deleted, 0) };
   } catch {
