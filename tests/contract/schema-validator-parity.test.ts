@@ -110,6 +110,11 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
           resolved_prior_ids: [],
         },
         { verdict: "BLOCK", head_sha: "😀😀😀😀😀😀", summary: "6 emojis", findings: [], resolved_prior_ids: [] },
+        { verdict: "BLOCK", head_sha: "😀😀😀😀😀😀😀", summary: "7 emojis pass minLength 7", findings: [], resolved_prior_ids: [] },
+        { verdict: "BLOCK", head_sha: "😀".repeat(40), summary: "40 emojis pass maxLength 40", findings: [], resolved_prior_ids: [] },
+        { verdict: "BLOCK", head_sha: "😀".repeat(41), summary: "41 emojis fail maxLength 40", findings: [], resolved_prior_ids: [] },
+        { verdict: "BLOCK", head_sha: `${"😀".repeat(21)}${"a".repeat(19)}`, summary: "40 mixed code points (61 UTF-16 units)", findings: [], resolved_prior_ids: [] },
+        { verdict: "BLOCK", head_sha: `${"😀".repeat(21)}${"a".repeat(20)}`, summary: "41 mixed code points (62 UTF-16 units)", findings: [], resolved_prior_ids: [] },
         { verdict: "BLOCK", head_sha: "abcdef", summary: "short sha", findings: [], resolved_prior_ids: [] },
         { verdict: "BLOCK", head_sha: "abcdef1234", summary: "bad line", findings: [{ id: "F1", severity: "major", file: null, line: 0, claim: "c", evidence: "e", repro: null, prior_id: null }], resolved_prior_ids: [] },
       ],
@@ -146,4 +151,23 @@ describe("Generated contract validators match Ajv strict Draft-07 semantics", ()
       }
     });
   }
+
+  it("keeps policy.schema.json and policy-overlay.schema.json definitions and top-level properties synchronized", () => {
+    type SchemaDoc = { properties: Record<string, unknown>; definitions: Record<string, unknown> };
+    const policy = JSON.parse(readFileSync(join(SCHEMAS_DIR, "policy.schema.json"), "utf8")) as SchemaDoc;
+    const overlay = JSON.parse(readFileSync(join(SCHEMAS_DIR, "policy-overlay.schema.json"), "utf8")) as SchemaDoc;
+    const norm = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(norm);
+      if (!node || typeof node !== "object") return node;
+      return Object.fromEntries(
+        Object.entries(node as Record<string, unknown>).map(([k, v]) => [
+          k,
+          k === "$ref" && typeof v === "string" ? v.replace("#/definitions/Overlay", "#/definitions/") : norm(v),
+        ]),
+      );
+    };
+    expect(Object.keys(overlay.properties).sort()).toEqual(Object.keys(policy.properties).sort());
+    const mapped = Object.fromEntries(Object.entries(overlay.definitions).map(([k, v]) => [k.replace(/^Overlay/, ""), norm(v)]));
+    expect(mapped).toEqual(policy.definitions);
+  });
 });
