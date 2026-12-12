@@ -51,8 +51,11 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(resolveOriginUrl(wt)).toBe("https://github.com/example/fast-path.git");
 
       const primaryHook = installPrePushHook(wt);
-      expect(inspectPrePushHook(repo)).toEqual({ installed: true, path: primaryHook.path });
-      expect(inspectPrePushHook(wt)).toEqual(inspectPrePushHook(repo));
+      for (const root of [repo, wt]) {
+        const hook = inspectPrePushHook(root);
+        expect(hook.installed).toBe(true);
+        expect(realpathSync(hook.path)).toBe(realpathSync(primaryHook.path));
+      }
       runGit(repo, ["config", "core.hooksPath", "custom-hooks"]);
       const custom = installPrePushHook(wt);
       expect(realpathSync(custom.path)).toBe(realpathSync(join(wt, "custom-hooks", "pre-push")));
