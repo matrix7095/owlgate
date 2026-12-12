@@ -1,7 +1,7 @@
 // AUTO-GENERATED FROM contracts/schemas/*.schema.json
 // DO NOT EDIT BY HAND. Run `pnpm run contracts:generate` instead.
 
-export * from "./types.generated.js";
+export type * from "./types.generated.js";
 import {
   validateCliOutput as raw_validateCliOutput,
   validateOracleConclusion as raw_validateOracleConclusion,

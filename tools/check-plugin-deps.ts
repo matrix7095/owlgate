@@ -20,6 +20,18 @@ export interface PluginDepCheckResult {
   readonly violations: readonly PluginDepViolation[];
 }
 
+export function extractLexicalJsSpecifiers(text: string): readonly { readonly specifier: string; readonly pos: number }[] {
+  const sf = ts.createSourceFile("module.mjs", text, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS);
+  const out: { readonly specifier: string; readonly pos: number }[] = [];
+  const visit = (n: ts.Node): void => {
+    if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push({ specifier: n.moduleSpecifier.text, pos: n.moduleSpecifier.getStart(sf) });
+    else if (ts.isCallExpression(n) && n.arguments[0] && ts.isStringLiteral(n.arguments[0]) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require"))) out.push({ specifier: n.arguments[0].text, pos: n.arguments[0].getStart(sf) });
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 function isAllowedExternalSpecifier(spec: string): boolean {
   return spec.startsWith("node:") || spec === "orca" || spec.startsWith("orca/");
 }

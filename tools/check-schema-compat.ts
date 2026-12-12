@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
@@ -34,28 +35,84 @@ function schemaTypesEqual(prevType: unknown, nextType: unknown): boolean {
   return JSON.stringify(prevType) === JSON.stringify(nextType);
 }
 
-export function diffSchemas(
-  schemaName: string,
-  prev: JsonObj,
-  next: JsonObj,
-  path = "#",
-): SchemaBreakingChange[] {
-  const issues: SchemaBreakingChange[] = [];
+function resolveLocalRef(node: JsonObj, root: JsonObj): JsonObj | null {
+  let cur: JsonObj = node;
+  const defs = isObj(root["definitions"]) ? root["definitions"] : null, seenRefs = new Set<string>();
+  while (typeof cur["$ref"] === "string") {
+    const ref = cur["$ref"];
+    if (!ref.startsWith("#/definitions/") || seenRefs.has(ref)) return null;
+    seenRefs.add(ref);
+    const target = defs?.[ref.slice("#/definitions/".length)];
+    if (!isObj(target)) return null;
+    cur = target;
+  }
+  return cur;
+}
 
-  if (prev["type"] !== undefined && !schemaTypesEqual(prev["type"], next["type"])) {
-    issues.push({
-      schema: schemaName,
-      path,
-      reason: `type changed from ${JSON.stringify(prev["type"])} to ${JSON.stringify(next["type"])}`,
-    });
+function matchJsonType(v: unknown, t: string): boolean {
+  return (t === "null" && v === null) || (t === "boolean" && typeof v === "boolean") || (t === "string" && typeof v === "string") || (t === "number" && typeof v === "number" && Number.isFinite(v)) || (t === "integer" && typeof v === "number" && Number.isInteger(v)) || (t === "array" && Array.isArray(v)) || (t === "object" && isObj(v));
+}
+
+function schemaAcceptsValue(val: unknown, rawNode: JsonObj, root: JsonObj, seen: Set<JsonObj> = new Set()): boolean {
+  const s = resolveLocalRef(rawNode, root);
+  if (!s || seen.has(s)) return false;
+  seen.add(s);
+  const types = s["type"] === undefined ? null : normalizeSchemaTypes(s["type"]);
+  if ((s["type"] !== undefined && (!types || !types.some((t) => matchJsonType(val, t)))) || (s["const"] !== undefined && !isDeepStrictEqual(s["const"], val)) || (Array.isArray(s["enum"]) && !s["enum"].some((x) => isDeepStrictEqual(x, val)))) return false;
+  if (typeof val === "number" && ((typeof s["minimum"] === "number" && val < s["minimum"]) || (typeof s["maximum"] === "number" && val > s["maximum"]))) return false;
+  if (typeof val === "string" && ((typeof s["minLength"] === "number" && [...val].length < s["minLength"]) || (typeof s["maxLength"] === "number" && [...val].length > s["maxLength"]) || (typeof s["pattern"] === "string" && !new RegExp(s["pattern"], "u").test(val)))) return false;
+  if (Array.isArray(val) && ((typeof s["minItems"] === "number" && val.length < s["minItems"]) || (isObj(s["items"]) && !val.every((item) => schemaAcceptsValue(item, s["items"] as JsonObj, root))))) return false;
+  if (isObj(val)) {
+    const keys = Object.keys(val), props = isObj(s["properties"]) ? s["properties"] : {};
+    if ((typeof s["minProperties"] === "number" && keys.length < s["minProperties"]) || (Array.isArray(s["required"]) && s["required"].some((k) => typeof k === "string" && !Object.hasOwn(val, k))) || (isObj(s["propertyNames"]) && !keys.every((k) => schemaAcceptsValue(k, s["propertyNames"] as JsonObj, root)))) return false;
+    for (const k of keys) if (isObj(props[k]) ? !schemaAcceptsValue(val[k], props[k] as JsonObj, root) : s["additionalProperties"] === false || (isObj(s["additionalProperties"]) && !schemaAcceptsValue(val[k], s["additionalProperties"] as JsonObj, root))) return false;
+  }
+  return (!Array.isArray(s["anyOf"]) || s["anyOf"].some((b) => isObj(b) && schemaAcceptsValue(val, b, root, new Set(seen)))) && (!Array.isArray(s["oneOf"]) || s["oneOf"].filter((b) => isObj(b) && schemaAcceptsValue(val, b, root, new Set(seen))).length === 1);
+}
+
+export function diffSchemas(schemaName: string, rawPrev: JsonObj, rawNext: JsonObj, path = "#", rootPrev: JsonObj = rawPrev, rootNext: JsonObj = rawNext, seen: WeakMap<JsonObj, WeakSet<JsonObj>> = new WeakMap()): SchemaBreakingChange[] {
+  const issues: SchemaBreakingChange[] = [];
+  let defsChecked = false;
+  const sub = (p: JsonObj, n: JsonObj, sp: string) => issues.push(...diffSchemas(schemaName, p, n, sp, rootPrev, rootNext, seen));
+  const checkRootDefs = (): void => {
+    if (defsChecked || path !== "#" || !isObj(rawPrev["definitions"])) return;
+    defsChecked = true;
+    const nextDefs = isObj(rawNext["definitions"]) ? rawNext["definitions"] : {};
+    for (const [defName, prevDef] of Object.entries(rawPrev["definitions"])) {
+      if (!isObj(nextDefs[defName])) issues.push({ schema: schemaName, path: `${path}.definitions.${defName}`, reason: `definition "${defName}" deleted` });
+      else if (isObj(prevDef)) sub(prevDef, nextDefs[defName], `${path}.definitions.${defName}`);
+    }
+  };
+  const prevRef = typeof rawPrev["$ref"] === "string" ? rawPrev["$ref"] : null, nextRef = typeof rawNext["$ref"] === "string" ? rawNext["$ref"] : null;
+  const prev = resolveLocalRef(rawPrev, rootPrev), next = resolveLocalRef(rawNext, rootNext);
+  if (!next || !prev) {
+    if (prevRef !== nextRef) issues.push({ schema: schemaName, path, reason: `$ref changed from ${JSON.stringify(prevRef)} to ${JSON.stringify(nextRef)}` });
+    checkRootDefs(); return issues;
+  }
+  if (seen.get(prev)?.has(next)) { checkRootDefs(); return issues; }
+  if (!seen.get(prev)) seen.set(prev, new WeakSet());
+  seen.get(prev)!.add(next);
+  if (prev["const"] !== undefined) {
+    if (next["const"] !== undefined && !isDeepStrictEqual(prev["const"], next["const"])) issues.push({ schema: schemaName, path, reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}` });
+    else if (next["const"] === undefined && !schemaAcceptsValue(prev["const"], next, rootNext)) issues.push({ schema: schemaName, path, reason: `const ${JSON.stringify(prev["const"])} excluded by replacement schema` });
+    checkRootDefs(); return issues;
   }
 
-  if (prev["const"] !== undefined && JSON.stringify(prev["const"]) !== JSON.stringify(next["const"])) {
-    issues.push({
-      schema: schemaName,
-      path,
-      reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}`,
-    });
+  if (prev["type"] !== undefined && next["type"] !== undefined && !schemaTypesEqual(prev["type"], next["type"])) {
+    const pN = normalizeSchemaTypes(prev["type"]), nN = normalizeSchemaTypes(next["type"]);
+    if (!(pN && nN && pN.every((t) => nN.includes(t)))) {
+      issues.push({
+        schema: schemaName,
+        path,
+        reason: `type changed from ${JSON.stringify(prev["type"])} to ${JSON.stringify(next["type"])}`,
+      });
+    }
+  } else if (prev["type"] === undefined && next["type"] !== undefined && prev["const"] === undefined && prev["enum"] === undefined && prev["oneOf"] === undefined && prev["anyOf"] === undefined) {
+    issues.push({ schema: schemaName, path, reason: `type constraint ${JSON.stringify(next["type"])} added` });
+  }
+
+  if (prev["const"] === undefined && next["const"] !== undefined) {
+    issues.push({ schema: schemaName, path, reason: `const constraint ${JSON.stringify(next["const"])} added` });
   }
 
   if (Array.isArray(prev["enum"])) {
@@ -73,6 +130,8 @@ export function diffSchemas(
         }
       }
     }
+  } else if (prev["const"] === undefined && Array.isArray(next["enum"])) {
+    issues.push({ schema: schemaName, path, reason: "enum constraint added" });
   }
 
   if (prev["additionalProperties"] !== false && next["additionalProperties"] === false) {
@@ -81,6 +140,10 @@ export function diffSchemas(
       path,
       reason: "additionalProperties tightened to false",
     });
+  } else if ((prev["additionalProperties"] === undefined || prev["additionalProperties"] === true) && isObj(next["additionalProperties"])) {
+    issues.push({ schema: schemaName, path, reason: "additionalProperties tightened to schema" });
+  } else if (isObj(prev["additionalProperties"]) && isObj(next["additionalProperties"])) {
+    sub(prev["additionalProperties"], next["additionalProperties"], `${path}.additionalProperties`);
   }
 
   if (typeof prev["minLength"] === "number" && typeof next["minLength"] === "number" && next["minLength"] > prev["minLength"]) {
@@ -95,13 +158,19 @@ export function diffSchemas(
   if (typeof prev["maximum"] === "number" && typeof next["maximum"] === "number" && next["maximum"] < prev["maximum"]) {
     issues.push({ schema: schemaName, path, reason: `maximum decreased (${prev["maximum"]} -> ${next["maximum"]})` });
   }
-  if (typeof prev["pattern"] === "string" && next["pattern"] !== prev["pattern"]) {
+  for (const kw of ["minItems", "minProperties"] as const) if (typeof prev[kw] === "number" && typeof next[kw] === "number" && next[kw] > prev[kw]) issues.push({ schema: schemaName, path, reason: `${kw} increased (${prev[kw]} -> ${next[kw]})` });
+  for (const kw of ["minLength", "minimum", "minItems", "minProperties", "maxLength", "maximum"] as const) if (prev[kw] === undefined && typeof next[kw] === "number" && (kw === "minimum" || kw === "maxLength" || kw === "maximum" || next[kw] > 0)) issues.push({ schema: schemaName, path, reason: `${kw} constraint added (${next[kw]})` });
+  if (typeof prev["pattern"] === "string" && typeof next["pattern"] === "string" && next["pattern"] !== prev["pattern"]) {
     issues.push({
       schema: schemaName,
       path,
       reason: `pattern changed from ${JSON.stringify(prev["pattern"])} to ${JSON.stringify(next["pattern"])}`,
     });
+  } else if (prev["pattern"] === undefined && typeof next["pattern"] === "string") {
+    issues.push({ schema: schemaName, path, reason: `pattern constraint ${JSON.stringify(next["pattern"])} added` });
   }
+  if (prev["propertyNames"] === undefined && isObj(next["propertyNames"])) issues.push({ schema: schemaName, path, reason: "propertyNames constraint added" });
+  else if (isObj(prev["propertyNames"]) && isObj(next["propertyNames"])) sub(prev["propertyNames"], next["propertyNames"], `${path}.propertyNames`);
 
   const prevReq = new Set(Array.isArray(prev["required"]) ? (prev["required"] as string[]) : []);
   const nextReq = Array.isArray(next["required"]) ? (next["required"] as string[]) : [];
@@ -126,28 +195,41 @@ export function diffSchemas(
           reason: `property "${propName}" deleted`,
         });
       } else if (isObj(prevProp)) {
-        issues.push(...diffSchemas(schemaName, prevProp, nextProp, `${path}.properties.${propName}`));
+        sub(prevProp, nextProp, `${path}.properties.${propName}`);
       }
     }
   }
 
-  if (isObj(prev["definitions"]) && isObj(next["definitions"])) {
-    for (const [defName, prevDef] of Object.entries(prev["definitions"])) {
-      const nextDef = next["definitions"][defName];
-      if (!isObj(nextDef)) {
-        issues.push({
-          schema: schemaName,
-          path: `${path}.definitions.${defName}`,
-          reason: `definition "${defName}" deleted`,
-        });
-      } else if (isObj(prevDef)) {
-        issues.push(...diffSchemas(schemaName, prevDef, nextDef, `${path}.definitions.${defName}`));
-      }
+  if (isObj(next["dependencies"])) {
+    const prevDeps = isObj(prev["dependencies"]) ? prev["dependencies"] : {};
+    for (const [depKey, nextDep] of Object.entries(next["dependencies"])) {
+      const prevDep = prevDeps[depKey], depPath = `${path}.dependencies.${depKey}`;
+      if (prevDep === undefined) issues.push({ schema: schemaName, path: depPath, reason: `dependency "${depKey}" added` });
+      else if (Array.isArray(prevDep) && Array.isArray(nextDep)) {
+        for (const rk of nextDep) if (typeof rk === "string" && !prevDep.includes(rk)) issues.push({ schema: schemaName, path: depPath, reason: `dependent required field "${rk}" added` });
+      } else if (isObj(prevDep) && isObj(nextDep)) sub(prevDep, nextDep, depPath);
     }
   }
+
+  checkRootDefs();
 
   if (isObj(prev["items"]) && isObj(next["items"])) {
-    issues.push(...diffSchemas(schemaName, prev["items"], next["items"], `${path}.items`));
+    sub(prev["items"], next["items"], `${path}.items`);
+  } else if (prev["items"] === undefined && isObj(next["items"])) {
+    issues.push({ schema: schemaName, path: `${path}.items`, reason: "items schema constraint added" });
+  }
+
+  for (const kw of ["oneOf", "anyOf"] as const) {
+    if (prev[kw] === undefined && Array.isArray(next[kw])) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `${kw} constraint added` });
+    else if (Array.isArray(prev[kw])) {
+      const nb = next[kw];
+      if (!Array.isArray(nb)) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `${kw} constraint removed or replaced incompatibly` });
+      else {
+        if (nb.length < prev[kw].length) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `${kw} branches reduced (${prev[kw].length} -> ${nb.length})` });
+        const nextRefs = new Set(nb.map((b) => (isObj(b) && typeof b["$ref"] === "string" ? b["$ref"] : null)).filter(Boolean));
+        for (const b of prev[kw]) if (isObj(b) && typeof b["$ref"] === "string" && !nextRefs.has(b["$ref"])) issues.push({ schema: schemaName, path: `${path}.${kw}`, reason: `branch $ref ${JSON.stringify(b["$ref"])} removed from ${kw}` });
+      }
+    }
   }
 
   return issues;
@@ -264,19 +346,17 @@ export function readGitSchemas(repoRoot: string, ref: string): Map<string, JsonO
   return out;
 }
 
-function main(): void {
-  const baseRef = findComparisonRef(ROOT);
+export function runSchemaCompatCheck(repoRoot: string = ROOT): { readonly ok: boolean; readonly summary: string; readonly errors: readonly string[] } {
+  const baseRef = findComparisonRef(repoRoot);
   if (!baseRef) {
-    console.log("OK: No prior release tag or base ref yet; schema compatibility baseline established.");
-    return;
+    return { ok: true, summary: "OK: No prior release tag or base ref yet; schema compatibility baseline established.", errors: [] };
   }
-  const prevSchemas = readGitSchemas(ROOT, baseRef);
+  const prevSchemas = readGitSchemas(repoRoot, baseRef);
   if (prevSchemas.size === 0) {
-    console.log(`OK: No schemas present at ${baseRef}; skipping compat diff.`);
-    return;
+    return { ok: true, summary: `OK: No schemas present at ${baseRef}; skipping compat diff.`, errors: [] };
   }
 
-  const schemasDir = join(ROOT, "contracts", "schemas");
+  const schemasDir = join(repoRoot, "contracts", "schemas");
   const breaking: SchemaBreakingChange[] = [];
 
   for (const [file, prev] of prevSchemas) {
@@ -290,41 +370,32 @@ function main(): void {
   }
 
   if (breaking.length === 0) {
-    console.log(`OK: All schemas backward-compatible against ${baseRef}.`);
-    return;
+    return { ok: true, summary: `OK: All schemas backward-compatible against ${baseRef}.`, errors: [] };
   }
 
-  const currentVersion = readPackageVersion(ROOT);
-  const baseVersion = resolveBaseVersion(ROOT, baseRef);
+  const currentVersion = readPackageVersion(repoRoot);
+  const baseVersion = resolveBaseVersion(repoRoot, baseRef);
   const coverage = isBreakingSchemaChangeCovered({
-    changesetDir: join(ROOT, ".changeset"),
+    changesetDir: join(repoRoot, ".changeset"),
     baseVersion,
     currentVersion,
   });
 
   if (coverage.covered) {
-    if (coverage.reason === "major-changeset") {
-      console.log(
-        `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by major changeset.`,
-      );
-    } else {
-      console.log(
-        `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, covered by consumed major version bump (${baseVersion} -> ${currentVersion}).`,
-      );
-    }
-    return;
+    const detail = coverage.reason === "major-changeset" ? "covered by major changeset" : `covered by consumed major version bump (${baseVersion} -> ${currentVersion})`;
+    return { ok: true, summary: `OK: ${breaking.length} breaking schema change(s) detected against ${baseRef}, ${detail}.`, errors: [] };
   }
 
-  console.error(
-    `ERROR: Breaking schema changes detected against ${baseRef} without a major changeset or major version bump:`,
-  );
-  for (const b of breaking) {
-    console.error(`  - ${b.schema} (${b.path}): ${b.reason}`);
-  }
-  console.error('Run `pnpm run changeset` and mark "owlgate": major, plus attach an ADR.');
-  process.exit(1);
+  return { ok: false, summary: `ERROR: Breaking schema changes detected against ${baseRef} without a major changeset or major version bump:`, errors: breaking.map((b) => `${b.schema} (${b.path}): ${b.reason}`) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main();
+  const res = runSchemaCompatCheck(ROOT);
+  if (!res.ok) {
+    console.error(res.summary);
+    for (const e of res.errors) console.error(`  - ${e}`);
+    console.error('Run `pnpm run changeset` and mark "owlgate": major, plus attach an ADR.');
+    process.exit(1);
+  }
+  console.log(res.summary);
 }
