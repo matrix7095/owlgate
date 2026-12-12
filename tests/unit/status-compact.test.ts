@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { runGit, resolveDefaultBranchAndTarget } from "../../src/adapters/git/index.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +19,42 @@ afterEach(() => {
 });
 
 describe("owlgate status --compact and stdout pipe drain", () => {
+  it("distinguishes unknown bases from clean checkouts and respects explicit repo scope", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-scope-"));
+    tempDirs.push(dir);
+    const cwd = join(dir, "checkout");
+    const ctx = { cwd, v1DbPath: join(dir, "cases.sqlite") };
+    const status = (...args: string[]) => handleV1Status(parseCliArgs(["status", ...args]), ctx);
+    runGit(dir, ["init", "-b", "feature", cwd]);
+    runGit(cwd, ["config", "user.name", "Tester"]);
+    runGit(cwd, ["config", "user.email", "test@example.com"]);
+    for (const args of [["--repo-root", dir], ["--repo-root", join(dir, "missing")], ["--repo-root"], ["--repo-root="]]) {
+      expect(status(...args)).toMatchObject({ exitCode: 2, output: { ok: false } });
+    }
+    const all = status("--repo-root", dir, "--all", "--include-policy", "--compact");
+    expect(all.output.data?.["repoRoot"]).toBeNull();
+    expect(all.output.warnings?.length).toBeGreaterThan(0);
+    expect(status().output.data?.["worktreeDiff"]).toBeUndefined();
+    runGit(cwd, ["commit", "--allow-empty", "-m", "initial"]);
+    expect(resolveDefaultBranchAndTarget(cwd)).toMatchObject({ fallback: true, targetRef: "feature" });
+    expect(status().output.data?.["worktreeDiff"]).toBeUndefined();
+    expect(status().output.warnings?.length).toBeGreaterThan(0);
+    runGit(cwd, ["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    runGit(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+    expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "clean" });
+    for (const file of ["a.ts", "b.ts"]) writeFileSync(join(cwd, file), "line\n");
+    expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "working", files: 2 });
+    runGit(cwd, ["add", "."]);
+    runGit(cwd, ["commit", "-m", "two files"]);
+    expect(runGit(cwd, ["diff", "--shortstat", "origin/HEAD...HEAD"])).toContain("2 files");
+    expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "branch", files: 2, added: 2 });
+    runGit(cwd, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    for (const name of ["master", "main"]) {
+      runGit(cwd, ["branch", name, "HEAD~1"]);
+      expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "branch", files: 2 });
+    }
+  });
+
   it("omits redundant reviewers/oracles, caps pipelines/steps/findings, keeps urgent/active pipelines, and preserves totals", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-compact-"));
     tempDirs.push(dir);

@@ -87,6 +87,8 @@ owlgate why HEAD
 
 `0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
 
+`owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
+
 ## Orca Plugin Panel
 
 The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):

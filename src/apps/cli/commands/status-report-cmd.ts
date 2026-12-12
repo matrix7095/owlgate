@@ -5,7 +5,7 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
+import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
@@ -30,19 +30,25 @@ function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDi
   if (porcelain.trim().length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
     const hasHead = runGitQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"]) !== null;
-    for (const s of parseNumstatZ(runGitQuiet(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]) ?? "")) {
+    const diff = runGitQuiet(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
+    const other = runGitQuiet(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]);
+    if (diff === null || other === null) return null;
+    for (const s of parseNumstatZ(diff)) {
       const prev = byPath.get(s.path);
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
-    for (const rel of (runGitQuiet(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]) ?? "").split("\0").filter(Boolean)) {
+    for (const rel of other.split("\0").filter(Boolean)) {
       if (!byPath.has(rel)) byPath.set(rel, { added: countFileLines(join(worktreePath, rel)), deleted: 0 });
     }
     return { worktreePath, scope: "working", files: byPath.size, ...sum(byPath.values()) };
   }
-  const baseRef = ["refs/remotes/origin/main", "refs/heads/main", "refs/remotes/origin/master", "refs/heads/master"]
-    .find((r) => runGitQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", r]) !== null);
-  const baseSha = baseRef ? (runGitQuiet(worktreePath, ["merge-base", baseRef, "HEAD"]) ?? "").trim() : "";
-  const stats = baseSha ? parseNumstatZ(runGitQuiet(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]) ?? "") : [];
+  const target = resolveDefaultBranchAndTarget(worktreePath);
+  if (target.fallback) return null;
+  let baseSha: string;
+  try { baseSha = getMergeBase(worktreePath, target.targetRef); } catch { return null; }
+  const diff = runGitQuiet(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
+  if (diff === null) return null;
+  const stats = parseNumstatZ(diff);
   return stats.length === 0 ? { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 } : { worktreePath, scope: "branch", files: stats.length, ...sum(stats) };
 }
 
@@ -67,6 +73,10 @@ export function handleV1Status(
   return withV1Store(ctx, (store) => {
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const requestedRepoRoot = stringFlag(args.flags, "repo-root");
+    const warnings: string[] = [];
+    if (args.flags.has("repo-root") && !requestedRepoRoot?.trim()) {
+      return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
+    }
     let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
     try {
       resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
@@ -76,7 +86,14 @@ export function handleV1Status(
       if (originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) {
         verifiedOriginRepo = slug;
       }
-    } catch { resolvedRepoRoot = null; repoFilter = null; verifiedOriginRepo = null; }
+    } catch {
+      resolvedRepoRoot = null; repoFilter = null; verifiedOriginRepo = null;
+      if (requestedRepoRoot) {
+        const msg = `Cannot resolve repository at "${requestedRepoRoot}".`;
+        if (!includeAll) return errorOutput("status", "INVALID_REPO_ROOT", msg, 2);
+        warnings.push(msg + " Showing all repositories without a selected repository.");
+      }
+    }
 
     const allCases = store.listCases(repoFilter ? { repo: repoFilter, limit: 100 } : { limit: 100 });
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
@@ -148,6 +165,8 @@ export function handleV1Status(
       ...(oracles.length ? oracles.map((o) => `  - [${o["kind"]}] ${(o["planPath"] as string | null) ?? (o["branch"] as string | null) ?? o["caseId"]} -> ${o["status"]} ${(o["model"] as string | null) ?? "-"} (${o["caseId"]})`) : ["  (none)"]),
     ];
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
+    if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
+    for (const warning of warnings) lines.push(`Warning: ${warning}`);
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
@@ -158,7 +177,7 @@ export function handleV1Status(
         ...(globalPolicyPayload ? { globalPolicy: globalPolicyPayload } : {}),
         ...(rubricsCatalogPayload ? { rubricsCatalog: rubricsCatalogPayload } : {}),
         ...(rubricsWarningsPayload ? { rubricsWarnings: rubricsWarningsPayload } : {}),
-      }),
+      }, warnings),
       plainText: `${lines.join("\n")}\n`,
     };
   });

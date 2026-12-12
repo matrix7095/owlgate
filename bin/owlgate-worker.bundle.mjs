@@ -10505,6 +10505,15 @@ function resolveRepoRoot(cwd) {
   }
   return runGit(cwd, ["rev-parse", "--show-toplevel"]);
 }
+function detectDefaultBranch(refs) {
+  const originHead = refs.get("refs/remotes/origin/HEAD");
+  const prefix = "refs/remotes/origin/";
+  if (originHead?.startsWith(prefix) && originHead.length > prefix.length) return originHead.slice(prefix.length);
+  for (const root of ["refs/heads/", prefix]) {
+    for (const name of ["main", "master"]) if (refs.has(root + name)) return name;
+  }
+  return null;
+}
 function resolveDefaultBranch(cwd, fallbackBranch) {
   const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
   if (raw !== null) {
@@ -10513,12 +10522,8 @@ function resolveDefaultBranch(cwd, fallbackBranch) {
       const [refname, symref = ""] = line.split("	");
       if (refname) refs.set(refname, symref);
     }
-    const originHead = refs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) return name;
-    }
-    for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) for (const cand of ["main", "master"]) if (refs.has(`${prefix}${cand}`)) return cand;
+    const detected = detectDefaultBranch(refs);
+    if (detected) return detected;
   }
   return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
 }
@@ -10534,23 +10539,8 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
         if (oid) oids.set(refname, oid);
       }
     }
-    let defaultBranch2 = null;
-    const originHead = symrefs.get("refs/remotes/origin/HEAD");
-    if (originHead?.startsWith("refs/remotes/origin/")) {
-      const name = originHead.slice("refs/remotes/origin/".length);
-      if (name) defaultBranch2 = name;
-    }
-    if (!defaultBranch2) {
-      for (const prefix of ["refs/heads/", "refs/remotes/origin/"]) {
-        for (const cand of ["main", "master"]) {
-          if (symrefs.has(`${prefix}${cand}`)) {
-            defaultBranch2 = cand;
-            break;
-          }
-        }
-        if (defaultBranch2) break;
-      }
-    }
+    let defaultBranch2 = detectDefaultBranch(symrefs);
+    const source = defaultBranch2 ? {} : { fallback: true };
     if (!defaultBranch2) defaultBranch2 = fallbackBranch || (() => {
       try {
         return resolveCurrentBranch(cwd);
@@ -10562,11 +10552,11 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
       const localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null;
       const remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
       if (localSha && remoteSha) {
-        return { defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
+        return { ...source, defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) };
       }
-      return { defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
+      return { ...source, defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
     }
-    return { defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
+    return { ...source, defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
   }
   const defaultBranch = fallbackBranch || (() => {
     try {
@@ -10575,7 +10565,7 @@ function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
       return null;
     }
   })() || "main";
-  return { defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+  return { fallback: true, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
 }
 function readLinkedGitDirs(repoRoot) {
   try {
@@ -21179,7 +21169,7 @@ function countBufferLines(buf) {
   }
   return buf[buf.length - 1] === 10 ? count - 1 : count;
 }
-async function collectChangedFileStatsAsync(repoRoot) {
+async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) {
   if ((await execGitAsync(repoRoot, ["status", "--porcelain"])).trim().length > 0) {
     const byPath = /* @__PURE__ */ new Map();
     const hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
@@ -21198,8 +21188,9 @@ async function collectChangedFileStatsAsync(repoRoot) {
     const [ref, sym = "", sha = ""] = line.split("	");
     if (ref) refMap.set(ref, { sym, sha });
   }
-  const ohSym = refMap.get("refs/remotes/origin/HEAD")?.sym ?? "";
-  const branch = (ohSym.startsWith("refs/remotes/origin/") ? ohSym.slice("refs/remotes/origin/".length) : "") || ["main", "master"].find((c) => refMap.has(`refs/heads/${c}`)) || ["main", "master"].find((c) => refMap.has(`refs/remotes/origin/${c}`)) || (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
+  const detected = detectDefaultBranch(new Map(Array.from(refMap, ([name, ref]) => [name, ref.sym])));
+  if (!detected && requireKnownBase) return { changedFiles: [], baseRef: null, targetRef: null };
+  const branch = detected || (await execGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "main")).trim() || "main";
   let targetRef = branch;
   if (!branch.includes("/")) {
     let [localSha, remoteSha] = [refMap.get(`refs/heads/${branch}`)?.sha ?? "", refMap.get(`refs/remotes/origin/${branch}`)?.sha ?? ""];
@@ -21224,7 +21215,8 @@ async function collectChangedFileStatsAsync(repoRoot) {
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
   if (!worktreePath || !existsSync17(join15(worktreePath, ".git"))) return null;
   try {
-    const stats = await collectChangedFileStatsAsync(worktreePath);
+    const stats = await collectChangedFileStatsAsync(worktreePath, true);
+    if (!stats.targetRef) return null;
     if (stats.changedFiles.length === 0) return { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 };
     return { worktreePath, scope: stats.targetRef === "WORKING" ? "working" : "branch", files: stats.changedFiles.length, added: stats.changedFiles.reduce((s, f) => s + f.added, 0), deleted: stats.changedFiles.reduce((s, f) => s + f.deleted, 0) };
   } catch {
