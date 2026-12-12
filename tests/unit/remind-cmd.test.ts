@@ -233,6 +233,15 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rLiveChat.plainText)).toEqual({});
 
+      const rStaleTermLiveChat = await runCli(["remind", "--client", "agy", "--event", "session_start"], {
+        cwd: repoDir,
+        v1DbPath: dbPath,
+        stateDir,
+        stdinText: JSON.stringify({ cwd: repoDir, session_id: "s-chat-mixed", source: "compact" }),
+        env: { ORCA_TERMINAL_HANDLE: "term-stale-worker", ORCA_AGENT_SESSION_ID: "chat-live-worker" },
+      });
+      expect(parsePlain(rStaleTermLiveChat.plainText)).toEqual({});
+
       const rStaleTerm = await runCli(["remind", "--client", "claude", "--event", "session_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,

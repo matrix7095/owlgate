@@ -116,14 +116,18 @@ export function handleRemind(
     const callerHandle = resolveOrcaCallerHandle(env) ?? null;
     const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, terminalHandle: callerHandle });
     if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
-    const activeWorkerRound = dbState?.activeWorkerRound ?? listOrcaEnvHandles(env)
-      .filter((h) => h !== callerHandle)
-      .map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound)
-      .find(Boolean);
-    if (activeWorkerRound && isRunningCaseFresh(
-      activeWorkerRound.updatedAt || activeWorkerRound.startedAt, nowMs,
-      resolveWorkerLivenessMaxAgeMs([activeWorkerRound.worktreePath, repoRoot], env),
-    )) return empty("active_worker_terminal", suppressedPlain);
+    const workerRounds = [
+      dbState?.activeWorkerRound,
+      ...listOrcaEnvHandles(env)
+        .filter((h) => h !== callerHandle)
+        .map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound),
+    ];
+    if (workerRounds.some((r) => Boolean(
+      r && isRunningCaseFresh(
+        r.updatedAt || r.startedAt, nowMs,
+        resolveWorkerLivenessMaxAgeMs([r.worktreePath, repoRoot], env),
+      ),
+    ))) return empty("active_worker_terminal", suppressedPlain);
 
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(ctx.stateDir ?? defaultV1StateDir(), "remind-state", `${debKey}.json`);

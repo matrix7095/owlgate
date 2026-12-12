@@ -707,7 +707,7 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
     const lastRound = store.listRounds(caseId).at(-1) ?? null;
     const lastHandle = lastRound?.terminalHandle ?? null;
     let forwarded = false;
-    if (lastHandle && await isWorkerHandleAlive(orca, lastHandle, lastRound?.orcaDispatchId)) {
+    if (lastHandle && await isWorkerHandleAlive(orca, lastHandle)) {
       forwarded = (await orca.sendMessage({ to: lastHandle, type: "handoff", subject: `Author dispute on ${findingId}`, body: `Case ${caseId}, finding ${findingId}: ${reason}`, ...(fromTerminal ? { fromTerminal } : {}) })).ok;
     }
     const loaded = loadPolicy(repoRoot, ctx.env ? { env: ctx.env } : undefined);

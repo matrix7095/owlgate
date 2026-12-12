@@ -172,7 +172,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     const lastRound = reusableCase ? (store.listRounds(reusableCase.caseId).at(-1) ?? null) : null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
-    const reviewerAlive = prevTerminalHandle ? await isWorkerHandleAlive(orca, prevTerminalHandle, lastRound?.orcaDispatchId) : false;
+    const reviewerAlive = prevTerminalHandle ? await isWorkerHandleAlive(orca, prevTerminalHandle) : false;
     const decision = decide(policy, {
       event: "manual", changedFiles, risk: risk.tier, authorAgent, authorFamily, available,
       reviewState: reusableCase ? { round: reusableCase.round, reviewerAlive, totalTokens: null, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null } : null,
@@ -475,7 +475,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
         badgeSettled = true;
         if (verdictStep.action.closeTerminal) await closeSettled();
-        else if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
+        else if (orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "human")).catch(() => {});
         return failReview("MAX_ROUNDS_REACHED", verdictStep.action.reason, 3, { caseId, round, scope, verdict: "BLOCK", findings: conclusion.findings, forgeStatus }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
       }
 
@@ -511,7 +511,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       forgeFinalized = true;
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
       badgeSettled = true;
-      if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
+      if (orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
       return {
         exitCode: 1,
         output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, recovery: FIX_BLOCKERS, skipCommand: SKIP_ESCAPE_COMMAND }).output,

@@ -313,18 +313,12 @@ const CLOSED_WORKER_STATES = new Set(["closed", "stopped", "exited", "released"]
 export async function isWorkerHandleAlive(
   orca: Pick<OrcaPort, "showTerminal" | "listAgents"> & Partial<Pick<OrcaPort, "workerRead">>,
   handle: string,
-  dispatchId?: string | null,
 ): Promise<boolean> {
   const sessionId = parseOrcaSessionHandle(handle);
   if (sessionId) {
     const agents = await orca.listAgents("current").catch(() => []);
     const matched = agents.find((a) => matchesOrcaSessionAgent(a, sessionId));
-    if (matched) return !CLOSED_WORKER_STATES.has((matched.state ?? "").trim().toLowerCase());
-    if (dispatchId?.trim() && orca.workerRead) {
-      const read = await orca.workerRead({ dispatchId: dispatchId.trim() }).catch(() => null);
-      if (read?.ok && read.terminalState) return !CLOSED_WORKER_STATES.has(read.terminalState.trim().toLowerCase());
-    }
-    return false;
+    return Boolean(matched && !CLOSED_WORKER_STATES.has((matched.state ?? "").trim().toLowerCase()));
   }
   return ((await orca.showTerminal(handle).catch(() => null))?.status ?? "closed") !== "closed";
 }

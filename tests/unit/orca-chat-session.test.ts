@@ -129,7 +129,7 @@ describe("resolveAuthor & worker lifecycle helpers for Orca chat sessions", () =
       },
     };
 
-    expect(await isWorkerHandleAlive(fakeOrca, "orca_session_id:worker-chat-1", "disp_1")).toBe(true);
+    expect(await isWorkerHandleAlive(fakeOrca, "orca_session_id:worker-chat-1")).toBe(true);
     expect(await waitForTerminalTurnIdle(fakeOrca, {
       terminalHandle: "orca_session_id:worker-chat-1",
       maxWaitMs: 50,
@@ -148,12 +148,12 @@ describe("resolveAuthor & worker lifecycle helpers for Orca chat sessions", () =
     expect(releaseCalls).toBe(1);
     expect(stopCalls).toBe(1);
 
-    const closedOrca = {
+    const unmatchedOrca = {
       ...fakeOrca,
       listAgents: async () => [],
-      workerRead: async () => ({ ok: true, dispatchId: "disp_1", terminalState: "released", attention: [] }),
+      workerRead: async () => ({ ok: true, dispatchId: "disp_1", terminalState: "unknown", attention: [] }),
     };
-    expect(await isWorkerHandleAlive(closedOrca, "orca_session_id:worker-chat-1", "disp_1")).toBe(false);
+    expect(await isWorkerHandleAlive(unmatchedOrca, "orca_session_id:worker-chat-1")).toBe(false);
   });
 });
 
@@ -250,6 +250,7 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
       const sentMessages: Array<{ to: string; fromTerminal?: string }> = [];
       let showTerminalCalls = 0;
       let closeTerminalCalls = 0;
+      let renameTerminalCalls = 0;
       let roundNum = 0;
 
       const fakeOrca: OrcaPort = {
@@ -286,6 +287,10 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
         },
         workerRead: async (req) => ({ ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", outcome: "succeeded", attention: [] }),
         workerRelease: async (req) => ({ ok: true, dispatchId: req.dispatchId, state: "released" }),
+        renameTerminal: async () => {
+          renameTerminalCalls += 1;
+          return true;
+        },
         sendMessage: async (req) => {
           sentMessages.push({ to: req.to, ...(req.fromTerminal ? { fromTerminal: req.fromTerminal } : {}) });
           return { ok: true, messageId: "msg_1" };
@@ -324,6 +329,7 @@ describe("CLI commands in Orca chat windows (oracle plan, review, dispute, docto
       expect(startCalls[1]?.terminal).toBe("orca_session_id:chat-reviewer-1");
       expect(showTerminalCalls).toBe(0);
       expect(closeTerminalCalls).toBe(0);
+      expect(renameTerminalCalls).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
