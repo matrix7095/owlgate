@@ -5404,8 +5404,8 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              let fs = this.flowScalar(this.type);
-              atNextItem || it.value ? (map.items.push({ start, key: fs, sep: [] }), this.onKeyLine = !0) : it.sep ? this.stack.push(fs) : (Object.assign(it, { key: fs, sep: [] }), this.onKeyLine = !0);
+              let fs2 = this.flowScalar(this.type);
+              atNextItem || it.value ? (map.items.push({ start, key: fs2, sep: [] }), this.onKeyLine = !0) : it.sep ? this.stack.push(fs2) : (Object.assign(it, { key: fs2, sep: [] }), this.onKeyLine = !0);
               return;
             }
             default: {
@@ -5503,8 +5503,8 @@ var require_parser = __commonJS({
             case "scalar":
             case "single-quoted-scalar":
             case "double-quoted-scalar": {
-              let fs = this.flowScalar(this.type);
-              !it || it.value ? fc.items.push({ start: [], key: fs, sep: [] }) : it.sep ? this.stack.push(fs) : Object.assign(it, { key: fs, sep: [] });
+              let fs2 = this.flowScalar(this.type);
+              !it || it.value ? fc.items.push({ start: [], key: fs2, sep: [] }) : it.sep ? this.stack.push(fs2) : Object.assign(it, { key: fs2, sep: [] });
               return;
             }
             case "flow-map-end":
@@ -11444,7 +11444,7 @@ function promotePolicyKeys(input) {
 
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync8, readdirSync as readdirSync3, statSync as statSync6 } from "node:fs";
+import fs, { existsSync as existsSync8 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join10, resolve as resolve5 } from "node:path";
 
@@ -11550,6 +11550,21 @@ function extractCodexSessionId(fp, head) {
   return m2?.[1]?.trim() ? m2[1].trim() : UUID_TAIL_RE.exec(fp)?.[1];
 }
 var setBounded = (map, max, key, val) => (!map.has(key) && map.size >= max && map.delete(map.keys().next().value), map.set(key, val), val), SHARED_TOKEN_CACHE = /* @__PURE__ */ new Map(), SHARED_PREFIX_CACHE = /* @__PURE__ */ new Map(), SHARED_HEADER_CACHE = /* @__PURE__ */ new Map(), SHARED_AGY_ENTRY_CACHE = /* @__PURE__ */ new Map(), SHARED_JSONL_DIR_CACHE = /* @__PURE__ */ new Map(), SHARED_AGY_ROOT_CACHE = /* @__PURE__ */ new Map();
+function scanDirWithCache(cache, key, dir, state, itemKey, refreshKnown, enumerate) {
+  let dirSt = fs.statSync(dir, { throwIfNoEntry: !1 });
+  if (!dirSt?.isDirectory()) return [];
+  let now = Date.now(), cached = cache.get(key);
+  if (cached && cached.dirMtimeMs === dirSt.mtimeMs) {
+    if (!state.force) {
+      if (state.usedCache = !0, now - cached.checkedAt < DIR_CACHE_TTL_MS) return cached.items;
+      let refreshed = refreshKnown(cached.items);
+      return setBounded(cache, MAX_DIR_CACHE, key, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, lastMissRescanAt: cached.lastMissRescanAt, items: refreshed }), refreshed;
+    }
+    if (now - cached.lastMissRescanAt < DIR_CACHE_TTL_MS) return cached.items;
+  }
+  let items = enumerate(), changed = !cached || cached.dirMtimeMs !== dirSt.mtimeMs || items.length !== cached.items.length || items.some((x, i) => itemKey(x) !== itemKey(cached.items[i]));
+  return setBounded(cache, MAX_DIR_CACHE, key, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, lastMissRescanAt: state.force && !changed ? now : 0, items }), items;
+}
 function collectRoundNeedles(r) {
   let out = [];
   for (let v of [r.orcaTaskId, r.terminalHandle, r.orcaDispatchId]) {
@@ -11558,31 +11573,39 @@ function collectRoundNeedles(r) {
   }
   return out;
 }
-function scanJsonlDirCached(kind, dir, state, parse) {
-  let dirSt = statSync6(dir, { throwIfNoEntry: !1 });
-  if (!dirSt?.isDirectory()) return [];
-  let dirKey = `${kind}\0${dir}`, now = Date.now(), cached = SHARED_JSONL_DIR_CACHE.get(dirKey);
-  if (!state.force && cached && cached.dirMtimeMs === dirSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS)
-    return state.usedCache = !0, cached.items;
-  let out = [];
+function loadJsonlItem(kind, fp, parse) {
   try {
-    for (let name of readdirSync3(dir)) {
-      if (!name.endsWith(".jsonl")) continue;
-      let fp = join10(dir, name);
+    let st = fs.statSync(fp, { throwIfNoEntry: !1 });
+    if (!st?.isFile()) return null;
+    let hKey = `${kind}\0${fp}`, prev = SHARED_HEADER_CACHE.get(hKey);
+    if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.item;
+    let item = parse(fp, st, readSliceUtf8(fp, 0, HEAD_BYTES));
+    return setBounded(SHARED_HEADER_CACHE, MAX_FILE_CACHE, hKey, { size: st.size, mtimeMs: st.mtimeMs, item }), item;
+  } catch {
+    return null;
+  }
+}
+function scanJsonlDirCached(kind, dir, state, parse) {
+  return scanDirWithCache(
+    SHARED_JSONL_DIR_CACHE,
+    `${kind}\0${dir}`,
+    dir,
+    state,
+    (x) => x.path,
+    (prev) => prev.map((it) => loadJsonlItem(kind, it.path, parse)).filter((it) => it !== null),
+    () => {
+      let out = [];
       try {
-        let st = statSync6(fp), hKey = `${kind}\0${fp}`, prev = SHARED_HEADER_CACHE.get(hKey);
-        if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) {
-          prev.item && out.push(prev.item);
-          continue;
+        for (let name of fs.readdirSync(dir)) {
+          if (!name.endsWith(".jsonl")) continue;
+          let item = loadJsonlItem(kind, join10(dir, name), parse);
+          item && out.push(item);
         }
-        let item = parse(fp, st, readSliceUtf8(fp, 0, HEAD_BYTES));
-        setBounded(SHARED_HEADER_CACHE, MAX_FILE_CACHE, hKey, { size: st.size, mtimeMs: st.mtimeMs, item }), item && out.push(item);
       } catch {
       }
+      return out;
     }
-  } catch {
-  }
-  return setBounded(SHARED_JSONL_DIR_CACHE, MAX_DIR_CACHE, dirKey, { dirMtimeMs: dirSt.mtimeMs, checkedAt: now, items: out }), out;
+  );
 }
 function pickClosest(items, startedMs, accept) {
   let best = null, bestDelta = MATCH_WINDOW_MS;
@@ -11600,7 +11623,7 @@ var LocalTranscriptTokenResolver = class {
     this.homeDir = homeDir, this.env = env;
   }
   readPrefixCached(filePath, maxBytes) {
-    let st = statSync6(filePath, { throwIfNoEntry: !1 });
+    let st = fs.statSync(filePath, { throwIfNoEntry: !1 });
     if (!st?.isFile()) return "";
     let key = `${filePath}\0${maxBytes}`, cached = SHARED_PREFIX_CACHE.get(key);
     if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.text;
@@ -11650,32 +11673,38 @@ var LocalTranscriptTokenResolver = class {
     return out;
   }
   listAgyBrainDirs(state) {
-    let brainRoot = join10(this.homeDir, ".gemini", "antigravity-cli", "brain"), rootSt = statSync6(brainRoot, { throwIfNoEntry: !1 });
-    if (!rootSt?.isDirectory()) return [];
-    let now = Date.now(), cached = SHARED_AGY_ROOT_CACHE.get(brainRoot);
-    if (!state.force && cached && cached.dirMtimeMs === rootSt.mtimeMs && now - cached.checkedAt < DIR_CACHE_TTL_MS)
-      return state.usedCache = !0, cached.items;
-    let out = [];
-    try {
-      for (let convId of readdirSync3(brainRoot)) {
-        if (!convId || convId.startsWith(".")) continue;
-        let transcriptPath = join10(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl");
+    let brainRoot = join10(this.homeDir, ".gemini", "antigravity-cli", "brain"), loadAgy = (convId, transcriptPath) => {
+      try {
+        let st = fs.statSync(transcriptPath, { throwIfNoEntry: !1 });
+        if (!st?.isFile()) return null;
+        let prev = SHARED_AGY_ENTRY_CACHE.get(transcriptPath);
+        if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) return prev.entry;
+        let createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(readSliceUtf8(transcriptPath, 0, AGY_META_BYTES)), parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN, createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs, entry = { convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs, size: st.size };
+        return setBounded(SHARED_AGY_ENTRY_CACHE, MAX_FILE_CACHE, transcriptPath, { size: st.size, mtimeMs: st.mtimeMs, entry }), entry;
+      } catch {
+        return null;
+      }
+    };
+    return scanDirWithCache(
+      SHARED_AGY_ROOT_CACHE,
+      brainRoot,
+      brainRoot,
+      state,
+      (x) => x.transcriptPath,
+      (prev) => prev.map((e) => loadAgy(e.convId, e.transcriptPath)).filter((e) => e !== null).sort((a, b) => b.createdMs - a.createdMs),
+      () => {
+        let out = [];
         try {
-          let st = statSync6(transcriptPath);
-          if (!st.isFile()) continue;
-          let prev = SHARED_AGY_ENTRY_CACHE.get(transcriptPath);
-          if (prev && prev.size === st.size && prev.mtimeMs === st.mtimeMs) {
-            out.push(prev.entry);
-            continue;
+          for (let convId of fs.readdirSync(brainRoot)) {
+            if (!convId || convId.startsWith(".")) continue;
+            let entry = loadAgy(convId, join10(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl"));
+            entry && out.push(entry);
           }
-          let metaHead = readSliceUtf8(transcriptPath, 0, AGY_META_BYTES), createdM = /"created_at"\s*:\s*"([^"]+)"/.exec(metaHead), parsedCreated = createdM ? Date.parse(createdM[1]) : Number.NaN, createdMs = Number.isFinite(parsedCreated) ? parsedCreated : Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : st.mtimeMs, entry = { convId, transcriptPath, createdMs, mtimeMs: st.mtimeMs, size: st.size };
-          setBounded(SHARED_AGY_ENTRY_CACHE, MAX_FILE_CACHE, transcriptPath, { size: st.size, mtimeMs: st.mtimeMs, entry }), out.push(entry);
         } catch {
         }
+        return out.sort((a, b) => b.createdMs - a.createdMs);
       }
-    } catch {
-    }
-    return out.sort((a, b) => b.createdMs - a.createdMs), setBounded(SHARED_AGY_ROOT_CACHE, MAX_DIR_CACHE, brainRoot, { dirMtimeMs: rootSt.mtimeMs, checkedAt: now, items: out }), out;
+    );
   }
   matchAgySessionId(r, startMs, endMs, needles) {
     let stored = r.sessionId?.trim() || "";
@@ -11696,7 +11725,7 @@ var LocalTranscriptTokenResolver = class {
     return null;
   }
   getFileTokens(agent, filePath) {
-    let st = statSync6(filePath, { throwIfNoEntry: !1 });
+    let st = fs.statSync(filePath, { throwIfNoEntry: !1 });
     if (!st?.isFile()) return null;
     let key = `${agent}\0${filePath}`, hit = SHARED_TOKEN_CACHE.get(key);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.tokens;
@@ -12188,7 +12217,7 @@ import { existsSync as existsSync13 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync5, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync8, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync11, mkdirSync as mkdirSync6, readdirSync as readdirSync4, readFileSync as readFileSync10, realpathSync as realpathSync6, renameSync as renameSync2, statSync as statSync7, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:path";
 
@@ -12196,7 +12225,7 @@ import { dirname as dirname8, join as join13, resolve as resolve7 } from "node:p
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn2 } from "node:child_process";
 import { createHash as createHash6 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync7 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync10, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync9, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
 import { basename as basename3, delimiter, dirname as dirname7, isAbsolute as isAbsolute2, join as join12, resolve as resolve6 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash6("sha256").update(identity).digest("hex")}`;
@@ -12210,7 +12239,7 @@ function canonicalCodexHooksJsonPath(hooksJsonPath) {
 function realFile(p) {
   try {
     let r = realpathSync5(p);
-    return statSync7(r).isFile() ? r : null;
+    return statSync6(r).isFile() ? r : null;
   } catch {
     return null;
   }
@@ -12327,7 +12356,7 @@ function resolveExecutable(trustedPath, name, opts) {
     let candidate = join12(dir, name), real = realFile(candidate);
     if (!(!real || findUntrustedGitRoot(dir, trustedRoots) || findUntrustedGitRoot(dirname7(real), trustedRoots)))
       try {
-        if ((statSync7(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
+        if ((statSync6(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
       } catch {
       }
   }
@@ -12340,7 +12369,7 @@ function parseSemverTuple(name) {
 function listNvmNodeBins(homeDir) {
   let versionsDir = join12(homeDir, ".nvm", "versions", "node"), entries;
   try {
-    entries = readdirSync4(versionsDir);
+    entries = readdirSync3(versionsDir);
   } catch {
     return [];
   }
@@ -12376,7 +12405,7 @@ function findSkippedCodexGitRoot(pathValue, trustedRoots) {
     let real = realFile(join12(entry, "codex"));
     if (!real) continue;
     try {
-      if ((statSync7(real).mode & 73) === 0) continue;
+      if ((statSync6(real).mode & 73) === 0) continue;
     } catch {
       continue;
     }
@@ -12403,7 +12432,7 @@ function hasUntrustedBinary(dir, name, trustedRoots) {
   let real = realFile(join12(dir, name));
   if (!real) return !1;
   try {
-    if ((statSync7(real).mode & 73) === 0) return !1;
+    if ((statSync6(real).mode & 73) === 0) return !1;
   } catch {
     return !1;
   }
@@ -12570,7 +12599,7 @@ function discoverClaudeSettingsPaths(opts) {
   let profilesRoot = join13(resolveOrcaUserDataDir(opts), "claude-profiles");
   if (existsSync11(profilesRoot))
     try {
-      for (let e of readdirSync5(profilesRoot, { withFileTypes: !0 })) {
+      for (let e of readdirSync4(profilesRoot, { withFileTypes: !0 })) {
         if (!e.isDirectory()) continue;
         let sf = join13(profilesRoot, e.name, "home", "settings.json");
         existsSync11(sf) && candidates.push(sf);
@@ -12626,7 +12655,7 @@ function writeTextAtomic(filePath, content) {
   mkdirSync6(dir, { recursive: !0 });
   let prevMode = null;
   if (existsSync11(filePath)) try {
-    prevMode = statSync8(filePath).mode & 511;
+    prevMode = statSync7(filePath).mode & 511;
   } catch {
   }
   let tmpPath = join13(dir, `.owlgate-tmp-${process.pid}-${randomBytes2(4).toString("hex")}`);
@@ -12972,18 +13001,30 @@ function listWorktreeBadgeLeases(store) {
   }
   return out;
 }
-function shouldReconcileLease(store, lease, nowMs, forceClearAll) {
+function getCachedCase(store, cache, caseId) {
+  if (cache.has(caseId)) return cache.get(caseId) ?? null;
+  let rec = store.getCase(caseId);
+  return cache.set(caseId, rec), rec;
+}
+function shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) {
   if (forceClearAll) return !0;
   let expiresMs = Date.parse(lease.expiresAt);
   if (Number.isFinite(expiresMs) && expiresMs <= nowMs) return !0;
   let updatedMs = Date.parse(lease.updatedAt);
   if (Number.isFinite(updatedMs) && nowMs - updatedMs < RECONCILE_GRACE_MS) return !1;
-  let caseRec = store.getCase(lease.caseId);
+  let caseRec = getCachedCase(store, caseCache, lease.caseId);
   return caseRec ? lease.stage === "human" ? !(caseRec.status === "human" || lease.validWhileCaseStatus && caseRec.status === lease.validWhileCaseStatus && (!lease.validWhileCaseUpdatedAt || caseRec.updatedAt === lease.validWhileCaseUpdatedAt)) : caseRec.status !== "running" : !0;
+}
+async function resolveWorktreeInfo(orca, primarySelector, worktreePath, cwd) {
+  if (!orca.getWorktreeInfo) return null;
+  let direct = await orca.getWorktreeInfo(primarySelector, cwd).catch(() => null);
+  if (direct) return direct;
+  let pathSelector = `path:${worktreePath}`;
+  return primarySelector === pathSelector ? null : await orca.getWorktreeInfo(pathSelector, cwd).catch(() => null);
 }
 async function restoreWorktreeFromLease(orca, lease, cwd) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return !1;
-  let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await orca.getWorktreeInfo(selector, cwd).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, cwd).catch(() => null);
+  let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, cwd);
   if (!info) return !1;
   let restore = computeRestoredWorktreeDisplay(info.displayName, lease), targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   return restore.action === "noop" && !lease.markedUnread ? !0 : await orca.setWorktreeDisplay({
@@ -13004,31 +13045,42 @@ async function persistLeaseAndApply(store, key, nextRaw, rollbackRaw, apply) {
   let ok = await apply().catch(() => !1);
   return !ok && isLeaseUnchanged(store, key, nextRaw) && (rollbackRaw !== null ? store.setSetting(key, rollbackRaw) : store.deleteSetting(key)), ok;
 }
-async function reconcileWorktreeBadges(store, orca, opts = {}) {
-  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+async function reconcileWorktreeBadgesIfNeeded(store, resolveOrca, opts = {}) {
   let allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
   if (allRows.length === 0) return 0;
-  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, cleared = 0;
+  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, caseCache = /* @__PURE__ */ new Map(), corruptRows = [], candidates = [];
   for (let row of allRows) {
     let lease = parseWorktreeBadgeLease(row.value);
     if (!lease) {
-      deleteLeaseIfUnchanged(store, row.key, row.value);
+      corruptRows.push({ key: row.key, raw: row.value });
       continue;
     }
     let normWt = normalizeWorktreePath(lease.worktreePath);
-    if (onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || !shouldReconcileLease(store, lease, nowMs, forceClearAll) || !isLeaseUnchanged(store, row.key, row.value)) continue;
-    await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => !1) && deleteLeaseIfUnchanged(store, row.key, row.value) && (cleared += 1);
+    onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) && candidates.push({ key: row.key, raw: row.value, lease });
+  }
+  for (let row of corruptRows)
+    deleteLeaseIfUnchanged(store, row.key, row.raw);
+  if (candidates.length === 0) return 0;
+  let orca = resolveOrca();
+  if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
+  let cleared = 0;
+  for (let { key, raw, lease } of candidates) {
+    if (!isLeaseUnchanged(store, key, raw)) continue;
+    await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => !1) && deleteLeaseIfUnchanged(store, key, raw) && (cleared += 1);
   }
   return cleared;
+}
+async function reconcileWorktreeBadges(store, orca, opts = {}) {
+  return !orca.getWorktreeInfo || !orca.setWorktreeDisplay ? 0 : reconcileWorktreeBadgesIfNeeded(store, () => orca, opts);
 }
 async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
   let entries = listWorktreeBadgeLeases(store);
   if (entries.length === 0) return 0;
-  let nowMs = opts.nowMs ?? Date.now(), updated = 0;
+  let nowMs = opts.nowMs ?? Date.now(), caseCache = /* @__PURE__ */ new Map(), updated = 0;
   for (let { key, raw, lease } of entries) {
-    if (shouldReconcileLease(store, lease, nowMs, !1) || !isLeaseUnchanged(store, key, raw)) continue;
-    let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await orca.getWorktreeInfo(selector, lease.worktreePath).catch(() => null) ?? await orca.getWorktreeInfo(`path:${lease.worktreePath}`, lease.worktreePath).catch(() => null);
+    if (shouldReconcileLease(store, lease, nowMs, !1, caseCache) || !isLeaseUnchanged(store, key, raw)) continue;
+    let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, lease.worktreePath);
     if (!info) continue;
     let baseline = extractUserBaselineFromCurrent(info.displayName, info.displayNameMode, lease), { decoratedDisplayName, appliedPrefix } = formatDecoratedWorktreeDisplay(
       baseline.originalDisplayName,
@@ -14705,7 +14757,7 @@ function evaluateToolBeforeHook(event, options) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, spawn as spawn3 } from "node:child_process";
 import { createHash as createHash7, randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync9, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync7, readFileSync as readFileSync11, realpathSync as realpathSync7, statSync as statSync8, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -15051,7 +15103,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
           return delete cleanEnv.NODE_OPTIONS, delete cleanEnv.NODE_REPL_EXTERNAL_MODULE, delete cleanEnv.BUN_OPTIONS, useHelper || (cleanEnv.ELECTRON_RUN_AS_NODE = "1"), { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
       }
-      let st = statSync9(resolvedFile);
+      let st = statSync8(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
         let script = readFileSync11(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync16(execMatch[1]) && existsSync16(execMatch[2])) {
@@ -16716,7 +16768,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 
 // src/apps/plugin/policy-scope-store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { statSync as statSync10 } from "node:fs";
+import { statSync as statSync9 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join17 } from "node:path";
 
@@ -17769,7 +17821,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
 var cachedGlobalPolicyEntry = null, fileStatStamp = (fp) => {
   if (!fp) return "none";
   try {
-    let st = statSync10(fp);
+    let st = statSync9(fp);
     return `${fp}:${st.size}:${st.mtimeMs}`;
   } catch {
     return `${fp}:absent`;
