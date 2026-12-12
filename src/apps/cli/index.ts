@@ -32,7 +32,8 @@ export async function runCliMain(): Promise<void> {
       new Promise<void>((done) => { process.stdout.write(frame, () => done()); }));
     process.exit(exitCode);
   }
-  if (argv.includes("review") || argv.includes("oracle") || argv.includes("dispute")) {
+  const command = parseCliArgs(argv).positionals[0];
+  if (command === "review" || command === "oracle" || command === "dispute") {
     process.once("SIGTERM", () => process.exit(143));
     process.once("SIGINT", () => process.exit(130));
     process.once("SIGHUP", () => process.exit(129));

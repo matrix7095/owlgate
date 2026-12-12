@@ -142,6 +142,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const timeoutMinutes = timeoutRaw ? Number.parseFloat(timeoutRaw) : reviewCfg.timeout_minutes;
     if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) return failReview("INVALID_TIMEOUT", `Invalid --timeout "${timeoutRaw ?? ""}".`, 2);
 
+    store.recoverInterruptedCases();
     const latestBranchCase = findEffectiveLatestReviewCase(store, repoRoot, { repo, branch, worktreePath, headSha });
     const hasExplicitBase = Boolean(explicitBase);
     let reusableCase: CaseRecord | null = null, baseSha = resolvedBaseSha;
@@ -320,6 +321,11 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       planHash: approvedPlan?.planHash ?? reusableCase?.planHash ?? null,
       createdAt: reusableCase?.createdAt ?? now, updatedAt: now,
     });
+    const attachedPlan = approvedPlan ?? (caseBaseRecord.planHash
+      ? store.listCases({ role: "oracle", kind: "plan", repo, status: "approve" })
+        .find((p) => p.planHash === caseBaseRecord.planHash && p.planPath === caseBaseRecord.planPath)
+      : undefined);
+    const approvedPlanPath = resolveApprovedPlanPath(stateDir, attachedPlan ?? caseBaseRecord);
     store.beginRunningCase(caseBaseRecord);
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
@@ -348,7 +354,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         renderSpec: (conclusionPath, retryErrors) => buildReviewerSpec({
           template, caseId, round, baseSha, headSha, lastReviewedSha: effectiveLastReviewedSha,
           ...(incrementalScope ? { incrementalScope: true } : {}), changedFiles: changedPaths,
-          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath: resolveApprovedPlanPath(stateDir, approvedPlan ?? caseBaseRecord),
+          ...(effectiveLastReviewedSha ? { incrementalChangedFiles } : {}), conclusionPath, approvedPlanPath,
           ...(planAdvisoryWatchpoints.length ? { planAdvisoryWatchpoints } : {}), priorFindings: priorOpenBlockers,
           ...(reusableCase ? { reservedFindingIds } : {}), overruledFindings: overruledContext, initialDiff, incrementalDiff,
           ...(resolvedRubrics.renderedSection ? { rubricsSection: resolvedRubrics.renderedSection } : {}),

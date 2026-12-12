@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
@@ -165,6 +165,12 @@ export class OrcaCliPort implements OrcaPort {
     if (!env.ok) return { ok: false, dispatchId: req.dispatchId, errorMessage: env.errorMessage };
     const { parsed } = env;
     return { ok: Boolean(parsed.ok), dispatchId: req.dispatchId, ...(typeof parsed.result?.state === "string" ? { state: parsed.result.state } : {}), ...(typeof parsed.result?.processAction === "string" ? { processAction: parsed.result.processAction } : {}), ...(parsed.error?.message ? { errorMessage: parsed.error.message } : {}) };
+  }
+
+  stopOnExit(dispatchId: string): void {
+    spawnSync(this.cliBin, buildWorkerStopArgs({ dispatchId }), {
+      cwd: this.defaultCwd, stdio: "ignore", windowsHide: true, timeout: 5000, killSignal: "SIGKILL",
+    });
   }
 
   async workerStop(req: OrcaWorkerStopRequest): Promise<OrcaWorkerStopResult> {

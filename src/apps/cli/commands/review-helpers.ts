@@ -427,8 +427,11 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
 
     const controller = new AbortController();
     const timeoutMs = Math.round(input.timeoutMinutes * 60_000);
-    const cancel = () => controller.abort();
-    process.once("exit", cancel);
+    const onExit = () => {
+      controller.abort();
+      if (input.orca instanceof OrcaCliPort) input.orca.stopOnExit(dispatchId);
+    };
+    process.once("exit", onExit);
     const watcher = activeRunId && input.fromTerminal
       ? watchCompletion(input.orca, activeRunId, input.fromTerminal, new Set(ownedDispatchIds), controller.signal, Math.min(timeoutMs, 2_000_000)).catch(() => {})
       : undefined;
@@ -437,7 +440,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       ...(input.progress ? { onWait: waitingProgress(input.progress) } : {}),
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
-    }).finally(async () => { process.off("exit", cancel); cancel(); await watcher; });
+    }).finally(async () => { process.off("exit", onExit); controller.abort(); await watcher; });
     const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord);
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
     const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;

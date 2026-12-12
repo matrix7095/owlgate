@@ -107,6 +107,9 @@ describe("orchestration lifecycle & prompt loading", () => {
     store.beginRunningCase(rec);
     store.upsertRound(makeRoundRecord({ caseId: rec.caseId, round: 1, startedAt: rec.updatedAt, trigger: "manual", reason: "test" }));
     store.beginRunningCase({ ...rec, caseId: "rev-b" });
+    store.upsertCase({ ...rec, caseId: "rev-reuse", status: "block" });
+    store.beginRunningCase({ ...rec, caseId: "rev-reuse", round: 2 });
+    concurrent.recoverInterruptedCases();
     concurrent.beginRunningCase({ ...rec, caseId: "rev-c" });
     expect(concurrent.getCase(rec.caseId)?.status).toBe("running");
     concurrent.upsertCase({ ...rec, caseId: "rev-b", round: 2, status: "pass" });
@@ -116,6 +119,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       expect(concurrent.getRound(rec.caseId, 1)?.endedAt).toBeTruthy();
       expect(concurrent.getCase("rev-b")?.status).toBe("pass");
       expect(concurrent.getCase("rev-c")?.status).toBe("running");
+      expect(concurrent.getCase("rev-reuse")).toMatchObject({ status: "block", round: 1 });
       expect(concurrent.listSettingsByPrefix("round-owner:")).toHaveLength(1);
     } finally { concurrent.close(); }
   });

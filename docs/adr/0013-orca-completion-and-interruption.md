@@ -21,6 +21,8 @@ polling and collection continue. The host can still display a reminder.
 
 Use the existing settings table to associate an in-flight round with its local
 CLI process. On exit or the next dispatch after an uncatchable kill, close only
-a matching running record. Preserve completed results, never grant approval,
+a matching running record. Restore the previous block or revision request on
+interrupted follow-ups. While polling, a closing CLI also requests a bounded
+stop for its exact dispatch. Preserve completed results, never grant approval,
 and skip other hosts or uncertain process identities. Reused process IDs can
 delay cleanup. Older records without ownership evidence require separate review.

@@ -130,13 +130,18 @@ export class SqliteV1Store implements StorePort {
   };
 
   private finishOwner(key: string, value: string): void {
-    const { caseId, round, updatedAt } = JSON.parse(value) as Pick<CaseRecord, "caseId" | "round" | "updatedAt">;
+    const { caseId, round, updatedAt, previous } = JSON.parse(value) as
+      Pick<CaseRecord, "caseId" | "round" | "updatedAt"> & { previous?: CaseRecord };
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.getSetting(key) === value) {
         const changed = this.db.prepare("UPDATE cases SET status='error' WHERE case_id=? AND round=? AND status='running' AND updated_at=?")
           .run(caseId, round, updatedAt).changes;
         if (changed) {
+          if (previous?.caseId === caseId && previous.round === round - 1 &&
+              ((previous.kind === "review" && previous.status === "block") || (previous.kind === "plan" && previous.status === "revise"))) {
+            this.upsertCase({ ...previous, updatedAt });
+          }
           this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL")
             .run(new Date().toISOString(), caseId, round);
         }
@@ -146,7 +151,7 @@ export class SqliteV1Store implements StorePort {
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
-  beginRunningCase(record: CaseRecord): void {
+  recoverInterruptedCases(): void {
     const prefix = "round-owner:", host = hostname();
     for (const { key, value } of this.listSettingsByPrefix(prefix)) {
       let owner: { host?: string; pid?: number; caseId?: string; round?: number; updatedAt?: string };
@@ -156,10 +161,16 @@ export class SqliteV1Store implements StorePort {
       try { process.kill(owner.pid!, 0); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") this.finishOwner(key, value); }
     }
+  }
+
+  beginRunningCase(record: CaseRecord): void {
     const { caseId, round, updatedAt } = record;
-    const key = prefix + caseId, value = JSON.stringify({ caseId, round, updatedAt, host, pid: process.pid });
+    const key = "round-owner:" + caseId;
+    let value: string;
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      const previous = round > 1 ? this.getCase(caseId) : null;
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, previous });
       this.upsertCase(record);
       this.setSetting(key, value);
       this.db.exec("COMMIT");

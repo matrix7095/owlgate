@@ -427,6 +427,7 @@ export async function handleOracle(
   };
 
   try {
+    store.recoverInterruptedCases();
     if (sub === "plan") {
       if (!target) return errorOutput("oracle plan", "MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>", 2);
       const planAbs = resolve(ctx.cwd, target);
