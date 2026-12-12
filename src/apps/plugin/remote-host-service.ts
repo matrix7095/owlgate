@@ -422,7 +422,10 @@ export async function buildPairedEnvSnapshot(
     for (const r of uncachedRepos) {
       const normR = normRepoPathKey(r.path);
       const cacheKey = `${options.hostId}\0${normR}`;
-      const probe = batchProbed?.get(r.path) ?? (await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null));
+      const batchRow = batchProbed?.get(r.path);
+      const probe = batchRow && batchRow.output !== null
+        ? batchRow
+        : (await runRemote(envName, ["config", "path", "--scope", "repo", "--repo-root", r.path]).catch(() => null));
       if (!probe || probe.output === null) continue;
       const reported = probe.ok && probe.output.ok !== false ? asStr(probe.output.data?.["repoRoot"]) : null;
       const valid = probe.ok && probe.output.ok !== false && (!reported || !isStrictSubdirOf(r.path, reported));

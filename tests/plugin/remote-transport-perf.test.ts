@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { callHost } from "../../src/apps/plugin/host-rpc.js";
 import {
-  activateSyncTerminals, buildPairedBatchConfigPathCommand, chunkBatchConfigPathPaths, clearOrcaEnvCaches, clearSyncTerminals,
+  activateSyncTerminals, buildPairedBatchConfigPathCommand, buildPairedEnvCommand, chunkBatchConfigPathPaths, clearOrcaEnvCaches, clearSyncTerminals,
   computePollSleepMs, enqueueEnvCommand, extractMarkedCliJson, parseBatchConfigPathResults, runCliOnPairedEnv, wrapWindowsHostApiCommand,
   type HostApiBridge, type RemoteCliResult, type RemoteExecDiag,
 } from "../../src/apps/plugin/orca-env.js";
@@ -96,7 +96,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
     expect(parseBatchConfigPathResults(["/bad"], { data: { results: [{ i: 0, rc: 1, raw: "not-json" }] } })?.get("/bad")).toEqual({ ok: false, output: null });
 
     const winCmd = buildPairedBatchConfigPathCommand(["C:\\work\\a'b", "C:\\work\\c"], true, { nonce: "deadbeef" });
-    expect([winCmd.includes("-BEGIN-GZB64:deadbeef"), winCmd.includes("-END:deadbeef 0"), winCmd.includes("'C:\\work\\a''b'")]).toEqual([true, true, true]);
+    expect([winCmd.includes("-BEGIN-GZB64:deadbeef"), winCmd.includes("-END:deadbeef 0"), winCmd.includes("'C:\\work\\a''b'"), winCmd.includes("[int]$Matches[1] -ge 24")]).toEqual([true, true, true, true]);
     const winChunks = chunkBatchConfigPathPaths(Array.from({ length: 8 }, (_, i) => `C:\\Users\\alice\\repos\\project-name-${i}`), true);
     expect(winChunks.length).toBeGreaterThanOrEqual(2);
     for (const ch of winChunks) expect(wrapWindowsHostApiCommand(buildPairedBatchConfigPathCommand(ch, true, { nonce: "00000000" }))).not.toBeNull();
@@ -107,7 +107,7 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
       workspaces,
       onCmd: (cmd) => {
         if (cmd.includes("JSON.parse(Buffer.from(process.argv[1]")) {
-          const ps = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)'\s*;\s*else/.exec(cmd)?.[1] ?? "", "base64").toString("utf8")) as string[];
+          const ps = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)'\s*;\s*(?:elif|else)/.exec(cmd)?.[1] ?? "", "base64").toString("utf8")) as string[];
           return { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { results: ps.map((p, i) => ({ i, rc: 0, raw: JSON.stringify({ schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: p === "/srv/r-4" ? "/srv" : p } }) })) } };
         }
         return { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } } };
@@ -129,6 +129,51 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
       },
     });
     expect([fallbackSnap.repos.length, perPathCalls]).toEqual([5, 5]);
+
+    // F1 regression: older Node 20 on PATH + bundle present + pinned owlgate launcher -> batch & subsequent cmd in same shell both succeed
+    if (process.platform !== "win32") {
+      const f1Home = join(tmp, "f1-home"), f1Bin = join(tmp, "f1-bin");
+      mkdirSync(join(f1Home, ".local", "share", "owlgate", "bin"), { recursive: true }); mkdirSync(f1Bin, { recursive: true });
+      writeFileSync(join(f1Home, ".local", "share", "owlgate", "bin", "owlgate.bundle.mjs"), "throw new Error('bundle must not run under node 20');\n", "utf8");
+      writeFileSync(join(f1Bin, "node"), `#!/bin/sh\nif [ "$1" = "-e" ] && printf '%s' "$2" | grep -q 'versions.node'; then exit 1; fi\nfor a in "$@"; do case "$a" in *owlgate.bundle.mjs) exit 99 ;; esac; done\nexec "${process.execPath}" "$@"\n`, "utf8");
+      writeFileSync(join(f1Bin, "owlgate"), `#!/bin/sh\nexec "${process.execPath}" "${BUNDLED_CLI}" "$@"\n`, "utf8");
+      chmodSync(join(f1Bin, "node"), 0o755); chmodSync(join(f1Bin, "owlgate"), 0o755);
+      const probePaths = [gitRoot, nestedDir, nonGit];
+      const seqCmd = `${buildPairedBatchConfigPathCommand(probePaths, false, { nonce: "f1a1b2c3" })}\n${buildPairedEnvCommand(["config", "path", "--scope", "repo", "--repo-root", gitRoot], false, { nonce: "f1d4e5f6" })}`;
+      const seqOut = execFileSync("sh", ["-c", seqCmd], { env: { ...process.env, HOME: f1Home, PATH: `${f1Bin}:${process.env["PATH"] ?? ""}` }, encoding: "utf8" }).split(/\r?\n/);
+      const bExt = extractMarkedCliJson(seqOut, { nonce: "f1a1b2c3", truncated: false });
+      const sExt = extractMarkedCliJson(seqOut, { nonce: "f1d4e5f6", truncated: false });
+      expect([bExt.ok, sExt.ok]).toEqual([true, true]);
+      const bMap = parseBatchConfigPathResults(probePaths, JSON.parse(bExt.ok ? bExt.jsonText : "{}"));
+      expect([bMap?.get(gitRoot)?.ok, bMap?.get(nestedDir)?.ok, bMap?.get(nestedDir)?.output?.error?.code, bMap?.get(nonGit)?.ok]).toEqual([true, false, "NOT_A_GIT_ROOT", false]);
+      expect((JSON.parse(sExt.ok ? sExt.jsonText : "{}") as { data?: Record<string, unknown> }).data?.["repoRoot"]).toBe(gitRoot);
+    }
+
+    // F2 regression: mixed batch (valid, structured CLI error, omitted, malformed/empty) retries ONLY unresolved paths and hides+caches nested fallback
+    clearRemoteRootProbeCache();
+    const retriedPaths: string[] = [];
+    const mixedOps = {
+      hostApi: mock.hostApi, resolveEnvId: () => "env-b",
+      probeRepoRoots: async (): Promise<ReadonlyMap<string, RemoteCliResult>> => new Map<string, RemoteCliResult>([
+        ["/srv/r-1", { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: "/srv/r-1" } } }],
+        ["/srv/r-2", { ok: false, output: { schema_version: 1, ok: false, command: "config", protocol_version: 1, error: { code: "NOT_A_GIT_REPO", message: "not git" } } }],
+        ["/srv/r-4", { ok: false, output: null }],
+        ["/srv/r-5", { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: "/srv/r-5" } } }],
+      ]),
+      runRemote: async (_e: string, args: readonly string[]): Promise<RemoteCliResult> => {
+        if (args[0] === "config" && args[1] === "path") {
+          const p = args[5] ?? "";
+          retriedPaths.push(p);
+          return { ok: true, output: { schema_version: 1, ok: true, command: "config", protocol_version: 1, data: { repoRoot: p === "/srv/r-4" ? "/srv" : p } } };
+        }
+        return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "4.1.2", repoRoot: "/srv/r-0", presence: "online", paused: false, pipelines: [], delegation: { presence: "online", route: "online", enabled: true, activeLease: null, remainingLeaseMs: null, remainingBudget: null, pendingDecisions: [] } } } };
+      },
+    };
+    const mixed1 = await buildPairedEnvSnapshot("BatchEnv", { hostId: "env:BatchEnv", hosts: hostList, repoRoot: "/srv/r-0", ops: mixedOps });
+    expect([retriedPaths, mixed1.repos.map((r) => r.path)]).toEqual([["/srv/r-3", "/srv/r-4"], ["/srv/r-0", "/srv/r-1", "/srv/r-3", "/srv/r-5"]]);
+    retriedPaths.length = 0;
+    const mixed2 = await buildPairedEnvSnapshot("BatchEnv", { hostId: "env:BatchEnv", hosts: hostList, repoRoot: "/srv/r-0", ops: mixedOps });
+    expect([retriedPaths, mixed2.repos.map((r) => r.path)]).toEqual([[], ["/srv/r-0", "/srv/r-1", "/srv/r-3", "/srv/r-5"]]);
   });
 
   it("coalesces concurrent identical read-only commands, forwards diagnostics, and enforces per-env write barriers (P2/P3/P10)", async () => {

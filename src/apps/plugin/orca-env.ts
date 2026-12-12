@@ -2241,7 +2241,7 @@ export function buildPairedBatchConfigPathCommand(
     const psPaths = paths.map((p) => `'${p.replace(/'/g, "''")}'`).join(",");
     return [
       `$p="$env:LOCALAPPDATA\\owlgate";$b="$p\\bin\\owlgate.bundle.mjs";$env:ELECTRON_RUN_AS_NODE=1;$env:NODE_USE_ENV_PROXY=1;if(!$script:_ogP){$env:PATH="$p;$env:PATH";$script:_ogP=1};`,
-      `$x=Test-Path $b;if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n){$script:_ogN=$n}};`,
+      `$x=Test-Path $b;if($x -and !$script:_ogN){$n=(gcm node -EA 0).Source;if($n -and ((& $n -v 2>$null) -match "^v(\\d+)" -and [int]$Matches[1] -ge 24)){$script:_ogN=$n}};`,
       `$ps=@(${psPaths});$o=@();for($i=0;$i -lt $ps.Count;$i++){$a=@('config','path','--scope','repo','--repo-root',$ps[$i],'--json');$r=$null;$rc=127;`,
       `if($x -and $script:_ogN){$r=& $script:_ogN $b @a|Out-String;$rc=$LASTEXITCODE}elseif(gcm owlgate -EA 0){$r=& owlgate @a|Out-String;$rc=$LASTEXITCODE};`,
       `$o+=@{i=$i;rc=$rc;raw=if($null -eq $r){''}else{$r}}};`,
@@ -2253,16 +2253,20 @@ export function buildPairedBatchConfigPathCommand(
   const pathsB64 = Buffer.from(JSON.stringify(paths), "utf8").toString("base64");
   const nodeScript = [
     `const fs=require('fs'),cp=require('child_process');`,
-    `const b=process.env._OG_B||'',useB=Boolean(b&&fs.existsSync(b));`,
+    `const b=process.env._OG_B||'',useB=process.env._OG_USE_B==='1'&&Boolean(b&&fs.existsSync(b));`,
     `const ps=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));`,
     `const res=ps.map((p,i)=>{const a=[...(useB?[b]:[]),'config','path','--scope','repo','--repo-root',p,'--json'];const r=cp.spawnSync(useB?process.execPath:'owlgate',a,{encoding:'utf8',env:{...process.env,NODE_USE_ENV_PROXY:'1'},timeout:8000});return{i,rc:r.status===null?1:r.status,raw:r.stdout||''};});`,
     `const out=Buffer.from(JSON.stringify({schema_version:1,ok:true,command:'config',protocol_version:1,data:{results:res}})).toString('base64');`,
     `process.stdout.write('\\n@@OG${beginSuffix}\\n'+out.replace(/(.{100})/g,'$1\\n')+'\\n@@OG${endSuffix} 0\\n');`,
   ].join("");
+  const escapedJs = nodeScript.replace(/'/g, "'\\''");
   return [
     `case "$PATH" in "$HOME/.local/bin:"*|"$HOME/.local/bin") ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac; _OG_B="$HOME/.local/share/owlgate/bin/owlgate.bundle.mjs"; export _OG_B;`,
-    `if [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_N="$c"; break; }; done; fi;`,
-    `if [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then "$_OG_N" -e '${nodeScript.replace(/'/g, "'\\''")}' '${pathsB64}'; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
+    `if [ -f "$_OG_B" ] && { [ -z "\${_OG_N:-}" ] || [ ! -x "$_OG_N" ]; }; then _OG_N=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && "$c" -e 'process.exit(parseInt(process.versions.node)<24?1:0)' </dev/null 2>/dev/null && { _OG_N="$c"; break; }; done; fi;`,
+    `if [ -f "$_OG_B" ] && [ -n "\${_OG_N:-}" ] && [ -x "$_OG_N" ]; then _OG_USE_B=1 "$_OG_N" -e '${escapedJs}' '${pathsB64}';`,
+    `elif command -v owlgate >/dev/null 2>&1; then _OG_BN="\${_OG_N:-}"; if [ -z "$_OG_BN" ] || [ ! -x "$_OG_BN" ]; then _OG_BN=""; for c in "$(command -v node 2>/dev/null)" $(find "$HOME/.local/orca-server" -maxdepth 4 -name node -type f 2>/dev/null); do [ -x "$c" ] && { _OG_BN="$c"; break; }; done; fi;`,
+    `if [ -n "$_OG_BN" ] && [ -x "$_OG_BN" ]; then _OG_USE_B=0 "$_OG_BN" -e '${escapedJs}' '${pathsB64}'; else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi;`,
+    `else printf '\\n%s%s 127\\n' '@@OG' '${errSuffix}'; fi`,
   ].join(" ");
 }
 
