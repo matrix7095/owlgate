@@ -1408,7 +1408,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             if (shouldFail) return { ok: false, output: null, error: "remote timeout" };
             return {
               ok: true,
-              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.11.0", pipelines: [{ worktreePath: "/remote/owlgate", repo: "owlgate", branch: "feat/keep", updatedAt: "2026-12-08T09:59:00Z", state: "pass", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [{ key: "rem-1#1", caseId: "rem-1", role: "reviewer", kind: "review", label: "审查 R1", round: 1, agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", startedAt: "2026-12-08T09:58:00Z", endedAt: "2026-12-08T09:59:00Z", durationMs: 60000, tokens: null, verdict: "pass", conclusion: "PASS", summary: null, trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null }, raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false }], findings: [] }] } },
+              output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { cliVersion: "1.11.0", delegation: { presence: "online", route: "default_online" }, pipelines: [{ worktreePath: "/remote/owlgate", repo: "owlgate", branch: "feat/keep", updatedAt: "2026-12-08T09:59:00Z", state: "pass", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [{ key: "rem-1#1", caseId: "rem-1", role: "reviewer", kind: "review", label: "审查 R1", round: 1, agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", startedAt: "2026-12-08T09:58:00Z", endedAt: "2026-12-08T09:59:00Z", durationMs: 60000, tokens: null, verdict: "pass", conclusion: "PASS", summary: null, trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null }, raised: [], resolved: [], sessionId: null, terminalHandle: null, sessionAlive: false }], findings: [] }] } },
             };
           },
         },
@@ -1425,6 +1425,8 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(statusCalls).toBe(1);
       expect(s1?.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
       expect(s2?.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
+      const synced = (s1 as V1PanelSnapshot).timelineSyncedAt;
+      expect(synced).toBeTruthy();
 
       const cached = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", cachedOnly: true })) as { pipelines: readonly { steps: readonly { caseId: string }[] }[] };
       expect(cached.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
@@ -1436,6 +1438,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(failed1.dataStale).toBe(true);
       expect(failed1.hostError).toContain("remote timeout");
       expect(failed1.pipelines[0]?.steps[0]?.caseId).toBe("rem-1");
+      expect(failed1).toMatchObject({ timelineSyncedAt: synced });
 
       nowMs += 5_000;
       await fake.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/remote/owlgate" });
@@ -3631,6 +3634,28 @@ if (args[0] === "worktree" && args[1] === "list") {
     );
     expect(byPrimary).toEqual([
       { path: "/repos/app", name: "app", aliasPaths: ["/tmp/custom-child"] },
+    ]);
+  });
+
+  it("accepts only explicit attention markers for human reviewer steps on the paired host", async () => {
+    const base = { role: "reviewer", kind: "review", verdict: "human", attention: "reviewer_question" };
+    const steps = [base, { ...base, attention: "invalid_conclusion" }, { ...base, attention: "unrecognized" },
+      { ...base, verdict: "pass" }, { ...base, role: "oracle", kind: "plan" }, { ...base, role: undefined }]
+      .map((s, i) => ({ ...s, caseId: "rev-test", round: i + 1, key: "rev-test#" + (i + 1) }));
+    const snapshot = await buildPairedEnvSnapshot("Gcp", {
+      hostId: "env:Gcp", hosts: [], repoRoot: "/repo",
+      ops: {
+        listRepos: async () => [{ path: "/repo", name: "repo" }],
+        runRemote: async () => ({ ok: true, output: {
+          schema_version: 1, protocol_version: 1, command: "status", ok: true, data: {
+            cliVersion: PLUGIN_VERSION, delegation: { presence: "online", route: "default_online" },
+            pipelines: [{ worktreePath: "/repo", repo: "repo", state: "human", steps }],
+          },
+        } }),
+      },
+    });
+    expect(snapshot.pipelines[0]?.steps.map((s) => s.attention)).toEqual([
+      "reviewer_question", "invalid_conclusion", undefined, undefined, undefined, undefined,
     ]);
   });
 
@@ -6332,12 +6357,14 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
 
-      await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA });
+      const firstPaired = await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA }) as V1PanelSnapshot;
+      expect(firstPaired.timelineSyncedAt).toBeTruthy();
 
       pairedPushes.length = 0;
       const gSaveRes = (await pairedHandlers.get("v1.config.save")!({ hostId: "env:Gcp", scope: "global", expectHash: "PG1", patch: { cross_family: { reviewer: "require_cross" } } })) as V1ActionResult;
       expect(gSaveRes.ok).toBe(true);
       expect(gSaveRes.snapshot?.globalPolicy?.crossFamily?.reviewer).toBe("require_cross");
+      expect(gSaveRes.snapshot?.timelineSyncedAt).toBe(firstPaired.timelineSyncedAt);
       expect(gSaveRes.snapshot?.policy.crossFamily?.reviewer).toBe("require_cross");
       expect(gSaveRes.snapshot?.policy.review.max_rounds).toBe(9);
       const gSavePush = pairedPushes.find((p) => p.event === "v1.snapshot.updated")?.payload as V1PanelSnapshot;
@@ -6379,6 +6406,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(((await pairedHandlers.get("v1.pause.set")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, paused: true })) as V1ActionResult).ok).toBe(true);
       expect(((await pairedHandlers.get("v1.delegation.grantLease")!({ hostId: "env:Gcp", repoRoot: pairedRepoB, scopeType: "global" })) as V1ActionResult).ok).toBe(true);
       const pairedACached = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, cachedOnly: true })) as V1PanelSnapshot;
+      expect(pairedACached.timelineSyncedAt).toBe(firstPaired.timelineSyncedAt);
       const pairedAMaxAge = (await pairedHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: pairedRepoA, maxAgeMs: 45_000 })) as V1PanelSnapshot;
       expect(pairedACached.paused).toBe(true);
       expect(pairedACached.presence).toBe("resting");

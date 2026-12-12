@@ -254,6 +254,21 @@ const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, locale, on
   );
 };
 
+function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string {
+  const o = { locale };
+  if (step.role === "oracle") {
+    if (step.kind === "decide") return m.timeline_next_decide({}, o);
+    if (step.kind === "plan") return m.timeline_next_plan({}, o);
+    if (step.kind === "arbitrate") return m.timeline_next_arbitrate({}, o);
+  }
+  if (step.attention === "reviewer_question") {
+    return step.terminalHandle ? m.timeline_next_question({}, o) : m.timeline_next_question_no_handle({}, o);
+  }
+  if (step.attention === "invalid_conclusion") return m.timeline_next_invalid({}, o);
+  if (step.conclusion === "BLOCK") return m.timeline_next_blockers({}, o);
+  return m.timeline_next_review({}, o);
+}
+
 function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId, jumpingStepKey, locale, onJumpStep, onOpenFile, onReviewDecision }: {
   readonly step: PipelineStepView; readonly worktreePath: string; readonly findings: readonly FindingView[];
   readonly decision?: DelegationDecisionRecord | null;
@@ -362,14 +377,16 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
           </Stack>
         );
       })() : null}
-      <StepJumpControl
-        step={step}
-        worktreePath={worktreePath}
-        alive={step.sessionAlive}
-        jumpingStepKey={jumpingStepKey}
-        locale={locale}
-        onJumpStep={onJumpStep}
-      />
+      {step.attention !== "reviewer_question" ? (
+        <StepJumpControl
+          step={step}
+          worktreePath={worktreePath}
+          alive={step.attention !== "invalid_conclusion" && step.sessionAlive}
+          jumpingStepKey={jumpingStepKey}
+          locale={locale}
+          onJumpStep={onJumpStep}
+        />
+      ) : null}
     </Box>
   );
 }
@@ -445,6 +462,25 @@ export function TimelineView({
 
   const staleLine = isStaleSnapshot
     ? <Text size="xs" tone="warning">{lastSuccessClock ? m.timeline_stale_prior({ clock: lastSuccessClock }, o) : m.timeline_stale_never({}, o)}</Text> : null;
+  const current = snap.hostId === hostId && !isStaleSnapshot && !snap.hostError && !snap.cliMissing;
+  const syncedAt = snap.timelineSyncedAt;
+  const ageSeconds = syncedAt ? Math.floor((Date.now() - Date.parse(syncedAt)) / 1000) : NaN;
+  const syncLine = current && hostId !== "local" ? (
+    <HRow>
+      <Box minWidth={0} shrink><Text size="xs" muted truncate>{hostLabel}</Text></Box>
+      <NoShrink>
+        {syncedAt && ageSeconds >= 0 ? (
+          <HRow>
+            <Text size="xs" muted>·</Text>
+            <Text size="xs" muted>{m.timeline_last_sync({}, o)}</Text>
+            {ageSeconds > 0 && ageSeconds < 60
+              ? <Text size="xs" muted>{m.timeline_sync_seconds({ seconds: ageSeconds }, o)}</Text>
+              : <RelTime at={syncedAt} locale={locale} localePref={localePref} />}
+          </HRow>
+        ) : <Text size="xs" muted>{m.timeline_sync_unknown({}, o)}</Text>}
+      </NoShrink>
+    </HRow>
+  ) : null;
   const diff = snap.worktreeDiff && targetNorm && normalizeWorktreePath(snap.worktreeDiff.worktreePath) === targetNorm ? snap.worktreeDiff : null;
   const diffLine = !diff ? null : diff.scope === "clean"
     ? <HRow wrap><Text size="xs" muted>{m.timeline_diff_label({}, o)}</Text><Text size="xs" muted>{m.timeline_diff_clean({}, o)}</Text></HRow>
@@ -482,7 +518,7 @@ export function TimelineView({
         <Stack gap="sm">
           <ScopeHeader title={displayWtName} subtitle={displayWtBranch} right={rightBadge} />
           {hasSteps ? <TotalsGrid totals={currentPipeline!.totals} state={wtState} findings={currentPipeline!.findings} steps={currentPipeline!.steps} locale={locale} /> : null}
-          {diffLine}{staleLine}
+          {diffLine}{syncLine}{staleLine}
         </Stack>
         <Separator />
         {!hasSteps ? (
@@ -502,7 +538,9 @@ export function TimelineView({
           </Stack>
         ) : (
           <Stack gap="none">
-            {currentPipeline!.steps.map((step) => {
+            {currentPipeline!.steps.map((step, index) => {
+              const needsHuman = current && index === 0 && wtState === "human" && step.verdict === "human";
+              const openQuestion = needsHuman && step.attention === "reviewer_question" && !!step.terminalHandle;
               const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
               const vTone = stepVerdictTone(step.verdict), agentModel = formatStepAgentModel(step, models);
               const stepLbl = formatStepLabel(step, locale);
@@ -530,7 +568,8 @@ export function TimelineView({
                         </Stack>
                       </ListItem>
                     </List>
-                    {isRunning && !isExpanded ? (
+                    {needsHuman ? <Box paddingX="xs"><Text size="xs">{humanNextStep(step, locale)}</Text></Box> : null}
+                    {(isRunning && !isExpanded) || openQuestion ? (
                       <Box paddingX="xs">
                         <StepJumpControl
                           step={step}

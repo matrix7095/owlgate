@@ -1821,6 +1821,18 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const closedBefore = closedTerminals.length;
       const question = await runCli(["review", "--force"], observed);
       expect(question.output.error?.code).toBe("REVIEWER_QUESTION");
+      const questionCase = question.output.error?.details?.["caseId"];
+      for (const flags of [[], ["--compact"]]) {
+        const status = await runCli(["status", "--json", ...flags], ctx);
+        const pipelines = status.output.data?.["pipelines"] as { steps: { caseId: string }[] }[];
+        const step = pipelines.flatMap((p) => p.steps).find((s) => s.caseId === questionCase);
+        expect(step).toMatchObject({ verdict: "human", conclusion: "HUMAN", attention: "reviewer_question" });
+        expect(JSON.stringify(status.output)).not.toContain("Clarify?");
+      }
+      const records = new SqliteV1Store(dbPath);
+      try {
+        expect(JSON.parse(records.listRounds(String(questionCase)).at(-1)!.result!)).toEqual({ attention: "reviewer_question" });
+      } finally { records.close(); }
       expect(retained).toEqual(["ctx_1", "ctx_5"]);
       expect(closedTerminals).toHaveLength(closedBefore);
       expect(stages.join("\n")).toContain("could not keep");

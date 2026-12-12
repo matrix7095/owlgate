@@ -603,9 +603,18 @@ export declare const m: {
   readonly timeline_inline_all_fixed: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_inline_open: (params: { readonly open: string | number }, opts?: I18nOptions) => string;
   readonly timeline_inline_open_fixed: (params: { readonly open: string | number; readonly resolved: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_last_sync: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_list_project_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly timeline_list_step_aria: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
   readonly timeline_list_worktree_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_next_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_blockers: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_invalid: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_question: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_question_no_handle: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_open_file_line_tip: (params: { readonly line: string | number; readonly loc: string | number }, opts?: I18nOptions) => string;
   readonly timeline_open_file_tip: (params: { readonly loc: string | number }, opts?: I18nOptions) => string;
   readonly timeline_pill_block: (params: { readonly short: string | number }, opts?: I18nOptions) => string;
@@ -638,6 +647,8 @@ export declare const m: {
   readonly timeline_snippet_found: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_stale_never: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_stale_prior: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_sync_seconds: (params: { readonly seconds: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_sync_unknown: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_totals_issues: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_totals_issues_clean: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_totals_issues_fixed: (params: { readonly count: string | number }, opts?: I18nOptions) => string;

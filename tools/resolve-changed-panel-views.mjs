@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 const ALL_BASE_VIEWS = [
   "timeline_worktree",
   "timeline_worktree_empty",
+  "timeline_question",
   "timeline_project",
   "timeline_host",
   "delegation_active",
@@ -16,6 +17,7 @@ const ALL_BASE_VIEWS = [
 const TIMELINE_BASE_VIEWS = [
   "timeline_worktree",
   "timeline_worktree_empty",
+  "timeline_question",
   "timeline_project",
   "timeline_host",
 ];

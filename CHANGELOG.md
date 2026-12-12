@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.0.7
+
+### Patch Changes
+
+- 8f8e32f: Show the host and last successful timeline sync for paired worktrees. Give the latest human step a next action and open a reviewer question without restarting the agent.
+
+## 4.0.6
+
+### Patch Changes
+
+- 049402e: Support Orca chat sessions (`ORCA_AGENT_SESSION_ID` / `orca_session_id:<id>`) across OwlGate CLI commands (`oracle`, `review`, `dispute`, `doctor`, `remind`, and `INV-07` recursive-gate guards), author detection, and chat-mode worker lifecycle helpers; fail fast on missing Orca caller context before probing models.
+- 36c16cd: Show finding fix criteria, evidence, repro commands, and remaining prior blockers directly in expanded panel timeline steps, and sharpen Reviewer disproof and Oracle plan-assumption checks.
+
 ## 4.0.5
 
 ### Patch Changes

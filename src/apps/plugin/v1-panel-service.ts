@@ -160,6 +160,7 @@ export interface PolicyTestView {
   readonly agent?: string; readonly model?: string; readonly effort?: string; readonly family?: string; readonly crossFamily?: boolean | null; readonly error?: string;
 }
 export interface V1PanelSnapshot {
+  readonly timelineSyncedAt?: string;
   readonly hostId: string; readonly hosts: readonly HostOptionView[]; readonly repos: readonly RepoOptionView[];
   readonly hiddenRepoPaths?: readonly string[]; readonly repoRoot: string | null; readonly pluginVersion: string;
   readonly cliVersion: string | null; readonly cliMissing: boolean; readonly cliUpdateAvailable: boolean;
