@@ -175,11 +175,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(unionNarrowed).toHaveLength(1);
 
     const defs = { Loose: { type: "object", properties: { a: { type: "string" } } }, Strict: { type: "object", required: ["a"], properties: { a: { type: "string" } } }, Alt: { type: "object", properties: { b: { type: "number" } } } };
-    const tightened = diffSchemas(
-      "tightened.schema.json",
-      { type: "object", properties: { s: { type: "string" }, arr: { type: "array", items: { type: "string" } }, refProp: { $ref: "#/definitions/Loose" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }, { $ref: "#/definitions/Alt" }] } }, definitions: defs },
-      { type: "object", properties: { s: { type: "string", minLength: 3, pattern: "^[a-z]+$" }, arr: { type: "array", minItems: 1, items: { type: "string" } }, refProp: { $ref: "#/definitions/Strict" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }] } }, definitions: defs },
-    );
+    const tightened = diffSchemas("tightened.schema.json", { type: "object", properties: { s: { type: "string" }, arr: { type: "array", items: { type: "string" } }, refProp: { $ref: "#/definitions/Loose" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }, { $ref: "#/definitions/Alt" }] } }, definitions: defs }, { type: "object", properties: { s: { type: "string", minLength: 3, pattern: "^[a-z]+$" }, arr: { type: "array", minItems: 1, items: { type: "string" } }, refProp: { $ref: "#/definitions/Strict" }, choice: { oneOf: [{ $ref: "#/definitions/Loose" }] } }, definitions: defs });
     for (const frag of ["minLength constraint added", "pattern constraint", "minItems constraint added", 'field "a" added to required', "oneOf branches reduced"]) {
       expect(tightened.some((b) => b.reason.includes(frag)), frag).toBe(true);
     }
@@ -187,6 +183,12 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(compatible).toEqual([]);
     for (const badNext of [{ enum: [2, 3] }, { type: "string" }]) expect(diffSchemas("const.schema.json", { properties: { v: { const: 1 } } }, { properties: { v: badNext } })).toHaveLength(1);
     expect(diffSchemas("const-widen.schema.json", { properties: { v: { const: 1 } } }, { properties: { v: { enum: [1, 2] } } })).toEqual([]);
+    expect(diffSchemas("alias-narrow.schema.json", { properties: { summary: { type: ["string", "null"] } } }, { properties: { summary: { $ref: "#/definitions/Summary" } }, definitions: { Summary: { $ref: "#/definitions/Text" }, Text: { type: "string" } } })).toHaveLength(1);
+    expect(diffSchemas("const-alias.schema.json", { properties: { v: { const: 1 } } }, { properties: { v: { $ref: "#/definitions/A" } }, definitions: { A: { $ref: "#/definitions/B" }, B: { enum: [2, 3] } } })).toHaveLength(1);
+    expect(diffSchemas("alias-eq.schema.json", { properties: { summary: { type: ["string", "null"] } } }, { properties: { summary: { $ref: "#/definitions/Summary" } }, definitions: { Summary: { $ref: "#/definitions/NullableText" }, NullableText: { type: ["string", "null"] } } })).toEqual([]);
+    const cycDefs = { A: { $ref: "#/definitions/B" }, B: { $ref: "#/definitions/A" }, CycAny: { anyOf: [{ $ref: "#/definitions/CycAny" }] }, N1: { $ref: "#/definitions/N2" }, N2: { type: "object", properties: { next: { $ref: "#/definitions/N1" } } } };
+    expect(diffSchemas("cycle-bad.schema.json", { properties: { x: { type: "string" }, c: { const: 1 } } }, { properties: { x: { $ref: "#/definitions/A" }, c: { $ref: "#/definitions/CycAny" } }, definitions: cycDefs })).toHaveLength(2);
+    expect(diffSchemas("cycle-ok.schema.json", { $ref: "#/definitions/N1", definitions: cycDefs }, { $ref: "#/definitions/N1", definitions: structuredClone(cycDefs) })).toEqual([]);
     const rootRefPrev = { $ref: "#/definitions/Root", definitions: { Root: { type: "object", properties: { s: { type: "string", minLength: 1 }, leaf: { $ref: "#/definitions/Leaf" } } }, Keep: { type: "boolean" }, Leaf: { type: "string", maxLength: 8 } } };
     const rootRefDiff = diffSchemas("root-ref.schema.json", rootRefPrev, { $ref: "#/definitions/Root", definitions: { Root: { type: "object", properties: { s: { type: "string", minLength: 2 }, leaf: { $ref: "#/definitions/Leaf" } } }, Keep: { type: "boolean" }, Leaf: { type: "string", maxLength: 4 } } });
     expect([rootRefDiff.some((b) => b.reason.includes("minLength increased")), rootRefDiff.some((b) => b.reason.includes("maxLength decreased")), rootRefDiff.some((b) => b.path.includes("Keep"))]).toEqual([true, true, false]);

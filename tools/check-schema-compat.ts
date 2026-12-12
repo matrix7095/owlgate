@@ -36,12 +36,17 @@ function schemaTypesEqual(prevType: unknown, nextType: unknown): boolean {
 }
 
 function resolveLocalRef(node: JsonObj, root: JsonObj): JsonObj | null {
-  const ref = node["$ref"];
-  if (typeof ref !== "string") return node;
-  if (!ref.startsWith("#/definitions/")) return null;
-  const defs = isObj(root["definitions"]) ? root["definitions"] : null;
-  const target = defs?.[ref.slice("#/definitions/".length)];
-  return isObj(target) ? target : null;
+  let cur: JsonObj = node;
+  const defs = isObj(root["definitions"]) ? root["definitions"] : null, seenRefs = new Set<string>();
+  while (typeof cur["$ref"] === "string") {
+    const ref = cur["$ref"];
+    if (!ref.startsWith("#/definitions/") || seenRefs.has(ref)) return null;
+    seenRefs.add(ref);
+    const target = defs?.[ref.slice("#/definitions/".length)];
+    if (!isObj(target)) return null;
+    cur = target;
+  }
+  return cur;
 }
 
 function matchJsonType(v: unknown, t: string): boolean {
@@ -50,8 +55,7 @@ function matchJsonType(v: unknown, t: string): boolean {
 
 function schemaAcceptsValue(val: unknown, rawNode: JsonObj, root: JsonObj, seen: Set<JsonObj> = new Set()): boolean {
   const s = resolveLocalRef(rawNode, root);
-  if (!s) return false;
-  if (seen.has(s)) return true;
+  if (!s || seen.has(s)) return false;
   seen.add(s);
   const types = s["type"] === undefined ? null : normalizeSchemaTypes(s["type"]);
   if ((s["type"] !== undefined && (!types || !types.some((t) => matchJsonType(val, t)))) || (s["const"] !== undefined && !isDeepStrictEqual(s["const"], val)) || (Array.isArray(s["enum"]) && !s["enum"].some((x) => isDeepStrictEqual(x, val)))) return false;
@@ -68,35 +72,30 @@ function schemaAcceptsValue(val: unknown, rawNode: JsonObj, root: JsonObj, seen:
 
 export function diffSchemas(schemaName: string, rawPrev: JsonObj, rawNext: JsonObj, path = "#", rootPrev: JsonObj = rawPrev, rootNext: JsonObj = rawNext, seen: WeakMap<JsonObj, WeakSet<JsonObj>> = new WeakMap()): SchemaBreakingChange[] {
   const issues: SchemaBreakingChange[] = [];
-  const sub = (p: JsonObj, n: JsonObj, sp: string) => issues.push(...diffSchemas(schemaName, p, n, sp, rootPrev, rootNext, seen));
   let defsChecked = false;
+  const sub = (p: JsonObj, n: JsonObj, sp: string) => issues.push(...diffSchemas(schemaName, p, n, sp, rootPrev, rootNext, seen));
   const checkRootDefs = (): void => {
     if (defsChecked || path !== "#" || !isObj(rawPrev["definitions"])) return;
     defsChecked = true;
     const nextDefs = isObj(rawNext["definitions"]) ? rawNext["definitions"] : {};
     for (const [defName, prevDef] of Object.entries(rawPrev["definitions"])) {
-      const nextDef = nextDefs[defName];
-      if (!isObj(nextDef)) issues.push({ schema: schemaName, path: `${path}.definitions.${defName}`, reason: `definition "${defName}" deleted` });
-      else if (isObj(prevDef)) sub(prevDef, nextDef, `${path}.definitions.${defName}`);
+      if (!isObj(nextDefs[defName])) issues.push({ schema: schemaName, path: `${path}.definitions.${defName}`, reason: `definition "${defName}" deleted` });
+      else if (isObj(prevDef)) sub(prevDef, nextDefs[defName], `${path}.definitions.${defName}`);
     }
   };
   const prevRef = typeof rawPrev["$ref"] === "string" ? rawPrev["$ref"] : null, nextRef = typeof rawNext["$ref"] === "string" ? rawNext["$ref"] : null;
   const prev = resolveLocalRef(rawPrev, rootPrev), next = resolveLocalRef(rawNext, rootNext);
   if (!next || !prev) {
     if (prevRef !== nextRef) issues.push({ schema: schemaName, path, reason: `$ref changed from ${JSON.stringify(prevRef)} to ${JSON.stringify(nextRef)}` });
-    checkRootDefs();
-    return issues;
+    checkRootDefs(); return issues;
   }
-  let seenNext = seen.get(prev);
-  if (seenNext?.has(next)) { checkRootDefs(); return issues; }
-  if (!seenNext) { seenNext = new WeakSet(); seen.set(prev, seenNext); }
-  seenNext.add(next);
-
+  if (seen.get(prev)?.has(next)) { checkRootDefs(); return issues; }
+  if (!seen.get(prev)) seen.set(prev, new WeakSet());
+  seen.get(prev)!.add(next);
   if (prev["const"] !== undefined) {
     if (next["const"] !== undefined && !isDeepStrictEqual(prev["const"], next["const"])) issues.push({ schema: schemaName, path, reason: `const changed from ${JSON.stringify(prev["const"])} to ${JSON.stringify(next["const"])}` });
     else if (next["const"] === undefined && !schemaAcceptsValue(prev["const"], next, rootNext)) issues.push({ schema: schemaName, path, reason: `const ${JSON.stringify(prev["const"])} excluded by replacement schema` });
-    checkRootDefs();
-    return issues;
+    checkRootDefs(); return issues;
   }
 
   if (prev["type"] !== undefined && next["type"] !== undefined && !schemaTypesEqual(prev["type"], next["type"])) {
