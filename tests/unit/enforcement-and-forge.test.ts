@@ -310,6 +310,7 @@ describe("Phase 4: CLI `check-push`, `init`, `doctor`, and `review` status write
         stdinText: stdinLine,
       });
       expect(denyPush.exitCode).toBe(1);
+      expect(denyPush.output.error?.next_command).toBe("owlgate review");
       expect(denyPush.output.error?.message).toContain("owlgate review --skip --reason");
 
       const skipRes = await runCli(["review", "--skip", "--reason", "phase4-unit", "--json"], {

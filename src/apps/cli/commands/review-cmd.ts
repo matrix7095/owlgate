@@ -19,25 +19,24 @@ import {
   hydratePriorBlockerAcceptanceCriteria, validateReviewerConclusionSemantics, type OverruledFindingContext,
 } from "../../../kernel/roles.js";
 import type { CaseRecord } from "../../../ports/store.js";
-import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
+import { failReview, FIX_BLOCKERS, reviewProgress, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   resolveApprovedPlanPath, hashPromptTemplate, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
-  resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop, SKIP_ESCAPE_COMMAND,
-  teardownAndDrainWorker, teardownWorker, withSkipFooter, writeCommitStatusSafe,
+  resolveRepoContext, resolveReviewBaseDetails, runWorkerSessionLoop,
+  teardownAndDrainWorker, teardownWorker, writeCommitStatusSafe,
 } from "./review-helpers.js";
 
 export interface ReviewCommandResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
 
 const OVERRULED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 const normPath = (p: string | null): string | null => (p ? p.replace(/^\/+/, "").replace(/\\/g, "/") : null);
-const failReview = (code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = []): ReviewCommandResult =>
-  ({ ...errorOutput("review", code, message, exitCode, SKIP_ESCAPE_COMMAND, details), plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines]) });
 
 function collectOverruledContext(
   store: SqliteV1Store, repoRoot: string, repo: string, branch: string, worktreePath: string,
@@ -86,6 +85,8 @@ function persistFindings(store: SqliteV1Store, caseId: string, round: number, c:
 }
 
 export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Promise<ReviewCommandResult> {
+  const progress = reviewProgress(args.json ? undefined : ctx.reviewProgress);
+  progress("Checking review prerequisites");
   const gate = checkGateInitiationWithDb(ctx);
   if (!gate.allowed) return failReview("RECURSIVE_GATE_BLOCKED", gate.reason, 2);
   const { repoRoot, worktreePath, repo, branch } = resolveRepoContext(stringFlag(args.flags, "repo-root") ?? ctx.cwd);
@@ -124,14 +125,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       return { ...okOutput("review", { caseId, status: "skipped", headSha, description: skipDesc, forgeStatus }), plainText: `owlgate review: ${skipDesc} (${caseId}, ${headSha.slice(0, 7)})\n` };
     }
 
-    if (store.getSetting("paused") === "1") return failReview("PAUSED", "owlgate dispatches are paused; run `owlgate resume` or use `--skip`.", 2);
-    if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return failReview("DIRTY_WORKTREE", "Working tree is not clean. Commit or stash changes before running `owlgate review`.", 2);
+    if (store.getSetting("paused") === "1") return failReview("PAUSED", "OwlGate dispatches are paused.", 2);
+    if (runGitRaw(repoRoot, ["status", "--porcelain"]).trim().length > 0) return failReview("DIRTY_WORKTREE", "Working tree is not clean.", 2);
     const headSha = resolveHeadSha(repoRoot);
     let explicitBase = stringFlag(args.flags, "base");
     const prRef = stringFlag(args.flags, "pr");
     if (!explicitBase && prRef) explicitBase = (await forge.getPullRequest(prRef).catch(() => null))?.baseBranch ?? explicitBase;
     const { baseSha: resolvedBaseSha, usedRollingParentFallback } = resolveReviewBaseDetails(repoRoot, headSha, explicitBase, branch);
-    if (!resolvedBaseSha) return failReview("BASE_UNRESOLVABLE", "Cannot determine base commit for diff. Push or pass `--base <ref>`.", 2);
+    if (!resolvedBaseSha) return failReview("BASE_UNRESOLVABLE", "Cannot determine the base commit for the diff.", 2);
 
     const envOpt = ctx.env ? { env: ctx.env } : undefined;
     const loadedPolicy = loadPolicyForRef(repoRoot, headSha, envOpt);
@@ -159,9 +160,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     try {
       l2Rules = loadBundledL2Rules(repoRoot);
     } catch (err) {
-      return errorOutput("review", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+      return failReview("L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
     }
     const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
+    progress(`Checking models for ${changedPaths.length} changed file(s) at ${headSha.slice(0, 7)}`);
     const available = await listAvailableModels(orca), explicitFrom = stringFlag(args.flags, "from");
     const fromTerminal = explicitFrom ?? (ctx.env ?? process.env)["ORCA_TERMINAL_HANDLE"]?.trim();
     const { authorAgent, authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
@@ -321,6 +323,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     store.beginRunningCase(caseBaseRecord);
 
     const isReuse = startStep.action.kind === "dispatch_reuse", pollIntervalMs = ctx.pollIntervalMs ?? 2_000;
+    progress(`Round ${round} · ${decision.pick.agent}/${decision.pick.model} · ${isReuse ? "reuse session" : "new session"}`);
     const workerTitle = formatWorkerTerminalTitle("review", round);
     let badgeSettled = false, forgeFinalized = false;
     try {
@@ -336,7 +339,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         trigger: "manual", ruleIndex: decision.ruleIndex, reason: decision.reason, pick: decision.pick,
         cliVersion, promptHash: effectivePromptHash, startedAt: now, fromTerminal, checkTamper: true,
         timeoutMinutes, pollIntervalMs, retrySeedPrefix: `${caseId}:${round}:${randomUUID().slice(0, 8)}`,
-        workerTitle,
+        workerTitle, progress,
         initialTerminal: isReuse ? startStep.action.terminalHandle : null,
         initialRunId: isReuse ? (lastRound?.orcaRunId ?? undefined) : undefined,
         initialSessionId: isReuse ? (lastRound?.sessionId ?? null) : null,
@@ -425,6 +428,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
       if (verdictStep.action.kind === "pass") {
         store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
+        progress("Publishing review result");
         const forgeStatus = await writeCommitStatusSafe(forge, headSha, "success", formatReviewStatusDescription(conclusion.summary, caseId, decision.pick.crossFamily));
         forgeFinalized = true;
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
@@ -435,6 +439,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       }
       if (verdictStep.action.kind === "escalate_human") {
         store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
+        progress("Publishing review result");
         const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
         forgeFinalized = true;
         await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "human", round }).catch(() => {});
@@ -446,6 +451,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
       store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
       if (verdictStep.action.kind === "trigger_arbitration") {
+        progress("Requesting Oracle arbitration");
         const arb = await runOracleArbitration({
           reviewCaseId: caseId, repoRoot, trigger: "auto_arbitrate", store, orca, forge, isFakeOrca: isFake,
           fromTerminal, stateDir, authorFamily, cliVersion, ...(ctx.env ? { env: ctx.env } : {}), timeoutMinutes,
@@ -462,13 +468,15 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         if (arb.outcome === "escalate_human") {
           return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings }, [conclusion.summary, formatFindingsForDisplay(conclusion.findings)]);
         }
+        const recovery = arb.outcome === "error" ? "Check the arbitration result with `owlgate status`." : FIX_BLOCKERS;
         return {
           exitCode: arb.exitCode === 0 ? 1 : arb.exitCode,
-          output: okOutput("review", { caseId, round, verdict: "BLOCK", headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
-          plainText: withSkipFooter([`owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`, arb.message, formatFindingsForDisplay(conclusion.findings)]),
+          output: okOutput("review", { caseId, round, verdict: "BLOCK", recovery, headSha, summary: conclusion.summary, findings: conclusion.findings, oracleCaseId: arb.oracleCaseId, arbitrationOutcome: arb.outcome, rulings: arb.rulings, skipCommand: SKIP_ESCAPE_COMMAND }).output,
+          plainText: withSkipFooter([`owlgate review: BLOCK after Oracle arbitration (${arb.oracleCaseId})`, arb.message, formatFindingsForDisplay(conclusion.findings)], recovery),
         };
       }
 
+      progress("Publishing review result");
       const forgeStatus = await writeCommitStatusSafe(forge, headSha, "failure", formatReviewStatusDescription(conclusion.summary, caseId));
       forgeFinalized = true;
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
@@ -476,8 +484,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       if (orca.renameTerminal) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
       return {
         exitCode: 1,
-        output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, skipCommand: SKIP_ESCAPE_COMMAND }).output,
-        plainText: withSkipFooter([`owlgate review: BLOCK (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})`, conclusion.summary, formatFindingsForDisplay(conclusion.findings)]),
+        output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, recovery: FIX_BLOCKERS, skipCommand: SKIP_ESCAPE_COMMAND }).output,
+        plainText: withSkipFooter([`owlgate review: BLOCK (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})`, conclusion.summary, formatFindingsForDisplay(conclusion.findings)], FIX_BLOCKERS),
       };
     } finally {
       if (!badgeSettled) {
