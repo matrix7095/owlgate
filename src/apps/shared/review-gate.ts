@@ -6,8 +6,8 @@ import {
   mergeL2RuleSetsMonotonic, resolvePolicyForHook, type PolicyFieldIssue,
 } from "../../adapters/fs/policy.js";
 import {
-  getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveOriginUrl,
-  resolvePrimaryRepoName, resolveRepoRoot, runGit,
+  getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveHeadSha,
+  resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit,
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { decide, type PolicyEvent } from "../../kernel/policy.js";
@@ -15,7 +15,7 @@ import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel
 import {
   collectRangeChangedFiles, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
   resolveReviewBaseDetails, type ResolvedReviewBase,
-} from "../cli/commands/review-helpers.js";
+} from "./git-policy-ref.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -44,6 +44,11 @@ export interface ReviewGateResult {
 
 const denyMsg = (headSha: string) =>
   `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`;
+const isGitTimeoutError = (err: unknown): boolean =>
+  typeof err === "object" && err !== null && (
+    (err as { code?: unknown }).code === "ETIMEDOUT" ||
+    ((err as { killed?: unknown; signal?: unknown }).killed === true && (err as { signal?: unknown }).signal === "SIGTERM")
+  );
 const hasDeniedRetiredPolicyKeyIssue = (issues: readonly PolicyFieldIssue[]): boolean =>
   issues.some((i) => i.keyword === "additionalProperties" && (
     (i.path === "/" && i.message.includes('"enforce"')) ||
@@ -101,10 +106,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
   let store: SqliteV1Store | null = null;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
-    const revOut = runGit(repoRoot, ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).split(/\r?\n/);
-    const headSha = input.targetHeadSha ?? (revOut[0]?.trim() || runGit(repoRoot, ["rev-parse", "HEAD"]));
+    const headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot);
     const useTarget = Boolean(input.targetHeadSha);
-    const branch = input.targetBranch ?? (revOut[1]?.trim() || resolveCurrentBranch(repoRoot));
+    const branch = input.targetBranch ?? resolveCurrentBranch(repoRoot);
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
     const openStore = (): SqliteV1Store | null => store ?? (dbPath !== ":memory:" && !existsSync(dbPath) ? null : (store = new SqliteV1Store(dbPath)));
@@ -207,6 +211,18 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       : baseGlobalNotice;
     const allow = (reason: ReviewGateResult["reason"], extra: Partial<ReviewGateResult> = {}): ReviewGateResult =>
       ({ decision: "allow", reason, headSha, ...(globalNotice ?? {}), ...extra, elapsedMs: elapsed() });
+    const denyDiffTimeout = (): ReviewGateResult => {
+      const timeoutBody = `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}. Run \`owlgate review\` to verify the change.`;
+      return {
+        decision: "deny",
+        reason: "unreviewed_head",
+        headSha,
+        denyMessage: `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}; push/PR denied until reviewed. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`,
+        notifyTitle: "owlgate: Git diff inspection timed out (blocked)",
+        notifyBody: globalNotice ? `${timeoutBody}\n${globalNotice.notifyBody}` : timeoutBody,
+        elapsedMs: elapsed(),
+      };
+    };
 
     const st0 = openStore();
     if (st0) {
@@ -255,7 +271,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     };
 
     if (diffBaseTree) {
-      const changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
+      let changedFiles: ReturnType<typeof collectRangeChangedFiles>;
+      try { changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha); }
+      catch (err) { if (isGitTimeoutError(err)) return denyDiffTimeout(); throw err; }
       const glob = (lazyGlob = new PicomatchGlobMatcher());
       const { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       if (relaxed) gateRelaxed = true;
@@ -273,7 +291,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         if (carryBase.baseSha) {
           let carryRiskTier = gateRelaxed ? "L2" : risk.tier;
           if (carryRiskTier !== "L2" && carryBase.baseSha !== baseSha) {
-            const bChanged = collectRangeChangedFiles(repoRoot, carryBase.baseSha, headSha);
+            let bChanged: ReturnType<typeof collectRangeChangedFiles>;
+            try { bChanged = collectRangeChangedFiles(repoRoot, carryBase.baseSha, headSha); }
+            catch (err) { if (isGitTimeoutError(err)) return denyDiffTimeout(); throw err; }
             const bPd = resolvePolicyDiffForRange(repoRoot, carryBase.baseSha, headSha, undefined, policyOpts);
             if (assessRisk({ changedPaths: bChanged.map((f) => f.path), ...(bPd ? { policyDiff: bPd } : {}) }, l2Rules, glob).tier === "L2") carryRiskTier = "L2";
           }
