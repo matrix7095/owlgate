@@ -61,6 +61,12 @@ owlgate why HEAD
 
 用 `owlgate why HEAD` 或提交号查询审查时，`status` 和 `action` 表示该轮结论。例如旧提交为 `block`，当前任务的 `caseStatus` 为 `pass`。缺少结论时显示 `unknown`。跳过审查时，`policySkip` 标明是否由策略跳过。用任务编号查询当前状态。查不到记录时，检查 `source` 是否为策略试跑。
 
+### 审查前试跑
+
+运行 `owlgate policy test --explain`，查看比较范围、风险、命中规则、候选模型、可用额度和准则预计消耗。指定 `--json` 时查看 `data.explanation`、`quota` 和 `oracleQuota`。决策摘要与 `owlgate why` 共用同一套说明。只给出路径时，实际改动行数未知。试跑不会派发审查，也不会预判会话复用。
+
+审查结果中的 `data.scope` 说明实际范围和依据。复审检查原有阻塞项和新增改动。上轮通过后，增量审查只看后续改动。同一提交或经核对内容一致的同步提交可以沿用通过结果。`reusedSession` 单独表示是否复用审查终端。
+
 ## v1 全部 CLI 命令
 
 用 `owlgate --help` 或 `owlgate <command> --help` 查看帮助。查看帮助不会执行命令。用 `owlgate --version` 查看版本。
@@ -75,7 +81,7 @@ owlgate why HEAD
 | `owlgate oracle decide <file>` | `resting` 状态下对可逆 L1 选项做代理决策（`DECIDE` 附非空 `rollback_plan` / `ESCALATE_HUMAN`） |
 | `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
 | `owlgate dispute <case_id> <finding_id> --reason <text>` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值自动进入 Oracle 仲裁 |
-| `owlgate policy test [--event <e>] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
+| `owlgate policy test [--event <e>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
 | `owlgate status [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
 | `owlgate report [--since <iso>] [--json]` | 周期/晨间简报，供 Orca automation 定时调用（含各准则撤销误报率统计） |

@@ -286,9 +286,15 @@ export function filterGeneratedUnifiedDiff(rawDiff: string): string {
   return omitted.length === 0 || kept.length === 0 ? rawDiff : `${kept.join("").trimEnd()}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
 }
 
+export function reviewDiffMode(input: Pick<ReviewerSpecInput, "round" | "lastReviewedSha" | "incrementalScope">) {
+  if (!input.lastReviewedSha) return "full";
+  if (input.round >= 2) return "re_review";
+  return input.incrementalScope ? "incremental" : "full";
+}
+
 export function buildReviewerSpec(input: ReviewerSpecInput): string {
-  const isReReview = input.round >= 2 && Boolean(input.lastReviewedSha);
-  const useInc = isReReview || (input.incrementalScope === true && Boolean(input.lastReviewedSha));
+  const mode = reviewDiffMode(input);
+  const isReReview = mode === "re_review", useInc = mode !== "full";
   const lines = appendSpecMetaHeader(input.template, "## Review Task Metadata", [
     `- case_id: \`${input.caseId}\``, `- round: \`${input.round}\``, `- base_sha: \`${input.baseSha}\``, `- head_sha: \`${input.headSha}\``,
     ...(input.lastReviewedSha ? [`- last_reviewed_sha: \`${input.lastReviewedSha}\``] : []), `- conclusion_path: \`${input.conclusionPath}\``,
