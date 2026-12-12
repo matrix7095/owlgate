@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
@@ -45,7 +45,9 @@ function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDi
   const target = resolveDefaultBranchAndTarget(worktreePath);
   if (target.fallback) return null;
   let baseSha: string;
-  try { baseSha = getMergeBase(worktreePath, target.targetRef); } catch { return null; }
+  const branchRef = target.targetRef === target.defaultBranch
+    ? `refs/heads/${target.defaultBranch}` : `refs/remotes/${target.targetRef}`;
+  try { baseSha = getMergeBase(worktreePath, branchRef); } catch { return null; }
   const diff = runGitQuiet(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
   if (diff === null) return null;
   const stats = parseNumstatZ(diff);
@@ -72,13 +74,15 @@ export function handleV1Status(
 ): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
   return withV1Store(ctx, (store) => {
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
-    const requestedRepoRoot = stringFlag(args.flags, "repo-root");
+    const pathArg = stringFlag(args.flags, "repo-root");
+    const requestedRepoRoot = pathArg?.trim() ? resolve(ctx.cwd, pathArg) : undefined;
     const warnings: string[] = [];
     if (args.flags.has("repo-root") && !requestedRepoRoot?.trim()) {
       return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
     }
     let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
     try {
+      if (requestedRepoRoot && !statSync(requestedRepoRoot).isDirectory()) throw new Error("Expected a directory");
       resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
       const originUrl = resolveOriginUrl(resolvedRepoRoot);
       const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRepoRoot));

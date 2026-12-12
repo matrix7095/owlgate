@@ -21208,7 +21208,8 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = false) 
       targetRef = !await isAnc(localSha, remoteSha) && await isAnc(remoteSha, localSha) ? branch : `refs/remotes/origin/${branch}`;
     }
   }
-  const baseSha = (await execGitAsync(repoRoot, ["merge-base", targetRef, "HEAD"]).catch(() => "")).trim();
+  const comparisonRef = requireKnownBase && targetRef === branch ? `refs/heads/${branch}` : targetRef;
+  const baseSha = (await execGitAsync(repoRoot, ["merge-base", comparisonRef, "HEAD"]).catch(() => "")).trim();
   const changedFiles = baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"])) : [];
   return { changedFiles, baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }

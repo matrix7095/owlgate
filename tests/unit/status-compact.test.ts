@@ -42,7 +42,16 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     runGit(cwd, ["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
     runGit(cwd, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
     expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "clean" });
+    expect(status("--repo-root", ".").output.data?.["worktreeDiff"]).toMatchObject({ scope: "clean" });
     for (const file of ["a.ts", "b.ts"]) writeFileSync(join(cwd, file), "line\n");
+    for (const entry of ["missing", "a.ts"]) {
+      const path = join(cwd, entry);
+      expect(status("--repo-root", path).exitCode).toBe(2);
+      const host = status("--repo-root", path, "--all", "--include-policy", "--compact").output;
+      expect(host.data?.["repoRoot"]).toBeNull();
+      expect(host.data?.["policy"]).toMatchObject({ hashes: { repo: null } });
+      expect(host.warnings?.length).toBeGreaterThan(0);
+    }
     expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "working", files: 2 });
     runGit(cwd, ["add", "."]);
     runGit(cwd, ["commit", "-m", "two files"]);
@@ -51,6 +60,7 @@ describe("owlgate status --compact and stdout pipe drain", () => {
     runGit(cwd, ["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
     for (const name of ["master", "main"]) {
       runGit(cwd, ["branch", name, "HEAD~1"]);
+      runGit(cwd, ["tag", name, "HEAD"]);
       expect(status().output.data?.["worktreeDiff"]).toMatchObject({ scope: "branch", files: 2 });
     }
   });

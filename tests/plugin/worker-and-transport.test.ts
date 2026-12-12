@@ -3765,6 +3765,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       git("add", ".");
       git("commit", "-m", "add file");
       expect((await snapshot()).worktreeDiff).toMatchObject({ scope: "branch", files: 1, added: 1 });
+      git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+      git("branch", "main", "HEAD~1");
+      git("tag", "main", "HEAD");
+      expect((await snapshot()).worktreeDiff).toMatchObject({ scope: "branch", files: 1, added: 1 });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
