@@ -17902,6 +17902,17 @@ import { dirname as dirname9, join as join14, resolve as resolve8 } from "node:p
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
+// src/apps/shared/panel-status.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var PANEL_STATUS_ARGS = ["status", "--all", "--include-policy", "--compact"];
+var STATUS_SESSION_FLAG = "--owlgate-panel-status-v1";
+var STATUS_SESSION_IDLE_MS = 12e4;
+var STATUS_FRAME_LIMIT = 1e5;
+function isPanelStatus(args) {
+  if (!PANEL_STATUS_ARGS.every((arg, i) => args[i] === arg)) return false;
+  return args.length === 4 || args.length === 6 && args[4] === "--repo-root" && Boolean(args[5]?.startsWith("/"));
+}
+
 // src/apps/plugin/policy-utils.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var AGENT_LABELS = {
@@ -17978,11 +17989,12 @@ var ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)
 var GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]);
 var FALLBACK_GATE_AGENTS = ["claude", "codex"];
 var [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4];
-var [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40];
+var [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [STATUS_FRAME_LIMIT, 9e4, 40];
 var [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384];
 var CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
 var LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]);
-var MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]"]);
+var STATUS_TITLE = "[owlgate \xB7 status]";
+var MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]);
 var [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"];
 var [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/];
 var ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i;
@@ -18014,6 +18026,10 @@ var hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap();
 var hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet();
 var envSyncTerminals = /* @__PURE__ */ new Map();
 var hostApiSyncTerminals = /* @__PURE__ */ new Map();
+var envStatusTerminals = /* @__PURE__ */ new Map();
+var hostStatusTerminals = /* @__PURE__ */ new Map();
+var statusSessions = /* @__PURE__ */ new Map();
+var statusCapabilities = /* @__PURE__ */ new Map();
 var inFlightSyncTerminals = /* @__PURE__ */ new Map();
 var inFlightHostApiTerminals = /* @__PURE__ */ new Map();
 var inFlightCreatePromises = /* @__PURE__ */ new Set();
@@ -18367,9 +18383,13 @@ async function clearSyncTerminals(opts = {}) {
     });
   }
   const targets = new Map(inFlightSyncTerminals);
-  for (const [envName, h] of envSyncTerminals) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
+  for (const [envName, h] of [...envSyncTerminals, ...envStatusTerminals]) targets.set(h.handle, { envName, handle: h.handle, orcaBin: h.orcaBin, runJson: h.runJson });
   const hostTargets = new Map(inFlightHostApiTerminals);
-  for (const h of hostApiSyncTerminals.values()) hostTargets.set(h.terminalId, { terminalId: h.terminalId, hostApi: h.hostApi });
+  for (const h of [...hostApiSyncTerminals.values(), ...hostStatusTerminals.values()]) hostTargets.set(h.terminalId, { terminalId: h.terminalId, hostApi: h.hostApi });
+  envStatusTerminals.clear();
+  hostStatusTerminals.clear();
+  statusSessions.clear();
+  statusCapabilities.clear();
   envSyncTerminals.clear();
   hostApiSyncTerminals.clear();
   inFlightSyncTerminals.clear();
@@ -18408,6 +18428,7 @@ async function sweepOrphanSyncTerminals(envName, opts = {}) {
       const [h, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
       if (!h || !MANAGED_SYNC_TITLES.has(title)) continue;
       if (h === keepHandle || h === curActive || inFlightSyncTerminals.has(h)) continue;
+      if (h === envStatusTerminals.get(envName)?.handle || h === hostStatusTerminals.get(envName)?.terminalId || inFlightHostApiTerminals.has(h)) continue;
       staleHandles.push(h);
     }
     if (staleHandles.length === 0) return 0;
@@ -18419,17 +18440,26 @@ async function sweepOrphanSyncTerminals(envName, opts = {}) {
     return 0;
   }
 }
-function closeSyncTerminalForEnv(envName) {
-  const h = envSyncTerminals.get(envName);
+function closeTerminals(envName, cli, host) {
+  const h = cli.get(envName);
   if (h) {
-    envSyncTerminals.delete(envName);
+    cli.delete(envName);
     trackClose(h.runJson(h.orcaBin, subTermArgs("close", envName, h.handle), 6e3));
   }
-  const hh = hostApiSyncTerminals.get(envName);
+  const hh = host.get(envName);
   if (hh) {
-    hostApiSyncTerminals.delete(envName);
+    host.delete(envName);
     trackClose(withCallTimeout(hh.hostApi.call("terminal.close", { terminalId: hh.terminalId }), 6e3, "terminal.close"));
   }
+}
+function closeStatusSession(envName) {
+  statusSessions.delete(envName);
+  closeTerminals(envName, envStatusTerminals, hostStatusTerminals);
+}
+function closeSyncTerminalForEnv(envName) {
+  closeStatusSession(envName);
+  statusCapabilities.delete(envName);
+  closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
 }
 function invalidateHostApiWorkspaceCache() {
   hostApiWorkspaceCacheEpoch += 1;
@@ -18443,6 +18473,7 @@ function invalidatePairedEnvRepos(envName) {
   }
 }
 function classifyRemoteCommandPriority(args) {
+  if (isPanelStatus(args)) return "low";
   const [cmd = "", sub = ""] = args;
   if (cmd === "quotas") return "low";
   if (cmd === "policy" && sub === "test") return "low";
@@ -19615,6 +19646,8 @@ async function runOnPairedTerminal(startEpoch, buildDriver) {
 }
 function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
   const runJson = opts.runJson ?? runOrcaJsonAsync;
+  const cache = opts.statusToken ? envStatusTerminals : envSyncTerminals;
+  let pendingRefresh;
   const startEpoch = opts.startEpoch ?? syncTerminalEpoch;
   const pollState = { cursor: 0, rewound: false };
   return runOnPairedTerminal(startEpoch, (ctx) => {
@@ -19627,30 +19660,36 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       abortBeforeCreateMsg: `Plugin unloaded; cancelled opening terminal on ${envName}.`,
       abortAfterCreateMsg: `Plugin unloaded; closed terminal on ${envName}.`,
       getCached: () => {
-        const c = opts.reuse ? envSyncTerminals.get(envName) : void 0;
+        const c = opts.reuse ? cache.get(envName) : void 0;
         return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null;
       },
       evictCached: (h) => {
-        envSyncTerminals.delete(envName);
+        cache.delete(envName);
         closeHandle(h);
       },
       sendCached: async (h) => {
         let sendAttempted = false;
         try {
-          pollState.cursor = envSyncTerminals.get(envName).cursor;
+          pollState.cursor = cache.get(envName).cursor;
           if (pollState.cursor === null) {
             ctx.addSpawn();
             const p = await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 12e3);
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
-          const sendLines = opts.sendCommands && opts.sendCommands.length > 0 ? opts.sendCommands : [command];
+          const commands = opts.sendCommands?.length ? opts.sendCommands : [command];
+          const sendLines = opts.statusToken ? [opts.statusToken] : commands;
           const tSend = Date.now();
           try {
             for (let i = 0; i < sendLines.length; i += 1) {
               ctx.addSpawn();
               sendAttempted = true;
-              const sent = await runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]}\r`), 12e3);
+              const sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]}\r`), 12e3);
+              const sent = opts.statusToken ? await Promise.race([sending, sleep(1e3)]) : await sending;
+              if (!sent) {
+                pendingRefresh = sending;
+                break;
+              }
               if (sent?.["ok"] === false) {
                 throw Object.assign(new Error(extractExecErrorDetail(sent["error"] ?? "terminal send failed")), { stdout: JSON.stringify(sent) });
               }
@@ -19661,7 +19700,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
           }
           return { status: "ok" };
         } catch (err) {
-          envSyncTerminals.delete(envName);
+          cache.delete(envName);
           if (sendAttempted && !isConfirmedHandleGoneError(err)) {
             closeHandle(h);
             return { status: "fail", fallback: false, error: `Failed to send command to reused terminal on ${envName}: ${extractExecErrorDetail(err)}` };
@@ -19692,7 +19731,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       poll: async (handle) => {
         const accumulated = [];
         try {
-          const { done, hasCursors, truncated } = await pollSubprocessTerminal({
+          const polling = pollSubprocessTerminal({
             orcaBin,
             envName,
             handle,
@@ -19712,6 +19751,9 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
               ctx.addRead(ms);
             }
           });
+          const [polled, receipt] = await Promise.all([polling, pendingRefresh]);
+          if (receipt?.["ok"] === false) return { ok: false, fallback: false, error: "Remote status refresh was rejected." };
+          const { done, hasCursors, truncated } = polled;
           return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
         } catch (err) {
           return { ok: false, fallback: false, error: extractExecErrorDetail(err) };
@@ -19719,7 +19761,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       },
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
-        envSyncTerminals.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
+        cache.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
         const shouldSweep = opts.sweepOrphans ?? true;
         if (shouldSweep && sweptOrphanEpochs.get(envName) !== startEpoch) {
           sweptOrphanEpochs.set(envName, startEpoch);
@@ -19727,7 +19769,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
         }
       },
       cleanup: (handle, reusing) => {
-        if (opts.reuse || reusing) envSyncTerminals.delete(envName);
+        if (opts.reuse || reusing) cache.delete(envName);
         if (handle && (inFlightSyncTerminals.has(handle) || reusing)) closeHandle(handle);
       },
       closeIfInFlight: (handle) => {
@@ -19737,6 +19779,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
   });
 }
 function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts) {
+  const cache = opts.statusToken ? hostStatusTerminals : hostApiSyncTerminals;
   return runOnPairedTerminal(opts.startEpoch, (ctx) => {
     const closeTerm = (id) => {
       inFlightHostApiTerminals.delete(id);
@@ -19749,7 +19792,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         let sent = null;
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            sent = await withCallTimeout(hostApi.call("terminal.sendText", { terminalId: tid, text: command, enter: true }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText");
+            sent = await withCallTimeout(hostApi.call("terminal.sendText", { terminalId: tid, text: isCachedReuse && opts.statusToken ? opts.statusToken : command, enter: true }), Math.max(50, sendDeadline - Date.now()), "terminal.sendText");
             break;
           } catch (err) {
             const retryAfterMs = extractRateLimitRetryAfterMs(err);
@@ -19763,14 +19806,14 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         ctx.addStageMs(Date.now() - tSend);
         if (sent && typeof sent === "object" && sent.accepted === true) return { status: "ok" };
         invalidateHostApiWorkspaceCache();
-        if (isCachedReuse) hostApiSyncTerminals.delete(envName);
+        if (isCachedReuse) cache.delete(envName);
         closeTerm(tid);
         if (sent && typeof sent === "object" && sent.accepted === false || opts.isReadOnly) return { status: "retry" };
         return { status: "fail", fallback: false, error: "Host API terminal.sendText returned an unexpected state; aborted to avoid duplicating write operations." };
       } catch (err) {
         ctx.addStageMs(Date.now() - tSend);
         invalidateHostApiWorkspaceCache();
-        if (isCachedReuse) hostApiSyncTerminals.delete(envName);
+        if (isCachedReuse) cache.delete(envName);
         if (isConfirmedHostApiHandleGoneError(err)) {
           if (!isCachedReuse) closeTerm(tid);
           return { status: "retry" };
@@ -19817,11 +19860,11 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
       abortAfterCreateMsg: "Plugin unloaded; closed remote terminal.",
       checkAvailable: () => !hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null,
       getCached: () => {
-        const c = opts.reuse ? hostApiSyncTerminals.get(envName) : void 0;
+        const c = opts.reuse ? cache.get(envName) : void 0;
         return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null;
       },
       evictCached: (tid) => {
-        hostApiSyncTerminals.delete(envName);
+        cache.delete(envName);
         closeTerm(tid);
       },
       sendCached: (tid) => attemptSendText(tid, true),
@@ -19886,10 +19929,10 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
       },
       saveReusable: (terminalId) => {
         inFlightHostApiTerminals.delete(terminalId);
-        hostApiSyncTerminals.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi });
+        cache.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi });
       },
       cleanup: (terminalId, reusing, aborted) => {
-        if (hostApiSyncTerminals.get(envName)?.terminalId === terminalId) hostApiSyncTerminals.delete(envName);
+        if (cache.get(envName)?.terminalId === terminalId) cache.delete(envName);
         if (terminalId && (inFlightHostApiTerminals.has(terminalId) || reusing && !aborted)) closeTerm(terminalId);
       },
       closeIfInFlight: (terminalId) => {
@@ -19988,6 +20031,50 @@ function finalizeRemoteCliOutput(extracted, report) {
   report(checked.value.ok, errMsg3);
   return { ok: checked.value.ok, output: checked.value, ...errMsg3 ? { error: errMsg3 } : {} };
 }
+async function runPanelStatusSession(envName, identity, args, wt, transport) {
+  const capability = statusCapabilities.get(envName);
+  if (!capability || capability.identity !== identity || capability.retryAt > Date.now() || wt.isWindows) return null;
+  const { hostApi, startEpoch } = transport;
+  const viaHost = hostApi && "workspaceId" in wt;
+  if (viaHost && (!hasHostMethod(hostApi, "terminal.sendText") || hostApiSendTextUnsupported.has(hostApi))) return null;
+  const scope = JSON.stringify([identity, viaHost ? "host" : "cli", viaHost ? wt.workspaceId : wt.selector, wt.stamp, args]);
+  const previous = statusSessions.get(envName);
+  const started = Date.now();
+  if (previous?.scope !== scope || started - previous.lastUsed >= STATUS_SESSION_IDLE_MS - 3e4) closeStatusSession(envName);
+  const nonce = randomBytes3(8).toString("hex");
+  const root = args[5] ? " " + Buffer.from(args[5]).toString("base64url") : "";
+  const command = `PATH="$HOME/.local/bin:$PATH"; exec owlgate ${STATUS_SESSION_FLAG} ${nonce}${root}`;
+  if (command.length > POSIX_SEND_MAX_INLINE_BYTES) return null;
+  const opts = {
+    startEpoch,
+    reuse: true,
+    statusToken: `: og-status-${nonce}`,
+    timeoutMs: Math.min(transport.timeoutMs ?? 2e4, viaHost && previous?.scope === scope ? 4e3 : 8e3),
+    pollIntervalMs: transport.pollIntervalMs ?? 200,
+    isDone: (lines) => isMarkedCommandDone(lines, nonce)
+  };
+  const run = viaHost ? await runPairedTerminalViaHostApi(hostApi, envName, wt, STATUS_TITLE, command, { ...opts, isReadOnly: true }) : await runPairedTerminalOnce(transport.orcaBin, envName, wt, STATUS_TITLE, command, {
+    ...opts,
+    runJson: transport.runJson,
+    sweepOrphans: transport.sweepOrphans ?? true
+  });
+  if (run.ok && !isSyncAborted(startEpoch)) {
+    const frame = extractMarkedCliJson(run.lines, { nonce, truncated: run.truncated });
+    if (frame.ok) {
+      const result = finalizeRemoteCliOutput(frame, () => {
+      });
+      if (result.output?.command === "status" && result.output.data?.["cliVersion"] === PLUGIN_VERSION && result.output.data["panelStatusSession"] === 1) {
+        statusSessions.set(envName, { scope, lastUsed: started });
+        return { result, metrics: run.metrics };
+      }
+    }
+  }
+  if (!isSyncAborted(startEpoch)) {
+    closeStatusSession(envName);
+    capability.retryAt = Date.now() + 6e4;
+  }
+  return null;
+}
 async function runCliOnPairedEnv(envName, args, opts = {}) {
   const [tTotal, startEpoch] = [Date.now(), syncTerminalEpoch];
   if (syncTransportDeactivated) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
@@ -19995,10 +20082,51 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
   return enqueueEnvCommand(envName, async () => {
     if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     const [cmdLabel, isReadOnly] = [args.slice(0, 2).join(" ") || "cli", isReadOnlyRemoteArgs(args)];
+    const panelStatus = isPanelStatus(args);
+    const identity = JSON.stringify([opts.envId, opts.runtimeId]);
+    const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
+    const observeStatus = (result) => {
+      if (panelStatus && !isSyncAborted(startEpoch) && result.ok) {
+        const data = result.output?.data;
+        const prev = statusCapabilities.get(envName);
+        if (data?.["panelStatusSession"] === 1 && data["cliVersion"] === PLUGIN_VERSION) {
+          if (prev?.identity !== identity) statusCapabilities.set(envName, { identity, retryAt: 0 });
+        } else {
+          statusCapabilities.delete(envName);
+          closeStatusSession(envName);
+        }
+      }
+      return result;
+    };
+    const trySession = async (wt2, wtSpawns2 = 0) => {
+      if (!panelStatus || !statusCapabilities.has(envName)) return null;
+      const response = await runPanelStatusSession(envName, identity, args, wt2, {
+        ...opts,
+        orcaBin,
+        runJson,
+        startEpoch
+      });
+      if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: "Plugin unloaded; cancelled status." };
+      if (!response) return null;
+      const { metrics, result } = response;
+      const totalMs = Date.now() - tTotal;
+      opts.onExecDiag?.({
+        envName,
+        command: "status session",
+        transport: "workspaceId" in wt2 ? "host_api" : "orca_subprocess",
+        ...metrics,
+        totalMs,
+        spawns: metrics.spawns + wtSpawns2,
+        ok: result.ok
+      });
+      return { ...result, statusSessionMs: totalMs };
+    };
     if (opts.hostApi) {
       const viaHost = await resolvePairedEnvViaHostApi(opts.hostApi, envName, opts.envId, 1e4, { runtimeId: opts.runtimeId ?? null });
       if (viaHost.ok) {
         if (viaHost.wt.worktrees.length > 0) opts.onWorktrees?.(envName, viaHost.wt.worktrees);
+        const session2 = await trySession(viaHost.wt);
+        if (session2) return session2;
         const res = await runMarkedHostApiCommand({
           hostApi: opts.hostApi,
           envName,
@@ -20013,7 +20141,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         if (res) {
           const { hostRun, extracted: extracted2 } = res;
           const reportHost = (ok, error) => opts.onExecDiag?.({ envName, command: cmdLabel, transport: "host_api", ...hostRun.metrics, totalMs: Date.now() - tTotal, spawns: 0, ok, ...error ? { error } : {} });
-          if (hostRun.ok && extracted2) return finalizeRemoteCliOutput(extracted2, reportHost);
+          if (hostRun.ok && extracted2) return observeStatus(finalizeRemoteCliOutput(extracted2, reportHost));
           if (!hostRun.ok) {
             if (!hostRun.fallback) {
               reportHost(false, hostRun.error);
@@ -20026,7 +20154,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         if (viaHost.firstShortCircuit) opts.onDiag?.("info", `Host API paired workspace probe skipped (${viaHost.reason}); using CLI transport`);
       } else opts.onDiag?.("warn", `Host API workspace lookup fallback for ${envName} (${cmdLabel}): ${viaHost.reason}`);
     }
-    const [orcaBin, runJson, cachedWt, curStamp] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync, envWorktreeCache.get(envName), environmentsConfigFingerprint()];
+    const [cachedWt, curStamp] = [envWorktreeCache.get(envName), environmentsConfigFingerprint()];
     const wtSpawns = cachedWt?.selector && (curStamp === null || cachedWt.stamp === curStamp) ? 0 : 1;
     const wt = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, false, opts.onWorktrees);
     if (!wt) {
@@ -20034,6 +20162,8 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       opts.onExecDiag?.({ envName, command: cmdLabel, transport: "orca_subprocess", mode: "create", stageMs: 0, readPolls: 0, readMs: 0, totalMs: Date.now() - tTotal, spawns: wtSpawns, ok: false, error });
       return { ok: false, output: null, error };
     }
+    const session = await trySession(wt, wtSpawns);
+    if (session) return session;
     let extraSpawns = 0;
     const runSubStep = (stepCmd, stepNonce, sendCmds) => runPairedTerminalOnce(orcaBin, envName, wt, "[owlgate \xB7 sync]", stepCmd, {
       timeoutMs: opts.timeoutMs ?? 2e4,
@@ -20083,7 +20213,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
       report(false, !run.ok ? run.error : "Remote command failed.");
       return { ok: false, output: null, error: !run.ok ? run.error : "Remote command failed." };
     }
-    return finalizeRemoteCliOutput(extracted, report);
+    return observeStatus(finalizeRemoteCliOutput(extracted, report));
   }, priority);
 }
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3;
@@ -20181,6 +20311,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
       if (isSyncAborted(startEpoch)) throw new Error(abortMsg);
     };
     if (isSyncAborted(startEpoch)) return { ok: false, message: abortMsg };
+    closeSyncTerminalForEnv(envName);
     const [orcaBin, wt] = [opts.orcaBin ?? resolveOrcaCliBin(), await resolvePairedEnvWorktreeAsync(opts.orcaBin ?? resolveOrcaCliBin(), envName)];
     const chunkSize = resolveInstallChunkSize(orcaBin, opts.chunkSize);
     if (isSyncAborted(startEpoch)) return { ok: false, message: abortMsg };
@@ -21773,6 +21904,7 @@ async function buildPairedEnvSnapshot(envName, options) {
   const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w) => typeof w === "string") : void 0;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
+    ...statusRes.statusSessionMs !== void 0 && !hostError ? { statusSessionMs: statusRes.statusSessionMs } : {},
     repos: effectiveRepos,
     ...effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {},
     repoRoot: effectiveRepo,
@@ -23186,7 +23318,7 @@ function createPluginWorker(deps = {}) {
         remoteBgRefreshTimers.delete(targetHost);
       }
       lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
-      void buildSnapshotForHost({ hostId: targetHost, force: true }).then((snap) => {
+      void buildSnapshotForHost({ hostId: targetHost }).then((snap) => {
         if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap);
       }).catch(() => {
       }).finally(() => {

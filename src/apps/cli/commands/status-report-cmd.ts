@@ -152,6 +152,7 @@ export function handleV1Status(
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     return {
       ...okOutput("status", {
+        ...(compact && includeAll && includePolicy && process.platform !== "win32" ? { panelStatusSession: 1 } : {}),
         ...(cliVersion ? { cliVersion } : {}), repo: repoFilter, verifiedOriginRepo, repoRoot: resolvedRepoRoot, presence, paused, delegation, worktreeBadge,
         reviewers: compact ? [] : reviewers, oracles: compact ? [] : oracles, pipelines,
         ...(worktreeDiff ? { worktreeDiff } : {}), ...(policyPayload ? { policy: policyPayload } : {}),

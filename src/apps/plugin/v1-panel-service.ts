@@ -168,6 +168,7 @@ export interface V1PanelSnapshot {
   readonly worktreeDiff?: WorktreeDiffSummaryView | null; readonly policy: PolicySummaryView; readonly globalPolicy?: PolicySummaryView;
   readonly rubricsCatalog?: readonly RubricCatalogItemView[]; readonly rubricsWarnings?: readonly string[];
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
+  readonly statusSessionMs?: number;
   readonly dataStale?: boolean; readonly policyPlaceholder?: boolean; readonly overlay?: boolean; readonly lastSuccessAt?: string | null; readonly refreshedAt: string;
 }
 export interface V1JumpRequest {

@@ -426,6 +426,7 @@ export async function buildPairedEnvSnapshot(
   const rubricsWarnings = Array.isArray(data["rubricsWarnings"]) ? data["rubricsWarnings"].filter((w): w is string => typeof w === "string") : undefined;
   return {
     ...baseSnap({ reachable: true, stale: false, errorMessage: hostError }),
+    ...(statusRes.statusSessionMs !== undefined && !hostError ? { statusSessionMs: statusRes.statusSessionMs } : {}),
     repos: effectiveRepos, ...(effectiveHiddenRawPaths.length > 0 ? { hiddenRepoPaths: effectiveHiddenRawPaths } : {}),
     repoRoot: effectiveRepo, cliVersion, cliMissing: false, cliUpdateAvailable,
     presence: delegation ? delegation.presence : rawPresence, ...(delegation ? { delegation } : {}), paused: data["paused"] === true, worktreeBadge, hostError, pipelines,
