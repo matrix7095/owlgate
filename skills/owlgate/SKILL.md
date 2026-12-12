@@ -28,7 +28,7 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    ```
 
 3. **Before Push / PR — Code Review (Reviewer)**:
-   - Run inside a clean Orca terminal (`git status --porcelain` empty, `ORCA_TERMINAL_HANDLE` set):
+   - Run inside a clean Orca terminal or chat session (`git status --porcelain` empty, `ORCA_TERMINAL_HANDLE` or `ORCA_AGENT_SESSION_ID` set):
      ```bash
      owlgate review
      ```

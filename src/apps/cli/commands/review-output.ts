@@ -12,7 +12,7 @@ const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   POLICY_CONFIG_ERROR: ["Correct the policy errors and test the configuration.", "owlgate policy test"],
   L2_RULES_INVALID: ["Check the installed risk rules and restore a valid copy.", "owlgate policy test"],
   NO_AVAILABLE_MODEL: ["Check provider sign-in, available models and configured candidates. Inspect limits with `owlgate quotas`.", "owlgate doctor"],
-  NO_ORCA_TERMINAL: ["Open an Orca terminal in this worktree and check the connection.", "owlgate doctor"],
+  NO_ORCA_TERMINAL: ["Run inside an Orca terminal or chat session in this worktree and check the connection.", "owlgate doctor"],
   ORCA_DISPATCH_FAILED: ["Check the Orca connection and agent availability.", "owlgate doctor"],
   REVIEW_TIMEOUT: ["Check the last round and the reviewer terminal before retrying.", "owlgate status"],
   INVALID_CONCLUSION: ["Inspect the invalid reviewer response and the validation errors.", "owlgate status"],

@@ -152,6 +152,62 @@ describe("INV-07: new gate initiation is blocked for OWLGATE_ACTIVE=1 and live w
       });
       expect(cfgBlocked.exitCode).toBe(2);
       expect(cfgBlocked.output.error?.code).toBe("RECURSIVE_GATE_BLOCKED");
+
+      const chatStore = new SqliteV1Store(dbPath);
+      try {
+        chatStore.upsertCase({
+          caseId: "rev-live-chat",
+          role: "reviewer",
+          kind: "review",
+          repo: "owner/repo",
+          branch: "feat/chat",
+          worktreePath: dir,
+          status: "running",
+          round: 1,
+          baseSha: null,
+          lastReviewedSha: null,
+          planPath: null,
+          planHash: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        chatStore.upsertRound({
+          caseId: "rev-live-chat",
+          round: 1,
+          headSha: "ccc",
+          trigger: "manual",
+          ruleIndex: 0,
+          reason: "running chat worker",
+          agent: "antigravity",
+          model: "gemini-4-carbon",
+          effort: "high",
+          family: "gemini",
+          orcaRunId: "run-chat",
+          orcaTaskId: "task-chat",
+          orcaDispatchId: "disp-chat",
+          terminalHandle: "orca_session_id:chat-live-worker",
+          sessionId: null,
+          result: null,
+          startedAt: nowIso,
+          endedAt: null,
+        });
+      } finally {
+        chatStore.close();
+      }
+      expect(
+        checkGateInitiationWithDb({
+          cwd: dir,
+          v1DbPath: dbPath,
+          env: { ORCA_AGENT_SESSION_ID: "chat-live-worker" },
+        }).allowed,
+      ).toBe(false);
+      expect(
+        checkGateInitiationWithDb({
+          cwd: dir,
+          v1DbPath: dbPath,
+          env: { ORCA_TERMINAL_HANDLE: "term-other", ORCA_AGENT_SESSION_ID: "chat-live-worker" },
+        }).allowed,
+      ).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

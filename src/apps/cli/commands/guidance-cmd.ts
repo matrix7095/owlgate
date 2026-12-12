@@ -14,6 +14,7 @@ import {
   formatCodexTrustReceipt, isSupportedGuidanceAgent, normalizeGuidanceAgentId, summarizeAgentGuidanceStatus,
   SUPPORTED_GUIDANCE_AGENTS, type CodexTrustReceipt, type GuidanceAgentId, type GuidanceAgentStatus, type GuidanceStatusPayload,
 } from "../../../kernel/guidance.js";
+import { listOrcaEnvHandles } from "../../../kernel/orca-handle.js";
 import { DEFAULT_REVIEW_CONFIG, resolveReviewConfig } from "../../../kernel/policy.js";
 import { canInitiateGate, DEFAULT_WORKER_LIVENESS_MARGIN_MS, isRunningCaseFresh } from "../../../kernel/review-loop.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -48,11 +49,15 @@ export function resolveWorkerLivenessMaxAgeMs(
 export function checkGateInitiationWithDb(
   ctx: CliRuntimeContext, explicitTimeoutMinutes?: number,
 ): { readonly allowed: true } | { readonly allowed: false; readonly reason: string } {
-  const env = ctx.env ?? process.env, handle = env["ORCA_TERMINAL_HANDLE"]?.trim();
-  const active = handle ? readRemindDbState(ctx.v1DbPath ?? defaultV1DbPath(), { terminalHandle: handle })?.activeWorkerRound : undefined;
-  const isActiveWorkerTerminal = Boolean(
-    active && isRunningCaseFresh(active.updatedAt || active.startedAt, Date.now(), resolveWorkerLivenessMaxAgeMs([active.worktreePath, ctx.cwd], env, explicitTimeoutMinutes)),
-  );
+  const env = ctx.env ?? process.env, dbPath = ctx.v1DbPath ?? defaultV1DbPath();
+  let isActiveWorkerTerminal = false;
+  for (const handle of listOrcaEnvHandles(env)) {
+    const active = readRemindDbState(dbPath, { terminalHandle: handle })?.activeWorkerRound;
+    if (active && isRunningCaseFresh(active.updatedAt || active.startedAt, Date.now(), resolveWorkerLivenessMaxAgeMs([active.worktreePath, ctx.cwd], env, explicitTimeoutMinutes))) {
+      isActiveWorkerTerminal = true;
+      break;
+    }
+  }
   return canInitiateGate(env, { isActiveWorkerTerminal });
 }
 
