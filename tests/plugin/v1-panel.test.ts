@@ -10111,6 +10111,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const localSubs: Array<{ dispose(): void }> = [];
     try {
       let currentRemotePipelines: V1PanelSnapshot["pipelines"] = [];
+      let fastStatus = false;
       let liveSnaps = 0;
       let holdNextSnap = false;
       let releaseHeldSnap: (() => void) | null = null;
@@ -10128,7 +10129,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           "v1.snapshot": (p) => {
             if ((p as { cachedOnly?: boolean })?.cachedOnly) return null;
             liveSnaps += 1;
-            const snap = makeSnap("env:Gcp", currentRemotePipelines);
+            const snap = { ...makeSnap("env:Gcp", currentRemotePipelines), ...(fastStatus ? { statusSessionMs: 500 } : {}) };
             if (holdNextSnap) {
               holdNextSnap = false;
               return new Promise<V1PanelSnapshot>((resolve) => {
@@ -10165,6 +10166,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(collectText(h.Panel())).toContain("进行中");
 
       const snapsAtRunning = liveSnaps;
+      fastStatus = true;
       await vi.advanceTimersByTimeAsync(7_000);
       await flush();
       expect(liveSnaps).toBe(snapsAtRunning);
@@ -10173,7 +10175,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(liveSnaps).toBe(snapsAtRunning + 1);
 
       currentRemotePipelines = [passedOraclePipeline];
-      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(1_750);
+      expect(liveSnaps).toBe(snapsAtRunning + 1);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(liveSnaps).toBe(snapsAtRunning + 2);
       await flush();
       const snapsAfterPass = liveSnaps;
       expect(collectText(h.Panel())).toContain("批准");

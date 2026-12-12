@@ -370,8 +370,12 @@ const hasRunningPipeline = (snap: V1PanelSnapshot | null | undefined, hostId: st
 
 function resolveKeepAliveIntervalMs(visible: boolean): number | null {
   if (!visible) return null;
-  const host = curHost(), running = hasRunningPipeline(readDisplayedSnapshot(), host);
+  const host = curHost(), snapshot = readDisplayedSnapshot(), running = hasRunningPipeline(snapshot, host);
   if (host === "local") return running ? RUNNING_LOCAL_POLL_MS : null;
+  if (running && snapshot?.statusSessionMs !== undefined && !snapshot.dataStale) {
+    if (snapshot.statusSessionMs < 1_000) return 2_000;
+    if (snapshot.statusSessionMs < 3_500) return 4_000;
+  }
   if (running) return RUNNING_REMOTE_POLL_MS;
   return isSettingsTabActive() ? VISIBLE_KEEPALIVE_MS : VISIBLE_REMOTE_TIMELINE_POLL_MS;
 }

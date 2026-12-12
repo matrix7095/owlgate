@@ -1,0 +1,50 @@
+import type { Readable } from "node:stream";
+import { gzipSync } from "node:zlib";
+import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_IDLE_MS } from "../shared/panel-status.js";
+import { dispatchCli } from "./dispatch.js";
+
+export async function servePanelStatus(
+  args: readonly string[], input: Readable, write: (frame: string) => Promise<void>,
+): Promise<number> {
+  const [initial, encodedRoot] = args;
+  if (!initial || !/^[a-f0-9]{16}$/.test(initial) || args.length > 2) return 2;
+  const argv: string[] = [...PANEL_STATUS_ARGS, "--json"];
+  if (encodedRoot !== undefined) {
+    const root = Buffer.from(encodedRoot, "base64url").toString();
+    if (!root.startsWith("/") || root.includes("\0") || Buffer.from(root).toString("base64url") !== encodedRoot) return 2;
+    argv.push("--repo-root", root);
+  }
+
+  async function refresh(nonce: string): Promise<boolean> {
+    const result = await dispatchCli(argv, { cwd: process.cwd() });
+    const payload = gzipSync(JSON.stringify(result.output)).toString("base64");
+    if (payload.length > STATUS_FRAME_LIMIT) {
+      await write(`\n@@OG-END:${nonce} 97\n`);
+      return false;
+    }
+    const lines = payload.match(/.{1,76}/g)!.join("\n");
+    await write(`\n@@OG-BEGIN-GZB64:${nonce}\n${lines}\n@@OG-END:${nonce} ${result.exitCode}\n`);
+    return true;
+  }
+
+  if (!await refresh(initial)) return 0;
+  const expiry = setTimeout(() => input.push(null), STATUS_SESSION_IDLE_MS);
+  let pending = "";
+  try {
+    for await (const chunk of input) {
+      pending += String(chunk);
+      if (pending.length > 256) return 2;
+      let end: number;
+      while ((end = pending.indexOf("\n")) >= 0) {
+        const match = /^: og-status-([a-f0-9]{16})\r?$/.exec(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+        if (!match) return 2;
+        if (!await refresh(match[1]!)) return 0;
+        expiry.refresh();
+      }
+    }
+    return 0;
+  } finally {
+    clearTimeout(expiry);
+  }
+}

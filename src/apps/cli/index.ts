@@ -2,6 +2,8 @@ import { fstatSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseCliArgs, requestsHelp } from "./args.js";
+import { STATUS_SESSION_FLAG } from "../shared/panel-status.js";
+import { servePanelStatus } from "./panel-status.js";
 import type { CliRuntimeContext } from "./context.js";
 import { CLI_COMMANDS, CLI_VERSION, dispatchCli, formatCliStdout, type CliExecutionResult } from "./dispatch.js";
 
@@ -24,7 +26,13 @@ async function readOptionalStdin(argv: readonly string[]): Promise<string | unde
 }
 
 export async function runCliMain(): Promise<void> {
-  const argv = process.argv.slice(2), stdinText = await readOptionalStdin(argv);
+  const argv = process.argv.slice(2);
+  if (argv[0] === STATUS_SESSION_FLAG && !requestsHelp(argv)) {
+    const exitCode = await servePanelStatus(argv.slice(1), process.stdin, (frame) =>
+      new Promise<void>((done) => { process.stdout.write(frame, () => done()); }));
+    process.exit(exitCode);
+  }
+  const stdinText = await readOptionalStdin(argv);
   const res = await runCli(argv, { cwd: process.cwd(), ...(stdinText !== undefined ? { stdinText } : {}) });
   const stdoutText = formatCliStdout(res);
   await new Promise<void>((resolveWrite) => {

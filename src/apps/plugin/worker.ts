@@ -1146,7 +1146,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       const oldTimer = remoteBgRefreshTimers.get(targetHost);
       if (oldTimer !== undefined) { clearTimeout(oldTimer); remoteBgRefreshTimers.delete(targetHost); }
       lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
-      void buildSnapshotForHost({ hostId: targetHost, force: true })
+      void buildSnapshotForHost({ hostId: targetHost })
         .then((snap) => { if (activeHostId === targetHost) orca.panels.post("v1.snapshot.updated", snap); })
         .catch(() => {})
         .finally(() => {

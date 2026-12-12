@@ -202,21 +202,9 @@ describe("Orca plugin visual & UX contracts", () => {
 
     const base = mkdtempSync(join(tmpdir(), "owlgate-orca-panel-test-"));
     try {
-      const pluginDir = join(base, "src", "apps", "plugin");
-      const sharedDir = join(base, "src", "apps", "shared");
-      const kernelDir = join(base, "src", "kernel");
-      mkdirSync(pluginDir, { recursive: true });
-      mkdirSync(sharedDir, { recursive: true });
-      mkdirSync(kernelDir, { recursive: true });
-
       cpSync(join(process.cwd(), "orca-plugin.json"), join(base, "orca-plugin.json"));
       writeFileSync(join(base, "package.json"), JSON.stringify({ type: "module" }), "utf8");
-      cpSync(join(process.cwd(), "src/apps/plugin/panel.tsx"), join(pluginDir, "panel.tsx"));
-      cpSync(join(process.cwd(), "src/apps/plugin/worktree-path.ts"), join(pluginDir, "worktree-path.ts"));
-      cpSync(join(process.cwd(), "src/apps/plugin/panel"), join(pluginDir, "panel"), { recursive: true });
-      cpSync(join(process.cwd(), "src/apps/plugin/i18n"), join(pluginDir, "i18n"), { recursive: true });
-      cpSync(join(process.cwd(), "src/apps/shared/pipeline-view.ts"), join(sharedDir, "pipeline-view.ts"));
-      cpSync(join(process.cwd(), "src/kernel/case-summary.ts"), join(kernelDir, "case-summary.ts"));
+      cpSync(join(process.cwd(), "src"), join(base, "src"), { recursive: true });
       cpSync(join(process.cwd(), "tools/orca-panel-smoke.mjs"), join(base, "panel-smoke.test.mjs"));
       cpSync(join(process.cwd(), "tools/orca-smoke-assert.mjs"), join(base, "orca-smoke-assert.mjs"));
 
