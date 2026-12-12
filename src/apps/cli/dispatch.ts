@@ -25,10 +25,10 @@ export const CLI_COMMANDS: Readonly<Record<string, { readonly stability: "stable
   review: { stability: "stable", summary: "Run Reviewer on current HEAD via Orca orchestration (or --skip --reason <text>)" },
   oracle: { stability: "stable", summary: "Run Oracle plan review (`plan`), L1 decision (`decide`), or arbitration (`arbitrate`)" },
   dispute: { stability: "stable", summary: "Dispute a Reviewer finding and escalate to Oracle arbitration" },
-  policy: { stability: "stable", summary: "Dry-run policy engine against current diff (`policy test`)" },
+  policy: { stability: "stable", summary: "Dry-run policy against the current diff (`policy test [--explain]`)" },
   why: { stability: "stable", summary: "Explain which policy rule matched and why a model was chosen" },
   status: { stability: "stable", summary: "List branch review statuses and recent Oracle cases" },
-  report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`)" },
+  report: { stability: "stable", summary: "Generate morning/period summary for Orca automation (`--since <iso>`, `--usage`)" },
   presence: { stability: "stable", summary: "Inspect delegation status, grant/revoke TTL leases, or test custom script (`status` | `resting` | `online` | `test-script`)" },
   "decide-review": { stability: "stable", summary: "Accept or rollback an Oracle delegated L1 decision (`--accept` | `--rollback`)" },
   pause: { stability: "stable", summary: "Pause new Reviewer/Oracle dispatches" },
@@ -58,8 +58,8 @@ export async function dispatchCli(argv: readonly string[], ctx: CliRuntimeContex
   const rCtx: CliRuntimeContext = { ...ctx, ...(ctx.cliVersion ? {} : { cliVersion: CLI_VERSION }), ...(envDbPath ? { v1DbPath: envDbPath } : {}) };
   const parsed = parseCliArgs(argv), cmd = parsed.positionals[0] ?? (parsed.flags.get("version") === true ? "version" : "help");
   if (cmd === "pause" || cmd === "resume" || cmd === "report") {
-    const usage = `owlgate ${cmd}${cmd === "report" ? " [--since <iso>]" : ""} [--json]`;
-    const unknown = [...parsed.flags.keys()].find((key) => cmd !== "report" || key !== "since");
+    const usage = `owlgate ${cmd}${cmd === "report" ? " [--since <iso>] [--usage]" : ""} [--json]`;
+    const unknown = [...parsed.flags.keys()].find((key) => cmd !== "report" || (key !== "since" && !(key === "usage" && parsed.flags.get(key) === true)));
     const extra = unknown === undefined ? parsed.positionals[1] : `--${unknown}`;
     if (extra !== undefined) return errorOutput(cmd, "INVALID_ARGUMENT", `Unexpected argument "${extra}". Usage: ${usage}`, 2);
     if (parsed.flags.has("since")) {
