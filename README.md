@@ -78,7 +78,7 @@ Use `owlgate --help` or `owlgate <command> --help` to inspect commands without r
 | `owlgate policy test [--event <e>] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
 | `owlgate status [--json]` | List current branch review states and recent Oracle cases |
-| `owlgate report [--since <iso>] [--json]` | Period/morning summary for Orca automations (including per-rubric overruled false-positive rates) |
+| `owlgate report [--since <iso>] [--usage] [--json]` | Period/morning summary for Orca automations (including per-rubric overruled false-positive rates) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
@@ -98,6 +98,12 @@ Use `owlgate --help` or `owlgate <command> --help` to inspect commands without r
 `owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
 
 Reports count all cases updated and delegated decisions created since the cutoff. Plan coverage uses recorded approvals available when the review began. `reviews.unconfirmed` is a subset of `withoutApprovedPlan`. See `planCoverage[].unconfirmed` for missing evidence.
+
+### Reading the morning report
+
+`owlgate report` starts with cases needing attention and pending delegated decisions. The cutoff applies to case updates, round starts and decision creation separately. Repeated blocks can belong to a case that has since passed. The session reuse estimate compares consecutive reviewer session IDs or terminal handles. A carried pass requires no reviewer dispatch. Model times sum measured rounds. The overrule fraction describes recorded rulings and does not establish the true error rate.
+
+Use `owlgate report --usage` to estimate whole-session token totals from local transcripts. The estimate can include activity outside the window. It excludes unmatched IDs and sessions with multiple observed models. Missing totals are unknown. The default report reads the ledger only.
 
 ## Orca Plugin Panel
 

@@ -9,6 +9,7 @@ import { getMergeBase, resolveDefaultBranchAndTarget, parseRepoSlugFromUrl, reso
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { actionList, summarizeActivity } from "./report-activity.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -282,9 +283,14 @@ export function handleV1Report(
     });
 
     const rubricStats = store.listRubricStats(sinceIso);
+    const ranked = [...rubricStats].sort((a, b) => b.overruled - a.overruled || b.total - a.total);
+    const attention = actionList(cases, delegationDecisions);
+    const { activity, usage } = summarizeActivity(store.reportActivity(sinceIso), boolFlag(args.flags, "usage"), ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
 
     const summary = {
       since: sinceIso, totalCases: cases.length,
+      windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
+      attention, activity, ...(usage ? { usage } : {}),
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
       planCoverage: reviewPlanCoverage,
       oracles: { total: oracles.length, plans: oracles.filter((c) => c.kind === "plan").length, decisions: oracles.filter((c) => c.kind === "decide").length, arbitrations: oracles.filter((c) => c.kind === "arbitrate").length },
@@ -296,12 +302,22 @@ export function handleV1Report(
 
     const lines = [
       `OwlGate Report (since ${sinceIso})`,
+      `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
+      ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
+      `- Rounds started since cutoff: ${activity.reviewerDispatches} reviewer dispatches, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
+      ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
+      ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),
+      ...(usage ? [
+        `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions`,
+        ...usage.models.map((m) => `  · ${m.model} · ${m.tokens} tokens across ${m.sessions} sessions`),
+        `  · Excluded: ${usage.mixedModelSessions} mixed-model sessions, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
+      ] : []),
       `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
       `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount} (including ${unconfirmed} unconfirmed)`,
       `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
       ...(rubricStats.length > 0 ? [
         `- Rubric effectiveness: ${rubricStats.length} active rubric(s)`,
-        ...rubricStats.map((rs) => `  · ${rs.rubricId}: ${rs.total} finding(s), ${rs.overruled} overruled (${Math.round(rs.effectiveFalsePositiveRate * 100)}% effective FP)`),
+        ...ranked.map((rs) => `  · ${rs.rubricId}: ${rs.total} finding(s), ${rs.overruled} overruled (${Math.round(rs.effectiveFalsePositiveRate * 100)}% overruled)`),
       ] : []),
       ...(delegationDecisions.length > 0 ? [
         `- Delegated decisions handoff: ${delegationDecisions.length} total (${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} pending review)`,

@@ -208,6 +208,19 @@ export class SqliteV1Store implements StorePort {
     return rows.map(mapFindingRow);
   }
 
+  reportActivity(sinceIso: string) {
+    const rows = this.allRows(`
+      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal
+      FROM rounds r JOIN cases c ON c.case_id = r.case_id
+      LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
+      WHERE julianday(r.started_at) >= julianday(?)
+      ORDER BY r.started_at, r.case_id, r.round`, sinceIso);
+    return rows.map((row) => ({
+      round: mapRoundRow(row), role: String(row["role"]), status: String(row["status"]),
+      worktreePath: String(row["worktree_path"]), prevSession: optStr(row, "prev_session"), prevTerminal: optStr(row, "prev_terminal"),
+    }));
+  }
+
   reportPriorVerdicts(sinceIso: string): ReadonlyMap<string, RoundRecord> {
     const rows = this.allRows(`
       WITH evidence AS (

@@ -11982,6 +11982,22 @@ var SqliteV1Store = class {
     const rows = status ? this.allRows("SELECT * FROM findings WHERE case_id = ? AND status = ? ORDER BY finding_id ASC", caseId, status) : this.allRows("SELECT * FROM findings WHERE case_id = ? ORDER BY finding_id ASC", caseId);
     return rows.map(mapFindingRow);
   }
+  reportActivity(sinceIso) {
+    const rows = this.allRows(`
+      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal
+      FROM rounds r JOIN cases c ON c.case_id = r.case_id
+      LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
+      WHERE julianday(r.started_at) >= julianday(?)
+      ORDER BY r.started_at, r.case_id, r.round`, sinceIso);
+    return rows.map((row) => ({
+      round: mapRoundRow(row),
+      role: String(row["role"]),
+      status: String(row["status"]),
+      worktreePath: String(row["worktree_path"]),
+      prevSession: optStr(row, "prev_session"),
+      prevTerminal: optStr(row, "prev_terminal")
+    }));
+  }
   reportPriorVerdicts(sinceIso) {
     const rows = this.allRows(`
       WITH evidence AS (
@@ -13763,7 +13779,7 @@ function evaluateMergeTreeCleanSync(input) {
 var PROTOCOL_VERSION = 1;
 
 // src/apps/cli/args.ts
-var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "compact", "all", "include-policy", "check", "force"]);
+var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "usage", "compact", "all", "include-policy", "check", "force"]);
 function parseCliArgs(argv) {
   const positionals = [], flags = /* @__PURE__ */ new Map();
   let json = false;

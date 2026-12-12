@@ -350,7 +350,7 @@ describe("Rubrics kernel, comment scanner, fs adapter, SQLite stats, and CLI int
       const report = handleV1Report(parseCliArgs(["report"]), { cwd: repo, v1DbPath: dbPath });
       expect(report.exitCode).toBe(0);
       expect(report.plainText).toContain("owlgate/reviewer-new-comments");
-      expect(report.plainText).toContain("50% effective FP");
+      expect(report.plainText).toContain("50% overruled");
 
       const blocked = await handleConfig(parseCliArgs(["config", "rubric-init", "my-check", "--repo-root", repo]), {
         cwd: repo, v1DbPath: dbPath, env: { ...process.env, OWLGATE_ACTIVE: "1" },
