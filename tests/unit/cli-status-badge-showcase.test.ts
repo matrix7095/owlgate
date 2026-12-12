@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -215,5 +216,42 @@ describe("tools/showcase-sync spec-driven flag validation", () => {
     expect(res.errors).toContain("README.md documents unknown flag `--typo-fence` for `owlgate report`.");
     expect(res.errors).toContain("skills/owlgate/SKILL.md documents unknown flag `--note` for `owlgate oracle decide`.");
     expect(res.errors).toContain("skills/owlgate/SKILL.md references unknown command `owlgate ghost-cmd`.");
+  });
+
+  it("loads CLI_COMMAND_SPECS and getCommandKnownFlags from --repo for --check and --brief under bare Node", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-showcase-repo-"));
+    try {
+      for (const dir of ["src/apps/cli", "docs/guide", "assets"]) mkdirSync(join(tmp, dir), { recursive: true });
+      writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "owlgate", version: "4.1.1" }));
+      writeFileSync(join(tmp, "src/apps/cli/command-spec.ts"), [
+        `export const CLI_COMMAND_SPECS = { init: { name: "init" }, "extra-cmd": { name: "extra-cmd" } };`,
+        `export function getCommandKnownFlags(cmd: string) { return cmd === "init" ? ["json", "help", "target-only"] : ["json", "help"]; }`,
+      ].join("\n"));
+      writeFileSync(join(tmp, "README.md"), "# OwlGate\n\n`owlgate init --target-only`\n\n<!-- owlgate:showcase-synced 4.1.0 -->\n");
+      writeFileSync(join(tmp, "README.zh-CN.md"), "# OwlGate\n\n`owlgate init --target-only`\n");
+      writeFileSync(join(tmp, "ARCHITECTURE.md"), "`owlgate init`\n");
+      writeFileSync(join(tmp, "docs/guide/getting-started.md"), "`owlgate init`\n");
+      writeFileSync(join(tmp, "orca-plugin.json"), JSON.stringify({ description: "d", icon: "assets/i.png", cover: { path: "assets/c.png", alt: "a" } }));
+      writeFileSync(join(tmp, "assets/i.png"), makePng(256, 256));
+      writeFileSync(join(tmp, "assets/c.png"), makePng(1600, 1000));
+      execFileSync("git", ["init", "-q"], { cwd: tmp });
+      const script = join(process.cwd(), "tools/showcase-sync.ts");
+      const chk = spawnSync(process.execPath, [script, "--check", "--json", "--repo", tmp], { encoding: "utf8" });
+      expect(chk.status).toBe(1);
+      const chkJson = JSON.parse(chk.stdout) as { ok: boolean; errors: string[] };
+      expect(chkJson.ok).toBe(false);
+      expect(chkJson.errors.some((e) => e.includes("owlgate extra-cmd"))).toBe(true);
+      expect(chkJson.errors.some((e) => e.includes("target-only"))).toBe(false);
+      const brief = spawnSync(process.execPath, [script, "--brief", "--repo", tmp], { encoding: "utf8" });
+      expect(brief.status).toBe(0);
+      const briefJson = JSON.parse(brief.stdout) as { docsCheck: { ok: boolean; errors: string[] } };
+      expect(briefJson.docsCheck.ok).toBe(false);
+      expect(briefJson.docsCheck.errors.some((e) => e.includes("owlgate extra-cmd"))).toBe(true);
+      expect(briefJson.docsCheck.errors.some((e) => e.includes("target-only"))).toBe(false);
+      const defChk = spawnSync(process.execPath, [script, "--check"], { encoding: "utf8" });
+      expect(defChk.status).toBe(0);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

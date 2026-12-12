@@ -484,14 +484,17 @@ function checkOpenShowcasePr(repoDir: string): { readonly hasOpenSyncPr: boolean
   }
 }
 
-async function loadCliCommandSpecModule(): Promise<typeof CommandSpecModule> {
-  const specUrl = new URL("../src/apps/cli/command-spec.ts", import.meta.url).href;
-  return (await import(specUrl)) as typeof CommandSpecModule;
+async function loadCliCommandSpecModule(repoDir: string): Promise<typeof CommandSpecModule | null> {
+  const targetSpecPath = join(repoDir, "src/apps/cli/command-spec.ts");
+  if (!existsSync(targetSpecPath)) return null;
+  return (await import(pathToFileURL(targetSpecPath).href)) as typeof CommandSpecModule;
 }
 
 async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyResult> {
-  const { CLI_COMMAND_SPECS, getCommandKnownFlags } = await loadCliCommandSpecModule();
-  const cliCommands = Object.keys(CLI_COMMAND_SPECS);
+  const specMod = await loadCliCommandSpecModule(repoDir);
+  const cliCommands = specMod
+    ? Object.keys(specMod.CLI_COMMAND_SPECS)
+    : extractCliCommandsFromDispatch(readFileSync(join(repoDir, "src/apps/cli/dispatch.ts"), "utf8"));
   const readmeEn = readFileSync(join(repoDir, "README.md"), "utf8");
   const readmeZh = readFileSync(join(repoDir, "README.zh-CN.md"), "utf8");
   const skillPath = join(repoDir, "skills/owlgate/SKILL.md");
@@ -513,8 +516,7 @@ async function readLocalRepoDocsCheck(repoDir: string): Promise<DocsConsistencyR
   };
   return checkDocsConsistency({
     cliCommands,
-    commandSpecs: CLI_COMMAND_SPECS,
-    getCommandKnownFlags,
+    ...(specMod ? { commandSpecs: specMod.CLI_COMMAND_SPECS, getCommandKnownFlags: specMod.getCommandKnownFlags } : {}),
     readmeEn,
     readmeZh,
     ...(skillDoc !== undefined ? { skillDoc } : {}),
