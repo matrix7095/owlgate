@@ -609,7 +609,6 @@ export declare const m: {
   readonly timeline_last_sync: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_list_project_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly timeline_list_step_aria: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
-  readonly timeline_list_worktree_aria: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly timeline_next_arbitrate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_blockers: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;

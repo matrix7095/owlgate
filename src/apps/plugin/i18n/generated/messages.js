@@ -609,7 +609,6 @@ const CATALOG = {
   timeline_last_sync: ["Last sync", "上次同步"],
   timeline_list_project_aria: ["Project {name}", "项目 {name}"],
   timeline_list_step_aria: ["Step {label}", "步骤 {label}"],
-  timeline_list_worktree_aria: ["Worktree {name}", "工作区 {name}"],
   timeline_next_arbitrate: ["Review the rulings and resolve remaining disputes.", "请查看裁决，确认仍有争议的问题。"],
   timeline_next_blockers: ["Review the remaining findings and decide how to fix them.", "请核对剩余问题，决定如何修复。"],
   timeline_next_decide: ["Review the options and choose one manually.", "请查看候选方案，再手动选择。"],
