@@ -1,6 +1,7 @@
+import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyPolicyOverlayLayer, loadPolicy, REVIEW_SCALAR_KEYS } from "../../adapters/fs/policy.js";
+import { applyPolicyOverlayLayer, loadPolicy, resolveDefaultPolicyPath, resolveGlobalPolicyPath, REVIEW_SCALAR_KEYS } from "../../adapters/fs/policy.js";
 import { applyPolicyPatch, promotePolicyKeys, unsetPolicyKeys } from "../../adapters/fs/policy-writer.js";
 import { isSameFsPath, resolveRepoRoot } from "../../adapters/git/index.js";
 import { validateOwlGatePolicy, type OwlGatePolicy } from "../../contracts/index.js";
@@ -46,6 +47,23 @@ export function mergeScopedPolicyOverlays(
   const path = meta.repoExists && meta.repoPath ? meta.repoPath : meta.globalExists ? meta.globalPath : def.ok ? def.path : "policy/default.yaml";
   const layers = { global: meta.globalExists ? meta.globalPath : null, repo: meta.repoExists && meta.repoPath ? meta.repoPath : null };
   return parsePolicyObject(merged, source, path, { layers, fieldSources, hashes: meta.hashes, ...(meta.locale ? { locale: meta.locale } : {}) }) ?? emptyPolicySummary("error", path, "Failed to merge policy config");
+}
+
+let cachedGlobalPolicyEntry: { readonly stamp: string; readonly policy: PolicySummaryView } | null = null;
+
+const fileStatStamp = (fp: string | null): string => {
+  if (!fp) return "none";
+  try { const st = statSync(fp); return `${fp}:${st.size}:${st.mtimeMs}`; } catch { return `${fp}:absent`; }
+};
+
+export function loadCachedGlobalScopedPolicy(opts: { readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly locale?: SupportedLocale } = {}): PolicySummaryView {
+  if (opts.env || opts.platform) return loadLocalScopedPolicy("global", null, opts);
+  const locale = opts.locale ?? DEFAULT_LOCALE;
+  const stamp = `${locale}\0${fileStatStamp(resolveGlobalPolicyPath())}\0${fileStatStamp(resolveDefaultPolicyPath(process.cwd()))}`;
+  if (cachedGlobalPolicyEntry?.stamp === stamp) return cachedGlobalPolicyEntry.policy;
+  const policy = loadLocalScopedPolicy("global", null, { locale });
+  cachedGlobalPolicyEntry = { stamp, policy };
+  return policy;
 }
 
 export function loadLocalScopedPolicy(scope: PolicyScope, repoPath: string | null, opts: { readonly env?: NodeJS.ProcessEnv; readonly platform?: NodeJS.Platform; readonly locale?: SupportedLocale } = {}): PolicySummaryView {
