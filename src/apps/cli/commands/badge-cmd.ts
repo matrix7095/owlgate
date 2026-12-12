@@ -1,11 +1,11 @@
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { isWorktreeBadgeStyle, type WorktreeBadgeStyle } from "../../../kernel/worktree-badge.js";
-import type { CliOutput } from "../../../contracts/index.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import type { CliExecutionResult } from "../dispatch.js";
 import {
-  listWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle,
-  saveWorktreeBadgeConfig,
+  listWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges, reconcileWorktreeBadgesIfNeeded,
+  refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig,
 } from "../worktree-badge-service.js";
 import { resolveOrcaPort } from "./review-helpers.js";
 
@@ -26,11 +26,45 @@ function parseBoolArg(raw: string | undefined): boolean | null {
 export async function handleBadge(
   args: ParsedArgs,
   ctx: CliRuntimeContext,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+): Promise<CliExecutionResult> {
   const sub = (args.positionals[1] ?? "status").toLowerCase();
+  const isStatus = sub === "status" || sub === "show";
+  const isOn = sub === "on" || sub === "enable";
+  const isOff = sub === "off" || sub === "disable";
+  const isStyle = sub === "style";
+  const isSet = sub === "set";
+  if (!isStatus && !isOn && !isOff && !isStyle && !isSet) {
+    return errorOutput("badge", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate badge <status|on|off|style <emoji|minimal|text>|set>`, 2, "owlgate badge --help");
+  }
+
+  let validatedStyle: WorktreeBadgeStyle | undefined;
+  let validatedEnabled: boolean | undefined;
+  if (isStyle) {
+    const rawStyle = (args.positionals[2] ?? "").trim().toLowerCase();
+    if (!isWorktreeBadgeStyle(rawStyle)) {
+      return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${rawStyle}". Expected: emoji | minimal | text`, 2, "owlgate badge style --help");
+    }
+    validatedStyle = rawStyle;
+  } else if (isSet) {
+    const enabledFlag = stringFlag(args.flags, "enabled");
+    const styleFlag = stringFlag(args.flags, "style")?.trim().toLowerCase();
+    const parsedEnabled = enabledFlag !== undefined ? parseBoolArg(enabledFlag) : undefined;
+    if (enabledFlag !== undefined && parsedEnabled === null) {
+      return errorOutput("badge", "INVALID_BADGE_ENABLED", `Invalid toggle value "${enabledFlag}". Expected: on | off | true | false`, 2, "owlgate badge set --help");
+    }
+    if (styleFlag !== undefined && !isWorktreeBadgeStyle(styleFlag)) {
+      return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${styleFlag}". Expected: emoji | minimal | text`, 2, "owlgate badge set --help");
+    }
+    if (parsedEnabled === undefined && styleFlag === undefined) {
+      return errorOutput("badge", "MISSING_BADGE_ARGS", "Usage: owlgate badge set [--enabled on|off] [--style emoji|minimal|text]", 2, "owlgate badge set --help");
+    }
+    validatedEnabled = typeof parsedEnabled === "boolean" ? parsedEnabled : undefined;
+    validatedStyle = styleFlag;
+  }
+
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
-    const { orca } = resolveOrcaPort(ctx, ctx.cwd);
+    const getOrca = () => resolveOrcaPort(ctx, ctx.cwd).orca;
     const render = (extra?: Record<string, unknown>, message?: string) => {
       const cfg = loadWorktreeBadgeConfig(store);
       const activeLeases = listWorktreeBadgeLeases(store).length;
@@ -44,62 +78,41 @@ export async function handleBadge(
       };
     };
 
-    if (sub === "status" || sub === "show") {
-      const cleared = await reconcileWorktreeBadges(store, orca).catch(() => 0);
+    if (isStatus) {
+      const cleared = await reconcileWorktreeBadgesIfNeeded(store, getOrca).catch(() => 0);
       return render(cleared > 0 ? { reconciled: cleared } : undefined);
     }
 
-    if (sub === "on" || sub === "enable") {
+    if (isOn) {
       saveWorktreeBadgeConfig(store, { enabled: true });
       return render(undefined, "Enabled worktree status badge.");
     }
 
-    if (sub === "off" || sub === "disable") {
+    if (isOff) {
       saveWorktreeBadgeConfig(store, { enabled: false });
-      const cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true }).catch(() => 0);
+      const cleared = await reconcileWorktreeBadges(store, getOrca(), { forceClearAll: true }).catch(() => 0);
       return render({ cleared }, cleared > 0 ? `Disabled worktree status badge and restored ${cleared} worktree title(s).` : "Disabled worktree status badge.");
     }
 
-    if (sub === "style") {
-      const rawStyle = (args.positionals[2] ?? "").trim().toLowerCase();
-      if (!isWorktreeBadgeStyle(rawStyle)) {
-        return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${rawStyle}". Expected: emoji | minimal | text`, 2);
-      }
-      const next = saveWorktreeBadgeConfig(store, { style: rawStyle });
-      const refreshed = next.enabled ? await refreshActiveWorktreeBadgesForStyle(store, orca, rawStyle).catch(() => 0) : 0;
-      return render({ refreshed }, `Switched worktree status badge style to: ${STYLE_LABELS[rawStyle]}.`);
+    if (isStyle) {
+      const next = saveWorktreeBadgeConfig(store, { style: validatedStyle! });
+      const refreshed = next.enabled ? await refreshActiveWorktreeBadgesForStyle(store, getOrca(), validatedStyle!).catch(() => 0) : 0;
+      return render({ refreshed }, `Switched worktree status badge style to: ${STYLE_LABELS[validatedStyle!]}.`);
     }
 
-    if (sub === "set") {
-      const enabledFlag = stringFlag(args.flags, "enabled");
-      const styleFlag = stringFlag(args.flags, "style")?.trim().toLowerCase();
-      const parsedEnabled = enabledFlag !== undefined ? parseBoolArg(enabledFlag) : undefined;
-      if (enabledFlag !== undefined && parsedEnabled === null) {
-        return errorOutput("badge", "INVALID_BADGE_ENABLED", `Invalid toggle value "${enabledFlag}". Expected: on | off | true | false`, 2);
-      }
-      if (styleFlag !== undefined && !isWorktreeBadgeStyle(styleFlag)) {
-        return errorOutput("badge", "INVALID_BADGE_STYLE", `Invalid style "${styleFlag}". Expected: emoji | minimal | text`, 2);
-      }
-      if (parsedEnabled === undefined && styleFlag === undefined) {
-        return errorOutput("badge", "MISSING_BADGE_ARGS", "Usage: owlgate badge set [--enabled on|off] [--style emoji|minimal|text]", 2);
-      }
-      const prev = loadWorktreeBadgeConfig(store);
-      const enabledBool = typeof parsedEnabled === "boolean" ? parsedEnabled : undefined;
-      const next = saveWorktreeBadgeConfig(store, {
-        ...(enabledBool !== undefined ? { enabled: enabledBool } : {}),
-        ...(styleFlag !== undefined ? { style: styleFlag } : {}),
-      });
-      let cleared = 0;
-      let refreshed = 0;
-      if (!next.enabled) {
-        cleared = await reconcileWorktreeBadges(store, orca, { forceClearAll: true }).catch(() => 0);
-      } else if (styleFlag !== undefined && styleFlag !== prev.style) {
-        refreshed = await refreshActiveWorktreeBadgesForStyle(store, orca, styleFlag).catch(() => 0);
-      }
-      return render({ cleared, refreshed }, "Updated worktree status badge configuration.");
+    const prev = loadWorktreeBadgeConfig(store);
+    const next = saveWorktreeBadgeConfig(store, {
+      ...(validatedEnabled !== undefined ? { enabled: validatedEnabled } : {}),
+      ...(validatedStyle !== undefined ? { style: validatedStyle } : {}),
+    });
+    let cleared = 0;
+    let refreshed = 0;
+    if (!next.enabled) {
+      cleared = await reconcileWorktreeBadges(store, getOrca(), { forceClearAll: true }).catch(() => 0);
+    } else if (validatedStyle !== undefined && validatedStyle !== prev.style) {
+      refreshed = await refreshActiveWorktreeBadgesForStyle(store, getOrca(), validatedStyle).catch(() => 0);
     }
-
-    return errorOutput("badge", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate badge <status|on|off|style <emoji|minimal|text>|set>`, 2);
+    return render({ cleared, refreshed }, "Updated worktree status badge configuration.");
   } finally {
     store.close();
   }

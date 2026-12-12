@@ -1,46 +1,42 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import type { CliOutput } from "../../../contracts/index.js";
+import { join, resolve } from "node:path";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
+import { LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
-  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot,
+  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
 } from "../../../adapters/git/index.js";
-import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
-import type { CaseRecord, RoundRecord } from "../../../ports/store.js";
-import { buildWorktreePipelines, compactWorktreePipelines, type PipelineCaseInput, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import type { CaseRecord } from "../../../ports/store.js";
+import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import {
   buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
-import { actionList, summarizeActivity } from "./report-activity.js";
+import { actionList, buildReportOracleSummary, computeReportPlanCoverage, summarizeActivity } from "./report-activity.js";
+import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliRuntimeContext } from "../context.js";
-import { hasReconcilableWorktreeBadgeLeases, loadWorktreeBadgeConfig, reconcileWorktreeBadges } from "../worktree-badge-service.js";
+import type { CliExecutionResult } from "../dispatch.js";
+import { isPlainRecord } from "../text-format.js";
+import { loadWorktreeBadgeConfig, reconcileWorktreeBadgesIfNeeded } from "../worktree-badge-service.js";
 import { countFileLines, parseNumstatZ, resolveOrcaPort, withV1Store } from "./review-helpers.js";
 
-const isSameFamily = (reason: string | null | undefined) => Boolean(reason && /same[- ]family/i.test(reason));
-const runGitQuiet = (cwd: string, args: readonly string[]): string | null => {
-  try { return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2_000, maxBuffer: 8 * 1024 * 1024 }); }
-  catch { return null; }
-};
+const tryRunGitRaw = (cwd: string, args: readonly string[]): string | null => { try { return runGitRaw(cwd, args); } catch { return null; } };
 
 function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDiffSummaryView | null {
   if (!worktreePath || !existsSync(join(worktreePath, ".git"))) return null;
-  const porcelain = runGitQuiet(worktreePath, ["status", "--porcelain"]);
+  const porcelain = tryRunGitRaw(worktreePath, ["status", "--porcelain"]);
   if (porcelain === null) return null;
   const sum = (xs: Iterable<{ added: number; deleted: number }>) => { let added = 0, deleted = 0; for (const v of xs) { added += v.added; deleted += v.deleted; } return { added, deleted }; };
   if (porcelain.trim().length > 0) {
     const byPath = new Map<string, { added: number; deleted: number }>();
-    const hasHead = runGitQuiet(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"]) !== null;
-    const diff = runGitQuiet(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
-    const other = runGitQuiet(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]);
+    const hasHead = tryRunGitRaw(worktreePath, ["rev-parse", "--verify", "--quiet", "HEAD"]) !== null;
+    const diff = tryRunGitRaw(worktreePath, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"]);
+    const other = tryRunGitRaw(worktreePath, ["ls-files", "-z", "--others", "--exclude-standard"]);
     if (diff === null || other === null) return null;
     for (const s of parseNumstatZ(diff)) {
       const prev = byPath.get(s.path);
@@ -57,16 +53,10 @@ function collectWorktreeDiffSummarySync(worktreePath: string | null): WorktreeDi
   const branchRef = target.targetRef === target.defaultBranch
     ? `refs/heads/${target.defaultBranch}` : `refs/remotes/${target.targetRef}`;
   try { baseSha = getMergeBase(worktreePath, branchRef); } catch { return null; }
-  const diff = runGitQuiet(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
+  const diff = tryRunGitRaw(worktreePath, ["diff", "-z", "--numstat", baseSha, "HEAD"]);
   if (diff === null) return null;
   const stats = parseNumstatZ(diff);
   return stats.length === 0 ? { worktreePath, scope: "clean", files: 0, added: 0, deleted: 0 } : { worktreePath, scope: "branch", files: stats.length, ...sum(stats) };
-}
-
-function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
-  const p = parseRoundResultJson(last?.result);
-  if (p?.["result"] === "DECIDE" && typeof p["option_id"] === "string" && p["option_id"]) return `DECIDE ${p["option_id"]}`;
-  return typeof p?.["result"] === "string" && p["result"] ? p["result"] : c.status.toUpperCase();
 }
 
 function buildGlobalPolicyPayload(globalPath: string, targetRoot: string | null): Record<string, unknown> {
@@ -79,9 +69,9 @@ function buildGlobalPolicyPayload(globalPath: string, targetRoot: string | null)
 }
 
 export function handleV1Status(
-  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
-): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
-  return withV1Store(ctx, (store) => {
+  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store,
+): CliExecutionResult {
+  const run = (store: SqliteV1Store): CliExecutionResult => {
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
     const pathArg = stringFlag(args.flags, "repo-root");
     const requestedRepoRoot = pathArg?.trim() ? resolve(ctx.cwd, pathArg) : undefined;
@@ -110,7 +100,6 @@ export function handleV1Status(
 
     const history = store.readStatusHistory(repoFilter);
     const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
-    const arbReviewIds = new Set(history.filter(({ c }) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map(({ c }) => c.planPath!));
     const checkoutRootsCache = new Map<string, ReturnType<typeof inspectCheckoutRoots>>();
     const cachedCheckoutRoots = (wt: string) => {
       let hit = checkoutRootsCache.get(wt);
@@ -120,40 +109,7 @@ export function handleV1Status(
       }
       return hit;
     };
-    const pipelineInputs: PipelineCaseInput[] = [], reviewers: Array<Record<string, unknown>> = [], oracles: Array<Record<string, unknown>> = [];
-
-    for (const { c, rounds, findings } of history) {
-      const last = rounds.at(-1) ?? null;
-      const isSkippedRev = c.role === "reviewer" && c.status === "skipped";
-      const durationMs = isSkippedRev ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
-      const tok = isSkippedRev
-        ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) }
-        : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
-      const resolvedLastSessionId = tok.roundSessionIds.at(-1) ?? last?.sessionId ?? null;
-      pipelineInputs.push({
-        caseRecord: c, rounds, findings, caseTokens: tok.caseTokens, roundTokens: tok.roundTokens,
-        sessionAliveByRound: rounds.map((r, i) => i === rounds.length - 1 && c.status === "running" && !r.endedAt),
-        matchedSessionIdByRound: tok.roundSessionIds,
-        repoRoot: cachedCheckoutRoots(c.worktreePath).linkedPrimary,
-      });
-      const common = {
-        caseId: c.caseId, repo: c.repo, branch: c.branch, worktreePath: c.worktreePath, status: c.status,
-        agent: last?.agent ?? null, model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null,
-        sameFamily: isSameFamily(last?.reason), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
-        startedAt: last?.startedAt ?? c.createdAt, endedAt: last?.endedAt ?? null, durationMs, totalTokens: tok.caseTokens, updatedAt: c.updatedAt,
-      };
-      if (c.role === "reviewer") {
-        reviewers.push({
-          ...common, round: c.round, arbitrated: arbReviewIds.has(c.caseId), lastReviewedSha: c.lastReviewedSha,
-          userSkipped: isSkippedRev && (last?.reason ?? "").startsWith("User skipped"),
-          openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
-          summary: extractReviewerSummary(last), reason: last?.reason?.trim() || null,
-        });
-      } else {
-        const title = c.kind === "plan" && c.planPath ? basename(c.planPath) : c.kind === "arbitrate" && c.planPath ? `Arbitrate ${c.planPath}` : last?.reason || c.caseId;
-        oracles.push({ ...common, kind: c.kind, title, conclusion: oracleConclusion(c, last), planPath: c.planPath, round: c.round, summary: extractOracleSummary(last, findings) });
-      }
-    }
+    const { pipelineInputs, reviewers, oracles } = buildStatusRows(history, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary);
 
     const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
     const loadedForDelegation = targetRootForPolicy
@@ -181,15 +137,8 @@ export function handleV1Status(
       if (cat.warnings.length > 0) rubricsWarningsPayload = cat.warnings;
     }
 
-    const lines = [
-      `OwlGate status (${repoFilter ?? "all repos"}) | presence=${presence} (${delegation.route}) | paused=${paused}`, "", `Reviewer (${reviewers.length}):`,
-      ...(reviewers.length ? reviewers.map((r) => `  - ${(r["branch"] as string | null) ?? "-"} [${r["status"]}${r["sameFamily"] ? ", same-family" : ""}] r${r["round"]} ${(r["model"] as string | null) ?? "-"} (${r["caseId"]})`) : ["  (none)"]),
-      "", `Oracle (${oracles.length}):`,
-      ...(oracles.length ? oracles.map((o) => `  - [${o["kind"]}] ${(o["planPath"] as string | null) ?? (o["branch"] as string | null) ?? o["caseId"]} -> ${o["status"]} ${(o["model"] as string | null) ?? "-"} (${o["caseId"]})`) : ["  (none)"]),
-    ];
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
     if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
-    for (const warning of warnings) lines.push(`Warning: ${warning}`);
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
     const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
@@ -204,9 +153,18 @@ export function handleV1Status(
       const p = cachedEffectivePrimary(c.worktreePath);
       if (p) livePrimarySet.add(p);
     }
+    const registeredLinkedCache = new Map<string, readonly string[]>();
+    const cachedRegisteredLinked = (prim: string): readonly string[] => {
+      const k = canonicalProjectPathKey(prim) || prim;
+      const hit = registeredLinkedCache.get(k);
+      if (hit) return hit;
+      const paths = readRegisteredLinkedWorktreePaths(prim);
+      registeredLinkedCache.set(k, paths);
+      return paths;
+    };
     const registeredPrimaryByWorktreeKey = new Map<string, string>();
     for (const prim of livePrimarySet) {
-      for (const linked of readRegisteredLinkedWorktreePaths(prim)) {
+      for (const linked of cachedRegisteredLinked(prim)) {
         const lk = canonicalProjectPathKey(linked);
         if (lk && !registeredPrimaryByWorktreeKey.has(lk)) registeredPrimaryByWorktreeKey.set(lk, prim);
       }
@@ -223,7 +181,7 @@ export function handleV1Status(
           verifiedOrigin: Boolean(verifiedOriginRepo),
           repoRoot: canonicalProjectPathKey(resolvedRepoRoot),
           primaryRoot: canonicalProjectPathKey(statusPrimaryRoot),
-          registeredWorktreeKeys: new Set(readRegisteredLinkedWorktreePaths(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
+          registeredWorktreeKeys: new Set(cachedRegisteredLinked(statusPrimaryRoot).map(canonicalProjectPathKey).filter(Boolean)),
         }
       : null;
     const projectReports = statusScope
@@ -240,24 +198,22 @@ export function handleV1Status(
         ...(rubricsCatalogPayload ? { rubricsCatalog: rubricsCatalogPayload } : {}),
         ...(rubricsWarningsPayload ? { rubricsWarnings: rubricsWarningsPayload } : {}),
       }, warnings),
-      plainText: `${lines.join("\n")}\n`,
+      plainText: formatStatusPlainText({ repoFilter, presence, delegation, paused, reviewers, oracles, worktreeDiff, projectReports, warnings }),
     };
-  });
+  };
+  return existingStore ? run(existingStore) : withV1Store(ctx, run);
 }
 
 export async function handleV1StatusAsync(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
-): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
+): Promise<CliExecutionResult> {
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
-    if (hasReconcilableWorktreeBadgeLeases(store)) {
-      const { orca } = resolveOrcaPort(ctx, ctx.cwd);
-      await reconcileWorktreeBadges(store, orca).catch(() => {});
-    }
+    await reconcileWorktreeBadgesIfNeeded(store, () => resolveOrcaPort(ctx, ctx.cwd).orca).catch(() => {});
+    return handleV1Status(args, ctx, cliVersion, store);
   } finally {
     store.close();
   }
-  return handleV1Status(args, ctx, cliVersion);
 }
 
 export interface ReportGitDeps {
@@ -273,7 +229,7 @@ export interface ReportGitDeps {
 
 export function handleV1Report(
   args: ParsedArgs, ctx: CliRuntimeContext, deps: ReportGitDeps = {},
-): { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string } {
+): CliExecutionResult {
   const sinceRaw = stringFlag(args.flags, "since"), daysRaw = stringFlag(args.flags, "days");
   const projectFlag = boolFlag(args.flags, "project"), repoRootFlag = stringFlag(args.flags, "repo-root");
   if (sinceRaw && daysRaw) return errorOutput("report", "INVALID_ARGUMENT", "Cannot combine --since and --days.", 2);
@@ -358,58 +314,13 @@ export function handleV1Report(
     const skipped = reviews.filter((c) => c.status === "skipped"), tampered = reviews.filter((c) => c.status === "tampered");
     const humanNeeded = cases.filter((c) => c.status === "human");
 
-    const planKey = (c: CaseRecord) => JSON.stringify([
-      projectScope ? projectScope.repo.toLowerCase() : c.repo.toLowerCase(),
-      c.planPath ? (canonicalProjectPathKey(c.planPath) || c.planPath) : null,
-      c.planHash,
-    ]);
-    const plans = new Map<string, Array<{ plan: CaseRecord; approvedAt: number }>>();
-    for (const c of store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(inScope)) {
-      const last = rounds.get(c.caseId);
-      if (!c.planHash || !c.planPath || !last?.endedAt) continue;
-      const result = parseRoundResultJson(last.result);
-      if ((result?.["effective_result"] ?? result?.["result"]) !== "APPROVE" || result?.["plan_hash"] !== c.planHash) continue;
-      const key = planKey(c), list = plans.get(key) ?? [];
-      list.push({ plan: c, approvedAt: Date.parse(last.endedAt) });
-      plans.set(key, list);
-    }
-    for (const list of plans.values()) list.sort((a, b) => b.approvedAt - a.approvedAt);
-
-    const sameFamilyCases: string[] = [], skipDetails: Array<{ readonly caseId: string; readonly branch: string | null; readonly reason: string }> = [];
-    const reviewPlanCoverage = reviews.map((c) => {
-      const last = rounds.get(c.caseId) ?? null;
-      if (isSameFamily(last?.reason)) sameFamilyCases.push(c.caseId);
-      if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
-      const result = parseRoundResultJson(last?.result);
-      const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
-        (c.status === "human" && last.result === null && !last.agent));
-      const evidence = retained ? priorVerdicts.get(c.caseId) :
-        last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
-      const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;
-      const eligible = plans.get(planKey(c))?.filter((p) => p.approvedAt <= startedAt);
-      const sameBranch = eligible?.find(({ plan }) => c.branch && plan.branch === c.branch);
-      const approval = sameBranch ?? eligible?.find(({ plan }) =>
-        canonicalProjectPathKey(plan.worktreePath) === canonicalProjectPathKey(c.worktreePath) &&
-        renamedLineageFn(c.worktreePath, plan, evidence?.headSha ?? null));
-      const planCaseId = approval?.plan.caseId ?? null;
-      const unconfirmed = !planCaseId && Boolean(c.planHash || c.planPath || !last);
-      return { caseId: c.caseId, branch: c.branch, planCaseId, unconfirmed };
+    const { reviewPlanCoverage, sameFamilyCases, skipDetails } = computeReportPlanCoverage({
+      reviews, approvedPlanCases: store.listCases({ role: "oracle", kind: "plan", status: "approve" }).filter(inScope),
+      rounds, priorVerdicts, scopeRepo: projectScope ? projectScope.repo : null, isRenamedWorktreeLineage: renamedLineageFn,
     });
     const plannedCount = reviewPlanCoverage.filter((r) => r.planCaseId !== null).length;
-
     const unconfirmed = reviewPlanCoverage.filter((r) => r.unconfirmed).length;
-    const oracleSummary = oracles.map((c) => {
-      const last = rounds.get(c.caseId) ?? null, parsed = parseRoundResultJson(last?.result);
-      const softLanded = parsed?.["soft_landed"] === true, rawMax = parsed?.["plan_max_rounds"];
-      const planMaxRounds = typeof rawMax === "number" && Number.isInteger(rawMax) ? rawMax : null;
-      const wp = c.kind === "plan" && softLanded
-        ? (watchpoints.get(c.caseId) ?? []).map((f) => ({ id: f.findingId, section: f.file, claim: f.claim })) : [];
-      return {
-        caseId: c.caseId, kind: c.kind, status: c.status, round: c.round, planMaxRounds, softLanded,
-        advisoryWatchpointIds: wp.map((w) => w.id), advisoryWatchpoints: wp, target: c.planPath ?? c.branch ?? c.caseId,
-        model: last?.agent && last?.model ? `${last.agent}/${last.model}` : null, updatedAt: c.updatedAt,
-      };
-    });
+    const oracleSummary = buildReportOracleSummary(oracles, rounds, watchpoints);
 
     const decisionCases = store.reportDecisionCases(sinceIso);
     const delegationDecisions = store.listDelegationDecisions({ sinceIso })
@@ -420,7 +331,7 @@ export function handleV1Report(
       .map((d) => {
         const c = decisionCases.get(d.caseId);
         let compensation: Record<string, unknown> | null = null;
-        if (d.compensationJson) try { compensation = JSON.parse(d.compensationJson) as Record<string, unknown>; } catch {}
+        if (d.compensationJson) try { const p: unknown = JSON.parse(d.compensationJson); if (isPlainRecord(p)) compensation = p; } catch {}
         return {
           caseId: d.caseId, repo: c?.repo ?? null, branch: c?.branch ?? null, route: d.route, optionId: d.optionId,
           confidence: d.confidence, rationale: d.rationale, compensation, reviewStatus: d.reviewStatus,
@@ -431,7 +342,6 @@ export function handleV1Report(
     const rubricStats = projectScope
       ? store.listRubricStatsForCases(cases.map((c) => c.caseId))
       : store.listRubricStats(sinceIso);
-    const ranked = [...rubricStats].sort((a, b) => b.overruled - a.overruled || b.total - a.total);
     const attention = actionList(cases, delegationDecisions);
     const includeUsage = boolFlag(args.flags, "usage");
     const activityRows = store.reportActivity(sinceIso, includeUsage).filter((row) => inScope({ repo: row.repo, worktreePath: row.worktreePath }));
@@ -442,7 +352,7 @@ export function handleV1Report(
       ? [`Excluded ${unprovenRemovedPaths.size} removed worktree path(s) under "${projectScope.repo}" without verified worktree ancestry.`]
       : [];
 
-    const summary = {
+    const summary: ReportSummaryData = {
       since: sinceIso, totalCases: cases.length,
       scope: projectScope
         ? { mode: "project" as const, repo: projectScope.repo, repoRoot: displayPrimaryRoot ?? projectScope.primaryRoot, days: effectiveDays }
@@ -458,51 +368,6 @@ export function handleV1Report(
       humanNeeded: humanNeeded.map((c) => ({ caseId: c.caseId, role: c.role, kind: c.kind, branch: c.branch, updatedAt: c.updatedAt })),
       skips: skipDetails, oracleItems: oracleSummary,
     };
-
-    const lines = [
-      `OwlGate Report (${projectScope ? `${projectScope.repo}, ` : ""}since ${sinceIso})`,
-      `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
-      ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
-      `- Rounds started since cutoff: ${activity.dispatchedReviewerRounds} dispatched reviewer rounds, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
-      ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
-      ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),
-      ...(usage ? [
-        `- Whole-session estimates for rounds started since cutoff: ${usage.totalTokens ?? "unknown"} tokens · ${usage.sessions} matched sessions`,
-        ...usage.models.map((m) => `  · ${m.model} · ${m.tokens} tokens across ${m.sessions} sessions`),
-        `  · Excluded: ${usage.ambiguousModelSessions} sessions with mixed or missing models, ${usage.unmatchedSessions} unmatched sessions, ${usage.unidentifiedRounds} rounds without a session ID`,
-      ] : []),
-      `- Reviewer: ${reviews.length} total (PASS ${passed.length} / BLOCK ${blocked.length} / skipped ${skipped.length} / tampered ${tampered.length} / same-family ${sameFamilyCases.length})`,
-      ...(quality.reviewedCases > 0 ? [
-        `- Review quality: ${quality.firstPassCount}/${quality.reviewedCases} first-pass, avg ${quality.averageRounds} round(s)${quality.medianRoundDurationMs !== null ? `, median ${(quality.medianRoundDurationMs / 1000).toFixed(1)}s/round` : ""}, ${quality.multiRoundBlockers} multi-round blocker(s)`,
-        ...quality.hotspotFiles.map((hf) => `  · hotspot ${hf.file}: ${hf.casesCount} reviews, ${hf.findingsCount} finding(s) (${hf.blockerCount} blocker)`),
-      ] : []),
-      `- Plan coverage: planned ${plannedCount} / unplanned ${reviews.length - plannedCount} (including ${unconfirmed} unconfirmed)`,
-      `- Oracle: ${oracles.length} total (plans ${summary.oracles.plans} / decisions ${summary.oracles.decisions} / arbitrations ${summary.oracles.arbitrations})`,
-      ...(rubricStats.length > 0 ? [
-        `- Rubric effectiveness: ${rubricStats.length} active rubric(s)`,
-        ...ranked.map((rs) => `  · ${rs.rubricId}: ${rs.total} finding(s), ${rs.overruled} overruled (${Math.round(rs.effectiveFalsePositiveRate * 100)}% overruled)`),
-      ] : []),
-      ...(delegationDecisions.length > 0 ? [
-        `- Delegated decisions handoff: ${delegationDecisions.length} total (${delegationDecisions.filter((d) => d.reviewStatus === "pending").length} pending review)`,
-        ...delegationDecisions.map((d) => {
-          const compText = typeof d.compensation?.["command"] === "string"
-            ? d.compensation["command"]
-            : typeof d.compensation?.["base_sha"] === "string"
-              ? `Attributed commit revert (base ${String(d.compensation["base_sha"]).slice(0, 7)} · decision commits only)`
-              : typeof d.compensation?.["summary"] === "string" ? d.compensation["summary"] : "none";
-          return `  · [${d.reviewStatus}] ${d.caseId} (${d.branch ?? d.repo ?? "-"}) chose ${d.optionId ?? "-"} · compensation: ${compText}`;
-        }),
-      ] : []),
-      ...oracleSummary.filter((o) => o.kind === "plan" && o.softLanded).flatMap((o) => [
-        `  · Soft-landed plan ${o.caseId} (${o.target}, round ${o.planMaxRounds !== null ? `${o.round}/${o.planMaxRounds}` : `${o.round}`}, ${o.advisoryWatchpoints.length} open watchpoint(s))`,
-        ...o.advisoryWatchpoints.map((w) => `    - [${w.id}]${w.section ? ` (${w.section})` : ""}: ${w.claim}`),
-      ]),
-      `- Human attention needed: ${humanNeeded.length}`,
-      ...reviewPlanCoverage.map((r) => `  · ${r.branch ?? r.caseId}: ${r.planCaseId ? `planned ${r.planCaseId}` : r.unconfirmed ? "unconfirmed" : "unplanned"}`),
-      ...skipDetails.map((s) => `  · Skipped ${s.branch ?? s.caseId}: ${s.reason}`),
-      ...humanNeeded.map((h) => `  · Human needed [${h.role}/${h.kind}] ${h.branch ?? h.caseId} (${h.caseId})`),
-      ...warnings.map((w) => `Warning: ${w}`),
-    ];
-    return { ...okOutput("report", summary, warnings), plainText: `${lines.join("\n")}\n` };
+    return { ...okOutput("report", { ...summary }, warnings), plainText: formatReportPlainText(summary, warnings) };
   });
 }
