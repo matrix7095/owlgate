@@ -749,7 +749,6 @@ export declare const m: {
   readonly worker_remote_jump_running_focused: (params: { readonly envName: string | number }, opts?: I18nOptions) => string;
   readonly worker_script_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_session_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly worker_session_open_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly worker_session_remote_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly worker_session_remote_focused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_session_remote_focused_resume_err: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
