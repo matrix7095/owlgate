@@ -117,7 +117,9 @@ export async function handleGuidance(
     let targets: readonly GuidanceAgentId[];
     if (explicit !== undefined) {
       const norm = normalizeGuidanceAgentId(explicit);
-      if (!isSupportedGuidanceAgent(norm)) return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")}.`, 2);
+      if (!isSupportedGuidanceAgent(norm)) {
+        return errorOutput("guidance", "UNSUPPORTED_AGENT", `Unsupported agent "${explicit}". Supported: ${SUPPORTED_GUIDANCE_AGENTS.join(", ")} (alias: agy).`, 2, "owlgate guidance status");
+      }
       targets = [norm];
     } else targets = getAgents().map((a) => normalizeGuidanceAgentId(a.id)).filter((id): id is GuidanceAgentId => isSupportedGuidanceAgent(id));
 
@@ -137,5 +139,5 @@ export async function handleGuidance(
       [...(updatedPaths.length ? [`Updated: ${updatedPaths.join(", ")}`] : []), ...(codexTrust ? formatCodexTrustReceipt(codexTrust) : []), ...warnings.map((w) => `Note: ${w}`)],
     );
   }
-  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|codex|opencode|pi>]`, 2);
+  return errorOutput("guidance", "INVALID_SUBCOMMAND", `Unknown subcommand "${sub}". Usage: owlgate guidance <install|uninstall|on|off|status> [--agent <claude|antigravity|agy|codex|opencode|pi>]`, 2, "owlgate guidance status");
 }

@@ -13,12 +13,15 @@ import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../k
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { formatQuotaWindows, isPlainRecord, sanitizeTerminalLine } from "../text-format.js";
 import {
   collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
 } from "./review-helpers.js";
 
-const VALID_POLICY_EVENTS = new Set<PolicyEvent>(["push", "pr_create", "pr_merge", "manual"]);
-const VALID_RUBRIC_STAGES = new Set<RubricStage>(["review", "plan", "decide"]);
+const isPolicyEvent = (raw: string): raw is PolicyEvent =>
+  raw === "push" || raw === "pr_create" || raw === "pr_merge" || raw === "manual";
+const isRubricStage = (raw: string): raw is RubricStage =>
+  raw === "review" || raw === "plan" || raw === "decide";
 
 type PreviewRange = { kind: "working" } | { kind: "committed"; baseSha: string; fallback: boolean } | { kind: "unknown" };
 
@@ -60,7 +63,10 @@ function decisionFields(d: PolicyDecision): Record<string, unknown> {
 }
 
 function buildHumanSummary(data: Record<string, unknown>): string {
-  const str = (k: string) => (typeof data[k] === "string" ? (data[k] as string) : null);
+  const str = (k: string): string | null => {
+    const val = data[k];
+    return typeof val === "string" ? val : null;
+  };
   const action = str("action") ?? "unknown", idx = data["ruleIndex"];
   const ruleIndex = typeof idx === "number" ? (idx >= 0 ? `#${idx}` : action === "human" ? "kernel L2 guard" : "default rule") : "none";
   const parts = [`Decision: ${action} (rule ${ruleIndex})`];
@@ -75,11 +81,11 @@ function buildHumanSummary(data: Record<string, unknown>): string {
 
 async function evaluatePolicyForRepo(
   event: PolicyEvent, ctx: CliRuntimeContext, cmd: string, repoRootOverride?: string,
-  opts?: { readonly stage?: RubricStage; readonly explicitPaths?: readonly string[]; readonly explain?: boolean },
-) {
+  opts?: { readonly stage?: RubricStage; readonly explicitPaths?: readonly string[]; readonly explain?: boolean; readonly renderText?: boolean },
+): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const repoRoot = resolveRepoRoot(repoRootOverride ?? ctx.cwd), envOpt = ctx.env ? { env: ctx.env } : undefined;
   const loaded = loadPolicy(repoRoot, envOpt);
-  if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, undefined, { path: loaded.path, source: loaded.source, issues: loaded.issues });
+  if (!loaded.ok) return errorOutput(cmd, "POLICY_CONFIG_ERROR", loaded.error, 2, "owlgate config show", { path: loaded.path, source: loaded.source, issues: loaded.issues });
   const range = opts?.explicitPaths ? null : previewRange(repoRoot);
   const changedFiles = opts?.explicitPaths
     ? opts.explicitPaths.map((p) => ({ path: p, added: 1, deleted: 0 }))
@@ -91,7 +97,7 @@ async function evaluatePolicyForRepo(
   try {
     l2Rules = loadBundledL2Rules(repoRoot);
   } catch (err) {
-    return errorOutput(cmd, "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
+    return errorOutput(cmd, "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2, "owlgate doctor");
   }
   const changedPaths = changedFiles.map((f) => f.path);
   const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
@@ -163,17 +169,13 @@ async function evaluatePolicyForRepo(
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
     changedFiles: changedPaths, authorAgent, authorFamily, ...decisionFields(decision), oracle, rubrics,
   };
-  if (!opts?.explain) return okOutput(cmd, data, warnings);
+  if (!opts?.explain && !opts?.renderText) return okOutput(cmd, data, warnings);
 
   const selected = decision.action === "review" || decision.action === "arbitrate" ? decision.pick : null;
   const quotaFor = (pick: { agent: string; model: string }) =>
     available.find((m) => m.agent === pick.agent && m.model === pick.model)?.quota ?? null;
   const quota = selected ? quotaFor(selected) : null;
   const oracleQuota = oPick ? quotaFor(oPick) : null;
-  const quotaText = (info: typeof quota) => (["session", "weekly", "monthly"] as const).flatMap((kind) => {
-    const pct = info?.[`${kind}RemainingPct`];
-    return pct === undefined ? [] : [`${kind} ${pct}% remaining`];
-  }).join(", ") || "unknown";
   const source = !range ? "explicit paths" : range.kind === "working" ? "working tree" :
     range.kind === "committed" && !range.fallback ? `committed changes since ${range.baseSha.slice(0, 7)}` : "unknown comparison base";
   const unknown = range?.kind === "unknown" || (range?.kind === "committed" && range.fallback);
@@ -183,21 +185,24 @@ async function evaluatePolicyForRepo(
     `Preview · ${source} · ${fileCount} · ${lineCount}`,
     `Risk ${risk.tier}${risk.matchedRuleIds.length ? " · " + risk.matchedRuleIds.join(", ") : ""}`,
     "Reviewer policy · " + buildHumanSummary(data),
-    ...(selected ? [`Quota: ${quotaText(quota)}`] : []),
-    oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${quotaText(oracleQuota)}${oPick.quotaNote ? " · " + oPick.quotaNote : ""}` : `Oracle: ${oracle.reason}`,
+    ...(selected ? [`Quota: ${formatQuotaWindows(quota)}`] : []),
+    oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${formatQuotaWindows(oracleQuota)}${oPick.quotaNote ? " · " + oPick.quotaNote : ""}` : `Oracle: ${oracle.reason}`,
     `Rubrics (${role}/${stage}): ${rubrics.active.length} active · estimated ${rubrics.totalTokens}/${rubrics.maxTokensPerStage} tokens`,
     ...(unknown ? ["Warning: No reliable comparison base. Check the default branch before relying on this preview."] : []),
     ...warnings.map((message) => `Warning: ${message}`),
     "Review scope is determined at dispatch. No review was started.",
-  ].map((line) => line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")).join("\n");
-  return okOutput(cmd, { ...data, explanation, quota, oracleQuota }, warnings);
+  ].map(sanitizeTerminalLine).join("\n");
+  const baseOut = opts?.explain
+    ? okOutput(cmd, { ...data, explanation, quota, oracleQuota }, warnings)
+    : okOutput(cmd, data, warnings);
+  return opts?.renderText ? { ...baseOut, plainText: `${explanation}\n` } : baseOut;
 }
 
 const requireEvent = (args: ParsedArgs, cmd: string) => {
   const raw = stringFlag(args.flags, "event") ?? "manual";
-  return VALID_POLICY_EVENTS.has(raw as PolicyEvent)
-    ? { ok: true as const, event: raw as PolicyEvent }
-    : { ok: false as const, res: errorOutput(cmd, "INVALID_EVENT", `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`, 2) };
+  return isPolicyEvent(raw)
+    ? { ok: true as const, event: raw }
+    : { ok: false as const, res: errorOutput(cmd, "INVALID_EVENT", `Invalid --event "${raw}". Expected one of: push, pr_create, pr_merge, manual.`, 2, `owlgate ${cmd} --help`) };
 };
 
 export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
@@ -206,32 +211,39 @@ export async function handlePolicy(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   const ev = requireEvent(args, "policy test");
   if (!ev.ok) return ev.res;
   const rawStage = stringFlag(args.flags, "stage") ?? "review";
-  if (!VALID_RUBRIC_STAGES.has(rawStage as RubricStage)) {
-    return errorOutput("policy test", "INVALID_STAGE", `Invalid --stage "${rawStage}". Expected one of: review, plan, decide.`, 2);
+  if (!isRubricStage(rawStage)) {
+    return errorOutput("policy test", "INVALID_STAGE", `Invalid --stage "${rawStage}". Expected one of: review, plan, decide.`, 2, "owlgate policy test --help");
   }
   const rawPaths = stringFlag(args.flags, "paths");
   const explicitPaths = rawPaths !== undefined ? rawPaths.split(",").map((p) => p.trim()).filter(Boolean) : undefined;
-  const result = await evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
-    stage: rawStage as RubricStage, explain: boolFlag(args.flags, "explain"),
+  const explain = boolFlag(args.flags, "explain");
+  const isInteractive = !args.json && Boolean(ctx.reviewProgress);
+  return evaluatePolicyForRepo(ev.event, ctx, "policy test", stringFlag(args.flags, "repo-root"), {
+    stage: rawStage,
+    explain,
+    renderText: !args.json && (explain || isInteractive),
     ...(explicitPaths ? { explicitPaths } : {}),
   });
-  const explanation = result.output.data?.["explanation"];
-  return typeof explanation === "string" && !args.json ? { ...result, plainText: explanation + "\n" } : result;
 }
 
-export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
+export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const target = args.positionals[1], stdin = ctx.stdinText?.trim();
+  const isInteractive = !args.json && Boolean(ctx.reviewProgress);
+  const withWhyText = (res: { readonly exitCode: number; readonly output: CliOutput }, lines: readonly string[]) =>
+    isInteractive ? { ...res, plainText: `${lines.map(sanitizeTerminalLine).join("\n")}\n` } : res;
+
   if (stdin) {
     let payload: Record<string, unknown> | null = null;
     try {
-      const p = JSON.parse(stdin) as Record<string, unknown>;
-      if (p && typeof p === "object" && !Array.isArray(p)) {
-        const cand = p["data"] && typeof p["data"] === "object" && !Array.isArray(p["data"]) ? (p["data"] as Record<string, unknown>) : p;
+      const parsed: unknown = JSON.parse(stdin);
+      if (isPlainRecord(parsed)) {
+        const cand = isPlainRecord(parsed["data"]) ? parsed["data"] : parsed;
         if (typeof cand["action"] === "string" && typeof cand["reason"] === "string") payload = cand;
       }
     } catch {}
-    if (!payload) return errorOutput("why", "INVALID_POLICY_TEST_INPUT", "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.", 2);
-    return okOutput("why", { source: "policy_test_stdin", ...payload, summary: buildHumanSummary(payload) });
+    if (!payload) return errorOutput("why", "INVALID_POLICY_TEST_INPUT", "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.", 2, "owlgate policy test --json");
+    const summary = buildHumanSummary(payload);
+    return withWhyText(okOutput("why", { source: "policy_test_stdin", ...payload, summary }), [summary]);
   }
 
   if (target) {
@@ -250,8 +262,8 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       const hit = s.findByCommit(ref, repo);
       return hit && hit !== "ambiguous" ? { ...hit, byId: false } : hit;
     });
-    if (found === "unresolved") return errorOutput("why", "UNRESOLVED_REF", `Cannot resolve "${target}" in this repository.`, 2);
-    if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2);
+    if (found === "unresolved") return errorOutput("why", "UNRESOLVED_REF", `Cannot resolve "${target}" in this repository.`, 2, "git rev-parse HEAD");
+    if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2, "git log --oneline -n 5");
     if (found) {
       const { caseRecord: c, round: r, byId } = found;
       const result = parseRoundResultJson(r?.result);
@@ -264,9 +276,10 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       } else if (!byId && c.kind === "plan") {
         status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : "unknown";
       }
+      const headSha = r?.headSha ?? c.lastReviewedSha;
       const payload: Record<string, unknown> = {
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
-        round: r?.round ?? (byId ? c.round : null), headSha: r?.headSha ?? c.lastReviewedSha, action: status,
+        round: r?.round ?? (byId ? c.round : null), headSha, action: status,
         ...(!byId ? { caseStatus: c.status } : {}),
         ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
@@ -274,8 +287,13 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
       };
       const current = status !== c.status ? ` | Current case: ${c.status}` : "";
-      return okOutput("why", { ...payload, summary: buildHumanSummary(payload) + current },
-        status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined);
+      const summary = buildHumanSummary(payload) + current;
+      const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
+      return withWhyText(okOutput("why", { ...payload, summary }, warnList), [
+        `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
+        summary,
+        ...(warnList ?? []).map((w) => `Warning: ${w}`),
+      ]);
     }
   }
 
@@ -283,6 +301,25 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
   if (!ev.ok) return ev.res;
   const evaluated = await evaluatePolicyForRepo(ev.event, ctx, "why", stringFlag(args.flags, "repo-root"));
   if (evaluated.exitCode !== 0 || !evaluated.output.data) return evaluated;
-  return okOutput("why", { source: "policy_test", ...(target ? { requestedRef: target } : {}), ...evaluated.output.data, summary: buildHumanSummary(evaluated.output.data) },
-    target ? [`No record found for "${target}" in local ledger; showing current workspace policy evaluation instead.`] : undefined);
+  const evalData = evaluated.output.data;
+  const summary = buildHumanSummary(evalData);
+  const warnings = target ? [`No record found for "${target}" in local ledger; showing current workspace policy evaluation instead.`] : undefined;
+  const oracleObj = isPlainRecord(evalData["oracle"]) ? evalData["oracle"] : null;
+  const oracleLine = oracleObj
+    ? (typeof oracleObj["agent"] === "string" && typeof oracleObj["model"] === "string"
+        ? `Oracle candidate: ${oracleObj["agent"]}/${oracleObj["model"]}${typeof oracleObj["effort"] === "string" ? ` (${oracleObj["effort"]})` : ""}`
+        : typeof oracleObj["reason"] === "string" ? `Oracle: ${oracleObj["reason"]}` : null)
+    : null;
+  const riskRuleIds = Array.isArray(evalData["riskRuleIds"]) ? evalData["riskRuleIds"].filter((x): x is string => typeof x === "string") : [];
+  return withWhyText(
+    okOutput("why", { source: "policy_test", ...(target ? { requestedRef: target } : {}), ...evalData, summary }, warnings),
+    [
+      target
+        ? `No ledger record for "${target}" — showing current workspace policy preview:`
+        : "Workspace policy preview (no target specified):",
+      `Reviewer policy · ${summary}`,
+      `Scope · ${String(evalData["changedFilesCount"] ?? 0)} file(s), ${String(evalData["totalLinesChanged"] ?? 0)} line(s) changed · Risk ${String(evalData["risk"] ?? "L0")}${riskRuleIds.length > 0 ? ` (${riskRuleIds.join(", ")})` : ""}`,
+      ...(oracleLine ? [oracleLine] : []),
+    ],
+  );
 }

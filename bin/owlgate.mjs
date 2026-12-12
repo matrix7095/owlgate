@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -28,6 +28,19 @@ if (hasProxy && process.env.NODE_USE_ENV_PROXY !== "1") {
 }
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const cliArgs = process.argv.slice(2);
+const isVerTok = (s) => s === "--version" || s === "-v" || s === "version";
+if ((cliArgs.length === 1 && isVerTok(cliArgs[0])) || (cliArgs.length === 2 && ((isVerTok(cliArgs[0]) && cliArgs[1] === "--json") || (cliArgs[0] === "--json" && isVerTok(cliArgs[1]))))) {
+  try {
+    const v = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))?.version;
+    if (typeof v === "string" && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v)) {
+      const out = `${JSON.stringify({ schema_version: 1, ok: true, command: "version", protocol_version: 1, data: { version: v, protocolVersion: 1, protocolRange: ">=1 <2", nodeVersion: process.version } })}\n`;
+      await new Promise((done) => { process.stdout.write(out, () => done(undefined)); });
+      process.exit(0);
+    }
+  } catch {}
+}
+
 const distBundle = join(root, "dist", "owlgate.mjs");
 const shippedBundle = join(root, "bin", "owlgate.bundle.mjs");
 const bundlePath = existsSync(distBundle) ? distBundle : shippedBundle;

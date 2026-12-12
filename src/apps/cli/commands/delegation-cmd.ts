@@ -9,6 +9,7 @@ import {
 } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { intFlag, isPlainRecord } from "../text-format.js";
 import { resolveRepoContext } from "./review-helpers.js";
 
 function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): { readonly policy: OwlGatePolicy; readonly repo: string | null; readonly repoRoot: string | null } {
@@ -35,7 +36,7 @@ export async function handleV1Presence(
     const cfg = resolveDelegationConfig(policy);
     const scriptPath = stringFlag(args.flags, "script")?.trim() || cfg.script;
     if (!scriptPath) {
-      return errorOutput("presence", "NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", 2);
+      return errorOutput("presence", "NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", 2, "owlgate config show");
     }
     const probe = await runDelegationScriptProbe({
       script: scriptPath,
@@ -84,8 +85,11 @@ export async function handleV1Presence(
       const scopeType = repoFlag && !globalFlag ? "repo" : "global";
       const forDuration = stringFlag(args.flags, "for");
       const untilClock = stringFlag(args.flags, "until");
-      const maxRaw = stringFlag(args.flags, "max-decisions");
-      const maxDecisions = maxRaw ? Number.parseInt(maxRaw, 10) : undefined;
+      const parsedMax = intFlag(args.flags, "max-decisions", { min: 1 });
+      if (!parsedMax.ok) {
+        return errorOutput("presence", "INVALID_LEASE_ARGS", parsedMax.message, 2, "owlgate presence --help");
+      }
+      const maxDecisions = parsedMax.value;
       const granted = grantBoundedDelegationLease({
         store,
         policy,
@@ -95,14 +99,14 @@ export async function handleV1Presence(
         ...(untilClock ? { untilClock } : {}),
         ...(maxDecisions !== undefined ? { maxDecisions } : {}),
       });
-      if (!granted.ok) return errorOutput("presence", "INVALID_LEASE_ARGS", granted.error, 2);
+      if (!granted.ok) return errorOutput("presence", "INVALID_LEASE_ARGS", granted.error, 2, "owlgate presence --help");
       return {
         ...okOutput("presence", { presence: "resting", lease: granted.lease }),
         plainText: `presence=resting | lease=${granted.lease.leaseId} (${granted.lease.scopeType}, max=${granted.lease.maxDecisions}, expires=${granted.lease.expiresAt})\n`,
       };
     }
 
-    return errorOutput("presence", "INVALID_PRESENCE", "Usage: owlgate presence [status|online|revoke|resting [--for 8h|--until HH:MM] [--repo|--global] [--max-decisions N]|test-script]", 2);
+    return errorOutput("presence", "INVALID_PRESENCE", "Usage: owlgate presence [status|online|revoke|resting [--for 8h|--until HH:MM] [--repo|--global] [--max-decisions N]|test-script]", 2, "owlgate presence status");
   } finally {
     store.close();
   }
@@ -111,13 +115,13 @@ export async function handleV1Presence(
 function parseCompensationJson(raw: string | null): OracleCompensation | null {
   if (!raw || !raw.trim()) return null;
   try {
-    const p = JSON.parse(raw) as Partial<OracleCompensation>;
-    if (p && typeof p === "object" && (p.kind === "git_revert" || p.kind === "command" || p.kind === "manual_steps") && typeof p.summary === "string") {
+    const p: unknown = JSON.parse(raw);
+    if (isPlainRecord(p) && (p["kind"] === "git_revert" || p["kind"] === "command" || p["kind"] === "manual_steps") && typeof p["summary"] === "string") {
       return {
-        kind: p.kind,
-        summary: p.summary,
-        ...(typeof p.base_sha === "string" ? { base_sha: p.base_sha } : {}),
-        ...(typeof p.command === "string" ? { command: p.command } : {}),
+        kind: p["kind"],
+        summary: p["summary"],
+        ...(typeof p["base_sha"] === "string" ? { base_sha: p["base_sha"] } : {}),
+        ...(typeof p["command"] === "string" ? { command: p["command"] } : {}),
       };
     }
   } catch {
@@ -155,7 +159,7 @@ export function handleDecideReview(
   const accept = boolFlag(args.flags, "accept");
   const rollback = boolFlag(args.flags, "rollback");
   if (!caseId || (accept === rollback)) {
-    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2);
+    return errorOutput("decide-review", "INVALID_ARGS", "Usage: owlgate decide-review <case_id> --accept | --rollback", 2, "owlgate report");
   }
 
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
@@ -163,7 +167,7 @@ export function handleDecideReview(
     const decision = store.getDelegationDecision(caseId);
     const caseRec = store.getCase(caseId);
     if (!decision || !caseRec) {
-      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2);
+      return errorOutput("decide-review", "DECISION_NOT_FOUND", `Delegated decision "${caseId}" not found.`, 2, "owlgate report");
     }
     const nowIso = new Date().toISOString();
     if (accept) {
@@ -268,7 +272,7 @@ export function handleDecideReview(
 
       const dirty = runGit(["status", "--porcelain"]).trim();
       if (dirty.length > 0) {
-        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2);
+        return errorOutput("decide-review", "DIRTY_WORKTREE", `Cannot run git_revert while worktree ${wt} has uncommitted changes.`, 2, "git status");
       }
       const headSha = runGit(["rev-parse", "HEAD"]).trim();
       if (headSha === effectiveBaseSha || headSha.startsWith(effectiveBaseSha)) {

@@ -3,32 +3,24 @@ import { OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { okOutput } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { formatQuotaWindows } from "../text-format.js";
 
 function formatQuotaLine(q: OrcaAgentQuotaSnapshot): string {
   if (q.status !== "ok") return `  - ${q.agent}: ${q.status}`;
   if (q.pools && q.pools.length > 0 && q.agent === "antigravity") {
-    const parts = q.pools.map((p) => {
-      const ws = [
-        p.session ? `5h ${p.session.remainingPct}%` : "",
-        p.weekly ? `wk ${p.weekly.remainingPct}%` : "",
-      ].filter(Boolean).join(" / ");
-      return `${p.label ?? p.poolId}(${ws || "none"})`;
-    });
+    const parts = q.pools.map((p) => `${p.label ?? p.poolId} (${formatQuotaWindows(p, { fallback: "none" })})`);
     return `  - ${q.agent}: ${parts.join(", ")}`;
   }
-  const parts = [
-    q.session ? `5h left ${q.session.remainingPct}%` : "",
-    q.weekly ? `wk left ${q.weekly.remainingPct}%` : "",
-    q.monthly ? `mo left ${q.monthly.remainingPct}%` : "",
-  ].filter(Boolean);
-  return `  - ${q.agent}: ${parts.length ? parts.join(" · ") : "ok (no window data)"}`;
+  return `  - ${q.agent}: ${formatQuotaWindows(q, { fallback: "ok (no window data)" })}`;
 }
 
 export async function handleQuotas(ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const port = new OrcaCliPort({ defaultCwd: ctx.cwd });
+  const emptyQuotas = (): readonly OrcaAgentQuotaSnapshot[] => [];
+  const emptyInstalled = (): readonly { readonly id: string }[] => [];
   const [agents, installedRaw] = await Promise.all([
-    (ctx.orca?.listRateLimits ? ctx.orca.listRateLimits() : port.listRateLimits()).catch(() => [] as readonly OrcaAgentQuotaSnapshot[]),
-    (ctx.orca?.listInstalledAgents ? ctx.orca.listInstalledAgents() : port.listInstalledAgents()).catch(() => [] as readonly { readonly id: string }[]),
+    (ctx.orca?.listRateLimits ? ctx.orca.listRateLimits() : port.listRateLimits()).catch(emptyQuotas),
+    (ctx.orca?.listInstalledAgents ? ctx.orca.listInstalledAgents() : port.listInstalledAgents()).catch(emptyInstalled),
   ]);
   const installedAgents = Array.from(new Set(installedRaw.map((a) => a.id.trim().toLowerCase()).filter(Boolean)));
   const fetchedAt = new Date().toISOString();
