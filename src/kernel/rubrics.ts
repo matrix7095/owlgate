@@ -2,7 +2,7 @@ import type { OracleConclusion, OraclePlanFinding, OwlGatePolicy, ReviewerConclu
 import type { GlobMatcher } from "./risk.js";
 import { parseRubricPrecheck } from "./rubric-precheck.js";
 
-import { isPlainObject as isPlainObj } from "./utils.js";
+import { isPlainObject as isPlainObj, normalizeRepoPath } from "./utils.js";
 export type RubricNamespace = "owlgate" | "user" | "repo";
 export type RubricRole = "reviewer" | "oracle";
 export type RubricStage = "review" | "plan" | "decide" | "arbitrate";
@@ -91,8 +91,6 @@ const ADVISORY_BUDGET_PRIORITY: Readonly<Record<RubricNamespace, number>> = { re
 const VALID_ROLES = new Set<string>(["reviewer", "oracle"]);
 const VALID_STAGES = new Set<string>(["review", "plan", "decide", "arbitrate"]);
 const VALID_ENFORCEMENTS = new Set<string>(["off", "advisory", "blocking"]);
-
-const normPath = (p: string): string => p.replace(/^\/+/, "").replace(/\\/g, "/").trim();
 
 export function estimateRubricTokens(text: string): number {
   const trimmed = text.trim();
@@ -240,7 +238,7 @@ export function resolveEffectiveRubrics(input: ResolveRubricsInput, glob: GlobMa
   });
   const eligible: ResolvedRubricItem[] = [];
   const skipped: ResolvedRubricItem[] = [];
-  const changedNorm = input.changedPaths?.map(normPath).filter(Boolean);
+  const changedNorm = input.changedPaths?.map(normalizeRepoPath).filter(Boolean);
 
   for (const doc of sortedCatalog) {
     const enforcement = resolveEffectiveRubricEnforcement(input.policy, doc);

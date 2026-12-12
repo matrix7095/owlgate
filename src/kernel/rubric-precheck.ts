@@ -3,6 +3,7 @@ import { extractDiffPath, formatNewCommentPrecheckSection, scanUnifiedDiffNewCom
 import { isGeneratedArtifactPath } from "./policy.js";
 import type { GlobMatcher } from "./risk.js";
 import type { RubricDocument, RubricNamespace, RubricPrecheck, RubricStage } from "./rubrics.js";
+import { normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
 const MAX_PRECHECK_GLOBS = 20;
 const MAX_MIN_ADDED_LINES = 100_000;
@@ -63,11 +64,9 @@ export interface EvaluateRubricPrechecksResult {
   readonly sections: ReadonlyMap<string, string>;
 }
 
-const normPath = (p: string): string => p.replace(/^\/+/, "").replace(/\\/g, "/").trim();
-
 export function countUnifiedDiffAddedLines(unifiedDiff: string): number {
-  if (!unifiedDiff || !unifiedDiff.includes("diff --git ")) return 0;
-  const sections = unifiedDiff.split(/(?=^diff --git )/m).filter(Boolean);
+  const sections = splitUnifiedDiffSections(unifiedDiff);
+  if (sections.length === 0) return 0;
   let total = 0;
   for (const section of sections) {
     const file = extractDiffPath(section);
@@ -108,7 +107,7 @@ export function evaluateRubricPrechecks(
 
   let commentScan: NewCommentScanResult | null = null;
   let diffAddedLines: number | null = null;
-  const companionNorm = input.companionPaths?.map(normPath).filter(Boolean);
+  const companionNorm = input.companionPaths?.map(normalizeRepoPath).filter(Boolean);
 
   for (const doc of input.docs) {
     const precheck = doc.precheck;

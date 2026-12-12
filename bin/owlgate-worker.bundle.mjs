@@ -49,7 +49,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var define_OWLGATE_EMBEDDED_ASSETS_default;
 var init_define_OWLGATE_EMBEDDED_ASSETS = __esm({
   "<define:__OWLGATE_EMBEDDED_ASSETS__>"() {
-    define_OWLGATE_EMBEDDED_ASSETS_default = { "policy/default.yaml": 'version: 1\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n', "policy/l2-rules.yaml": 'version: 1\npath_globs:\n  - id: L2-PATH-MIGRATIONS\n    pattern: "**/migrations/**"\n    reason: Database migrations require explicit human sign-off.\n  - id: L2-PATH-AUTH\n    pattern: "auth/**"\n    reason: Authentication and authorization paths are L2 protected.\n  - id: L2-PATH-BILLING\n    pattern: "billing/**"\n    reason: Billing and payment code requires human approval.\n  - id: L2-PATH-SQL\n    pattern: "**/*.sql"\n    reason: Raw SQL files can alter schemas or data irreversibly.\n  - id: L2-PATH-POLICY-L2\n    pattern: "policy/l2-rules.yaml"\n    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).\n  - id: L2-PATH-RUBRICS\n    pattern: ".owlgate/rubrics/**"\n    reason: Modifying repository rubric files can weaken review criteria and requires human approval.\n  - id: L2-PATH-SECRETS\n    pattern: "**/{.env,.env.*,*.pem,*.key}"\n    reason: Secret and key files require explicit human handling.\n\ncommand_patterns:\n  - id: L2-CMD-FORCE-PUSH-DEFAULT\n    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"\n    reason: Force pushing to a default branch is irreversible.\n  - id: L2-CMD-DROP-TABLE\n    regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"\n    reason: Destructive DDL command requires human approval.\n  - id: L2-CMD-RM-ROOT\n    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"\n    reason: Destructive root filesystem removal is forbidden without human approval.\n  - id: L2-CMD-NO-VERIFY\n    regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"\n    reason: Bypassing git pre-push hooks requires human review.\n\nchange_types:\n  - id: L2-TYPE-SCHEMA\n    type: schema_change\n    reason: Persistent schema changes require human approval.\n  - id: L2-TYPE-DATA-DELETE\n    type: data_deletion\n    reason: Destructive data deletion requires human approval.\n  - id: L2-TYPE-EXTERNAL-SEND\n    type: external_send\n    reason: External communications or broadcasts require human approval.\n  - id: L2-TYPE-SECRET-FILE\n    type: secret_file\n    reason: Secret material changes require human approval.\n  - id: L2-TYPE-GATE-RELAXATION\n    type: gate_relaxation\n    reason: Relaxing gate policy, thresholds, or required checks is always L2.\n', "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Before rating any finding `blocker`, attempt to disprove it against direct callers, existing upstream guards/fallbacks, and `base_sha` behavior; drop disproven candidates and note ruled-out guards in `evidence`.\n   - Mark a finding `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\n1. Write valid JSON matching the exact schema in the task spec to the specified conclusion file path, setting `"head_sha"` to the exact 40-character commit SHA being reviewed.\n2. Immediately finish by running the `orca orchestration send --type worker_done --outcome succeeded ...` command from your Orca worker preamble, then stop and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `summary: "..."`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "policy/rubrics/reviewer-lean-diff.md": '---\nid: owlgate/reviewer-lean-diff\nversion: 1\ndescription: Flag unnecessary complexity, dead code, speculative abstractions, and reinvented helpers in changed lines.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*"]\ndefault_enforcement: advisory\nprecheck:\n  kind: min_added_lines\n  threshold: 15\ninspired_by: ponytail-review\n---\n\n### Lean Diff Rubric\nScope strictly to leanness in `base_sha..head_sha` (core defects use `rubric_id: null`). Report ONLY when YES with a concrete path and smaller alternative:\n1. Unused flag, dead branch, or single-caller abstraction adding indirection without clarifying a boundary?\n2. Helper duplicating a repo utility or stdlib API (cite existing path/API)?\n3. Function mixing unrelated responsibilities?\nDo NOT flag: compiler/linter-caught unused locals/imports, test helpers, or thin layering wrappers.\nTag with `rubric_id: "owlgate/reviewer-lean-diff"`. Never request workaround comments.\n', "policy/rubrics/reviewer-new-comments.md": '---\nid: owlgate/reviewer-new-comments\nversion: 1\ndescription: Classify newly added non-docstring code comments flagged by the diff precheck into actionable advice.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.css"]\ndefault_enforcement: advisory\nprecheck:\n  kind: diff_new_comments\ninspired_by: delete-comment\n---\n\n### New Comments Rubric\nInspect ONLY the newly added comments listed in the precheck output below (do NOT scan untouched code or modify any files):\n1. Classify each flagged comment into one category:\n   - `redundant`: restates what the code already shows -> advise deleting it.\n   - `obsolete`: refers to outdated behavior, versions, or assumptions -> advise deleting it.\n   - `excuse`: justifies a hack, workaround, `TODO`, `FIXME`, or `shortcut:` -> advise deleting the comment and tracking the debt in an issue.\n   - `decision`: captures a non-obvious architectural, security, or behavioral constraint -> advise moving it to `docs/adr/` and removing the inline comment.\n2. Skip legitimate docstrings, shebangs, and explicit tool directives.\n3. Report concise, read-only findings with `rubric_id: "owlgate/reviewer-new-comments"`; never edit files or open issues directly.\n', "policy/rubrics/oracle-plan-sharpen.md": '---\nid: owlgate/oracle-plan-sharpen\nversion: 1\ndescription: Check pre-coding plans for minimal complete scope, primary-source grounding, and concrete verification.\nroles: [oracle]\nstages: [plan]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: ponytail-and-pstack-sharpen\n---\n\n### Plan Sharpening Rubric\nBeyond hard blockers (tag `rubric_id: "owlgate/oracle-plan-sharpen"`):\n1. Minimal scope: challenge speculative abstractions, flags, or deps when repo helpers or stdlib suffice.\n2. Primary sources: cite real files, contracts, and callers, not assumed interfaces.\n3. Objective checks: require repeatable unit/invariant/eval checks, not prose.\n4. Normal-path gaps: flag omitted operational or common failure steps in scope.\n5. Key assumption: name the riskiest unverified assumption and smallest check.\nDo NOT flag: explicit `Non-Goals`, wording, or contrived multi-fault cascades.\n', "policy/rubrics/oracle-decide-premortem.md": '---\nid: owlgate/oracle-decide-premortem\nversion: 1\ndescription: Apply intent restatement, minimal-reversible preference, and pre-mortem rollback checks to L1 proxy decisions.\nroles: [oracle]\nstages: [decide]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: poteto-and-premortem\n---\n\n### Decision Pre-Mortem Rubric\nBefore choosing `DECIDE` on an L1 proxy decision, run three checks:\n1. Intent restatement: state in one sentence what problem the options solve; return `ESCALATE_HUMAN` only if intent is genuinely ambiguous or pure product taste.\n2. Minimal reversible choice: prefer the smallest change reusing existing patterns over brittle one-off patches.\n3. Rollback test: trace `compensation` (`git_revert`/`command`/`manual_steps`) under failure. Return `ESCALATE_HUMAN` only when naming a concrete irreversible side effect or broken rollback step; do NOT escalate ordinary reversible code/config edits.\n' };
+    define_OWLGATE_EMBEDDED_ASSETS_default = { "policy/default.yaml": 'version: 1\n\nroles:\n  oracle:\n    - { agent: claude, model: claude-opus-5-5, effort: xhigh }\n    - { agent: codex, model: gpt-6.2-astra, effort: xhigh }\n  reviewer:\n    - { agent: codex, model: gpt-6.2-astra, effort: high }\n    - { agent: claude, model: claude-opus-5-5, effort: high }\n\ncross_family:\n  reviewer: prefer_cross\n  oracle: prefer_cross\n\nreview:\n  arbitrate_after: 3\n  max_rounds: 6\n  rotate_after_rounds: 3\n  rotate_after_tokens: 400000\n\nrules:\n  - when: { risk: L2 }\n    then: { action: human }\n  - when: { paths: ["docs/**", "**/*.md", ".changeset/**"], only: true }\n    then: { action: skip }\n  - default:\n    then: { action: review }\n', "policy/l2-rules.yaml": 'version: 1\npath_globs:\n  - id: L2-PATH-MIGRATIONS\n    pattern: "**/migrations/**"\n    reason: Database migrations require explicit human sign-off.\n  - id: L2-PATH-AUTH\n    pattern: "auth/**"\n    reason: Authentication and authorization paths are L2 protected.\n  - id: L2-PATH-BILLING\n    pattern: "billing/**"\n    reason: Billing and payment code requires human approval.\n  - id: L2-PATH-SQL\n    pattern: "**/*.sql"\n    reason: Raw SQL files can alter schemas or data irreversibly.\n  - id: L2-PATH-POLICY-L2\n    pattern: "policy/l2-rules.yaml"\n    reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).\n  - id: L2-PATH-RUBRICS\n    pattern: ".owlgate/rubrics/**"\n    reason: Modifying repository rubric files can weaken review criteria and requires human approval.\n  - id: L2-PATH-SECRETS\n    pattern: "**/{.env,.env.*,*.pem,*.key}"\n    reason: Secret and key files require explicit human handling.\n\ncommand_patterns:\n  - id: L2-CMD-FORCE-PUSH-DEFAULT\n    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"\n    reason: Force pushing to a default branch is irreversible.\n  - id: L2-CMD-DROP-TABLE\n    regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"\n    reason: Destructive DDL command requires human approval.\n  - id: L2-CMD-RM-ROOT\n    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"\n    reason: Destructive root filesystem removal is forbidden without human approval.\n  - id: L2-CMD-NO-VERIFY\n    regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"\n    reason: Bypassing git pre-push hooks requires human review.\n\nchange_types:\n  - id: L2-TYPE-SCHEMA\n    type: schema_change\n    reason: Persistent schema changes require human approval.\n  - id: L2-TYPE-DATA-DELETE\n    type: data_deletion\n    reason: Destructive data deletion requires human approval.\n  - id: L2-TYPE-EXTERNAL-SEND\n    type: external_send\n    reason: External communications or broadcasts require human approval.\n  - id: L2-TYPE-SECRET-FILE\n    type: secret_file\n    reason: Secret material changes require human approval.\n  - id: L2-TYPE-GATE-RELAXATION\n    type: gate_relaxation\n    reason: Relaxing gate policy, thresholds, or required checks is always L2.\n', "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Before rating any finding `blocker`, attempt to disprove it against direct callers, existing upstream guards/fallbacks, and `base_sha` behavior; drop disproven candidates and note ruled-out guards in `evidence`.\n   - Mark a finding `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\n1. Write valid JSON matching the exact schema in the task spec to the specified conclusion file path, setting `"head_sha"` to the exact 40-character commit SHA being reviewed.\n2. Immediately finish by running the `orca orchestration send --type worker_done --outcome succeeded ...` command from your Orca worker preamble, then stop and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `summary: "..."`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "policy/rubrics/reviewer-lean-diff.md": '---\nid: owlgate/reviewer-lean-diff\nversion: 1\ndescription: Flag unnecessary complexity, dead code, speculative abstractions, and reinvented helpers in changed lines.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*"]\ndefault_enforcement: advisory\nprecheck:\n  kind: min_added_lines\n  threshold: 15\ninspired_by: ponytail-review\n---\n\n### Lean Diff Rubric\nScope strictly to leanness in `base_sha..head_sha` (core defects use `rubric_id: null`). Report ONLY when YES with a concrete path and smaller alternative:\n1. Unused flag, dead branch, or single-caller abstraction adding indirection without clarifying a boundary?\n2. Helper duplicating a repo utility or stdlib API (cite existing path/API)?\n3. Function mixing unrelated responsibilities?\nDo NOT flag: compiler/linter-caught unused locals/imports, test helpers, or thin layering wrappers.\nTag with `rubric_id: "owlgate/reviewer-lean-diff"`. Never request workaround comments.\n', "policy/rubrics/reviewer-new-comments.md": '---\nid: owlgate/reviewer-new-comments\nversion: 1\ndescription: Classify newly added non-docstring code comments flagged by the diff precheck into actionable advice.\nroles: [reviewer]\nstages: [review]\npaths: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.mjs", "**/*.cjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.yaml", "**/*.yml", "**/*.css"]\ndefault_enforcement: advisory\nprecheck:\n  kind: diff_new_comments\ninspired_by: delete-comment\n---\n\n### New Comments Rubric\nInspect ONLY the newly added comments listed in the precheck output below (do NOT scan untouched code or modify any files):\n1. Classify each flagged comment into one category:\n   - `redundant`: restates what the code already shows -> advise deleting it.\n   - `obsolete`: refers to outdated behavior, versions, or assumptions -> advise deleting it.\n   - `excuse`: justifies a hack, workaround, `TODO`, `FIXME`, or `shortcut:` -> advise deleting the comment and tracking the debt in an issue.\n   - `decision`: captures a non-obvious architectural, security, or behavioral constraint -> advise moving it to `docs/adr/` and removing the inline comment.\n2. Skip legitimate docstrings, shebangs, and explicit tool directives.\n3. Report concise, read-only findings with `rubric_id: "owlgate/reviewer-new-comments"`; never edit files or open issues directly.\n', "policy/rubrics/oracle-plan-sharpen.md": '---\nid: owlgate/oracle-plan-sharpen\nversion: 1\ndescription: Check pre-coding plans for minimal complete scope, primary-source grounding, and concrete verification.\nroles: [oracle]\nstages: [plan]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: ponytail-and-pstack-sharpen\n---\n\n### Plan Sharpening Rubric\nBeyond hard blockers (tag `rubric_id: "owlgate/oracle-plan-sharpen"`):\n1. Minimal scope: challenge speculative abstractions, flags, or deps when repo helpers or stdlib suffice.\n2. Primary sources: cite real files, contracts, and callers, not assumed interfaces.\n3. Objective checks: require repeatable unit/invariant/eval checks, not prose.\n4. Normal-path gaps: flag omitted operational or common failure steps in scope.\n5. Key assumption: name the riskiest unverified assumption and smallest check.\nDo NOT flag: explicit `Non-Goals`, wording, or contrived multi-fault cascades.\n', "policy/rubrics/oracle-decide-premortem.md": '---\nid: owlgate/oracle-decide-premortem\nversion: 1\ndescription: Apply intent restatement, minimal-reversible preference, and pre-mortem rollback checks to L1 proxy decisions.\nroles: [oracle]\nstages: [decide]\npaths: ["**/*"]\ndefault_enforcement: advisory\ninspired_by: poteto-and-premortem\n---\n\n### Decision Pre-Mortem Rubric\nBefore choosing `DECIDE` on an L1 proxy decision, run three checks:\n1. Intent restatement: state in one sentence what problem the options solve; return `ESCALATE_HUMAN` only if intent is genuinely ambiguous or pure product taste.\n2. Minimal reversible choice: prefer the smallest change reusing existing patterns over brittle one-off patches.\n3. Rollback test: trace `compensation` (`git_revert`/`command`/`manual_steps`) under failure. Return `ESCALATE_HUMAN` only when naming a concrete irreversible side effect or broken rollback step; do NOT escalate ordinary reversible code/config edits.\n' };
   }
 });
 
@@ -9463,6 +9463,135 @@ function validateOwlGatePolicy2(input) {
 // src/kernel/delegation.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
+// src/kernel/delegation-time.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/utils.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
+var isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+var normalizeRepoPath = (p) => p.replace(/^\/+/, "").replace(/\\/g, "/").trim();
+var splitUnifiedDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
+function extractUnifiedDiffPath(section, opts) {
+  const skipDel = opts?.skipDeleted === true, lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
+  let minusPath = null;
+  for (const l of lines) {
+    if (l === "+++ /dev/null") {
+      if (skipDel) return null;
+      continue;
+    }
+    if (l.startsWith("+++ b/")) return l.slice(6).trim();
+    if (l.startsWith('+++ "b/') && l.endsWith('"')) return l.slice(7, -1);
+    if (!skipDel && l.startsWith("rename to ")) return l.slice(10).trim();
+    if (!skipDel && l.startsWith("--- a/")) minusPath = l.slice(6).trim();
+    if (!skipDel && l.startsWith('--- "a/') && l.endsWith('"')) minusPath = l.slice(7, -1);
+  }
+  if (skipDel || minusPath) return skipDel ? null : minusPath;
+  const m2 = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
+  return m2?.[3] ?? m2?.[4] ?? m2?.[1] ?? m2?.[2] ?? null;
+}
+function normalizeVersion(raw) {
+  const t = raw?.trim() ?? "";
+  return VERSION_RE.test(t) ? t.startsWith("v") ? t.slice(1) : t : null;
+}
+function compareSemver(a, b) {
+  const ma = VERSION_RE.exec(a.trim());
+  const mb = VERSION_RE.exec(b.trim());
+  if (!ma || !mb) return a.localeCompare(b);
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number.parseInt(ma[i], 10) - Number.parseInt(mb[i], 10);
+    if (diff !== 0) return diff;
+  }
+  const pa = ma[4] ? ma[4].split(".") : [];
+  const pb = mb[4] ? mb[4].split(".") : [];
+  if (pa.length === 0 && pb.length === 0) return 0;
+  if (pa.length === 0) return 1;
+  if (pb.length === 0) return -1;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const xa = pa[i];
+    const xb = pb[i];
+    if (xa === void 0) return -1;
+    if (xb === void 0) return 1;
+    if (xa === xb) continue;
+    const na = /^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null;
+    const nb = /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null;
+    if (na !== null && nb !== null) return na - nb;
+    if (na !== null) return -1;
+    if (nb !== null) return 1;
+    return xa.localeCompare(xb);
+  }
+  return 0;
+}
+
+// src/kernel/delegation-time.ts
+var MAX_TZ_FORMATTER_CACHE = 32;
+var tzFormatterCache = /* @__PURE__ */ new Map();
+function getCachedClockFormatter(timezone) {
+  const tz = timezone.trim();
+  if (!tz) return null;
+  const cached = tzFormatterCache.get(tz);
+  if (cached) return cached;
+  try {
+    const fmt2 = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false });
+    if (tzFormatterCache.size >= MAX_TZ_FORMATTER_CACHE) {
+      const k = tzFormatterCache.keys().next().value;
+      if (k !== void 0) tzFormatterCache.delete(k);
+    }
+    tzFormatterCache.set(tz, fmt2);
+    return fmt2;
+  } catch {
+    return null;
+  }
+}
+function formatMinutesWith(fmt2, ms) {
+  let hour = 0, minute = 0;
+  for (const p of fmt2.formatToParts(new Date(ms))) {
+    if (p.type === "hour") hour = Number.parseInt(p.value, 10) % 24;
+    else if (p.type === "minute") minute = Number.parseInt(p.value, 10);
+  }
+  return hour * 60 + minute;
+}
+function parseDurationMs(spec) {
+  const m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
+  if (!m2) return null;
+  const v = Number.parseInt(m2[1], 10), u = m2[2].toLowerCase();
+  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1e3 : u === "m" ? 6e4 : u === "h" ? 36e5 : 864e5) : null;
+}
+var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== null;
+var parseClockMinutes = (hhmm) => {
+  const m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
+};
+var getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
+function isWithinQuietWindow(nowMs, window) {
+  const s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
+  if (!window || s === null || e === null || s === e) return false;
+  const cur = getMinutesInTimezone(nowMs, window.timezone);
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+function parseUntilMs(hhmm, timezone, nowMs) {
+  const targetMin = parseClockMinutes(hhmm), fmt2 = targetMin !== null ? getCachedClockFormatter(timezone) : null;
+  if (targetMin === null || !fmt2) return null;
+  const baseMin = formatMinutesWith(fmt2, nowMs), approxMs = Math.floor(nowMs / 6e4) * 6e4 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 6e4;
+  for (let off = -180; off <= 180; off += 1) {
+    const cand = approxMs + off * 6e4;
+    if (cand > nowMs && formatMinutesWith(fmt2, cand) === targetMin) return cand;
+  }
+  return approxMs > nowMs ? approxMs : nowMs + 6e4;
+}
+function parseAvailabilityScriptOutput(stdout) {
+  const last = stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean).at(-1);
+  if (!last) return null;
+  const l = last.toLowerCase();
+  if (l === "online" || l === "resting" || l === "default") return { state: l, reason: null };
+  try {
+    const p = JSON.parse(last), s = isPlainObject(p) && typeof p["state"] === "string" ? p["state"].trim().toLowerCase() : "";
+    return s === "online" || s === "resting" || s === "default" ? { state: s, reason: isPlainObject(p) && typeof p["reason"] === "string" && p["reason"].trim() ? p["reason"].trim() : null } : null;
+  } catch {
+    return null;
+  }
+}
+
 // src/kernel/risk.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -9589,21 +9718,37 @@ function detectPolicyRelaxation(diff, glob) {
   reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob));
   return reasons;
 }
+var MAX_CMD_REGEX_CACHE = 64;
+var cmdRegexCache = /* @__PURE__ */ new Map();
+function getCompiledCommandRegex(pattern) {
+  let re = cmdRegexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(pattern, "i");
+    if (cmdRegexCache.size >= MAX_CMD_REGEX_CACHE) {
+      const k = cmdRegexCache.keys().next().value;
+      if (k !== void 0) cmdRegexCache.delete(k);
+    }
+    cmdRegexCache.set(pattern, re);
+  }
+  return re;
+}
 function assessRisk(input, rules, glob) {
   const matchedRuleIds = [], reasons = [];
   for (const r of rules.path_globs) {
-    const hit = input.changedPaths.find((p) => glob.match(r.pattern, p.replace(/^\/+/, "").replace(/\\/g, "/")));
+    const hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
     if (hit) {
       matchedRuleIds.push(r.id);
       reasons.push(`${r.id}: ${r.reason} (${hit})`);
     }
   }
   const commands = input.commands ?? [];
-  for (const r of rules.command_patterns) {
-    const re = new RegExp(r.regex, "i");
-    if (commands.some((c) => re.test(c))) {
-      matchedRuleIds.push(r.id);
-      reasons.push(`${r.id}: ${r.reason}`);
+  if (commands.length > 0) {
+    for (const r of rules.command_patterns) {
+      const re = getCompiledCommandRegex(r.regex);
+      if (commands.some((c) => re.test(c))) {
+        matchedRuleIds.push(r.id);
+        reasons.push(`${r.id}: ${r.reason}`);
+      }
     }
   }
   const changeTypes = input.changeTypes ?? [];
@@ -9691,84 +9836,6 @@ function findForbiddenRepoDelegationKeys(overlay) {
     if (d[key] !== void 0) found.push(`delegation.${key}`);
   }
   return found;
-}
-function parseDurationMs(spec) {
-  const m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
-  if (!m2) return null;
-  const value = Number.parseInt(m2[1], 10);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  const unit = m2[2].toLowerCase();
-  const mult = unit === "s" ? 1e3 : unit === "m" ? 6e4 : unit === "h" ? 36e5 : 864e5;
-  return value * mult;
-}
-function isValidIanaTimezone(timezone) {
-  const tz = timezone.trim();
-  if (!tz) return false;
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
-function parseClockMinutes(hhmm) {
-  const m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
-  if (!m2) return null;
-  return Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10);
-}
-function getMinutesInTimezone(nowMs, timezone) {
-  const safeTz = isValidIanaTimezone(timezone) ? timezone.trim() : "UTC";
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: safeTz,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).formatToParts(new Date(nowMs));
-  const hour = Number.parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10) % 24;
-  const minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
-  return hour * 60 + minute;
-}
-function isWithinQuietWindow(nowMs, window) {
-  if (!window) return false;
-  const start = parseClockMinutes(window.start);
-  const end = parseClockMinutes(window.end);
-  if (start === null || end === null || start === end) return false;
-  const current = getMinutesInTimezone(nowMs, window.timezone);
-  return start < end ? current >= start && current < end : current >= start || current < end;
-}
-function parseUntilMs(hhmm, timezone, nowMs) {
-  const targetMin = parseClockMinutes(hhmm);
-  if (targetMin === null || !isValidIanaTimezone(timezone)) return null;
-  const safeTz = timezone.trim();
-  const baseMin = getMinutesInTimezone(nowMs, safeTz);
-  const approxDeltaMin = targetMin > baseMin ? targetMin - baseMin : 24 * 60 - baseMin + targetMin;
-  const approxMs = Math.floor(nowMs / 6e4) * 6e4 + approxDeltaMin * 6e4;
-  for (let offsetMin = -180; offsetMin <= 180; offsetMin += 1) {
-    const cand = approxMs + offsetMin * 6e4;
-    if (cand <= nowMs) continue;
-    if (getMinutesInTimezone(cand, safeTz) === targetMin) return cand;
-  }
-  return approxMs > nowMs ? approxMs : nowMs + 6e4;
-}
-function parseAvailabilityScriptOutput(stdout) {
-  const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const last = lines.at(-1);
-  if (!last) return null;
-  const lower = last.toLowerCase();
-  if (lower === "online" || lower === "resting" || lower === "default") {
-    return { state: lower, reason: null };
-  }
-  try {
-    const parsed = JSON.parse(last);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const obj = parsed;
-    const rawState = typeof obj["state"] === "string" ? obj["state"].trim().toLowerCase() : "";
-    if (rawState !== "online" && rawState !== "resting" && rawState !== "default") return null;
-    const reason = typeof obj["reason"] === "string" && obj["reason"].trim() ? obj["reason"].trim() : null;
-    return { state: rawState, reason };
-  } catch {
-    return null;
-  }
 }
 function isLeaseLive(lease, nowMs) {
   if (!lease) return false;
@@ -10032,6 +10099,34 @@ function classifyModelQuota(quota, threshold) {
   };
 }
 
+// src/kernel/review-loop.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
+  const ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return false;
+  const ageMs = nowMs - ts;
+  return ageMs >= -6e4 && ageMs <= maxAgeMs;
+}
+function canInitiateGate(env, opts) {
+  if (env["OWLGATE_ACTIVE"] === "1") {
+    return { allowed: false, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." };
+  }
+  if (opts?.isActiveWorkerTerminal === true) {
+    return {
+      allowed: false,
+      reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
+    };
+  }
+  return { allowed: true };
+}
+function isWithinSessionRotationBounds(inp) {
+  if (!inp.reviewerAlive || inp.round <= 0) return false;
+  if (inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel) return false;
+  return inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+}
+
 // src/kernel/policy.ts
 var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cross" };
 var DEFAULT_REVIEW_CONFIG = {
@@ -10075,10 +10170,9 @@ function evaluateLinesChanged(expr, totalLines) {
   return Boolean(m2 && LINE_CMP[m2[1]]?.(totalLines, Number.parseInt(m2[2], 10)));
 }
 var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]);
-var GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.ts", ".generated.js", ".generated.mjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"];
-var normalizePath = (p) => p.replace(/^\/+/, "").replace(/\\/g, "/");
+var GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts", ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"];
 function isGeneratedArtifactPath(filePath) {
-  const norm = normalizePath(filePath).toLowerCase();
+  const norm = normalizeRepoPath(filePath).toLowerCase();
   const base = norm.slice(norm.lastIndexOf("/") + 1);
   return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s));
 }
@@ -10092,7 +10186,7 @@ function matchesCondition(cond, input, totalLines, glob) {
   if (cond.event !== void 0 && input.event !== cond.event) return false;
   if (cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return false;
   if (cond.paths !== void 0) {
-    const matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizePath(fp)));
+    const matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
     return cond.only === true ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
   }
   return true;
@@ -10162,11 +10256,49 @@ function attachQuotaNote(pick, skipped) {
   const combined = [skippedNote, pick.quotaNote].filter(Boolean).join("; ");
   return combined ? { ...pick, quotaNote: combined } : pick;
 }
+function selectCrossFamilyCandidate(inp) {
+  const { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = false } = inp;
+  const avoid = inp.avoidFamily ?? null, skippedAll = [];
+  const pickHealthy = (ex) => {
+    const res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: false, treatDegradedAsHealthy });
+    skippedAll.push(...res.skipped);
+    return res.pick;
+  };
+  const pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
+  const ok = (p, crossFamily, branch) => ({ ok: true, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
+  if (authorFamily === null) {
+    const p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? ((avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null));
+    return p ? ok(p, null, "unknown_author") : { ok: false, branch: "unknown_author", skipped: skippedAll };
+  }
+  const pickCross = (fn) => (avoid ? fn([authorFamily, avoid]) : null) ?? fn(authorFamily);
+  switch (mode) {
+    case "any": {
+      const p = pickHealthy(null) ?? pickDegraded(null);
+      return p ? ok(p, isProvenCrossFamily(authorFamily, p.family), "any") : { ok: false, branch: "any", skipped: skippedAll };
+    }
+    case "require_cross": {
+      const p = pickCross(pickHealthy) ?? pickCross(pickDegraded);
+      return p ? ok(p, true, "cross") : { ok: false, branch: "require_cross", skipped: skippedAll };
+    }
+    case "prefer_cross": {
+      const hc = pickCross(pickHealthy);
+      if (hc) return ok(hc, true, "cross");
+      const hs = pickHealthy(null);
+      if (hs) return ok(hs, isProvenCrossFamily(authorFamily, hs.family), "same_fallback");
+      const dc = pickCross(pickDegraded);
+      if (dc) return ok(dc, true, "cross");
+      const ds = pickDegraded(null);
+      if (ds) return ok(ds, isProvenCrossFamily(authorFamily, ds.family), "same_fallback");
+      return { ok: false, branch: "prefer_cross", skipped: skippedAll };
+    }
+    default:
+      return assertNever(mode, "unknown CrossFamilyMode");
+  }
+}
 function shouldReuseSession(policy, reviewState, selected) {
-  if (!reviewState?.reviewerAlive || reviewState.round <= 0) return false;
-  if (selected && (reviewState.agent && reviewState.agent !== selected.agent || reviewState.model && reviewState.model !== selected.model)) return false;
+  if (!reviewState) return false;
   const cfg = resolveReviewConfig(policy);
-  return reviewState.round < cfg.rotate_after_rounds && (reviewState.totalTokens === null || reviewState.totalTokens < cfg.rotate_after_tokens);
+  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
 }
 function decide(policy, input, glob) {
   if (input.risk === "L2") {
@@ -10203,47 +10335,24 @@ function decide(policy, input, glob) {
       }
       const authorFamily = normalizeFamily(input.authorFamily);
       const selectReviewer = (treatDegradedAsHealthy) => {
-        const skippedAll = [];
-        const pickHealthy = (ex) => {
-          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: false, treatDegradedAsHealthy });
-          skippedAll.push(...res.skipped);
-          return res.pick;
-        };
-        const pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
-        const skippedExhaustedSuffix = () => {
-          const note = formatSkippedQuotaNote(skippedAll);
-          return note ? ` (${note})` : "";
-        };
-        const wrapOk = (p, crossFamily, detail) => {
-          const annotated = attachQuotaNote(p, skippedAll);
-          const fullDetail = annotated.quotaNote ? `${detail}; ${annotated.quotaNote}` : detail;
-          return { ok: true, pick: annotated, crossFamily, detail: fullDetail };
-        };
-        if (authorFamily === null) {
-          const p = pickHealthy(null) ?? pickDegraded(null);
-          return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`) : { ok: false, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+        const res = selectCrossFamilyCandidate({
+          candidates: cands,
+          available: input.available,
+          mode: reviewerMode,
+          authorFamily,
+          defaultEffort: "high",
+          ...thenAction.effort !== void 0 ? { overrideEffort: thenAction.effort } : {},
+          quotaConfig: quotaCfg,
+          treatDegradedAsHealthy
+        });
+        if (!res.ok) {
+          const note = formatSkippedQuotaNote(res.skipped), suffix = note ? ` (${note})` : "";
+          const baseErr = res.branch === "unknown_author" ? "Author family unknown and no available Reviewer model in candidate list" : res.branch === "require_cross" ? `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})` : "No available Reviewer model in candidate list";
+          return { ok: false, detail: `${baseErr}${suffix}` };
         }
-        switch (reviewerMode) {
-          case "any": {
-            const p = pickHealthy(null) ?? pickDegraded(null);
-            return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`) : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-          case "require_cross": {
-            const p = pickHealthy(authorFamily) ?? pickDegraded(authorFamily);
-            return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`) : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
-          }
-          case "prefer_cross": {
-            const healthyCross = pickHealthy(authorFamily);
-            if (healthyCross) return wrapOk(healthyCross, true, `Picked cross-family ${healthyCross.agent}/${healthyCross.model}`);
-            const healthySame = pickHealthy(null);
-            if (healthySame) return wrapOk(healthySame, isProvenCrossFamily(authorFamily, healthySame.family), `No cross-family model available; fell back to same-family ${healthySame.model}`);
-            const degradedCross = pickDegraded(authorFamily);
-            if (degradedCross) return wrapOk(degradedCross, true, `Picked cross-family ${degradedCross.agent}/${degradedCross.model}`);
-            const degradedSame = pickDegraded(null);
-            if (degradedSame) return wrapOk(degradedSame, isProvenCrossFamily(authorFamily, degradedSame.family), `No cross-family model available; fell back to same-family ${degradedSame.model}`);
-            return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-        }
+        const p = res.pick;
+        const baseDetail = res.branch === "unknown_author" ? `Author family unknown; picked ${p.agent}/${p.model} by candidate order` : res.branch === "any" ? `cross_family.reviewer=any; picked ${p.agent}/${p.model}` : res.branch === "cross" ? `Picked cross-family ${p.agent}/${p.model}` : `No cross-family model available; fell back to same-family ${p.model}`;
+        return { ok: true, pick: p, crossFamily: res.crossFamily, detail: p.quotaNote ? `${baseDetail}; ${p.quotaNote}` : baseDetail };
       };
       const buildReviewDecision = (selected, reuseSession, extraNote) => ({
         action: "review",
@@ -10269,43 +10378,6 @@ function decide(policy, input, glob) {
     default:
       return assertNever(thenAction.action, "unknown policy rule action");
   }
-}
-
-// src/kernel/utils.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/;
-var isPlainObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-function normalizeVersion(raw) {
-  const t = raw?.trim() ?? "";
-  return VERSION_RE.test(t) ? t.startsWith("v") ? t.slice(1) : t : null;
-}
-function compareSemver(a, b) {
-  const ma = VERSION_RE.exec(a.trim());
-  const mb = VERSION_RE.exec(b.trim());
-  if (!ma || !mb) return a.localeCompare(b);
-  for (let i = 1; i <= 3; i += 1) {
-    const diff = Number.parseInt(ma[i], 10) - Number.parseInt(mb[i], 10);
-    if (diff !== 0) return diff;
-  }
-  const pa = ma[4] ? ma[4].split(".") : [];
-  const pb = mb[4] ? mb[4].split(".") : [];
-  if (pa.length === 0 && pb.length === 0) return 0;
-  if (pa.length === 0) return 1;
-  if (pb.length === 0) return -1;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const xa = pa[i];
-    const xb = pb[i];
-    if (xa === void 0) return -1;
-    if (xb === void 0) return 1;
-    if (xa === xb) continue;
-    const na = /^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null;
-    const nb = /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null;
-    if (na !== null && nb !== null) return na - nb;
-    if (na !== null) return -1;
-    if (nb !== null) return 1;
-    return xa.localeCompare(xb);
-  }
-  return 0;
 }
 
 // src/adapters/git/index.ts
@@ -13801,218 +13873,6 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/hook-match.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function scanShell(input, mode) {
-  const out = [], keepQuote = mode === "segments";
-  let cur = "", inSingle = false, inDouble = false, escaped = false;
-  const flush = () => {
-    if (keepQuote || cur.length > 0) {
-      out.push(cur);
-      cur = "";
-    }
-  };
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-    } else if (ch === "\\" && !inSingle) {
-      escaped = true;
-      if (keepQuote) cur += ch;
-    } else if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      if (keepQuote) cur += ch;
-    } else if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      if (keepQuote) cur += ch;
-    } else if (!inSingle && !inDouble) {
-      if (keepQuote && (ch === ";" || ch === "\n" || ch === "|" || ch === "&" && input[i + 1] === "&")) {
-        flush();
-        if (ch === "|" && input[i + 1] === "|" || ch === "&") i += 1;
-      } else if (!keepQuote && /\s/.test(ch)) flush();
-      else cur += ch;
-    } else cur += ch;
-  }
-  if (keepQuote ? cur.trim().length > 0 : cur.length > 0) out.push(cur);
-  return out;
-}
-var basenameOf = (token) => {
-  const n = token.replace(/\\/g, "/");
-  return n.slice(n.lastIndexOf("/") + 1).toLowerCase();
-};
-var GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
-var ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function matchSegment(segment) {
-  const trimmed = segment.trim();
-  if (!trimmed || trimmed.startsWith("#")) return null;
-  const tokens = scanShell(trimmed, "tokens");
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (ENV_ASSIGN_RE.test(tok)) i += 1;
-    else if (/^(?:env|command|exec)$/.test(basenameOf(tok))) {
-      i += 1;
-      while (i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]))) i += 1;
-    } else break;
-  }
-  const cmdToken = tokens[i++];
-  if (!cmdToken) return null;
-  const cmd = basenameOf(cmdToken);
-  if (cmd === "git" || cmd === "git.exe") {
-    while (i < tokens.length) {
-      const tok = tokens[i];
-      if (tok === "--") {
-        i += 1;
-        break;
-      }
-      if (GIT_VALUE_FLAGS.has(tok)) i += 2;
-      else if (tok.startsWith("-")) i += 1;
-      else break;
-    }
-    return tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
-  }
-  if (cmd === "gh" || cmd === "gh.exe") {
-    while (i < tokens.length && tokens[i].startsWith("-")) i += 1;
-    if (tokens[i++]?.toLowerCase() !== "pr") return null;
-    while (i < tokens.length && tokens[i].startsWith("-")) i += 1;
-    const sub = tokens[i]?.toLowerCase();
-    return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
-  }
-  return null;
-}
-function matchGatedShellCommand(command) {
-  if (!command.trim()) return null;
-  for (const seg of scanShell(command, "segments")) {
-    const hit = matchSegment(seg);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-// src/kernel/oracle-roles.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/review-loop.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
-function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
-  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return false;
-  const ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return false;
-  const ageMs = nowMs - ts;
-  return ageMs >= -6e4 && ageMs <= maxAgeMs;
-}
-function canInitiateGate(env, opts) {
-  if (env["OWLGATE_ACTIVE"] === "1") {
-    return { allowed: false, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." };
-  }
-  if (opts?.isActiveWorkerTerminal === true) {
-    return {
-      allowed: false,
-      reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
-    };
-  }
-  return { allowed: true };
-}
-
-// src/kernel/roles.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var normPath = (p) => p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "";
-var isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s);
-var rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
-var rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
-function extractDiffSectionPath(section) {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  let minusPath = null;
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line.startsWith("rename to ")) return line.slice(10).trim();
-    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
-    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
-  }
-  if (minusPath) return minusPath;
-  const m2 = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
-  return m2?.[3] ?? m2?.[4] ?? m2?.[1] ?? m2?.[2] ?? null;
-}
-var splitDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
-function normalizeSourceDiffSections(rawDiff) {
-  const out = /* @__PURE__ */ new Map();
-  for (const section of splitDiffSections(rawDiff)) {
-    const p = normPath(extractDiffSectionPath(section));
-    if (!p || isGeneratedArtifactPath(p)) continue;
-    const kept = [];
-    for (const line of section.split("\n")) {
-      const noCr = line.replace(/\r$/, "");
-      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
-      kept.push(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr) ? "@@" : line);
-    }
-    out.set(p, kept.join("\n"));
-  }
-  return out;
-}
-function partitionRawEntries(entries) {
-  const source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
-  for (const e of entries) {
-    const p = normPath(e.path);
-    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
-  }
-  return { source, gen };
-}
-function checkUnexpectedGenerated(currGen, prevGen, upstreamPaths, sc) {
-  for (const [label, left, right] of [["unexpected_generated_change", currGen, prevGen], ["unexpected_generated_removal", prevGen, currGen]]) {
-    for (const [p, entry] of left) {
-      const other = right.get(p);
-      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) return { ok: false, reason: `${label}:${p}`, sourceFileCount: sc };
-    }
-  }
-  return null;
-}
-function canCarryForwardCleanSync(input) {
-  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw);
-  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath));
-  const sc = curr.source.size;
-  if (prev.source.size !== sc) return { ok: false, reason: "source_file_set_changed", sourceFileCount: sc };
-  if (sc === 0) {
-    if (prev.gen.size !== curr.gen.size) return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
-    for (const [p, c] of curr.gen) {
-      const pe = prev.gen.get(p);
-      if (!pe || rawBlobKey(pe) !== rawBlobKey(c)) return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
-    }
-    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
-  }
-  const prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
-  for (const [p, currEntry] of curr.source) {
-    const prevEntry = prev.source.get(p);
-    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
-    const prevSec = prevSecMap.get(p), currSec = currSecMap.get(p);
-    const isBin = binaryNorm.has(p) || prevSec !== void 0 && isBinarySection(prevSec) || currSec !== void 0 && isBinarySection(currSec);
-    if (isBin) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: sc };
-    } else if (prevSec === void 0 || currSec === void 0) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: sc };
-    } else if (prevSec !== currSec) return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: sc };
-  }
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
-}
-function evaluateMergeTreeCleanSync(input) {
-  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw);
-  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
-  if (sc === 0 || prev.source.size === 0) return { ok: false, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
-  for (const rawPath of input.conflictedPaths) {
-    const p = normPath(rawPath);
-    if (p && !isGeneratedArtifactPath(p)) return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
-  }
-  for (const [p] of post.source) return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
-  for (const [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: true, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
-}
-
-// src/kernel/index.ts
 var PROTOCOL_VERSION = 1;
 
 // src/apps/cli/args.ts
@@ -17736,12 +17596,191 @@ function hostKeyLabel(raw, locale = DEFAULT_LOCALE) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync15 } from "node:fs";
 
+// src/kernel/hook-match.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function scanShell(input, mode) {
+  const out = [], keepQuote = mode === "segments";
+  let cur = "", inSingle = false, inDouble = false, escaped = false;
+  const flush = () => {
+    if (keepQuote || cur.length > 0) {
+      out.push(cur);
+      cur = "";
+    }
+  };
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+    } else if (ch === "\\" && !inSingle) {
+      escaped = true;
+      if (keepQuote) cur += ch;
+    } else if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      if (keepQuote) cur += ch;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      if (keepQuote) cur += ch;
+    } else if (!inSingle && !inDouble) {
+      if (keepQuote && (ch === ";" || ch === "\n" || ch === "|" || ch === "&" && input[i + 1] === "&")) {
+        flush();
+        if (ch === "|" && input[i + 1] === "|" || ch === "&") i += 1;
+      } else if (!keepQuote && /\s/.test(ch)) flush();
+      else cur += ch;
+    } else cur += ch;
+  }
+  if (keepQuote ? cur.trim().length > 0 : cur.length > 0) out.push(cur);
+  return out;
+}
+var basenameOf = (token) => {
+  const n = token.replace(/\\/g, "/");
+  return n.slice(n.lastIndexOf("/") + 1).toLowerCase();
+};
+var GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+var GH_VALUE_FLAGS = /* @__PURE__ */ new Set(["-R", "--repo", "--hostname"]);
+var ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function skipCommandFlags(tokens, start, valueFlags, consumeDoubleDash) {
+  let i = start;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok === "--") return consumeDoubleDash ? i + 1 : i;
+    if (valueFlags.has(tok)) i += 2;
+    else if (tok.startsWith("-")) i += 1;
+    else break;
+  }
+  return i;
+}
+function matchSegment(segment) {
+  const trimmed = segment.trim();
+  if (!trimmed || trimmed.startsWith("#")) return null;
+  const tokens = scanShell(trimmed, "tokens");
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (ENV_ASSIGN_RE.test(tok)) i += 1;
+    else if (/^(?:env|command|exec)$/.test(basenameOf(tok))) {
+      i += 1;
+      while (i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i]))) i += 1;
+    } else break;
+  }
+  const cmdToken = tokens[i++];
+  if (!cmdToken) return null;
+  const cmd = basenameOf(cmdToken);
+  if (cmd === "git" || cmd === "git.exe") {
+    i = skipCommandFlags(tokens, i, GIT_VALUE_FLAGS, true);
+    return tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
+  }
+  if (cmd === "gh" || cmd === "gh.exe") {
+    i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, false);
+    if (tokens[i++]?.toLowerCase() !== "pr") return null;
+    i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, false);
+    const sub = tokens[i]?.toLowerCase();
+    return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
+  }
+  return null;
+}
+function matchGatedShellCommand(command) {
+  if (!command.trim()) return null;
+  for (const seg of scanShell(command, "segments")) {
+    const hit = matchSegment(seg);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync14 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/oracle-roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/roles.ts
+var normPath = (p) => p ? normalizeRepoPath(p) : "";
+var isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s);
+var rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
+var rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
+function normalizeSourceDiffSections(rawDiff) {
+  const out = /* @__PURE__ */ new Map();
+  for (const section of splitUnifiedDiffSections(rawDiff)) {
+    const p = normPath(extractUnifiedDiffPath(section));
+    if (!p || isGeneratedArtifactPath(p)) continue;
+    const kept = [];
+    for (const line of section.split("\n")) {
+      const noCr = line.replace(/\r$/, "");
+      if (/^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr)) continue;
+      kept.push(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr) ? "@@" : line);
+    }
+    out.set(p, kept.join("\n"));
+  }
+  return out;
+}
+function partitionRawEntries(entries) {
+  const source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
+  for (const e of entries) {
+    const p = normPath(e.path);
+    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
+  }
+  return { source, gen };
+}
+function checkUnexpectedGenerated(currGen, prevGen, upstreamPaths, sc) {
+  for (const [label, left, right] of [["unexpected_generated_change", currGen, prevGen], ["unexpected_generated_removal", prevGen, currGen]]) {
+    for (const [p, entry] of left) {
+      const other = right.get(p);
+      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) return { ok: false, reason: `${label}:${p}`, sourceFileCount: sc };
+    }
+  }
+  return null;
+}
+function canCarryForwardCleanSync(input) {
+  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath));
+  const sc = curr.source.size;
+  if (prev.source.size !== sc) return { ok: false, reason: "source_file_set_changed", sourceFileCount: sc };
+  if (sc === 0) {
+    if (prev.gen.size !== curr.gen.size) return { ok: false, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    for (const [p, c] of curr.gen) {
+      const pe = prev.gen.get(p);
+      if (!pe || rawBlobKey(pe) !== rawBlobKey(c)) return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+    }
+    return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+  const prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
+  for (const [p, currEntry] of curr.source) {
+    const prevEntry = prev.source.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
+    const prevSec = prevSecMap.get(p), currSec = currSecMap.get(p);
+    const isBin = binaryNorm.has(p) || prevSec !== void 0 && isBinarySection(prevSec) || currSec !== void 0 && isBinarySection(currSec);
+    if (isBin) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: false, reason: `binary_blob_changed:${p}`, sourceFileCount: sc };
+    } else if (prevSec === void 0 || currSec === void 0) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: false, reason: `source_diff_missing:${p}`, sourceFileCount: sc };
+    } else if (prevSec !== currSec) return { ok: false, reason: `source_patch_changed:${p}`, sourceFileCount: sc };
+  }
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: true, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
+}
+function evaluateMergeTreeCleanSync(input) {
+  if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
+  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw);
+  const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
+  if (sc === 0 || prev.source.size === 0) return { ok: false, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
+  for (const rawPath of input.conflictedPaths) {
+    const p = normPath(rawPath);
+    if (p && !isGeneratedArtifactPath(p)) return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+  }
+  for (const [p] of post.source) return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  for (const [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: true, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+}
+
+// src/apps/shared/clean-sync.ts
 var isRenamedWorktreeLineage = (repoRoot, c, headSha) => Boolean(headSha && c.branch && c.branch !== "HEAD" && c.lastReviewedSha && !localBranchExists(repoRoot, c.branch) && isCommitAncestor(repoRoot, c.lastReviewedSha, headSha));
 var isEffective = (c) => !(c.status === "error" && !c.lastReviewedSha);
 function findEffectiveLatestReviewCase(store, repoRoot, q) {

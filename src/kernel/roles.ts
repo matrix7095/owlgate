@@ -5,6 +5,7 @@ import {
   runConvergenceFreezeCore, validateBlockerVerdictConsistency,
 } from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
+import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
 export interface ReviewerConclusionValidation { readonly ok: true; readonly conclusion: ReviewerConclusion; }
 export interface ReviewerConclusionInvalid { readonly ok: false; readonly errors: readonly string[]; }
@@ -60,7 +61,7 @@ const DOWNGRADE_REASON_TEXT: Readonly<Record<ConvergenceDowngradeReason, string>
   outside_incremental_hunk: "line outside incremental diff hunks",
 };
 
-const normPath = (p: string | null): string => (p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "");
+const normPath = (p: string | null): string => (p ? normalizeRepoPath(p) : "");
 const isBinarySection = (s: string): boolean => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s);
 const rawBlobKey = (e: RawDiffEntry): string => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`;
 const rawMetaKey = (e: RawDiffEntry): string => `${e.oldMode}|${e.newMode}|${e.status}`;
@@ -82,32 +83,17 @@ export function validateReviewerConclusionSemantics(raw: unknown, expectedHeadSh
   const conclusion = checked.value, errors: string[] = [];
   if (conclusion.head_sha.toLowerCase() !== expectedHeadSha.toLowerCase()) errors.push(`head_sha mismatch: expected "${expectedHeadSha}", got "${conclusion.head_sha}"`);
   validateBlockerVerdictConsistency(errors, conclusion.verdict, "verdict", "BLOCK", "PASS", conclusion.findings, {
+    checkDuplicateIds: true,
+    conclusionLabel: "reviewer conclusion",
     criteriaSuffix: " (pass condition, all affected sibling entry points, and required regression tests)",
   });
   return errors.length > 0 ? { ok: false, errors } : { ok: true, conclusion };
 }
 
-function extractDiffSectionPath(section: string): string | null {
-  const lines = section.split("\n", 8).map((l) => l.replace(/\r$/, ""));
-  let minusPath: string | null = null;
-  for (const line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line.startsWith("rename to ")) return line.slice(10).trim();
-    if (line.startsWith("--- a/")) minusPath = line.slice(6).trim();
-    if (line.startsWith('--- "a/') && line.endsWith('"')) minusPath = line.slice(7, -1);
-  }
-  if (minusPath) return minusPath;
-  const m = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
-  return m?.[3] ?? m?.[4] ?? m?.[1] ?? m?.[2] ?? null;
-}
-
-const splitDiffSections = (rawDiff: string): string[] => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
-
 export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
-  for (const section of splitDiffSections(rawDiff)) {
-    const p = normPath(extractDiffSectionPath(section));
+  for (const section of splitUnifiedDiffSections(rawDiff)) {
+    const p = normPath(extractUnifiedDiffPath(section));
     if (!p || isGeneratedArtifactPath(p)) continue;
     const kept: string[] = [];
     for (const line of section.split("\n")) {
@@ -201,8 +187,8 @@ export function filterAlreadyOverruledFindings(
 
 export function parseUnifiedDiffChangedRanges(rawDiff: string, marginLines = 15): ReadonlyMap<string, readonly LineRange[]> {
   const out = new Map<string, LineRange[]>();
-  for (const section of splitDiffSections(rawDiff)) {
-    const p = normPath(extractDiffSectionPath(section));
+  for (const section of splitUnifiedDiffSections(rawDiff)) {
+    const p = normPath(extractUnifiedDiffPath(section));
     if (!p) continue;
     const ranges = out.get(p) ?? [];
     let foundHunk = false;
@@ -279,8 +265,8 @@ export function filterGeneratedUnifiedDiff(rawDiff: string): string {
   if (!trimmed) return "";
   if (!trimmed.startsWith("diff --git ")) return rawDiff;
   const kept: string[] = [], omitted: string[] = [];
-  for (const section of splitDiffSections(rawDiff)) {
-    const path = extractDiffSectionPath(section);
+  for (const section of splitUnifiedDiffSections(rawDiff)) {
+    const path = extractUnifiedDiffPath(section);
     if (path && isGeneratedArtifactPath(path)) omitted.push(path); else kept.push(section);
   }
   return omitted.length === 0 || kept.length === 0 ? rawDiff : `${kept.join("").trimEnd()}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
@@ -357,8 +343,6 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
   }, `Rules: \`verdict\` MUST be \`BLOCK\` iff at least one finding has \`severity: "blocker"\`; if only \`major\`/\`minor\` or empty findings, \`verdict\` MUST be \`PASS\`. Every \`blocker\` MUST provide non-empty \`acceptance_criteria\`. \`file\` MUST be a repository-relative path (e.g. \`src/example.ts\`, no leading \`./\` or absolute path) or \`null\`. \`head_sha\` MUST equal \`${input.headSha}\`. Set \`rubric_id\` ONLY when a finding comes specifically from an active rubric (leave \`null\` for core defects).`);
   return `${lines.join("\n")}\n`;
 }
-
-export * from "./oracle-roles.js";
 
 export function formatFindingsForDisplay(findings: readonly ReviewerFinding[]): string {
   if (findings.length === 0) return "No findings.";
