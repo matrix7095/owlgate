@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +11,63 @@ import { runCli, runCliMain } from "../../src/apps/cli/index.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 
 describe("CLI unknown commands, status/report/config", () => {
+  it("separates current attention from past blocks and deduplicates opt-in session estimates", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "owlgate-insights-"));
+    const v1DbPath = join(cwd, "report.sqlite"), store = new SqliteV1Store(v1DbPath);
+    const since = "2026-12-11T12:00:00Z", end = "2026-12-11T12:00:03Z";
+    const ctx = { cwd, v1DbPath, env: { HOME: cwd } };
+    try {
+      for (const [id, status] of [["a", "pass"], ["b", "block"], ["c", "human"], ["d", "skipped"], ["e", "pass"]] as const) {
+        store.upsertCase({ caseId: id, role: "reviewer", kind: "review", repo: "org/app", branch: id,
+          worktreePath: cwd, status, round: id === "a" ? 3 : 1, baseSha: null, lastReviewedSha: null, planPath: null,
+          planHash: null, createdAt: since, updatedAt: end });
+      }
+      const insert = store.db.prepare("INSERT INTO rounds(case_id,round,trigger,reason,agent,model,session_id,result,started_at,ended_at) VALUES (?,?,'manual','test',?,?,?,?,?,?)");
+      insert.run("a", 1, "codex", "one", "shared-session", '{"verdict":"BLOCK"}', since, end);
+      insert.run("a", 2, "codex", "one", "shared-session", '{"verdict":"BLOCK"}', since, end);
+      insert.run("a", 3, "codex", "one", "shared-session", '{"verdict":"PASS"}', since, end);
+      insert.run("b", 1, "codex", "one", "shared-session", '{"verdict":"BLOCK"}', since, end);
+      insert.run("c", 1, "codex", "other", null, null, "2026-12-10T10:00:00Z", end);
+      insert.run("d", 1, null, null, null, '{"skipped":true,"policySkip":true}', since, since);
+      insert.run("e", 1, null, null, null, '{"verdict":"PASS","carried_forward_from":"a"}', since, since);
+      const home = join(cwd, ".codex", "sessions", "2026", "12", "11");
+      mkdirSync(home, { recursive: true });
+      writeFileSync(join(home, "rollout-test.jsonl"), [
+        JSON.stringify({ timestamp: since, type: "session_meta", payload: { cwd, id: "shared-session" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 765 } } } }),
+      ].join("\n"));
+      const args = ["report", "--since", since];
+      const summary = await runCli(args, ctx);
+      expect(summary.plainText?.split("\n")[1]).toContain("Needs attention");
+      expect(summary.output.data?.["attention"]).toEqual([
+        expect.objectContaining({ caseId: "c", status: "human" }), expect.objectContaining({ caseId: "b", status: "block" }),
+      ]);
+      expect(summary.output.data?.["activity"]).toMatchObject({
+        dispatchedReviewerRounds: 4, reusedSessions: 2, carriedForward: 1, policySkips: 1,
+        repeatedBlocks: [{ caseId: "a", blocks: 2, status: "pass" }],
+        models: [{ model: "codex/one", timedRounds: 4, durationMs: 12000 }],
+      });
+      expect(summary.output.data?.["usage"]).toBeUndefined();
+      const estimate = await runCli([...args, "--usage", "--json"], ctx);
+      expect(estimate.output.data?.["usage"]).toMatchObject({ sessions: 1, totalTokens: 765 });
+      expect(JSON.stringify(estimate.output)).not.toContain("shared-session");
+      store.db.exec("UPDATE rounds SET model='two' WHERE case_id='b'");
+      const mixed = await runCli([...args, "--usage"], ctx);
+      expect(mixed.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 1 });
+      expect(mixed.plainText).toContain("unknown");
+      store.db.exec("UPDATE rounds SET started_at='2026-12-10T10:00:00Z' WHERE case_id='b'");
+      const before = await runCli([...args, "--usage"], ctx);
+      expect(before.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 1 });
+      expect(before.output.data?.["activity"]).toMatchObject({ dispatchedReviewerRounds: 3 });
+      expect(before.plainText).toContain("3 dispatched reviewer rounds");
+      insert.run("c", 2, "codex", null, "missing-model", null, since, end);
+      const incomplete = await runCli([...args, "--usage"], ctx);
+      expect(incomplete.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, ambiguousModelSessions: 2 });
+      expect(incomplete.plainText).toContain("2 sessions with mixed or missing models");
+      expect((await runCli([...args, "--usage=yes"], ctx)).exitCode).toBe(2);
+    } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it("keeps approval lineage and the last reviewed round across skips and escalation", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "owlgate-lineage-"));
     const v1DbPath = join(cwd, "report.sqlite"), store = new SqliteV1Store(v1DbPath);
@@ -88,6 +145,7 @@ describe("CLI unknown commands, status/report/config", () => {
       const report = await runCli(["report", "--since", since], { cwd, v1DbPath });
       expect(report.output.data?.["totalCases"]).toBe(603);
       expect(report.output.data?.["delegationDecisions"]).toHaveLength(101);
+      expect(report.output.data?.["attention"]).toHaveLength(101);
       expect(report.output.data?.["reviews"]).toMatchObject({ total: 501, withApprovedPlan: 2, withoutApprovedPlan: 499, unconfirmed: 2 });
       expect(report.output.data?.["planCoverage"]).toEqual(expect.arrayContaining([
         expect.objectContaining({ caseId: "r-0", planCaseId: "earlier" }),
