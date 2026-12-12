@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildCheckMessagesArgs,
@@ -23,6 +24,7 @@ import {
   watchCompletion,
   resolveOrcaPort,
   runWorkerSessionLoop,
+  teardownAndDrainWorker,
   teardownWorker,
   waitForTerminalTurnIdle,
 } from "../../src/apps/cli/commands/review-helpers.js";
@@ -890,5 +892,390 @@ describe("orchestration lifecycle & prompt loading", () => {
       expect(res.output.error?.code).toBe(mode === "tamper" ? "WORKTREE_TAMPERED" : "REVIEW_TIMEOUT");
       expect(stopCalls).toEqual(["ctx_retry"]);
     }
+  });
+
+  it("property: interrupted rounds preserve prior review/plan blockers and mark round-1 crashes as error without leaking owners", () => {
+    const dir = makeTempDir("owlgate-prop-recover-");
+    const dbPath = join(dir, "prop-recover.sqlite");
+    const spawnDeadPid = (): number => {
+      for (let i = 0; i < 5; i += 1) {
+        const child = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+        if (typeof child.pid === "number" && child.pid > 0) {
+          try {
+            process.kill(child.pid, 0);
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ESRCH") return child.pid;
+          }
+        }
+      }
+      throw new Error("Could not obtain an exited child PID throwing ESRCH");
+    };
+    const deadPid = spawnDeadPid();
+    let runSeq = 0;
+
+    fc.assert(
+      fc.property(
+        fc.constantFrom(
+          { role: "reviewer" as const, kind: "review" as const, blockingStatus: "block" as const },
+          { role: "oracle" as const, kind: "plan" as const, blockingStatus: "revise" as const },
+        ),
+        fc.integer({ min: 1, max: 4 }),
+        fc.constantFrom("blocking" as const, "error" as const),
+        fc.constantFrom("owner_close" as const, "dead_pid_recover" as const),
+        fc.integer({ min: 1, max: 3 }),
+        fc.boolean(),
+        (spec, interruptedRound, priorMode, crashMode, openBlockerCount, insertPendingRoundRow) => {
+          runSeq += 1;
+          const caseId = `${spec.kind}-prop-${runSeq}`;
+          const priorSha = `sha-prior-${runSeq}`;
+          const runningTs = new Date(Date.UTC(2026, 11, 12, 0, 0, runSeq)).toISOString();
+          const priorTs = new Date(Date.UTC(2026, 11, 11, 0, 0, runSeq)).toISOString();
+          const priorStatus = priorMode === "blocking" ? spec.blockingStatus : "error";
+
+          const ownerStore = new SqliteV1Store(dbPath);
+          try {
+            if (interruptedRound >= 2) {
+              ownerStore.upsertCase(
+                makeCaseRecord({
+                  caseId,
+                  role: spec.role,
+                  kind: spec.kind,
+                  repo: "owner/demo",
+                  branch: "feat/prop",
+                  worktreePath: dir,
+                  round: interruptedRound - 1,
+                  status: priorStatus,
+                  lastReviewedSha: priorSha,
+                  updatedAt: priorTs,
+                }),
+              );
+              for (let fIdx = 1; fIdx <= openBlockerCount; fIdx += 1) {
+                ownerStore.upsertFinding({
+                  caseId,
+                  findingId: `B${fIdx}`,
+                  firstRound: 1,
+                  lastRound: interruptedRound - 1,
+                  severity: "blocker",
+                  file: `src/f${fIdx}.ts`,
+                  line: fIdx * 10,
+                  claim: `Blocker ${fIdx}`,
+                  acceptanceCriteria: `Fix B${fIdx}`,
+                  status: "open",
+                  dispute: null,
+                  rulingReason: null,
+                });
+              }
+            }
+
+            const runningRecord = makeCaseRecord({
+              caseId,
+              role: spec.role,
+              kind: spec.kind,
+              repo: "owner/demo",
+              branch: "feat/prop",
+              worktreePath: dir,
+              round: interruptedRound,
+              status: "running",
+              lastReviewedSha: interruptedRound >= 2 ? priorSha : null,
+              updatedAt: runningTs,
+            });
+            ownerStore.beginRunningCase(runningRecord);
+            if (insertPendingRoundRow) {
+              ownerStore.upsertRound(
+                makeRoundRecord({
+                  caseId,
+                  round: interruptedRound,
+                  startedAt: runningTs,
+                  trigger: "manual",
+                  reason: "prop-dispatch",
+                }),
+              );
+            }
+
+            if (crashMode === "dead_pid_recover") {
+              const ownerKey = `round-owner:${caseId}`;
+              const rawOwner = ownerStore.getSetting(ownerKey);
+              expect(rawOwner).toBeTruthy();
+              const parsedOwner = JSON.parse(rawOwner!) as Record<string, unknown>;
+              ownerStore.setSetting(ownerKey, JSON.stringify({ ...parsedOwner, host: hostname(), pid: deadPid }));
+            }
+          } finally {
+            ownerStore.close();
+          }
+
+          const verifier = new SqliteV1Store(dbPath);
+          try {
+            if (crashMode === "dead_pid_recover") {
+              verifier.recoverInterruptedCases();
+            }
+            const recovered = verifier.getCase(caseId);
+            expect(recovered).not.toBeNull();
+            expect(recovered!.status).not.toBe("pass");
+            expect(recovered!.status).not.toBe("approve");
+            expect(recovered!.status).not.toBe("running");
+
+            if (interruptedRound >= 2 && priorMode === "blocking") {
+              expect(recovered!.status).toBe(spec.blockingStatus);
+              expect(recovered!.round).toBe(interruptedRound - 1);
+              expect(recovered!.lastReviewedSha).toBe(priorSha);
+              const openFindings = verifier.listFindings(caseId, "open");
+              expect(openFindings).toHaveLength(openBlockerCount);
+            } else {
+              expect(recovered!.status).toBe("error");
+              expect(recovered!.round).toBe(interruptedRound);
+            }
+
+            if (insertPendingRoundRow) {
+              const roundRow = verifier.getRound(caseId, interruptedRound);
+              expect(roundRow?.endedAt).toBeTruthy();
+              expect(roundRow?.reason).toContain("[coordinator interrupted]");
+            }
+            expect(verifier.getSetting(`round-owner:${caseId}`)).toBeNull();
+          } finally {
+            verifier.close();
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+
+  it("property: pollWorkerUntilDone, watchCompletion, and drainOwnedRunInbox isolate premature states, questions, and foreign dispatches", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(
+          fc.constantFrom("working" as const, "done_lost_dispatched" as const, "foreign_question" as const),
+          { minLength: 1, maxLength: 4 },
+        ),
+        fc.constantFrom("settled" as const, "own_question" as const),
+        fc.array(
+          fc.record({
+            id: fc.uuid(),
+            type: fc.constantFrom("worker_done" as const, "question" as const, "escalation" as const),
+            dispatchId: fc.constantFrom("ctx_own_1", "ctx_own_2", "ctx_foreign"),
+            delivered: fc.boolean(),
+          }),
+          { minLength: 1, maxLength: 5 },
+        ),
+        async (preSteps, terminalOutcome, inboxSpec) => {
+          let readIdx = 0;
+          const totalPre = preSteps.length;
+          const pollOrca = {
+            workerRead: async () => {
+              const step = preSteps[readIdx];
+              readIdx += 1;
+              if (step === "working") {
+                return {
+                  ok: true,
+                  dispatchId: "ctx_own_1",
+                  attention: [],
+                  activity: "working",
+                  workerState: "running",
+                  dispatchState: "active",
+                  outcome: null,
+                };
+              }
+              if (step === "done_lost_dispatched") {
+                return {
+                  ok: true,
+                  dispatchId: "ctx_own_1",
+                  attention: [],
+                  activity: "done",
+                  workerState: "lost",
+                  dispatchState: "dispatched",
+                  outcome: "in_progress",
+                };
+              }
+              if (step === "foreign_question") {
+                return {
+                  ok: true,
+                  dispatchId: "ctx_own_1",
+                  attention: ["input"],
+                  activity: "working",
+                  workerState: "running",
+                  dispatchState: "dispatched",
+                  outcome: null,
+                };
+              }
+              if (terminalOutcome === "own_question") {
+                return {
+                  ok: true,
+                  dispatchId: "ctx_own_1",
+                  attention: ["input"],
+                  activity: "working",
+                  workerState: "running",
+                  dispatchState: "dispatched",
+                  outcome: null,
+                };
+              }
+              return {
+                ok: true,
+                dispatchId: "ctx_own_1",
+                attention: [],
+                activity: "done",
+                workerState: "succeeded",
+                dispatchState: "completed",
+                outcome: "succeeded",
+              };
+            },
+            readInbox: async () =>
+              readIdx <= totalPre
+                ? [{ id: "q_foreign", type: "question", dispatchId: "ctx_foreign", body: "foreign?" }]
+                : [{ id: "q_own", type: "question", dispatchId: "ctx_own_1", body: "need clarification" }],
+          } as unknown as OrcaPort;
+
+          const pollRes = await pollWorkerUntilDone({
+            orca: pollOrca,
+            repoRoot: ".",
+            dispatchId: "ctx_own_1",
+            runId: "run_prop",
+            headSha: "",
+            checkTamper: false,
+            timeoutMs: 500,
+            pollIntervalMs: 1,
+          });
+          expect(readIdx).toBe(totalPre + 1);
+          if (terminalOutcome === "own_question") {
+            expect(pollRes.kind).toBe("question");
+            expect(pollRes.questionBody).toBe("need clarification");
+          } else {
+            expect(pollRes.kind).toBe("settled");
+          }
+
+          const ownedSet = new Set(["ctx_own_1", "ctx_own_2"]);
+          const messages: OrcaInboxMessage[] = inboxSpec.map((item, idx) => ({
+            id: `${item.id}_${idx}`,
+            type: item.type,
+            dispatchId: item.dispatchId,
+            body: "msg",
+            deliveredAt: item.delivered ? "2026-12-12T01:00:00Z" : null,
+          }));
+          let consumeCalls = 0;
+          const inboxOrca = {
+            checkMessages: async (req: OrcaCheckMessagesRequest) => {
+              if (!req.peek) consumeCalls += 1;
+              if (req.waitForDone) {
+                return { ok: true, messages: messages.filter((m) => m.type === "worker_done") };
+              }
+              return { ok: true, messages: consumeCalls > 0 && req.peek ? [] : messages };
+            },
+            readInbox: async () => messages,
+          } as unknown as OrcaPort;
+
+          const allOwnedDrains = messages.every(
+            (m) => m.type !== "question" && ownedSet.has(m.dispatchId ?? "") && m.deliveredAt === null,
+          );
+          const allOwnedWorkerDone =
+            messages.some((m) => m.type === "worker_done") &&
+            messages.filter((m) => m.type === "worker_done").every((m) => ownedSet.has(m.dispatchId ?? "")) &&
+            allOwnedDrains;
+
+          await watchCompletion(inboxOrca, "run_prop", "term_coord", ownedSet, new AbortController().signal, 20);
+          if (allOwnedWorkerDone) {
+            expect(consumeCalls).toBe(1);
+          } else {
+            expect(consumeCalls).toBe(0);
+            const drained = await drainOwnedRunInbox(inboxOrca, {
+              runId: "run_prop",
+              fromTerminal: "term_coord",
+              ownedDispatchIds: ownedSet,
+            });
+            if (allOwnedDrains) {
+              expect(consumeCalls).toBe(1);
+              expect(drained).toBe(messages.length);
+            } else {
+              expect(consumeCalls).toBe(0);
+              expect(drained).toBe(0);
+            }
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
+  });
+
+  it("property: teardownAndDrainWorker stops only active unsettled dispatch and never closes orca_session_id handles", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ min: 1, max: 4 }),
+        fc.boolean(),
+        fc.boolean(),
+        fc.constantFrom("closed_agent_terminal" as const, "none" as const),
+        fc.constantFrom("released" as const, "none" as const),
+        async (attemptCount, settled, useSessionHandle, stopProcessAction, releaseState) => {
+          const dispatchIds = Array.from({ length: attemptCount }, (_, idx) => `ctx_attempt_${idx + 1}`);
+          const activeDispatchId = dispatchIds[dispatchIds.length - 1]!;
+          const terminalHandle = useSessionHandle ? "orca_session_id:sess_chat_prop" : "term_pty_prop";
+          const stoppedIds: string[] = [];
+          const releasedIds: string[] = [];
+          const closedTerminals: string[] = [];
+          let drained = false;
+
+          const orca = {
+            workerStop: async (req: OrcaWorkerStopRequest) => {
+              stoppedIds.push(req.dispatchId);
+              return { ok: true, dispatchId: req.dispatchId, state: "stopped", processAction: stopProcessAction };
+            },
+            workerRelease: async (req: OrcaWorkerReleaseRequest) => {
+              releasedIds.push(req.dispatchId);
+              return releaseState === "released"
+                ? { ok: true, dispatchId: req.dispatchId, state: "released" }
+                : { ok: false, dispatchId: req.dispatchId };
+            },
+            closeTerminal: async (handle: string) => {
+              closedTerminals.push(handle);
+            },
+            checkMessages: async (req: OrcaCheckMessagesRequest) => {
+              if (!req.peek) drained = true;
+              const msg: OrcaInboxMessage = {
+                id: "m_late",
+                type: "worker_done",
+                dispatchId: activeDispatchId,
+                body: "late",
+                deliveredAt: null,
+              };
+              return { ok: true, messages: drained && req.peek ? [] : [msg] };
+            },
+            readInbox: async () => [
+              { id: "m_late", type: "worker_done", dispatchId: activeDispatchId, body: "late", deliveredAt: null },
+            ],
+          } as unknown as OrcaPort;
+
+          await teardownAndDrainWorker(orca, {
+            dispatchIds,
+            activeDispatchId,
+            terminalHandle,
+            settled,
+            runId: "run_td",
+            fromTerminal: "term_coord",
+            ownedDispatchIds: dispatchIds,
+            pollIntervalMs: 1,
+          });
+
+          if (useSessionHandle) {
+            expect(closedTerminals).toEqual([]);
+          }
+          if (settled) {
+            expect(stoppedIds).toEqual([]);
+            expect(drained).toBe(false);
+            if (releaseState === "released") {
+              expect(releasedIds).toEqual([dispatchIds[0]!]);
+              expect(closedTerminals).toEqual([]);
+            } else if (!useSessionHandle) {
+              expect(closedTerminals).toEqual([terminalHandle]);
+            }
+          } else {
+            expect(stoppedIds).toEqual([activeDispatchId]);
+            expect(drained).toBe(true);
+            if (stopProcessAction === "closed_agent_terminal") {
+              expect(closedTerminals).toEqual([]);
+            } else if (!useSessionHandle) {
+              expect(closedTerminals).toEqual([terminalHandle]);
+            }
+          }
+        },
+      ),
+      { numRuns: 40 },
+    );
   });
 });
