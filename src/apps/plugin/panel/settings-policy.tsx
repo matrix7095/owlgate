@@ -19,10 +19,56 @@ import { Segmented } from "./timeline.js";
 
 export { IDLE_SCRIPT_TEST, type ScriptTestState };
 
+export interface ResolvedRepoEntry {
+  readonly path: string;
+  readonly name: string;
+  readonly hasOverride?: boolean;
+}
+
+export interface ResolvedSettingsRepoScope {
+  readonly workspaceRepo: ResolvedRepoEntry | null;
+  readonly currentRepo: ResolvedRepoEntry | null;
+  readonly activeRepoScopeKey: string | null;
+  readonly activeRepoDisplayName: string | null;
+}
+
+export function resolveSettingsRepoScope(args: {
+  readonly snap: V1PanelSnapshot | null;
+  readonly hostId: string;
+  readonly scopeKey: string;
+  readonly isGlobalScope: boolean;
+  readonly activeWtSummary: { readonly hostId: string; readonly path: string; readonly repoRoot: string | null } | null;
+  readonly resolveWorktreeDisplayName: (path: string) => string;
+}): ResolvedSettingsRepoScope {
+  const { snap, hostId, scopeKey, isGlobalScope, activeWtSummary, resolveWorktreeDisplayName } = args;
+  const rawRepos = snap?.repos ?? [];
+  const findRepoEntry = (targetPath: string | null | undefined): ResolvedRepoEntry | null => {
+    const normP = normalizeWorktreePath(targetPath);
+    if (!normP) return null;
+    for (const r of rawRepos) {
+      if (normalizeWorktreePath(r.path) === normP) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
+      if (r.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP)) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
+    }
+    return null;
+  };
+  const workspaceRepo =
+    (activeWtSummary?.hostId === hostId ? (findRepoEntry(activeWtSummary.path) ?? findRepoEntry(activeWtSummary.repoRoot)) : null)
+    ?? findRepoEntry(snap?.repoRoot)
+    ?? (rawRepos[0] ? { path: rawRepos[0].path, name: rawRepos[0].name, ...(rawRepos[0].hasOverride === true ? { hasOverride: true } : {}) } : null);
+  const currentRepo = !isGlobalScope
+    ? (findRepoEntry(scopeKey) ?? { path: scopeKey, name: resolveWorktreeDisplayName(scopeKey) })
+    : workspaceRepo;
+  return {
+    workspaceRepo,
+    currentRepo,
+    activeRepoScopeKey: currentRepo?.path ?? null,
+    activeRepoDisplayName: currentRepo?.name ?? null,
+  };
+}
+
 export function SettingsPolicyView(p: {
   readonly snap: V1PanelSnapshot | null;
   readonly isLoading: boolean;
-  readonly hostId: string;
   readonly hostReady: boolean;
   readonly isStaleSnapshot: boolean;
   readonly scopeKey: string;
@@ -42,7 +88,7 @@ export function SettingsPolicyView(p: {
   readonly quotaInstalledAgents: readonly string[];
   readonly quotaLoading: boolean;
   readonly quotaError: string | null;
-  readonly activeWtSummary: { readonly hostId: string; readonly path: string; readonly repoRoot: string | null } | null;
+  readonly resolvedRepoScope: ResolvedSettingsRepoScope;
   readonly scriptTest: ScriptTestState;
   readonly customTzMode: boolean;
   readonly demoOpen: boolean;
@@ -53,7 +99,6 @@ export function SettingsPolicyView(p: {
   readonly oracleEditor: OrcaNode;
   readonly rubricsSection: OrcaNode;
   readonly renderSourceBadgeOrReset: (keys: readonly string[], disabled: boolean) => OrcaNode;
-  readonly resolveWorktreeDisplayName: (path: string) => string;
   readonly readLatestQuota: () => QuotaDraftMap;
   readonly readLatestDelegation: () => DelegationDraftState;
   readonly readScriptTest: () => ScriptTestState;
@@ -72,11 +117,11 @@ export function SettingsPolicyView(p: {
   readonly onCopyText: (text: string, okText: string) => void;
 }) {
   const {
-    snap, isLoading, hostId, hostReady, isStaleSnapshot, scopeKey, isGlobalScope, isDirty, isBusy, locked,
+    snap, isLoading, hostReady, isStaleSnapshot, scopeKey, isGlobalScope, isDirty, isBusy, locked,
     laneSaveInFlight, pendingScope, activePol, draft, fieldErrors, models, modelsLoading, modelsWarnings,
-    quotaSnapshots, quotaInstalledAgents, quotaLoading, quotaError, activeWtSummary, scriptTest,
+    quotaSnapshots, quotaInstalledAgents, quotaLoading, quotaError, resolvedRepoScope, scriptTest,
     customTzMode, demoOpen, demoId, isDarkTheme, locale, reviewerEditor, oracleEditor, rubricsSection,
-    renderSourceBadgeOrReset, resolveWorktreeDisplayName, readLatestQuota, readLatestDelegation, readScriptTest,
+    renderSourceBadgeOrReset, readLatestQuota, readLatestDelegation, readScriptTest,
     patchDraft, onSwitchScopeSegment, onConfirmDiscardScope, onCancelPendingScope, onUnsetKeys,
     onRefreshQuotas, onSetCustomTzMode, onSetScriptTest, onSetDemoOpen, onSetDemoId,
     onTestDelegationScript, onSaveScriptDemo, onCopyText,
@@ -95,26 +140,7 @@ export function SettingsPolicyView(p: {
     );
   }
 
-  const rawRepos = snap.repos ?? [];
-  const findRepoEntry = (targetPath: string | null | undefined): { readonly path: string; readonly name: string; readonly hasOverride?: boolean } | null => {
-    const normP = normalizeWorktreePath(targetPath);
-    if (!normP) return null;
-    for (const r of rawRepos) {
-      if (normalizeWorktreePath(r.path) === normP) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
-      if (r.aliasPaths?.some((a) => normalizeWorktreePath(a) === normP)) return { path: r.path, name: r.name, ...(r.hasOverride === true ? { hasOverride: true } : {}) };
-    }
-    return null;
-  };
-
-  const workspaceRepo =
-    (activeWtSummary?.hostId === hostId ? (findRepoEntry(activeWtSummary.path) ?? findRepoEntry(activeWtSummary.repoRoot)) : null)
-    ?? findRepoEntry(snap.repoRoot)
-    ?? (rawRepos[0] ? { path: rawRepos[0].path, name: rawRepos[0].name, ...(rawRepos[0].hasOverride === true ? { hasOverride: true } : {}) } : null);
-  const currentRepo = !isGlobalScope
-    ? (findRepoEntry(scopeKey) ?? { path: scopeKey, name: resolveWorktreeDisplayName(scopeKey) })
-    : workspaceRepo;
-  const activeRepoScopeKey = currentRepo?.path ?? null;
-  const activeRepoDisplayName = currentRepo?.name ?? null;
+  const { workspaceRepo, currentRepo, activeRepoScopeKey, activeRepoDisplayName } = resolvedRepoScope;
   const switchableWorkspaceRepo = !isGlobalScope && workspaceRepo && !sameScopePath(workspaceRepo.path, scopeKey)
     ? { value: workspaceRepo.path, name: workspaceRepo.name }
     : null;

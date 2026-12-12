@@ -48,7 +48,7 @@ import {
   NoShrink, SplitRow, StatusPill, type Tone,
 } from "./panel/primitives.js";
 import { RubricsSection } from "./panel/rubrics-section.js";
-import { SettingsPolicyView } from "./panel/settings-policy.js";
+import { resolveSettingsRepoScope, SettingsPolicyView } from "./panel/settings-policy.js";
 import { SystemTab } from "./panel/system-tab.js";
 import { Chip, Segmented, TimelineView } from "./panel/timeline.js";
 import { mergePolicySavePatch as mergePatchForPanel } from "./policy-utils.js";
@@ -208,6 +208,10 @@ export default function Panel() {
   const activeWtSummary = activeWt
     ? { hostId: activeWt.hostId, path: activeWt.path, repoRoot: activeWt.repoRoot ?? null, displayName: activeWt.displayName, branch: activeWt.branch ?? null }
     : null;
+  const resolvedRepoScope = resolveSettingsRepoScope({
+    snap, hostId, scopeKey, isGlobalScope, activeWtSummary,
+    resolveWorktreeDisplayName: (p) => resolveWorktreeDisplayName(p, null, snap),
+  });
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
     clearTransientReceipt();
@@ -316,7 +320,7 @@ export default function Panel() {
             />
             {sTab === "review" ? (
               <SettingsPolicyView
-                snap={snap} isLoading={isLoading} hostId={hostId} hostReady={hostReady} isStaleSnapshot={isStaleSnapshot}
+                snap={snap} isLoading={isLoading} hostReady={hostReady} isStaleSnapshot={isStaleSnapshot}
                 scopeKey={scopeKey} isGlobalScope={isGlobalScope} isDirty={isDirty} isBusy={isBusy} locked={locked}
                 laneSaveInFlight={laneSaveInFlight} pendingScope={read(pendingScopeAtom)} activePol={activePol}
                 draft={draft} fieldErrors={draftCheck.fieldErrors}
@@ -324,7 +328,7 @@ export default function Panel() {
                 quotaSnapshots={quotaSnapshots} quotaInstalledAgents={quotaInstalledAgents}
                 quotaLoading={qState.hostId === hostId && qState.loading && quotaSnapshots.length === 0}
                 quotaError={qState.hostId === hostId ? qState.error : null}
-                activeWtSummary={activeWtSummary} scriptTest={read(scriptTestStateAtom)}
+                resolvedRepoScope={resolvedRepoScope} scriptTest={read(scriptTestStateAtom)}
                 customTzMode={read(customTzModeAtom)} demoOpen={read(scriptDemoOpenAtom)} demoId={read(scriptDemoIdAtom)}
                 isDarkTheme={isDarkTheme} locale={locale}
                 reviewerEditor={makeCandidateEditor("reviewer", "Reviewer", m.settings_reviewer_desc({}, lo))}
@@ -333,7 +337,7 @@ export default function Panel() {
                   <RubricsSection
                     rubricsCatalog={snap?.rubricsCatalog ?? []} rubricsDraft={draft.rubrics}
                     fieldSources={activePol?.fieldSources} isGlobalScope={isGlobalScope} hostId={hostId}
-                    activeRepoScopeKey={!isGlobalScope ? scopeKey : (snap?.repoRoot ?? snap?.repos?.[0]?.path ?? null)}
+                    activeRepoScopeKey={resolvedRepoScope.activeRepoScopeKey}
                     locked={locked} suppressAccentPrimary={hasAnyAccentPrimary}
                     expandedId={read(expandedRubricIdAtom)} newOpen={read(newRubricOpenAtom)} newSlug={read(newRubricSlugAtom)}
                     locale={locale} renderSourceBadgeOrReset={renderSourceReset}
@@ -343,7 +347,6 @@ export default function Panel() {
                   />
                 }
                 renderSourceBadgeOrReset={renderSourceReset}
-                resolveWorktreeDisplayName={(p) => resolveWorktreeDisplayName(p, null, snap)}
                 readLatestQuota={() => read(draftAtom).quota} readLatestDelegation={() => read(draftAtom).delegation}
                 readScriptTest={() => read(scriptTestStateAtom)} patchDraft={patchDraft}
                 onSwitchScopeSegment={(next) => { if (next !== scopeKey) { if (isDirty) set(pendingScopeAtom, next); else applyScopeSwitch(next); } }}
