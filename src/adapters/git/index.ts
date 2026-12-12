@@ -12,9 +12,14 @@ export {
 const GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15_000, MERGE_TREE_TIMEOUT_MS = 60_000;
 const INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
-export const runGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = DEFAULT_GIT_TIMEOUT_MS): string =>
+const resolveDefaultGitTimeoutMs = (): number => {
+  const n = Number.parseInt(process.env["OWLGATE_GIT_TIMEOUT_MS"] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
+};
+
+export const runGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs()): string =>
   runGitRaw(cwd, args, input, timeoutMs).trim();
-export const runGitRaw = (cwd: string, args: readonly string[], input?: string, timeoutMs = DEFAULT_GIT_TIMEOUT_MS): string =>
+export const runGitRaw = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs()): string =>
   execFileSync("git", [...args], {
     cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, timeout: timeoutMs, windowsHide: true,
     stdio: [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],

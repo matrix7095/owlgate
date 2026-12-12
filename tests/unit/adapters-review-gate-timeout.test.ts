@@ -1,38 +1,43 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 
-const diffFailBases = new Set<string>();
-vi.mock("../../src/apps/shared/git-policy-ref.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../src/apps/shared/git-policy-ref.js")>();
-  return {
-    ...actual,
-    collectRangeChangedFiles: (repoRoot: string, baseSha: string, headSha: string) => {
-      if (diffFailBases.has("*") || diffFailBases.has(baseSha)) {
-        throw Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT", killed: true, signal: "SIGTERM" });
-      }
-      return actual.collectRangeChangedFiles(repoRoot, baseSha, headSha);
-    },
-  };
-});
-
+const realGit = process.platform === "win32" ? "git" : execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+const origPath = process.env["PATH"] ?? "";
+const origTimeoutEnv = process.env["OWLGATE_GIT_TIMEOUT_MS"];
 const tempDirs: string[] = [];
+
 afterEach(() => {
-  diffFailBases.clear();
+  process.env["PATH"] = origPath;
+  if (origTimeoutEnv === undefined) delete process.env["OWLGATE_GIT_TIMEOUT_MS"];
+  else process.env["OWLGATE_GIT_TIMEOUT_MS"] = origTimeoutEnv;
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
 });
 
-const git = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const git = (cwd: string, args: string[]) => execFileSync(realGit, args, { cwd, encoding: "utf8" }).trim();
+
+function installSlowDiffGitWrapper(dir: string, matchBase: string): string {
+  const binDir = join(dir, "slow-git-bin");
+  mkdirSync(binDir, { recursive: true });
+  const wrapper = join(binDir, "git");
+  const cond = matchBase === "*"
+    ? 'case "$*" in *"diff -z --numstat "*) sleep 2 ;; esac'
+    : `case "$*" in *"diff -z --numstat ${matchBase} "*) sleep 2 ;; esac`;
+  writeFileSync(wrapper, `#!/bin/sh\n${cond}\nexec "${realGit}" "$@"\n`, "utf8");
+  chmodSync(wrapper, 0o755);
+  return binDir;
+}
 
 describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-94808a89 F1)", () => {
-  it("denies check-push (with/without stdin) and Orca hook (push/pr create/pr merge) on main diff ETIMEDOUT while keeping head_reviewed fast path", async () => {
+  it("denies check-push (with/without stdin) and Orca hook (push/pr create/pr merge) on main diff ETIMEDOUT while keeping head_reviewed fast path", () => {
+    if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "owlgate-timeout-main-")); tempDirs.push(dir);
     git(dir, ["init", "-b", "main"]);
     git(dir, ["config", "user.name", "Test"]); git(dir, ["config", "user.email", "t@e.com"]);
@@ -45,12 +50,14 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     const headSha = git(dir, ["rev-parse", "HEAD"]);
 
     const dbPath = join(dir, "v1.sqlite"), env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") };
-    diffFailBases.add("*");
+    const binDir = installSlowDiffGitWrapper(dir, "*");
+    process.env["OWLGATE_GIT_TIMEOUT_MS"] = "150";
+    process.env["PATH"] = `${binDir}:${origPath}`;
 
-    const noStdin = handleCheckPush({ positionals: [], flags: new Map() }, { cwd: dir, v1DbPath: dbPath, env });
+    const noStdin = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
     expect(noStdin.exitCode).toBe(1);
     const withStdin = handleCheckPush(
-      { positionals: [], flags: new Map([["stdin", true]]) },
+      { positionals: [], flags: new Map([["stdin", true]]), json: false },
       { cwd: dir, v1DbPath: dbPath, env, stdinText: `refs/heads/feat/unreviewed ${headSha} refs/heads/feat/unreviewed ${baseSha}\n` },
     );
     expect(withStdin.exitCode).toBe(1);
@@ -73,12 +80,13 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
       planPath: null, planHash: null, createdAt: now, updatedAt: now,
     });
     store.close();
-    const reviewed = handleCheckPush({ positionals: [], flags: new Map() }, { cwd: dir, v1DbPath: dbPath, env });
+    const reviewed = handleCheckPush({ positionals: [], flags: new Map(), json: false }, { cwd: dir, v1DbPath: dbPath, env });
     expect(reviewed.exitCode).toBe(0);
     expect(evaluateToolBeforeHook({ command: "git push origin feat/unreviewed" }, { repoRoot: dir, v1DbPath: dbPath })).toBeUndefined();
   });
 
-  it("denies alternate carry-base diff ETIMEDOUT even when an eligible prior pass exists for clean-sync carry-forward", async () => {
+  it("denies alternate carry-base diff ETIMEDOUT even when an eligible prior pass exists for clean-sync carry-forward", () => {
+    if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "owlgate-timeout-carry-")); tempDirs.push(dir);
     git(dir, ["init", "-b", "main"]);
     git(dir, ["config", "user.name", "Test"]); git(dir, ["config", "user.email", "t@e.com"]);
@@ -108,7 +116,6 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     store.close();
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: join(dir, "missing-global.yaml") };
 
-    // Confirm without timeout this exact push carries forward via clean-sync
     const okGate = evaluateLocalReviewGate({
       repoRoot: dir, event: "push", v1DbPath: dbPath, env,
       targetHeadSha: featMerged, targetBaseSha: featReviewed, targetBranch: "feat/carry",
@@ -116,10 +123,11 @@ describe("review-gate fail-closed on collectRangeChangedFiles ETIMEDOUT (rev-948
     expect(okGate.decision).toBe("allow");
     expect(okGate.reason).toBe("clean_sync_carry_forward");
 
-    // Now timeout ONLY the alternate carry-base diff (base1..featMerged); primary diff (featReviewed..featMerged) succeeds
-    diffFailBases.add(base1);
+    const binDir = installSlowDiffGitWrapper(dir, base1);
+    process.env["OWLGATE_GIT_TIMEOUT_MS"] = "150";
+    process.env["PATH"] = `${binDir}:${origPath}`;
     const stdinRes = handleCheckPush(
-      { positionals: [], flags: new Map([["stdin", true]]) },
+      { positionals: [], flags: new Map([["stdin", true]]), json: false },
       { cwd: dir, v1DbPath: dbPath, env, stdinText: `refs/heads/feat/carry ${featMerged} refs/heads/feat/carry ${featReviewed}\n` },
     );
     expect(stdinRes.exitCode).toBe(1);

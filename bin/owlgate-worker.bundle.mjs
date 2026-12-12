@@ -7866,7 +7866,10 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 }
 
 // src/adapters/git/index.ts
-var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, runGit = (cwd, args, input, timeoutMs = DEFAULT_GIT_TIMEOUT_MS) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = DEFAULT_GIT_TIMEOUT_MS) => execFileSync2("git", [...args], {
+var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, resolveDefaultGitTimeoutMs = () => {
+  let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
+}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => execFileSync2("git", [...args], {
   cwd,
   input,
   encoding: "utf8",
@@ -14516,7 +14519,7 @@ function findCleanSyncPassedCase(input) {
 }
 
 // src/apps/shared/review-gate.ts
-var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] }, denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`, hasDeniedRetiredPolicyKeyIssue = (issues) => issues.some((i) => i.keyword === "additionalProperties" && (i.path === "/" && i.message.includes('"enforce"') || i.path === "/review" && i.message.includes('"reviewer_family"')));
+var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] }, denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`, isGitTimeoutError = (err) => typeof err == "object" && err !== null && (err.code === "ETIMEDOUT" || err.killed === !0 && err.signal === "SIGTERM"), hasDeniedRetiredPolicyKeyIssue = (issues) => issues.some((i) => i.keyword === "additionalProperties" && (i.path === "/" && i.message.includes('"enforce"') || i.path === "/review" && i.message.includes('"reviewer_family"')));
 function buildGlobalNotice(p) {
   let titles = [], bodies = [], items = [], push = (t, b, item) => {
     titles.push(t), bodies.push(b), items.push(item);
@@ -14644,7 +14647,19 @@ function evaluateLocalReviewGate(input) {
       notifyBody: `${delegationConflictNotice.notifyBody}
 ${baseGlobalNotice.notifyBody}`,
       notifyItems: [...delegationConflictNotice.notifyItems, ...baseGlobalNotice.notifyItems]
-    } : delegationConflictNotice : baseGlobalNotice, allow = (reason, extra = {}) => ({ decision: "allow", reason, headSha, ...globalNotice ?? {}, ...extra, elapsedMs: elapsed() }), st0 = openStore();
+    } : delegationConflictNotice : baseGlobalNotice, allow = (reason, extra = {}) => ({ decision: "allow", reason, headSha, ...globalNotice ?? {}, ...extra, elapsedMs: elapsed() }), denyDiffTimeout = () => {
+      let timeoutBody = `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}. Run \`owlgate review\` to verify the change.`;
+      return {
+        decision: "deny",
+        reason: "unreviewed_head",
+        headSha,
+        denyMessage: `owlgate: Timed out inspecting git diff for HEAD ${headSha.slice(0, 7)}; push/PR denied until reviewed. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`,
+        notifyTitle: "owlgate: Git diff inspection timed out (blocked)",
+        notifyBody: globalNotice ? `${timeoutBody}
+${globalNotice.notifyBody}` : timeoutBody,
+        elapsedMs: elapsed()
+      };
+    }, st0 = openStore();
     if (st0) {
       let latest = st0.findLatestCase({ role: "reviewer", kind: "review", repo, branch }) ?? st0.findLatestCase({ role: "reviewer", kind: "review", worktreePath: normalizeWorktreePath(repoRoot) });
       if (latest?.lastReviewedSha === headSha) {
@@ -14693,7 +14708,14 @@ ${baseGlobalNotice.notifyBody}`,
       pd && detectPolicyRelaxation(pd, lazyGlob ?? new PicomatchGlobMatcher()).length > 0 && (gateRelaxed = !0);
     };
     if (diffBaseTree) {
-      let changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha), glob = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
+      let changedFiles;
+      try {
+        changedFiles = collectRangeChangedFiles(repoRoot, diffBaseTree, headSha);
+      } catch (err) {
+        if (isGitTimeoutError(err)) return denyDiffTimeout();
+        throw err;
+      }
+      let glob = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       relaxed && (gateRelaxed = !0);
       let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
       if (decide(effectivePolicy, {
@@ -14713,7 +14735,14 @@ ${baseGlobalNotice.notifyBody}`,
         if (carryBase.baseSha) {
           let carryRiskTier = gateRelaxed ? "L2" : risk.tier;
           if (carryRiskTier !== "L2" && carryBase.baseSha !== baseSha) {
-            let bChanged = collectRangeChangedFiles(repoRoot, carryBase.baseSha, headSha), bPd = resolvePolicyDiffForRange(repoRoot, carryBase.baseSha, headSha, void 0, policyOpts);
+            let bChanged;
+            try {
+              bChanged = collectRangeChangedFiles(repoRoot, carryBase.baseSha, headSha);
+            } catch (err) {
+              if (isGitTimeoutError(err)) return denyDiffTimeout();
+              throw err;
+            }
+            let bPd = resolvePolicyDiffForRange(repoRoot, carryBase.baseSha, headSha, void 0, policyOpts);
             assessRisk({ changedPaths: bChanged.map((f) => f.path), ...bPd ? { policyDiff: bPd } : {} }, l2Rules, glob).tier === "L2" && (carryRiskTier = "L2");
           }
           let carry = findCleanSyncPassedCase({
