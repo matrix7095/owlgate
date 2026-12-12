@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.0.4
+
+### Patch Changes
+
+- f45bcf2: Explain model, risk, quota and rubric decisions with policy test --explain. Show the actual scope of full, follow-up, repeated and reused reviews separately from terminal reuse.
+- cd82002: Read recent review history in one consistent batch for CLI status and the local panel. Overlap known-target remote status reads with project discovery on warm connections.
+- 0bf8780: Prioritize unresolved work in reports, distinguish repeated blocks and reused reviews, and include model duration and optional local session usage estimates.
+- 7fe5980: Wait for confirmed Orca completion, collect owned notices promptly, recover interrupted reviews, and check the effective Git hook in linked worktrees.
+- 8257cad: Let Orca automatically close new reviewer tabs after the reviewer finishes if the review command exits early. Keep blocked reviews and questions open for follow-up. Opening a stale terminal now falls back to the matching session or workspace without starting another agent.
+
 ## 4.0.3
 
 ### Patch Changes
