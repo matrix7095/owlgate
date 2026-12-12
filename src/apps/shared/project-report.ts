@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { nonEmptyString, parseRoundResultJson } from "../../kernel/case-summary.js";
 import type { CaseRecord, FindingRecord, RoundRecord } from "../../ports/store.js";
-import { normalizeWorktreePath } from "../plugin/worktree-path.js";
+import { normalizeWorktreePathKey as normalizeWorktreePath } from "../../adapters/fs/path.js";
 
 const CANONICAL_PATH_CACHE_LIMIT = 2048;
 const canonicalPathCache = new Map<string, string>();
