@@ -1,0 +1,66 @@
+import type { DelegationQuietWindow } from "../contracts/index.js";
+import { isPlainObject } from "./utils.js";
+
+export type AvailabilityScriptState = "online" | "resting" | "default";
+export interface ParsedScriptAvailability { readonly state: AvailabilityScriptState; readonly reason: string | null; }
+
+const MAX_TZ_FORMATTER_CACHE = 32, tzFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedClockFormatter(timezone: string): Intl.DateTimeFormat | null {
+  const tz = timezone.trim();
+  if (!tz) return null;
+  const cached = tzFormatterCache.get(tz);
+  if (cached) return cached;
+  try {
+    const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false });
+    if (tzFormatterCache.size >= MAX_TZ_FORMATTER_CACHE) { const k = tzFormatterCache.keys().next().value; if (k !== undefined) tzFormatterCache.delete(k); }
+    tzFormatterCache.set(tz, fmt);
+    return fmt;
+  } catch { return null; }
+}
+
+function formatMinutesWith(fmt: Intl.DateTimeFormat, ms: number): number {
+  let hour = 0, minute = 0;
+  for (const p of fmt.formatToParts(new Date(ms))) {
+    if (p.type === "hour") hour = Number.parseInt(p.value, 10) % 24;
+    else if (p.type === "minute") minute = Number.parseInt(p.value, 10);
+  }
+  return hour * 60 + minute;
+}
+
+export function parseDurationMs(spec: string): number | null {
+  const m = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
+  if (!m) return null;
+  const v = Number.parseInt(m[1]!, 10), u = m[2]!.toLowerCase();
+  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1_000 : u === "m" ? 60_000 : u === "h" ? 3_600_000 : 86_400_000) : null;
+}
+
+export const isValidIanaTimezone = (timezone: string): boolean => getCachedClockFormatter(timezone) !== null;
+export const parseClockMinutes = (hhmm: string): number | null => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim()); return m ? Number.parseInt(m[1]!, 10) * 60 + Number.parseInt(m[2]!, 10) : null; };
+export const getMinutesInTimezone = (nowMs: number, timezone: string): number => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC")!, nowMs);
+
+export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow | null | undefined): boolean {
+  const s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
+  if (!window || s === null || e === null || s === e) return false;
+  const cur = getMinutesInTimezone(nowMs, window.timezone);
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+
+export function parseUntilMs(hhmm: string, timezone: string, nowMs: number): number | null {
+  const targetMin = parseClockMinutes(hhmm), fmt = targetMin !== null ? getCachedClockFormatter(timezone) : null;
+  if (targetMin === null || !fmt) return null;
+  const baseMin = formatMinutesWith(fmt, nowMs), approxMs = Math.floor(nowMs / 60_000) * 60_000 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 60_000;
+  for (let off = -180; off <= 180; off += 1) { const cand = approxMs + off * 60_000; if (cand > nowMs && formatMinutesWith(fmt, cand) === targetMin) return cand; }
+  return approxMs > nowMs ? approxMs : nowMs + 60_000;
+}
+
+export function parseAvailabilityScriptOutput(stdout: string): ParsedScriptAvailability | null {
+  const last = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
+  if (!last) return null;
+  const l = last.toLowerCase();
+  if (l === "online" || l === "resting" || l === "default") return { state: l, reason: null };
+  try {
+    const p: unknown = JSON.parse(last), s = isPlainObject(p) && typeof p["state"] === "string" ? p["state"].trim().toLowerCase() : "";
+    return s === "online" || s === "resting" || s === "default" ? { state: s, reason: isPlainObject(p) && typeof p["reason"] === "string" && p["reason"].trim() ? p["reason"].trim() : null } : null;
+  } catch { return null; }
+}

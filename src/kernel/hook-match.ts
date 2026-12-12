@@ -26,7 +26,18 @@ function scanShell(input: string, mode: "segments" | "tokens"): string[] {
 
 const basenameOf = (token: string): string => { const n = token.replace(/\\/g, "/"); return n.slice(n.lastIndexOf("/") + 1).toLowerCase(); };
 const GIT_VALUE_FLAGS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]);
+const GH_VALUE_FLAGS = new Set(["-R", "--repo", "--hostname"]);
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function skipCommandFlags(tokens: readonly string[], start: number, valueFlags: ReadonlySet<string>, consumeDoubleDash: boolean): number {
+  let i = start;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (tok === "--") return consumeDoubleDash ? i + 1 : i;
+    if (valueFlags.has(tok)) i += 2; else if (tok.startsWith("-")) i += 1; else break;
+  }
+  return i;
+}
 
 function matchSegment(segment: string): HookCommandMatch | null {
   const trimmed = segment.trim();
@@ -45,19 +56,13 @@ function matchSegment(segment: string): HookCommandMatch | null {
   if (!cmdToken) return null;
   const cmd = basenameOf(cmdToken);
   if (cmd === "git" || cmd === "git.exe") {
-    while (i < tokens.length) {
-      const tok = tokens[i]!;
-      if (tok === "--") { i += 1; break; }
-      if (GIT_VALUE_FLAGS.has(tok)) i += 2;
-      else if (tok.startsWith("-")) i += 1;
-      else break;
-    }
+    i = skipCommandFlags(tokens, i, GIT_VALUE_FLAGS, true);
     return tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
   }
   if (cmd === "gh" || cmd === "gh.exe") {
-    while (i < tokens.length && tokens[i]!.startsWith("-")) i += 1;
+    i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, false);
     if (tokens[i++]?.toLowerCase() !== "pr") return null;
-    while (i < tokens.length && tokens[i]!.startsWith("-")) i += 1;
+    i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, false);
     const sub = tokens[i]?.toLowerCase();
     return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
   }

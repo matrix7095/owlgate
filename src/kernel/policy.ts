@@ -3,7 +3,9 @@ import type { OrcaEffort } from "../ports/orca.js";
 import { assertNever } from "./assert-never.js";
 import { inferModelFamily, isProvenCrossFamily } from "./model-family.js";
 import { classifyModelQuota, getAgentQuotaThreshold, resolveQuotaConfig, type ModelQuotaInfo, type ResolvedQuotaConfig } from "./quota.js";
+import { isWithinSessionRotationBounds } from "./review-loop.js";
 import type { GlobMatcher, RiskTier } from "./risk.js";
+import { normalizeRepoPath } from "./utils.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
 export type CrossFamilyMode = "prefer_cross" | "require_cross" | "any";
@@ -76,11 +78,10 @@ export function evaluateLinesChanged(expr: string, totalLines: number): boolean 
 }
 
 const GENERATED_BASENAMES = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]);
-const GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.ts", ".generated.js", ".generated.mjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"] as const;
-const normalizePath = (p: string): string => p.replace(/^\/+/, "").replace(/\\/g, "/");
+const GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts", ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"] as const;
 
 export function isGeneratedArtifactPath(filePath: string): boolean {
-  const norm = normalizePath(filePath).toLowerCase();
+  const norm = normalizeRepoPath(filePath).toLowerCase();
   const base = norm.slice(norm.lastIndexOf("/") + 1);
   return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s));
 }
@@ -97,7 +98,7 @@ function matchesCondition(cond: RuleCondition, input: PolicyInput, totalLines: n
   if (cond.event !== undefined && input.event !== cond.event) return false;
   if (cond.lines_changed !== undefined && !evaluateLinesChanged(cond.lines_changed, totalLines)) return false;
   if (cond.paths !== undefined) {
-    const matchesFile = (fp: string) => cond.paths!.some((pat) => glob.match(pat, normalizePath(fp)));
+    const matchesFile = (fp: string) => cond.paths!.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
     return cond.only === true ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
   }
   return true;
@@ -202,59 +203,67 @@ export function pickModel(
   return degraded.pick ? attachQuotaNote(degraded.pick, healthy.skipped) : null;
 }
 
-export function pickOracleModel(policy: OwlGatePolicy, available: readonly AvailableModel[], options?: OraclePickOptions): ModelPick | null {
-  const cands = policy.roles.oracle, author = normalizeFamily(options?.authorFamily), avoid = normalizeFamily(options?.avoidFamily);
-  const mode = resolveCrossFamilyConfig(policy).oracle, quotaCfg = resolveQuotaConfig(policy);
-  const skippedAll: SkippedQuotaCandidate[] = [];
+type CrossFamilySelectionOutcome =
+  | { readonly ok: true; readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly branch: "unknown_author" | "any" | "cross" | "same_fallback" }
+  | { readonly ok: false; readonly branch: "unknown_author" | "any" | "require_cross" | "prefer_cross"; readonly skipped: readonly SkippedQuotaCandidate[] };
+
+function selectCrossFamilyCandidate(inp: {
+  readonly candidates: readonly RoleCandidate[]; readonly available: readonly AvailableModel[]; readonly mode: CrossFamilyMode;
+  readonly authorFamily: string | null; readonly avoidFamily?: string | null; readonly defaultEffort: OrcaEffort;
+  readonly overrideEffort?: OrcaEffort; readonly quotaConfig?: ResolvedQuotaConfig; readonly treatDegradedAsHealthy?: boolean;
+}): CrossFamilySelectionOutcome {
+  const { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = false } = inp;
+  const avoid = inp.avoidFamily ?? null, skippedAll: SkippedQuotaCandidate[] = [];
   const pickHealthy = (ex: string | readonly string[] | null): ModelPick | null => {
-    const res = scanCandidatesWithQuota(cands, available, ex, "xhigh", options?.overrideEffort, quotaCfg, { acceptDegraded: false });
+    const res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: false, treatDegradedAsHealthy });
     skippedAll.push(...res.skipped);
     return res.pick;
   };
   const pickDegraded = (ex: string | readonly string[] | null): ModelPick | null =>
-    scanCandidatesWithQuota(cands, available, ex, "xhigh", options?.overrideEffort, quotaCfg, { acceptDegraded: true }).pick;
-  const finish = (p: ModelPick | null, crossFamily: boolean | null): ModelPick | null =>
-    p ? attachQuotaNote({ ...p, crossFamily }, skippedAll) : null;
+    treatDegradedAsHealthy ? null : scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
+  const ok = (p: ModelPick, crossFamily: boolean | null, branch: "unknown_author" | "any" | "cross" | "same_fallback"): CrossFamilySelectionOutcome =>
+    ({ ok: true, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
 
-  if (author === null) {
-    const healthy = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null);
-    if (healthy) return finish(healthy, null);
-    const degraded = (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
-    return finish(degraded, null);
+  if (authorFamily === null) {
+    const p = ((avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null))
+      ?? ((avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null));
+    return p ? ok(p, null, "unknown_author") : { ok: false, branch: "unknown_author", skipped: skippedAll };
   }
+  const pickCross = (fn: (ex: string | readonly string[] | null) => ModelPick | null): ModelPick | null => (avoid ? fn([authorFamily, avoid]) : null) ?? fn(authorFamily);
   switch (mode) {
     case "any": {
-      const healthy = pickHealthy(null);
-      if (healthy) return finish(healthy, isProvenCrossFamily(author, healthy.family));
-      const degraded = pickDegraded(null);
-      return finish(degraded, degraded ? isProvenCrossFamily(author, degraded.family) : null);
+      const p = pickHealthy(null) ?? pickDegraded(null);
+      return p ? ok(p, isProvenCrossFamily(authorFamily, p.family), "any") : { ok: false, branch: "any", skipped: skippedAll };
     }
     case "require_cross": {
-      const healthy = (avoid ? pickHealthy([author, avoid]) : null) ?? pickHealthy(author);
-      if (healthy) return finish(healthy, true);
-      const degraded = (avoid ? pickDegraded([author, avoid]) : null) ?? pickDegraded(author);
-      return finish(degraded, true);
+      const p = pickCross(pickHealthy) ?? pickCross(pickDegraded);
+      return p ? ok(p, true, "cross") : { ok: false, branch: "require_cross", skipped: skippedAll };
     }
     case "prefer_cross": {
-      const healthyCross = (avoid ? pickHealthy([author, avoid]) : null) ?? pickHealthy(author);
-      if (healthyCross) return finish(healthyCross, true);
-      const healthySame = pickHealthy(null);
-      if (healthySame) return finish(healthySame, isProvenCrossFamily(author, healthySame.family));
-      const degradedCross = (avoid ? pickDegraded([author, avoid]) : null) ?? pickDegraded(author);
-      if (degradedCross) return finish(degradedCross, true);
-      const degradedSame = pickDegraded(null);
-      return finish(degradedSame, degradedSame ? isProvenCrossFamily(author, degradedSame.family) : false);
+      const hc = pickCross(pickHealthy); if (hc) return ok(hc, true, "cross");
+      const hs = pickHealthy(null); if (hs) return ok(hs, isProvenCrossFamily(authorFamily, hs.family), "same_fallback");
+      const dc = pickCross(pickDegraded); if (dc) return ok(dc, true, "cross");
+      const ds = pickDegraded(null); if (ds) return ok(ds, isProvenCrossFamily(authorFamily, ds.family), "same_fallback");
+      return { ok: false, branch: "prefer_cross", skipped: skippedAll };
     }
+    default: return assertNever(mode, "unknown CrossFamilyMode");
   }
 }
 
-export function shouldReuseSession(
-  policy: OwlGatePolicy, reviewState: ReviewSessionState | null, selected?: { readonly agent: string; readonly model: string },
-): boolean {
-  if (!reviewState?.reviewerAlive || reviewState.round <= 0) return false;
-  if (selected && ((reviewState.agent && reviewState.agent !== selected.agent) || (reviewState.model && reviewState.model !== selected.model))) return false;
+export function pickOracleModel(policy: OwlGatePolicy, available: readonly AvailableModel[], options?: OraclePickOptions): ModelPick | null {
+  const res = selectCrossFamilyCandidate({
+    candidates: policy.roles.oracle, available, mode: resolveCrossFamilyConfig(policy).oracle,
+    authorFamily: normalizeFamily(options?.authorFamily), avoidFamily: normalizeFamily(options?.avoidFamily),
+    defaultEffort: "xhigh", ...(options?.overrideEffort !== undefined ? { overrideEffort: options.overrideEffort } : {}),
+    quotaConfig: resolveQuotaConfig(policy),
+  });
+  return res.ok ? res.pick : null;
+}
+
+export function shouldReuseSession(policy: OwlGatePolicy, reviewState: ReviewSessionState | null, selected?: { readonly agent: string; readonly model: string }): boolean {
+  if (!reviewState) return false;
   const cfg = resolveReviewConfig(policy);
-  return reviewState.round < cfg.rotate_after_rounds && (reviewState.totalTokens === null || reviewState.totalTokens < cfg.rotate_after_tokens);
+  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
 }
 
 export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatcher): PolicyDecision {
@@ -294,54 +303,23 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
       const selectReviewer = (treatDegradedAsHealthy: boolean):
         | { readonly ok: true; readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string }
         | { readonly ok: false; readonly detail: string } => {
-        const skippedAll: SkippedQuotaCandidate[] = [];
-        const pickHealthy = (ex: string | null): ModelPick | null => {
-          const res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: false, treatDegradedAsHealthy });
-          skippedAll.push(...res.skipped);
-          return res.pick;
-        };
-        const pickDegraded = (ex: string | null): ModelPick | null =>
-          treatDegradedAsHealthy
-            ? null
-            : scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
-        const skippedExhaustedSuffix = () => {
-          const note = formatSkippedQuotaNote(skippedAll);
-          return note ? ` (${note})` : "";
-        };
-        const wrapOk = (p: ModelPick, crossFamily: boolean | null, detail: string) => {
-          const annotated = attachQuotaNote(p, skippedAll);
-          const fullDetail = annotated.quotaNote ? `${detail}; ${annotated.quotaNote}` : detail;
-          return { ok: true as const, pick: annotated, crossFamily, detail: fullDetail };
-        };
-
-        if (authorFamily === null) {
-          const p = pickHealthy(null) ?? pickDegraded(null);
-          return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`)
-            : { ok: false, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+        const res = selectCrossFamilyCandidate({
+          candidates: cands, available: input.available, mode: reviewerMode, authorFamily, defaultEffort: "high",
+          ...(thenAction.effort !== undefined ? { overrideEffort: thenAction.effort } : {}), quotaConfig: quotaCfg, treatDegradedAsHealthy,
+        });
+        if (!res.ok) {
+          const note = formatSkippedQuotaNote(res.skipped), suffix = note ? ` (${note})` : "";
+          const baseErr = res.branch === "unknown_author" ? "Author family unknown and no available Reviewer model in candidate list"
+            : res.branch === "require_cross" ? `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})`
+            : "No available Reviewer model in candidate list";
+          return { ok: false, detail: `${baseErr}${suffix}` };
         }
-        switch (reviewerMode) {
-          case "any": {
-            const p = pickHealthy(null) ?? pickDegraded(null);
-            return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`)
-              : { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-          case "require_cross": {
-            const p = pickHealthy(authorFamily) ?? pickDegraded(authorFamily);
-            return p ? wrapOk(p, true, `Picked cross-family ${p.agent}/${p.model}`)
-              : { ok: false, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
-          }
-          case "prefer_cross": {
-            const healthyCross = pickHealthy(authorFamily);
-            if (healthyCross) return wrapOk(healthyCross, true, `Picked cross-family ${healthyCross.agent}/${healthyCross.model}`);
-            const healthySame = pickHealthy(null);
-            if (healthySame) return wrapOk(healthySame, isProvenCrossFamily(authorFamily, healthySame.family), `No cross-family model available; fell back to same-family ${healthySame.model}`);
-            const degradedCross = pickDegraded(authorFamily);
-            if (degradedCross) return wrapOk(degradedCross, true, `Picked cross-family ${degradedCross.agent}/${degradedCross.model}`);
-            const degradedSame = pickDegraded(null);
-            if (degradedSame) return wrapOk(degradedSame, isProvenCrossFamily(authorFamily, degradedSame.family), `No cross-family model available; fell back to same-family ${degradedSame.model}`);
-            return { ok: false, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-        }
+        const p = res.pick;
+        const baseDetail = res.branch === "unknown_author" ? `Author family unknown; picked ${p.agent}/${p.model} by candidate order`
+          : res.branch === "any" ? `cross_family.reviewer=any; picked ${p.agent}/${p.model}`
+          : res.branch === "cross" ? `Picked cross-family ${p.agent}/${p.model}`
+          : `No cross-family model available; fell back to same-family ${p.model}`;
+        return { ok: true, pick: p, crossFamily: res.crossFamily, detail: p.quotaNote ? `${baseDetail}; ${p.quotaNote}` : baseDetail };
       };
 
       const buildReviewDecision = (
