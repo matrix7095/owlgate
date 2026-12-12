@@ -21,7 +21,7 @@ const RECOVERY: Readonly<Record<string, readonly [string, string?]>> = {
   INVALID_CONCLUSION: ["Inspect the invalid reviewer response and the validation errors.", "owlgate status"],
   INVALID_ORACLE_CONCLUSION: ["Inspect the invalid Oracle response and the validation errors.", "owlgate status"],
   REVIEWER_QUESTION: ["Answer the question in the reviewer terminal.", "owlgate status"],
-  ORACLE_QUESTION: ["Answer the question in the Oracle worker terminal.", "owlgate status"],
+  ORACLE_QUESTION: ["Add the requested clarification to the plan, --note, or options file and re-run the command.", "owlgate status"],
   UNCHANGED_PLAN: ['Revise the plan to address blockers or pass `--note "<rationale>"`.', "owlgate oracle plan --help"],
   MISSING_PLAN_FILE: ["Pass the path to the design plan Markdown file.", "owlgate oracle plan --help"],
   PLAN_NOT_FOUND: ["Verify the plan file path exists and retry.", "owlgate oracle plan --help"],

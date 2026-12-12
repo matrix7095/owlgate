@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -52,13 +52,13 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
     const nonGit = mkdtempSync(join(tmpdir(), "owlgate-cli-nongit-")), dbPath = join(nonGit, "ledger.sqlite"), planFile = join(nonGit, "plan.md");
     writeFileSync(planFile, "# Plan\n");
     try {
-      for (const bad of ["0", "-2", "10abc"]) {
-        const r = await runCli(["review", "--timeout", bad, "--json"], { cwd: nonGit, env: {}, v1DbPath: dbPath });
+      for (const argv of [["review", "--timeout", "0", "--json"], ["review", "--timeout", "-2", "--json"], ["review", "--timeout", "10abc", "--json"], ["review", "--timeout", "--json"]]) {
+        const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
         expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", "owlgate review --help", false]);
       }
-      for (const [sub, arg, bad] of [["plan", planFile, "0"], ["decide", planFile, "abc"], ["arbitrate", "rev-1", "-5"]] as const) {
-        const r = await runCli(["oracle", sub, arg, "--timeout", bad, "--json"], { cwd: nonGit, env: {}, v1DbPath: dbPath });
-        expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", `owlgate oracle ${sub} --help`, false]);
+      for (const [argv, help] of [[["oracle", "plan", planFile, "--timeout", "0", "--json"], "plan"], [["oracle", "plan", planFile, "--timeout"], "plan"], [["oracle", "decide", planFile, "--timeout", "abc", "--json"], "decide"], [["oracle", "arbitrate", "rev-1", "--timeout", "-5", "--json"], "arbitrate"]] as const) {
+        const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
+        expect([r.exitCode, r.output.error?.code, r.output.error?.next_command, existsSync(dbPath)]).toEqual([2, "INVALID_TIMEOUT", `owlgate oracle ${help} --help`, false]);
       }
       for (const argv of [["oracle", "plan", planFile, "--json"], ["dispute", "rev-1", "F1", "--reason", "r", "--json"], ["init", "--json"], ["doctor", "--json"], ["check-push", "--json"]]) {
         const r = await runCli(argv, { cwd: nonGit, env: {}, v1DbPath: dbPath });
@@ -118,7 +118,15 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       try {
         store.upsertCase({ caseId: "rev-arb01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null, planHash: null, createdAt: now, updatedAt: now });
         store.upsertFinding({ caseId: "rev-arb01", findingId: "F1", firstRound: 1, lastRound: 1, severity: "blocker", file: "app.ts", line: 1, claim: "False blocker", acceptanceCriteria: "Fix it", rubricId: null, status: "open", dispute: null, rulingReason: null });
+        const deadPlan = join(stateDir, "dead-plan.md"); writeFileSync(deadPlan, "# Plan\nV1.\n");
+        const prevPlan = { caseId: "plan-dead1", role: "oracle" as const, kind: "plan" as const, repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "revise" as const, round: 1, baseSha: null, lastReviewedSha: null, planPath: deadPlan, planHash: "oldhash", createdAt: now, updatedAt: now };
+        store.upsertCase({ ...prevPlan, status: "running", round: 2 });
+        store.upsertFinding({ caseId: "plan-dead1", findingId: "P1", firstRound: 1, lastRound: 1, severity: "blocker", file: "1. Plan", claim: "Fix", acceptanceCriteria: "Done", rubricId: null, status: "open", dispute: null, rulingReason: null });
+        store.setSetting("round-owner:plan-dead1:2", JSON.stringify({ host: hostname(), pid: 999999, caseId: "plan-dead1", round: 2, updatedAt: now, previous: prevPlan }));
       } finally { store.close(); }
+      mode = "plan";
+      const recRes = await runCli(["oracle", "plan", join(stateDir, "dead-plan.md"), "--json"], baseCtx);
+      expect([recRes.exitCode, recRes.output.data?.["caseId"], recRes.output.data?.["round"]]).toEqual([0, "plan-dead1", 2]);
       mode = "arbitrate";
       expect((await runCli(["oracle", "arbitrate", "rev-arb01"], { ...baseCtx, progress: (l) => arbProg.push(l) })).exitCode).toBe(0);
       expect(arbProg.join("\n")).toContain("Oracle arbitrate round 1 · codex/gpt-6.2-astra");

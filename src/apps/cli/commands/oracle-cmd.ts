@@ -430,7 +430,7 @@ export async function handleOracle(
   const [, sub, target] = args.positionals;
   const isKnownSub = sub === "plan" || sub === "decide" || sub === "arbitrate";
   const cmdName = isKnownSub ? `oracle ${sub}` : "oracle";
-  const parsedTimeout = parseTimeoutFlag(stringFlag(args.flags, "timeout"));
+  const parsedTimeout = parseTimeoutFlag(args.flags.get("timeout"));
   if (!parsedTimeout.ok) return failOracle(cmdName, "INVALID_TIMEOUT", parsedTimeout.message, 2);
   if (!isKnownSub) return failOracle("oracle", "INVALID_SUBCOMMAND", `Unsupported oracle subcommand "${sub ?? ""}". Expected: plan | decide | arbitrate`, 2);
   if (sub === "plan" && !target) return failOracle("oracle plan", "MISSING_PLAN_FILE", "Usage: owlgate oracle plan <file>", 2);
@@ -468,7 +468,7 @@ export async function handleOracle(
       let headSha: string | null = null;
       try { headSha = resolveHeadSha(repoRoot); } catch {}
       const matchesPlan = (c: CaseRecord) => c.planPath !== null && normalizeWorktreePath(c.planPath) === normPlan;
-      const roStore = hasDb ? getStore(false) : null;
+      const roStore = hasDb ? getStore(isFake || Boolean(fromTerminal)) : null;
       if (roStore?.getSetting("paused") === "1") return failOracle("oracle plan", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
       const latestPlan = roStore
         ? (roStore.listCases({ role: "oracle", kind: "plan", repo, branch, limit: 20 }).find(matchesPlan) ??

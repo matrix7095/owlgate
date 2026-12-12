@@ -92,7 +92,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   progress("Checking review prerequisites");
   const gate = checkGateInitiationWithDb(ctx);
   if (!gate.allowed) return failReview("RECURSIVE_GATE_BLOCKED", gate.reason, 2);
-  const parsedTimeout = parseTimeoutFlag(stringFlag(args.flags, "timeout"));
+  const parsedTimeout = parseTimeoutFlag(args.flags.get("timeout"));
   if (!parsedTimeout.ok) return failReview("INVALID_TIMEOUT", parsedTimeout.message, 2);
   const isSkip = boolFlag(args.flags, "skip"), skipReason = isSkip ? stringFlag(args.flags, "reason")?.trim() : undefined;
   if (isSkip && !skipReason) return failReview("SKIP_REASON_REQUIRED", "`owlgate review --skip` requires non-empty `--reason <text>`.", 2);

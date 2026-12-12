@@ -36,15 +36,12 @@ export function withV1Store<T>(dbPathOrCtx: string | CliRuntimeContext, fn: (sto
   try { return fn(store); } finally { store.close(); }
 }
 
-export function resolveRepoContext(dir: string) {
-  const repoRoot = resolveRepoRoot(dir);
-  return {
-    repoRoot, worktreePath: normalizeWorktreePath(repoRoot),
-    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
-    branch: resolveCurrentBranch(repoRoot),
-  };
-}
-
+const buildRepoContext = (repoRoot: string) => ({
+  repoRoot, worktreePath: normalizeWorktreePath(repoRoot),
+  repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
+  branch: resolveCurrentBranch(repoRoot),
+});
+export const resolveRepoContext = (dir: string) => buildRepoContext(resolveRepoRoot(dir));
 export const notAGitRepoMessage = (dir: string): string =>
   `Not a Git repository (or any parent directory): "${dir}". Run inside a Git checkout or pass \`--repo-root <dir>\`.`;
 
@@ -54,20 +51,15 @@ export function tryResolveRepoRoot(dir: string): { readonly ok: true; readonly r
 }
 
 export function tryResolveRepoContext(dir: string):
-  | ({ readonly ok: true } & ReturnType<typeof resolveRepoContext>)
+  | ({ readonly ok: true } & ReturnType<typeof buildRepoContext>)
   | { readonly ok: false; readonly message: string } {
   const root = tryResolveRepoRoot(dir);
-  if (!root.ok) return root;
-  const { repoRoot } = root;
-  return {
-    ok: true, repoRoot, worktreePath: normalizeWorktreePath(repoRoot),
-    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
-    branch: resolveCurrentBranch(repoRoot),
-  };
+  return root.ok ? { ok: true, ...buildRepoContext(root.repoRoot) } : root;
 }
 
-export function parseTimeoutFlag(raw: string | undefined): { readonly ok: true; readonly minutes: number | undefined } | { readonly ok: false; readonly message: string } {
+export function parseTimeoutFlag(raw: string | boolean | undefined): { readonly ok: true; readonly minutes: number | undefined } | { readonly ok: false; readonly message: string } {
   if (raw === undefined) return { ok: true, minutes: undefined };
+  if (typeof raw !== "string") return { ok: false, message: "Flag --timeout requires a positive number of minutes." };
   const trimmed = raw.trim();
   const n = trimmed && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed) ? Number(trimmed) : Number.NaN;
   if (!Number.isFinite(n) || n <= 0) return { ok: false, message: `Invalid --timeout "${raw}" (expected a positive number of minutes).` };
