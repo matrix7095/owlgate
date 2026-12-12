@@ -43,7 +43,7 @@ describe("CLI unknown commands, status/report/config", () => {
         expect.objectContaining({ caseId: "c", status: "human" }), expect.objectContaining({ caseId: "b", status: "block" }),
       ]);
       expect(summary.output.data?.["activity"]).toMatchObject({
-        reviewerDispatches: 4, reusedSessions: 2, carriedForward: 1, policySkips: 1,
+        dispatchedReviewerRounds: 4, reusedSessions: 2, carriedForward: 1, policySkips: 1,
         repeatedBlocks: [{ caseId: "a", blocks: 2, status: "pass" }],
         models: [{ model: "codex/one", timedRounds: 4, durationMs: 12000 }],
       });
@@ -55,6 +55,11 @@ describe("CLI unknown commands, status/report/config", () => {
       const mixed = await runCli([...args, "--usage"], ctx);
       expect(mixed.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, mixedModelSessions: 1 });
       expect(mixed.plainText).toContain("unknown");
+      store.db.exec("UPDATE rounds SET started_at='2026-12-10T10:00:00Z' WHERE case_id='b'");
+      const before = await runCli([...args, "--usage"], ctx);
+      expect(before.output.data?.["usage"]).toMatchObject({ sessions: 0, totalTokens: null, mixedModelSessions: 1 });
+      expect(before.output.data?.["activity"]).toMatchObject({ dispatchedReviewerRounds: 3 });
+      expect(before.plainText).toContain("3 dispatched reviewer rounds");
       expect((await runCli([...args, "--usage=yes"], ctx)).exitCode).toBe(2);
     } finally { store.close(); rmSync(cwd, { recursive: true, force: true }); }
   });

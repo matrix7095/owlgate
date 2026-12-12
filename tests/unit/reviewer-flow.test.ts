@@ -1795,6 +1795,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(stages).toEqual([]);
       expect(rRetry.exitCode).toBe(0);
       expect(invalidAttempts).toBe(2);
+      const afterRetry = await runCli(["report", "--since", "2020-01-01", "--json"], ctx);
+      expect(afterRetry.output.data?.["activity"]).toMatchObject({ dispatchedReviewerRounds: 3 });
 
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);

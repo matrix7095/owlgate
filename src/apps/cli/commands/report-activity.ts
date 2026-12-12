@@ -35,7 +35,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
   const models = new Map<string, { model: string; rounds: number; timedRounds: number; durationMs: number | null }>();
   const blocks = new Map<string, { caseId: string; status: string; blocks: number }>();
   const sessions = new Map<string, Session>();
-  let reviewerDispatches = 0, reusedSessions = 0, carriedForward = 0, policySkips = 0, manualSkips = 0, unidentifiedRounds = 0;
+  let dispatchedReviewerRounds = 0, reusedSessions = 0, carriedForward = 0, policySkips = 0, manualSkips = 0, unidentifiedRounds = 0;
   for (const row of rows) {
     const { round: r, role, status, prevSession, prevTerminal } = row;
     if (role === "reviewer") {
@@ -52,7 +52,7 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
         blocks.set(r.caseId, item);
       }
       if (r.agent) {
-        reviewerDispatches++;
+        dispatchedReviewerRounds++;
         const reused = r.sessionId && prevSession ? r.sessionId === prevSession : r.terminalHandle && r.terminalHandle === prevTerminal;
         if (reused) reusedSessions++;
       }
@@ -68,12 +68,12 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
     if (!r.sessionId) { unidentifiedRounds++; continue; }
     const key = JSON.stringify([r.agent, r.sessionId]);
     const session = sessions.get(key) ?? { model, mixed: false, rows: [] as Activity };
-    session.mixed ||= session.model !== model;
+    session.mixed ||= row.mixedModel || session.model !== model;
     session.rows.push(row);
     sessions.set(key, session);
   }
   const activity = {
-    reviewerDispatches, reusedSessions, carriedForward, manualSkips, policySkips,
+    dispatchedReviewerRounds, reusedSessions, carriedForward, manualSkips, policySkips,
     repeatedBlocks: [...blocks.values()].filter((b) => b.blocks > 1).sort((a, b) => b.blocks - a.blocks),
     models: [...models.values()].sort((a, b) => (b.durationMs ?? 0) - (a.durationMs ?? 0)),
   };

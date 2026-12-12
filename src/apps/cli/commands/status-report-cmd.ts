@@ -285,7 +285,8 @@ export function handleV1Report(
     const rubricStats = store.listRubricStats(sinceIso);
     const ranked = [...rubricStats].sort((a, b) => b.overruled - a.overruled || b.total - a.total);
     const attention = actionList(cases, delegationDecisions);
-    const { activity, usage } = summarizeActivity(store.reportActivity(sinceIso), boolFlag(args.flags, "usage"), ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
+    const includeUsage = boolFlag(args.flags, "usage");
+    const { activity, usage } = summarizeActivity(store.reportActivity(sinceIso, includeUsage), includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
 
     const summary = {
       since: sinceIso, totalCases: cases.length,
@@ -304,7 +305,7 @@ export function handleV1Report(
       `OwlGate Report (since ${sinceIso})`,
       `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
       ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
-      `- Rounds started since cutoff: ${activity.reviewerDispatches} reviewer dispatches, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
+      `- Rounds started since cutoff: ${activity.dispatchedReviewerRounds} dispatched reviewer rounds, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
       ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
       ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),
       ...(usage ? [

@@ -208,15 +208,22 @@ export class SqliteV1Store implements StorePort {
     return rows.map(mapFindingRow);
   }
 
-  reportActivity(sinceIso: string) {
+  reportActivity(sinceIso: string, includeSessionHistory = false) {
+    const history = includeSessionHistory ? `
+      LEFT JOIN (
+        SELECT agent, session_id FROM rounds WHERE agent IS NOT NULL AND session_id IS NOT NULL
+        GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(model) < COUNT(*)
+      ) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id` : "";
     const rows = this.allRows(`
-      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal
+      SELECT r.*, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal,
+        ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model
       FROM rounds r JOIN cases c ON c.case_id = r.case_id
       LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1
+      ${history}
       WHERE julianday(r.started_at) >= julianday(?)
       ORDER BY r.started_at, r.case_id, r.round`, sinceIso);
     return rows.map((row) => ({
-      round: mapRoundRow(row), role: String(row["role"]), status: String(row["status"]),
+      round: mapRoundRow(row), mixedModel: Boolean(row["mixed_model"]), role: String(row["role"]), status: String(row["status"]),
       worktreePath: String(row["worktree_path"]), prevSession: optStr(row, "prev_session"), prevTerminal: optStr(row, "prev_terminal"),
     }));
   }
