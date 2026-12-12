@@ -1,6 +1,6 @@
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../kernel/case-summary.js";
 import type { CaseRecord, FindingRecord, FindingSeverity, FindingStatus, RoundRecord } from "../../ports/store.js";
-import { normalizeWorktreePathKey as normalizeWorktreePath } from "../../adapters/fs/path.js";
+import { normalizeWorktreePathKey as normalizeWorktreePath } from "./pipeline-compact.js";
 export { compactWorktreePipelines, resolveBlockerCounts, type BlockerFindingCounts, type CompactPipelinesOptions } from "./pipeline-compact.js";
 
 export type StepVerdict = "running" | "block" | "pass" | "approve" | "revise" | "decided" | "ruled" | "skipped" | "human" | "error" | "tampered";

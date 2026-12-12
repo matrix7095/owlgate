@@ -1,5 +1,19 @@
-import { normalizeWorktreePathKey } from "../../adapters/fs/path.js";
 import type { FindingView, PipelineStepView, PipelineTotals, WorktreePipelineView } from "./pipeline-view.js";
+
+/** Browser-safe pure path-key normalizer (zero `node:*` imports so Orca panel sandbox can import `pipeline-view.ts`). */
+export function normalizeWorktreePathKey(p: string | null | undefined): string {
+  if (typeof p !== "string") return "";
+  let s = p.trim().replace(/\\/g, "/");
+  if (!s) return "";
+  if (/^\/\/\?\/UNC\//i.test(s)) s = `//${s.slice(8)}`;
+  else if (/^\/\/\?\/[A-Za-z]:/.test(s)) s = s.slice(4);
+  if (/^\/+$/.test(s)) return "/";
+  const isUnc = s.startsWith("//");
+  s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/");
+  if (/^[A-Za-z]:\/+$/.test(s)) return `${s[0]!.toLowerCase()}:/`;
+  if (s !== "//") s = s.replace(/\/+$/, "");
+  return /^[A-Za-z]:(\/|$)/.test(s) || isUnc ? s.toLowerCase() : s;
+}
 
 export interface BlockerFindingCounts {
   readonly blockers: number; readonly resolved: number; readonly open: number; readonly advisories: number;

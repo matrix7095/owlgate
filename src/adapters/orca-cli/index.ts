@@ -18,7 +18,8 @@ export function isOrcaVersionSupported(version: string): boolean {
   return true;
 }
 
-const ORCA_BIN_CACHE = new Map<string, string>();
+const ORCA_BIN_CACHE = new Map<string, { readonly bin: string; readonly expiresAt: number }>();
+const ORCA_BIN_FOUND_TTL_MS = 30_000, ORCA_BIN_FALLBACK_TTL_MS = 2_000;
 export function resetOrcaCliBinCache(): void { ORCA_BIN_CACHE.clear(); }
 
 export function resolveOrcaCliBin(
@@ -28,8 +29,8 @@ export function resolveOrcaCliBin(
 ): string {
   const dataDir = env["ORCA_USER_DATA_PATH"], appDataRaw = env["APPDATA"], localAppDataRaw = env["LOCALAPPDATA"], xdgRaw = env["XDG_CONFIG_HOME"];
   const cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`;
-  const hit = ORCA_BIN_CACHE.get(cacheKey);
-  if (hit) return hit;
+  const now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
+  if (hit && now < hit.expiresAt) return hit.bin;
   const candidates: string[] = [];
   if (dataDir) candidates.push(...(platform === "win32" ? [join(dataDir, "cli", "bin", "orca.exe"), join(dataDir, "cli", "bin", "orca.cmd")] : [join(dataDir, "cli", "bin", "orca")]));
   if (platform === "darwin") {
@@ -41,11 +42,10 @@ export function resolveOrcaCliBin(
   } else {
     candidates.push(join(xdgRaw ?? join(homeDir, ".config"), "orca", "cli", "bin", "orca"), join(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
   }
-  const found = candidates.find((p) => existsSync(p));
-  if (!found) return "orca";
+  const found = candidates.find((p) => existsSync(p)), bin = found ?? "orca";
   if (ORCA_BIN_CACHE.size >= 32) ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value!);
-  ORCA_BIN_CACHE.set(cacheKey, found);
-  return found;
+  ORCA_BIN_CACHE.set(cacheKey, { bin, expiresAt: now + (found ? ORCA_BIN_FOUND_TTL_MS : ORCA_BIN_FALLBACK_TTL_MS) });
+  return bin;
 }
 
 export interface OrcaExecFn { (args: readonly string[]): string | null; }
