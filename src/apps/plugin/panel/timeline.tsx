@@ -348,11 +348,11 @@ function StepDetailBox({ step, worktreePath, findings, decision, reviewingCaseId
           </Stack>
         );
       })() : null}
-      {!step.attention ? (
+      {step.attention !== "reviewer_question" ? (
         <StepJumpControl
           step={step}
           worktreePath={worktreePath}
-          alive={step.sessionAlive}
+          alive={step.attention !== "invalid_conclusion" && step.sessionAlive}
           jumpingStepKey={jumpingStepKey}
           locale={locale}
           onJumpStep={onJumpStep}

@@ -2282,12 +2282,14 @@ export default function Panel() {
   }
 
   const reviewingCaseId = read(reviewingCaseIdAtom);
+  const lastTimelineSync = snap?.timelineSyncedAt && Number.isFinite(Date.parse(snap.timelineSyncedAt))
+    ? snap.timelineSyncedAt : snap?.lastSuccessAt;
   const renderTimeline = () => (
     <TimelineView
       snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={requestedScope}
       activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={expandedStepKey}
       jumpingStepKey={jumpingStepKey} reviewingCaseId={reviewingCaseId} models={models} isStaleSnapshot={isStaleSnapshot}
-      lastSuccessClock={snap?.timelineSyncedAt || snap?.lastSuccessAt ? formatClockTime(snap.timelineSyncedAt ?? snap.lastSuccessAt, locale) : null}
+      lastSuccessClock={lastTimelineSync ? formatClockTime(lastTimelineSync, locale) : null}
       emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
       locale={locale}
       localePref={localePref}

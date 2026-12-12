@@ -152,12 +152,23 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       try {
         h.setup();
         await h.flush();
-        const text = collectText(h.render("timeline:attention:guard"));
+        const tree = h.render("timeline:attention:guard");
+        const text = collectText(tree);
         expect(text).toContain(expected);
         expect(text).not.toContain(m.timeline_next_question({}, lo));
         expect(text).not.toContain(m.timeline_btn_open({}, lo));
         if (!stale) expect(text).toContain(m.timeline_sync_unknown({}, lo));
-        else expect(text).not.toContain(m.timeline_last_sync({}, lo));
+        else {
+          expect(text).not.toContain(m.timeline_last_sync({}, lo));
+          expect(text).toMatch(/Stale · last OK \d{2}:\d{2}/);
+        }
+        if (expected === m.timeline_next_invalid({}, lo)) {
+          h.press(mustFind(tree, (n) => n.type === "ListItem" && collectText(n).includes("R3"), "invalid review"));
+          await h.flush();
+          const details = collectText(h.render("timeline:invalid:details"));
+          expect(details).toContain(m.timeline_btn_resume({}, lo));
+          expect(details).not.toContain(m.timeline_btn_open({}, lo));
+        }
       } finally { h.dispose(); }
     }
   });
