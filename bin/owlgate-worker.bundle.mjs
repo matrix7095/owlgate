@@ -153,7 +153,7 @@ version: 1
 description: Classify newly added non-docstring code comments flagged by the diff precheck into actionable advice.
 roles: [reviewer]
 stages: [review]
-paths: ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.mjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.css"]
+paths: ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts", "**/*.js", "**/*.mjs", "**/*.cjs", "**/*.py", "**/*.sh", "**/*.ps1", "**/*.yaml", "**/*.yml", "**/*.css"]
 default_enforcement: advisory
 precheck:
   kind: diff_new_comments
@@ -6976,6 +6976,118 @@ function validateOwlGatePolicy2(input) {
 // src/kernel/delegation.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
+// src/kernel/delegation-time.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/utils.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/, isPlainObject = (v) => !!v && typeof v == "object" && !Array.isArray(v), normalizeRepoPath = (p) => p.replace(/^\/+/, "").replace(/\\/g, "/").trim(), splitUnifiedDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
+function extractUnifiedDiffPath(section, opts) {
+  let skipDel = opts?.skipDeleted === !0, lines = section.split(`
+`, 8).map((l) => l.replace(/\r$/, "")), minusPath = null;
+  for (let l of lines) {
+    if (l === "+++ /dev/null") {
+      if (skipDel) return null;
+      continue;
+    }
+    if (l.startsWith("+++ b/")) return l.slice(6).trim();
+    if (l.startsWith('+++ "b/') && l.endsWith('"')) return l.slice(7, -1);
+    if (!skipDel && l.startsWith("rename to ")) return l.slice(10).trim();
+    !skipDel && l.startsWith("--- a/") && (minusPath = l.slice(6).trim()), !skipDel && l.startsWith('--- "a/') && l.endsWith('"') && (minusPath = l.slice(7, -1));
+  }
+  if (skipDel || minusPath) return skipDel ? null : minusPath;
+  let m2 = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
+  return m2?.[3] ?? m2?.[4] ?? m2?.[1] ?? m2?.[2] ?? null;
+}
+function normalizeVersion(raw) {
+  let t = raw?.trim() ?? "";
+  return VERSION_RE.test(t) ? t.startsWith("v") ? t.slice(1) : t : null;
+}
+function compareSemver(a, b) {
+  let ma = VERSION_RE.exec(a.trim()), mb = VERSION_RE.exec(b.trim());
+  if (!ma || !mb) return a.localeCompare(b);
+  for (let i = 1; i <= 3; i += 1) {
+    let diff = Number.parseInt(ma[i], 10) - Number.parseInt(mb[i], 10);
+    if (diff !== 0) return diff;
+  }
+  let pa = ma[4] ? ma[4].split(".") : [], pb = mb[4] ? mb[4].split(".") : [];
+  if (pa.length === 0 && pb.length === 0) return 0;
+  if (pa.length === 0) return 1;
+  if (pb.length === 0) return -1;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    let xa = pa[i], xb = pb[i];
+    if (xa === void 0) return -1;
+    if (xb === void 0) return 1;
+    if (xa === xb) continue;
+    let na = /^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null, nb = /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null;
+    return na !== null && nb !== null ? na - nb : na !== null ? -1 : nb !== null ? 1 : xa.localeCompare(xb);
+  }
+  return 0;
+}
+
+// src/kernel/delegation-time.ts
+var MAX_TZ_FORMATTER_CACHE = 32, tzFormatterCache = /* @__PURE__ */ new Map();
+function getCachedClockFormatter(timezone) {
+  let tz = timezone.trim();
+  if (!tz) return null;
+  let cached = tzFormatterCache.get(tz);
+  if (cached) return cached;
+  try {
+    let fmt2 = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: !1 });
+    if (tzFormatterCache.size >= MAX_TZ_FORMATTER_CACHE) {
+      let k = tzFormatterCache.keys().next().value;
+      k !== void 0 && tzFormatterCache.delete(k);
+    }
+    return tzFormatterCache.set(tz, fmt2), fmt2;
+  } catch {
+    return null;
+  }
+}
+function formatMinutesWith(fmt2, ms) {
+  let hour = 0, minute = 0;
+  for (let p of fmt2.formatToParts(new Date(ms)))
+    p.type === "hour" ? hour = Number.parseInt(p.value, 10) % 24 : p.type === "minute" && (minute = Number.parseInt(p.value, 10));
+  return hour * 60 + minute;
+}
+function parseDurationMs(spec) {
+  let m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
+  if (!m2) return null;
+  let v = Number.parseInt(m2[1], 10), u = m2[2].toLowerCase();
+  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1e3 : u === "m" ? 6e4 : u === "h" ? 36e5 : 864e5) : null;
+}
+var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== null, parseClockMinutes = (hhmm) => {
+  let m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
+}, getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
+function isWithinQuietWindow(nowMs, window) {
+  let s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
+  if (!window || s === null || e === null || s === e) return !1;
+  let cur = getMinutesInTimezone(nowMs, window.timezone);
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+function parseUntilMs(hhmm, timezone, nowMs) {
+  let targetMin = parseClockMinutes(hhmm), fmt2 = targetMin !== null ? getCachedClockFormatter(timezone) : null;
+  if (targetMin === null || !fmt2) return null;
+  let baseMin = formatMinutesWith(fmt2, nowMs), approxMs = Math.floor(nowMs / 6e4) * 6e4 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 6e4;
+  for (let off = -180; off <= 180; off += 1) {
+    let cand = approxMs + off * 6e4;
+    if (cand > nowMs && formatMinutesWith(fmt2, cand) === targetMin) return cand;
+  }
+  return approxMs > nowMs ? approxMs : nowMs + 6e4;
+}
+function parseAvailabilityScriptOutput(stdout) {
+  let last = stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean).at(-1);
+  if (!last) return null;
+  let l = last.toLowerCase();
+  if (l === "online" || l === "resting" || l === "default") return { state: l, reason: null };
+  try {
+    let p = JSON.parse(last), s = isPlainObject(p) && typeof p.state == "string" ? p.state.trim().toLowerCase() : "";
+    return s === "online" || s === "resting" || s === "default" ? { state: s, reason: isPlainObject(p) && typeof p.reason == "string" && p.reason.trim() ? p.reason.trim() : null } : null;
+  } catch {
+    return null;
+  }
+}
+
 // src/kernel/risk.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -7067,17 +7179,30 @@ function detectPolicyRelaxation(diff, glob) {
     FAMILY_STRICTNESS[nextFam] < FAMILY_STRICTNESS[prevFam] && reasons.push(`gate-relaxation: cross_family.${role} weakened (${prevFam} -> ${nextFam})`);
   return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons;
 }
+var MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = /* @__PURE__ */ new Map();
+function getCompiledCommandRegex(pattern) {
+  let re = cmdRegexCache.get(pattern);
+  if (!re) {
+    if (re = new RegExp(pattern, "i"), cmdRegexCache.size >= MAX_CMD_REGEX_CACHE) {
+      let k = cmdRegexCache.keys().next().value;
+      k !== void 0 && cmdRegexCache.delete(k);
+    }
+    cmdRegexCache.set(pattern, re);
+  }
+  return re;
+}
 function assessRisk(input, rules, glob) {
   let matchedRuleIds = [], reasons = [];
   for (let r of rules.path_globs) {
-    let hit = input.changedPaths.find((p) => glob.match(r.pattern, p.replace(/^\/+/, "").replace(/\\/g, "/")));
+    let hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
     hit && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason} (${hit})`));
   }
   let commands = input.commands ?? [];
-  for (let r of rules.command_patterns) {
-    let re = new RegExp(r.regex, "i");
-    commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
-  }
+  if (commands.length > 0)
+    for (let r of rules.command_patterns) {
+      let re = getCompiledCommandRegex(r.regex);
+      commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
+    }
   let changeTypes = input.changeTypes ?? [];
   for (let r of rules.change_types)
     changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
@@ -7146,71 +7271,6 @@ function findForbiddenRepoDelegationKeys(overlay) {
   for (let key of GLOBAL_ONLY_DELEGATION_KEYS)
     d[key] !== void 0 && found.push(`delegation.${key}`);
   return found;
-}
-function parseDurationMs(spec) {
-  let m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
-  if (!m2) return null;
-  let value = Number.parseInt(m2[1], 10);
-  if (!Number.isFinite(value) || value <= 0) return null;
-  let unit = m2[2].toLowerCase();
-  return value * (unit === "s" ? 1e3 : unit === "m" ? 6e4 : unit === "h" ? 36e5 : 864e5);
-}
-function isValidIanaTimezone(timezone) {
-  let tz = timezone.trim();
-  if (!tz) return !1;
-  try {
-    return new Intl.DateTimeFormat("en-GB", { timeZone: tz }), !0;
-  } catch {
-    return !1;
-  }
-}
-function parseClockMinutes(hhmm) {
-  let m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
-  return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
-}
-function getMinutesInTimezone(nowMs, timezone) {
-  let safeTz = isValidIanaTimezone(timezone) ? timezone.trim() : "UTC", parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: safeTz,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: !1
-  }).formatToParts(new Date(nowMs)), hour = Number.parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10) % 24, minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
-  return hour * 60 + minute;
-}
-function isWithinQuietWindow(nowMs, window) {
-  if (!window) return !1;
-  let start = parseClockMinutes(window.start), end = parseClockMinutes(window.end);
-  if (start === null || end === null || start === end) return !1;
-  let current = getMinutesInTimezone(nowMs, window.timezone);
-  return start < end ? current >= start && current < end : current >= start || current < end;
-}
-function parseUntilMs(hhmm, timezone, nowMs) {
-  let targetMin = parseClockMinutes(hhmm);
-  if (targetMin === null || !isValidIanaTimezone(timezone)) return null;
-  let safeTz = timezone.trim(), baseMin = getMinutesInTimezone(nowMs, safeTz), approxDeltaMin = targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin, approxMs = Math.floor(nowMs / 6e4) * 6e4 + approxDeltaMin * 6e4;
-  for (let offsetMin = -180; offsetMin <= 180; offsetMin += 1) {
-    let cand = approxMs + offsetMin * 6e4;
-    if (!(cand <= nowMs) && getMinutesInTimezone(cand, safeTz) === targetMin)
-      return cand;
-  }
-  return approxMs > nowMs ? approxMs : nowMs + 6e4;
-}
-function parseAvailabilityScriptOutput(stdout) {
-  let last = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
-  if (!last) return null;
-  let lower = last.toLowerCase();
-  if (lower === "online" || lower === "resting" || lower === "default")
-    return { state: lower, reason: null };
-  try {
-    let parsed = JSON.parse(last);
-    if (!parsed || typeof parsed != "object" || Array.isArray(parsed)) return null;
-    let obj = parsed, rawState = typeof obj.state == "string" ? obj.state.trim().toLowerCase() : "";
-    if (rawState !== "online" && rawState !== "resting" && rawState !== "default") return null;
-    let reason = typeof obj.reason == "string" && obj.reason.trim() ? obj.reason.trim() : null;
-    return { state: rawState, reason };
-  } catch {
-    return null;
-  }
 }
 function isLeaseLive(lease, nowMs) {
   if (!lease) return !1;
@@ -7425,6 +7485,26 @@ function classifyModelQuota(quota, threshold) {
   };
 }
 
+// src/kernel/review-loop.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
+  let ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return !1;
+  let ageMs = nowMs - ts;
+  return ageMs >= -6e4 && ageMs <= maxAgeMs;
+}
+function canInitiateGate(env, opts) {
+  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
+    allowed: !1,
+    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
+  } : { allowed: !0 };
+}
+function isWithinSessionRotationBounds(inp) {
+  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+}
+
 // src/kernel/policy.ts
 var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cross" }, DEFAULT_REVIEW_CONFIG = {
   arbitrate_after: 3,
@@ -7465,9 +7545,9 @@ function evaluateLinesChanged(expr, totalLines) {
   let m2 = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
   return !!(m2 && LINE_CMP[m2[1]]?.(totalLines, Number.parseInt(m2[2], 10)));
 }
-var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.ts", ".generated.js", ".generated.mjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"], normalizePath = (p) => p.replace(/^\/+/, "").replace(/\\/g, "/");
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts", ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"];
 function isGeneratedArtifactPath(filePath) {
-  let norm = normalizePath(filePath).toLowerCase(), base = norm.slice(norm.lastIndexOf("/") + 1);
+  let norm = normalizeRepoPath(filePath).toLowerCase(), base = norm.slice(norm.lastIndexOf("/") + 1);
   return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s));
 }
 var totalLinesChanged = (files) => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
@@ -7478,7 +7558,7 @@ function sourceLinesChanged(files) {
 function matchesCondition(cond, input, totalLines, glob) {
   if (cond.risk !== void 0 && input.risk !== cond.risk || cond.event !== void 0 && input.event !== cond.event || cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return !1;
   if (cond.paths !== void 0) {
-    let matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizePath(fp)));
+    let matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
     return cond.only === !0 ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
   }
   return !0;
@@ -7543,10 +7623,43 @@ function attachQuotaNote(pick, skipped) {
   let combined = [formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model))), pick.quotaNote].filter(Boolean).join("; ");
   return combined ? { ...pick, quotaNote: combined } : pick;
 }
+function selectCrossFamilyCandidate(inp) {
+  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1 } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], pickHealthy = (ex) => {
+    let res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy });
+    return skippedAll.push(...res.skipped), res.pick;
+  }, pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy }).pick, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
+  if (authorFamily === null) {
+    let p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
+    return p ? ok(p, null, "unknown_author") : { ok: !1, branch: "unknown_author", skipped: skippedAll };
+  }
+  let pickCross = (fn) => (avoid ? fn([authorFamily, avoid]) : null) ?? fn(authorFamily);
+  switch (mode) {
+    case "any": {
+      let p = pickHealthy(null) ?? pickDegraded(null);
+      return p ? ok(p, isProvenCrossFamily(authorFamily, p.family), "any") : { ok: !1, branch: "any", skipped: skippedAll };
+    }
+    case "require_cross": {
+      let p = pickCross(pickHealthy) ?? pickCross(pickDegraded);
+      return p ? ok(p, !0, "cross") : { ok: !1, branch: "require_cross", skipped: skippedAll };
+    }
+    case "prefer_cross": {
+      let hc = pickCross(pickHealthy);
+      if (hc) return ok(hc, !0, "cross");
+      let hs = pickHealthy(null);
+      if (hs) return ok(hs, isProvenCrossFamily(authorFamily, hs.family), "same_fallback");
+      let dc = pickCross(pickDegraded);
+      if (dc) return ok(dc, !0, "cross");
+      let ds = pickDegraded(null);
+      return ds ? ok(ds, isProvenCrossFamily(authorFamily, ds.family), "same_fallback") : { ok: !1, branch: "prefer_cross", skipped: skippedAll };
+    }
+    default:
+      return assertNever(mode, "unknown CrossFamilyMode");
+  }
+}
 function shouldReuseSession(policy, reviewState, selected) {
-  if (!reviewState?.reviewerAlive || reviewState.round <= 0 || selected && (reviewState.agent && reviewState.agent !== selected.agent || reviewState.model && reviewState.model !== selected.model)) return !1;
+  if (!reviewState) return !1;
   let cfg = resolveReviewConfig(policy);
-  return reviewState.round < cfg.rotate_after_rounds && (reviewState.totalTokens === null || reviewState.totalTokens < cfg.rotate_after_tokens);
+  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
 }
 function decide(policy, input, glob) {
   if (input.risk === "L2") {
@@ -7576,40 +7689,22 @@ function decide(policy, input, glob) {
       if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === !1))
         return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
       let authorFamily = normalizeFamily(input.authorFamily), selectReviewer = (treatDegradedAsHealthy) => {
-        let skippedAll = [], pickHealthy = (ex) => {
-          let res = scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: !1, treatDegradedAsHealthy });
-          return skippedAll.push(...res.skipped), res.pick;
-        }, pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(cands, input.available, ex, "high", thenAction.effort, quotaCfg, { acceptDegraded: !0, treatDegradedAsHealthy }).pick, skippedExhaustedSuffix = () => {
-          let note = formatSkippedQuotaNote(skippedAll);
-          return note ? ` (${note})` : "";
-        }, wrapOk = (p, crossFamily, detail) => {
-          let annotated = attachQuotaNote(p, skippedAll), fullDetail = annotated.quotaNote ? `${detail}; ${annotated.quotaNote}` : detail;
-          return { ok: !0, pick: annotated, crossFamily, detail: fullDetail };
-        };
-        if (authorFamily === null) {
-          let p = pickHealthy(null) ?? pickDegraded(null);
-          return p ? wrapOk(p, null, `Author family unknown; picked ${p.agent}/${p.model} by candidate order`) : { ok: !1, detail: `Author family unknown and no available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
+        let res = selectCrossFamilyCandidate({
+          candidates: cands,
+          available: input.available,
+          mode: reviewerMode,
+          authorFamily,
+          defaultEffort: "high",
+          ...thenAction.effort !== void 0 ? { overrideEffort: thenAction.effort } : {},
+          quotaConfig: quotaCfg,
+          treatDegradedAsHealthy
+        });
+        if (!res.ok) {
+          let note = formatSkippedQuotaNote(res.skipped), suffix = note ? ` (${note})` : "";
+          return { ok: !1, detail: `${res.branch === "unknown_author" ? "Author family unknown and no available Reviewer model in candidate list" : res.branch === "require_cross" ? `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})` : "No available Reviewer model in candidate list"}${suffix}` };
         }
-        switch (reviewerMode) {
-          case "any": {
-            let p = pickHealthy(null) ?? pickDegraded(null);
-            return p ? wrapOk(p, isProvenCrossFamily(authorFamily, p.family), `cross_family.reviewer=any; picked ${p.agent}/${p.model}`) : { ok: !1, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-          case "require_cross": {
-            let p = pickHealthy(authorFamily) ?? pickDegraded(authorFamily);
-            return p ? wrapOk(p, !0, `Picked cross-family ${p.agent}/${p.model}`) : { ok: !1, detail: `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})${skippedExhaustedSuffix()}` };
-          }
-          case "prefer_cross": {
-            let healthyCross = pickHealthy(authorFamily);
-            if (healthyCross) return wrapOk(healthyCross, !0, `Picked cross-family ${healthyCross.agent}/${healthyCross.model}`);
-            let healthySame = pickHealthy(null);
-            if (healthySame) return wrapOk(healthySame, isProvenCrossFamily(authorFamily, healthySame.family), `No cross-family model available; fell back to same-family ${healthySame.model}`);
-            let degradedCross = pickDegraded(authorFamily);
-            if (degradedCross) return wrapOk(degradedCross, !0, `Picked cross-family ${degradedCross.agent}/${degradedCross.model}`);
-            let degradedSame = pickDegraded(null);
-            return degradedSame ? wrapOk(degradedSame, isProvenCrossFamily(authorFamily, degradedSame.family), `No cross-family model available; fell back to same-family ${degradedSame.model}`) : { ok: !1, detail: `No available Reviewer model in candidate list${skippedExhaustedSuffix()}` };
-          }
-        }
+        let p = res.pick, baseDetail = res.branch === "unknown_author" ? `Author family unknown; picked ${p.agent}/${p.model} by candidate order` : res.branch === "any" ? `cross_family.reviewer=any; picked ${p.agent}/${p.model}` : res.branch === "cross" ? `Picked cross-family ${p.agent}/${p.model}` : `No cross-family model available; fell back to same-family ${p.model}`;
+        return { ok: !0, pick: p, crossFamily: res.crossFamily, detail: p.quotaNote ? `${baseDetail}; ${p.quotaNote}` : baseDetail };
       }, buildReviewDecision = (selected, reuseSession, extraNote) => ({
         action: "review",
         role: "reviewer",
@@ -7628,35 +7723,6 @@ function decide(policy, input, glob) {
     default:
       return assertNever(thenAction.action, "unknown policy rule action");
   }
-}
-
-// src/kernel/utils.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var VERSION_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*))?$/, isPlainObject = (v) => !!v && typeof v == "object" && !Array.isArray(v);
-function normalizeVersion(raw) {
-  let t = raw?.trim() ?? "";
-  return VERSION_RE.test(t) ? t.startsWith("v") ? t.slice(1) : t : null;
-}
-function compareSemver(a, b) {
-  let ma = VERSION_RE.exec(a.trim()), mb = VERSION_RE.exec(b.trim());
-  if (!ma || !mb) return a.localeCompare(b);
-  for (let i = 1; i <= 3; i += 1) {
-    let diff = Number.parseInt(ma[i], 10) - Number.parseInt(mb[i], 10);
-    if (diff !== 0) return diff;
-  }
-  let pa = ma[4] ? ma[4].split(".") : [], pb = mb[4] ? mb[4].split(".") : [];
-  if (pa.length === 0 && pb.length === 0) return 0;
-  if (pa.length === 0) return 1;
-  if (pb.length === 0) return -1;
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    let xa = pa[i], xb = pb[i];
-    if (xa === void 0) return -1;
-    if (xb === void 0) return 1;
-    if (xa === xb) continue;
-    let na = /^\d+$/.test(xa) ? Number.parseInt(xa, 10) : null, nb = /^\d+$/.test(xb) ? Number.parseInt(xb, 10) : null;
-    return na !== null && nb !== null ? na - nb : na !== null ? -1 : nb !== null ? 1 : xa.localeCompare(xb);
-  }
-  return 0;
 }
 
 // src/adapters/git/index.ts
@@ -10631,178 +10697,6 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 // src/kernel/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
-// src/kernel/hook-match.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function scanShell(input, mode) {
-  let out = [], keepQuote = mode === "segments", cur = "", inSingle = !1, inDouble = !1, escaped = !1, flush = () => {
-    (keepQuote || cur.length > 0) && (out.push(cur), cur = "");
-  };
-  for (let i = 0; i < input.length; i += 1) {
-    let ch = input[i];
-    escaped ? (cur += ch, escaped = !1) : ch === "\\" && !inSingle ? (escaped = !0, keepQuote && (cur += ch)) : ch === "'" && !inDouble ? (inSingle = !inSingle, keepQuote && (cur += ch)) : ch === '"' && !inSingle ? (inDouble = !inDouble, keepQuote && (cur += ch)) : !inSingle && !inDouble ? keepQuote && (ch === ";" || ch === `
-` || ch === "|" || ch === "&" && input[i + 1] === "&") ? (flush(), (ch === "|" && input[i + 1] === "|" || ch === "&") && (i += 1)) : !keepQuote && /\s/.test(ch) ? flush() : cur += ch : cur += ch;
-  }
-  return (keepQuote ? cur.trim().length > 0 : cur.length > 0) && out.push(cur), out;
-}
-var basenameOf = (token) => {
-  let n = token.replace(/\\/g, "/");
-  return n.slice(n.lastIndexOf("/") + 1).toLowerCase();
-}, GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]), ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-function matchSegment(segment) {
-  let trimmed = segment.trim();
-  if (!trimmed || trimmed.startsWith("#")) return null;
-  let tokens = scanShell(trimmed, "tokens"), i = 0;
-  for (; i < tokens.length; ) {
-    let tok = tokens[i];
-    if (ENV_ASSIGN_RE.test(tok)) i += 1;
-    else if (/^(?:env|command|exec)$/.test(basenameOf(tok)))
-      for (i += 1; i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i])); ) i += 1;
-    else break;
-  }
-  let cmdToken = tokens[i++];
-  if (!cmdToken) return null;
-  let cmd = basenameOf(cmdToken);
-  if (cmd === "git" || cmd === "git.exe") {
-    for (; i < tokens.length; ) {
-      let tok = tokens[i];
-      if (tok === "--") {
-        i += 1;
-        break;
-      }
-      if (GIT_VALUE_FLAGS.has(tok)) i += 2;
-      else if (tok.startsWith("-")) i += 1;
-      else break;
-    }
-    return tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
-  }
-  if (cmd === "gh" || cmd === "gh.exe") {
-    for (; i < tokens.length && tokens[i].startsWith("-"); ) i += 1;
-    if (tokens[i++]?.toLowerCase() !== "pr") return null;
-    for (; i < tokens.length && tokens[i].startsWith("-"); ) i += 1;
-    let sub = tokens[i]?.toLowerCase();
-    return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
-  }
-  return null;
-}
-function matchGatedShellCommand(command) {
-  if (!command.trim()) return null;
-  for (let seg of scanShell(command, "segments")) {
-    let hit = matchSegment(seg);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-// src/kernel/oracle-roles.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/review-loop.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
-function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
-  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
-  let ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return !1;
-  let ageMs = nowMs - ts;
-  return ageMs >= -6e4 && ageMs <= maxAgeMs;
-}
-function canInitiateGate(env, opts) {
-  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
-    allowed: !1,
-    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
-  } : { allowed: !0 };
-}
-
-// src/kernel/roles.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var normPath = (p) => p ? p.replace(/^\/+/, "").replace(/\\/g, "/").trim() : "", isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s), rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`, rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
-function extractDiffSectionPath(section) {
-  let lines = section.split(`
-`, 8).map((l) => l.replace(/\r$/, "")), minusPath = null;
-  for (let line of lines) {
-    if (line.startsWith("+++ b/")) return line.slice(6).trim();
-    if (line.startsWith('+++ "b/') && line.endsWith('"')) return line.slice(7, -1);
-    if (line.startsWith("rename to ")) return line.slice(10).trim();
-    line.startsWith("--- a/") && (minusPath = line.slice(6).trim()), line.startsWith('--- "a/') && line.endsWith('"') && (minusPath = line.slice(7, -1));
-  }
-  if (minusPath) return minusPath;
-  let m2 = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(lines[0] ?? "");
-  return m2?.[3] ?? m2?.[4] ?? m2?.[1] ?? m2?.[2] ?? null;
-}
-var splitDiffSections = (rawDiff) => rawDiff?.includes("diff --git ") ? rawDiff.split(/(?=^diff --git )/m).filter(Boolean) : [];
-function normalizeSourceDiffSections(rawDiff) {
-  let out = /* @__PURE__ */ new Map();
-  for (let section of splitDiffSections(rawDiff)) {
-    let p = normPath(extractDiffSectionPath(section));
-    if (!p || isGeneratedArtifactPath(p)) continue;
-    let kept = [];
-    for (let line of section.split(`
-`)) {
-      let noCr = line.replace(/\r$/, "");
-      /^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr) || kept.push(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr) ? "@@" : line);
-    }
-    out.set(p, kept.join(`
-`));
-  }
-  return out;
-}
-function partitionRawEntries(entries) {
-  let source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
-  for (let e of entries) {
-    let p = normPath(e.path);
-    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
-  }
-  return { source, gen };
-}
-function checkUnexpectedGenerated(currGen, prevGen, upstreamPaths, sc) {
-  for (let [label, left, right] of [["unexpected_generated_change", currGen, prevGen], ["unexpected_generated_removal", prevGen, currGen]])
-    for (let [p, entry] of left) {
-      let other = right.get(p);
-      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) return { ok: !1, reason: `${label}:${p}`, sourceFileCount: sc };
-    }
-  return null;
-}
-function canCarryForwardCleanSync(input) {
-  if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
-  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath)), sc = curr.source.size;
-  if (prev.source.size !== sc) return { ok: !1, reason: "source_file_set_changed", sourceFileCount: sc };
-  if (sc === 0) {
-    if (prev.gen.size !== curr.gen.size) return { ok: !1, reason: "generated_only_set_changed", sourceFileCount: 0 };
-    for (let [p, c] of curr.gen) {
-      let pe = prev.gen.get(p);
-      if (!pe || rawBlobKey(pe) !== rawBlobKey(c)) return { ok: !1, reason: "generated_only_blob_changed", sourceFileCount: 0 };
-    }
-    return { ok: !0, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
-  }
-  let prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
-  for (let [p, currEntry] of curr.source) {
-    let prevEntry = prev.source.get(p);
-    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: !1, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
-    let prevSec = prevSecMap.get(p), currSec = currSecMap.get(p);
-    if (binaryNorm.has(p) || prevSec !== void 0 && isBinarySection(prevSec) || currSec !== void 0 && isBinarySection(currSec)) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: !1, reason: `binary_blob_changed:${p}`, sourceFileCount: sc };
-    } else if (prevSec === void 0 || currSec === void 0) {
-      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: !1, reason: `source_diff_missing:${p}`, sourceFileCount: sc };
-    } else if (prevSec !== currSec) return { ok: !1, reason: `source_patch_changed:${p}`, sourceFileCount: sc };
-  }
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: !0, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
-}
-function evaluateMergeTreeCleanSync(input) {
-  if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
-  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
-  if (sc === 0 || prev.source.size === 0) return { ok: !1, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
-  for (let rawPath of input.conflictedPaths) {
-    let p = normPath(rawPath);
-    if (p && !isGeneratedArtifactPath(p)) return { ok: !1, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
-  }
-  for (let [p] of post.source) return { ok: !1, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
-  for (let [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: !1, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: !0, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
-}
-
-// src/kernel/index.ts
-var PROTOCOL_VERSION = 1;
-
 // src/apps/cli/args.ts
 var BOOLEAN_FLAGS = /* @__PURE__ */ new Set(["stdin", "explain", "usage", "compact", "all", "include-policy", "check", "force"]);
 function parseCliArgs(argv) {
@@ -10832,11 +10726,11 @@ function checkedOutput(payload, exitCode, label) {
   if (!checked.ok) throw new Error(`Invalid CLI ${label}: ${checked.issues.map((i) => i.message).join("; ")}`);
   return { exitCode, output: checked.value };
 }
-var okOutput = (command, data, warnings) => checkedOutput({ schema_version: 1, ok: !0, command, protocol_version: PROTOCOL_VERSION, data, ...warnings?.length ? { warnings: [...warnings] } : {} }, 0, "output"), errorOutput = (command, code, message, exitCode = 1, nextCommand, details) => checkedOutput({
+var okOutput = (command, data, warnings) => checkedOutput({ schema_version: 1, ok: !0, command, protocol_version: 1, data, ...warnings?.length ? { warnings: [...warnings] } : {} }, 0, "output"), errorOutput = (command, code, message, exitCode = 1, nextCommand, details) => checkedOutput({
   schema_version: 1,
   ok: !1,
   command,
-  protocol_version: PROTOCOL_VERSION,
+  protocol_version: 1,
   error: { code, message, ...nextCommand ? { next_command: nextCommand } : {}, ...details ? { details } : {} }
 }, exitCode, "error output");
 
@@ -14029,12 +13923,153 @@ function hostKeyLabel(raw, locale = DEFAULT_LOCALE) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync15 } from "node:fs";
 
+// src/kernel/hook-match.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function scanShell(input, mode) {
+  let out = [], keepQuote = mode === "segments", cur = "", inSingle = !1, inDouble = !1, escaped = !1, flush = () => {
+    (keepQuote || cur.length > 0) && (out.push(cur), cur = "");
+  };
+  for (let i = 0; i < input.length; i += 1) {
+    let ch = input[i];
+    escaped ? (cur += ch, escaped = !1) : ch === "\\" && !inSingle ? (escaped = !0, keepQuote && (cur += ch)) : ch === "'" && !inDouble ? (inSingle = !inSingle, keepQuote && (cur += ch)) : ch === '"' && !inSingle ? (inDouble = !inDouble, keepQuote && (cur += ch)) : !inSingle && !inDouble ? keepQuote && (ch === ";" || ch === `
+` || ch === "|" || ch === "&" && input[i + 1] === "&") ? (flush(), (ch === "|" && input[i + 1] === "|" || ch === "&") && (i += 1)) : !keepQuote && /\s/.test(ch) ? flush() : cur += ch : cur += ch;
+  }
+  return (keepQuote ? cur.trim().length > 0 : cur.length > 0) && out.push(cur), out;
+}
+var basenameOf = (token) => {
+  let n = token.replace(/\\/g, "/");
+  return n.slice(n.lastIndexOf("/") + 1).toLowerCase();
+}, GIT_VALUE_FLAGS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]), GH_VALUE_FLAGS = /* @__PURE__ */ new Set(["-R", "--repo", "--hostname"]), ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+function skipCommandFlags(tokens, start, valueFlags, consumeDoubleDash) {
+  let i = start;
+  for (; i < tokens.length; ) {
+    let tok = tokens[i];
+    if (tok === "--") return consumeDoubleDash ? i + 1 : i;
+    if (valueFlags.has(tok)) i += 2;
+    else if (tok.startsWith("-")) i += 1;
+    else break;
+  }
+  return i;
+}
+function matchSegment(segment) {
+  let trimmed = segment.trim();
+  if (!trimmed || trimmed.startsWith("#")) return null;
+  let tokens = scanShell(trimmed, "tokens"), i = 0;
+  for (; i < tokens.length; ) {
+    let tok = tokens[i];
+    if (ENV_ASSIGN_RE.test(tok)) i += 1;
+    else if (/^(?:env|command|exec)$/.test(basenameOf(tok)))
+      for (i += 1; i < tokens.length && (tokens[i].startsWith("-") || ENV_ASSIGN_RE.test(tokens[i])); ) i += 1;
+    else break;
+  }
+  let cmdToken = tokens[i++];
+  if (!cmdToken) return null;
+  let cmd = basenameOf(cmdToken);
+  if (cmd === "git" || cmd === "git.exe")
+    return i = skipCommandFlags(tokens, i, GIT_VALUE_FLAGS, !0), tokens[i]?.toLowerCase() === "push" ? { event: "push", matched: "git push" } : null;
+  if (cmd === "gh" || cmd === "gh.exe") {
+    if (i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, !1), tokens[i++]?.toLowerCase() !== "pr") return null;
+    i = skipCommandFlags(tokens, i, GH_VALUE_FLAGS, !1);
+    let sub = tokens[i]?.toLowerCase();
+    return sub === "create" ? { event: "pr_create", matched: "gh pr create" } : sub === "merge" ? { event: "pr_merge", matched: "gh pr merge" } : null;
+  }
+  return null;
+}
+function matchGatedShellCommand(command) {
+  if (!command.trim()) return null;
+  for (let seg of scanShell(command, "segments")) {
+    let hit = matchSegment(seg);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync14 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/oracle-roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/roles.ts
+var normPath = (p) => p ? normalizeRepoPath(p) : "", isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s), rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`, rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
+function normalizeSourceDiffSections(rawDiff) {
+  let out = /* @__PURE__ */ new Map();
+  for (let section of splitUnifiedDiffSections(rawDiff)) {
+    let p = normPath(extractUnifiedDiffPath(section));
+    if (!p || isGeneratedArtifactPath(p)) continue;
+    let kept = [];
+    for (let line of section.split(`
+`)) {
+      let noCr = line.replace(/\r$/, "");
+      /^index [0-9a-f]+\.\.[0-9a-f]+(?: \d+)?$/.test(noCr) || kept.push(/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(noCr) ? "@@" : line);
+    }
+    out.set(p, kept.join(`
+`));
+  }
+  return out;
+}
+function partitionRawEntries(entries) {
+  let source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
+  for (let e of entries) {
+    let p = normPath(e.path);
+    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
+  }
+  return { source, gen };
+}
+function checkUnexpectedGenerated(currGen, prevGen, upstreamPaths, sc) {
+  for (let [label, left, right] of [["unexpected_generated_change", currGen, prevGen], ["unexpected_generated_removal", prevGen, currGen]])
+    for (let [p, entry] of left) {
+      let other = right.get(p);
+      if ((!other || rawBlobKey(other) !== rawBlobKey(entry)) && !upstreamPaths.has(p)) return { ok: !1, reason: `${label}:${p}`, sourceFileCount: sc };
+    }
+  return null;
+}
+function canCarryForwardCleanSync(input) {
+  if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
+  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath)), sc = curr.source.size;
+  if (prev.source.size !== sc) return { ok: !1, reason: "source_file_set_changed", sourceFileCount: sc };
+  if (sc === 0) {
+    if (prev.gen.size !== curr.gen.size) return { ok: !1, reason: "generated_only_set_changed", sourceFileCount: 0 };
+    for (let [p, c] of curr.gen) {
+      let pe = prev.gen.get(p);
+      if (!pe || rawBlobKey(pe) !== rawBlobKey(c)) return { ok: !1, reason: "generated_only_blob_changed", sourceFileCount: 0 };
+    }
+    return { ok: !0, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
+  }
+  let prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
+  for (let [p, currEntry] of curr.source) {
+    let prevEntry = prev.source.get(p);
+    if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: !1, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
+    let prevSec = prevSecMap.get(p), currSec = currSecMap.get(p);
+    if (binaryNorm.has(p) || prevSec !== void 0 && isBinarySection(prevSec) || currSec !== void 0 && isBinarySection(currSec)) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: !1, reason: `binary_blob_changed:${p}`, sourceFileCount: sc };
+    } else if (prevSec === void 0 || currSec === void 0) {
+      if (rawBlobKey(prevEntry) !== rawBlobKey(currEntry)) return { ok: !1, reason: `source_diff_missing:${p}`, sourceFileCount: sc };
+    } else if (prevSec !== currSec) return { ok: !1, reason: `source_patch_changed:${p}`, sourceFileCount: sc };
+  }
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: !0, reason: "clean_sync_identical_source_diff", sourceFileCount: sc };
+}
+function evaluateMergeTreeCleanSync(input) {
+  if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
+  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
+  if (sc === 0 || prev.source.size === 0) return { ok: !1, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
+  for (let rawPath of input.conflictedPaths) {
+    let p = normPath(rawPath);
+    if (p && !isGeneratedArtifactPath(p)) return { ok: !1, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+  }
+  for (let [p] of post.source) return { ok: !1, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  for (let [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: !1, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: !0, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+}
+
+// src/apps/shared/clean-sync.ts
 var isRenamedWorktreeLineage = (repoRoot, c, headSha) => !!(headSha && c.branch && c.branch !== "HEAD" && c.lastReviewedSha && !localBranchExists(repoRoot, c.branch) && isCommitAncestor(repoRoot, c.lastReviewedSha, headSha)), isEffective = (c) => !(c.status === "error" && !c.lastReviewedSha);
 function findEffectiveLatestReviewCase(store, repoRoot, q) {
   let byBr = store.listCases({ role: "reviewer", kind: "review", repo: q.repo, branch: q.branch, limit: 10 }).find(isEffective);
