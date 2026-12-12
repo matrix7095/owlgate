@@ -6854,9 +6854,6 @@ import { join as join3, posix, win32 } from "node:path";
 // src/contracts/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
-// src/contracts/types.generated.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
 // src/contracts/validators.generated.mjs
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k), isObj = (v) => typeof v == "object" && v !== null && !Array.isArray(v), esc = (s) => String(s).replace(/~/g, "~0").replace(/\//g, "~1"), rxCache = /* @__PURE__ */ new Map(), getRx = (pat) => {
@@ -6869,6 +6866,21 @@ function deepEq(a, b) {
   if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEq(x, b[i]));
   let ka = Object.keys(a), kb = Object.keys(b);
   return ka.length === kb.length && ka.every((k) => hasOwn(b, k) && deepEq(a[k], b[k]));
+}
+function cpAtLeast(v, target) {
+  if (target <= 1) return target <= 0 || v.length > 0;
+  if (v.length < target) return !1;
+  if (v.length >= target * 2) return !0;
+  let n = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    let c = v.charCodeAt(i);
+    if (c >= 55296 && c <= 56319 && i + 1 < v.length) {
+      let d = v.charCodeAt(i + 1);
+      d >= 56320 && d <= 57343 && (i += 1);
+    }
+    if (++n >= target) return !0;
+  }
+  return !1;
 }
 function matchType(v, t) {
   return t === "null" ? v === null : t === "boolean" ? typeof v == "boolean" : t === "string" ? typeof v == "string" : t === "number" ? typeof v == "number" && Number.isFinite(v) : t === "integer" ? typeof v == "number" && Number.isInteger(v) : t === "array" ? Array.isArray(v) : t === "object" ? isObj(v) : !1;
@@ -6884,15 +6896,12 @@ function checkNode(root, s, v, ip, sp, errs) {
     checkNode(root, resolveRef(root, s.$ref), v, ip, s.$ref, errs);
     return;
   }
-  if (s.type !== void 0) {
-    let types = Array.isArray(s.type) ? s.type : [s.type];
-    if (!types.some((t) => matchType(v, t))) {
-      errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + types.join(",") });
-      return;
-    }
+  if (s.type !== void 0 && !(typeof s.type == "string" ? matchType(v, s.type) : s.type.some((t) => matchType(v, t)))) {
+    errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + (typeof s.type == "string" ? s.type : s.type.join(",")) });
+    return;
   }
   if (hasOwn(s, "const") && !deepEq(v, s.const) && errs.push({ instancePath: ip, schemaPath: sp + "/const", keyword: "const", params: { allowedValue: s.const }, message: "must be equal to constant" }), s.enum && !s.enum.some((e) => deepEq(v, e)) && errs.push({ instancePath: ip, schemaPath: sp + "/enum", keyword: "enum", params: { allowedValues: s.enum }, message: "must be equal to one of the allowed values" }), typeof v == "string")
-    s.minLength !== void 0 && [...v].length < s.minLength && errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" }), s.maxLength !== void 0 && [...v].length > s.maxLength && errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" }), s.pattern !== void 0 && !getRx(s.pattern).test(v) && errs.push({ instancePath: ip, schemaPath: sp + "/pattern", keyword: "pattern", params: { pattern: s.pattern }, message: 'must match pattern "' + s.pattern + '"' });
+    s.minLength !== void 0 && !cpAtLeast(v, s.minLength) && errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" }), s.maxLength !== void 0 && cpAtLeast(v, s.maxLength + 1) && errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" }), s.pattern !== void 0 && !getRx(s.pattern).test(v) && errs.push({ instancePath: ip, schemaPath: sp + "/pattern", keyword: "pattern", params: { pattern: s.pattern }, message: 'must match pattern "' + s.pattern + '"' });
   else if (typeof v == "number")
     s.minimum !== void 0 && v < s.minimum && errs.push({ instancePath: ip, schemaPath: sp + "/minimum", keyword: "minimum", params: { comparison: ">=", limit: s.minimum }, message: "must be >= " + s.minimum }), s.maximum !== void 0 && v > s.maximum && errs.push({ instancePath: ip, schemaPath: sp + "/maximum", keyword: "maximum", params: { comparison: "<=", limit: s.maximum }, message: "must be <= " + s.maximum });
   else if (Array.isArray(v)) {
@@ -11702,15 +11711,12 @@ function withV1Store(dbPathOrCtx, fn) {
     store.close();
   }
 }
-function resolveRepoContext(dir) {
-  let repoRoot = resolveRepoRoot(dir);
-  return {
-    repoRoot,
-    worktreePath: normalizeWorktreePath(repoRoot),
-    repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
-    branch: resolveCurrentBranch(repoRoot)
-  };
-}
+var buildRepoContext = (repoRoot) => ({
+  repoRoot,
+  worktreePath: normalizeWorktreePath(repoRoot),
+  repo: parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)),
+  branch: resolveCurrentBranch(repoRoot)
+}), resolveRepoContext = (dir) => buildRepoContext(resolveRepoRoot(dir));
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   let tryBase = (ref) => {
     try {
@@ -14796,7 +14802,7 @@ function mergePolicySavePatch(base, next) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.1.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, ""), DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4], [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40], [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384], LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"], [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/], ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
+var DEFAULT_RELEASE_TAG = "v4.1.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, ""), DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], [CLI_HOSTS_CACHE_TTL_MS, HOST_API_WORKSPACES_TTL_MS, HOST_API_SCROLLBACK_ROTATE_LINES, MAX_WIN_ENCODED_CMD_CHARS, MAX_TERMINAL_LINES] = [12e4, 6e4, 1800, 3500, 2e4], [CHUNK_INLINE_MAX_B64_CHARS, CHUNK_SLICE_CHARS, CHUNK_MAX_SLICES] = [1e5, 9e4, 40], [POSIX_SEND_MAX_INLINE_BYTES, POSIX_SEND_B64_CHUNK_CHARS] = [768, 384], LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), [UNIX_SHIM_MARKER, WIN_SHIM_MARKER, INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER] = ["# owlgate-plugin-shim", "rem owlgate-plugin-shim", "@@OG-INSTALL-READY", "@@OG-PAYLOAD-BEGIN", "@@OG-PAYLOAD-END"], [SHA256_HEX_RE, INSTALL_OK_RE, INSTALL_ERR_RE, SAFE_RESUME_SESSION_ID_RE] = [/^[0-9a-f]{64}$/, /^@@OG-INSTALL-OK(?:\s+(.*))?$/, /^@@OG-INSTALL-ERR\b/, /^[A-Za-z0-9_.:-]{1,160}$/], ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
   "prompts/reviewer.md",
   "prompts/oracle-plan.md",
   "prompts/oracle-decide.md",
