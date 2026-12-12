@@ -381,6 +381,37 @@ function makeFakeOrcaApi(hostCall: (method: string, params?: Record<string, unkn
 }
 
 describe("Phase 6: V1 Panel service (SQLite + agent.listSessions totalTokens + 3 jump paths)", () => {
+  it.each(["local", "env:Gcp"])("opens only the requested live terminal on %s, even after a stale focus", async (hostId) => {
+    const calls: string[] = [];
+    let targetExists = true;
+    const orca = makeFakeOrcaApi(async (method, params) => {
+      calls.push(method === "terminal.focus" ? String(params?.["terminalId"]) : method);
+      if (method === "terminal.focus" && params?.["terminalId"] === "old") {
+        if (hostId === "local") throw new Error("terminal gone");
+        return { focused: false };
+      }
+      if (method === "agent.listSessions") return {
+        sessions: [{ sessionId: "wanted", agent: "codex", running: false, workspaceId: "ws" }],
+      };
+      if (method === "terminal.list") return { terminals: [
+        { id: "other", agentIdentity: "codex", sessionId: "different", title: "wanted", workspaceId: "ws" },
+        ...(targetExists ? [{ id: "live", agentIdentity: "codex", sessionId: "wanted", workspaceId: "ws" }] : []),
+      ] };
+      return { focused: true };
+    });
+    const open = () => jumpToV1Session(orca, {
+      agent: "codex", sessionId: "wanted", terminalHandle: "old", worktreePath: "/repo", running: true, allowResume: false,
+    }, { hostId, workspaceIdHint: "ws" });
+    expect((await open()).mode).toBe("focused");
+    expect(calls).toContain("old");
+    expect(calls).toContain("live");
+    targetExists = false;
+    expect((await open()).mode).toBe("workspace_focused");
+    expect(calls).toContain("workspace.open");
+    expect(calls).not.toContain("agent.resume");
+    expect(calls).not.toContain("other");
+  });
+
   it("enriches Reviewer and Oracle rows with totalTokens from agent.listSessions (exact + S5 fallback)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-phase6-svc-"));
     const dbPath = join(dir, "owlgate.v1.sqlite");
