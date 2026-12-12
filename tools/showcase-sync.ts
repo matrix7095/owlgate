@@ -279,8 +279,12 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
         if (!commandSet.has(name)) errors.push(`${label} references unknown command \`owlgate ${name}\`.`);
       }
     }
-    for (const match of input.guides.architecture.matchAll(/`((?:src|tests|tools|bin|contracts|policy)\/[^\s`]+)`/g)) {
+    const projectRoot = /^(?:src|tests|tools|bin|contracts|policy)$/;
+    for (const match of input.guides.architecture.matchAll(/`([^`\r\n]+)`/g)) {
       const path = match[1]!;
+      const parts = path.replaceAll("\\", "/").split("/");
+      if (parts.length < 2 || !parts.slice(0, -1).some((part) => projectRoot.test(part))) continue;
+      if (!projectRoot.test(parts[0]!) && !/^(?:[./~]|[A-Za-z]:|\\)/.test(path)) continue;
       if (!input.guides.files.has(path)) errors.push(`ARCHITECTURE.md references missing project file \`${path}\`.`);
     }
   }

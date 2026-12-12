@@ -395,7 +395,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     const res = checkDocsConsistency({
       cliCommands: ["init", "review"],
       guides: {
-        architecture: "`owlgate submit` and `src/kernel/seams.ts` and `src/../outside.ts`",
+        architecture: "`owlgate submit` and `src/kernel/seams.ts` and `src/../outside.ts`, `/home/me/owlgate/src/kernel/risk.ts`, `../src/kernel/risk.ts`, `C:\\repo\\src\\kernel\\risk.ts`",
         gettingStarted: ["```sh", "owlgate verify-push", "```"].join("\n"),
         files: new Set(["src/apps/cli/dispatch.ts"]),
       },
@@ -432,7 +432,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       coverPng: fakePng(800, 600),
     });
     expect(res.ok).toBe(false);
-    for (const stale of ["owlgate submit", "owlgate verify-push", "src/kernel/seams.ts", "src/../outside.ts"]) {
+    for (const stale of ["owlgate submit", "owlgate verify-push", "src/kernel/seams.ts", "src/../outside.ts", "/home/me/owlgate/src/kernel/risk.ts", "../src/kernel/risk.ts", "C:\\repo\\src\\kernel\\risk.ts"]) {
       expect(res.errors.some((e) => e.includes(stale)), stale).toBe(true);
     }
     expect(res.errors.some((e) => e.includes("README.md does not document CLI command `owlgate review`"))).toBe(true);
