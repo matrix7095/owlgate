@@ -92,14 +92,14 @@ Use `owlgate --help` or `owlgate <command> --help` to inspect commands without r
 | `owlgate dispute <case_id> <finding_id> --reason <text>` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
 | `owlgate policy test [--event <e>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
-| `owlgate status [--json]` | List current branch review states and recent Oracle cases |
-| `owlgate report [--since <iso>] [--usage] [--json]` | Period/morning summary for Orca automations (including per-rubric overruled false-positive rates) |
+| `owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
+| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (including per-rubric overruled false-positive rates) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
 | `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
-| `owlgate config show\|set\|unset\|promote\|path` | Inspect or edit layered global and repository policy files |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity`, `codex`, `opencode`, `pi`) |
+| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
 | `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
 | `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |

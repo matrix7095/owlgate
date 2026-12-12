@@ -55,6 +55,7 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    owlgate oracle decide <options.yaml>
    owlgate decide-review <case_id> --accept|--rollback
    owlgate presence online
+   owlgate presence revoke [--repo]
    ```
    - Delegation uses TTL- and quota-bounded leases (`delegation_leases`), optional global `delegation.quiet_window` + `delegation.script` (`online | resting | default`), and repo-level `delegation.enabled` / `delegation.allowed_paths`.
    - Before dispatching Oracle, deterministic PEP blocks any L2 `affected_paths`, `commands`, or `change_types` (exit `3`). When effective presence is `online`, `oracle decide` never dispatches and returns exit `3` (`ask_human`).
@@ -65,11 +66,11 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    ```bash
    owlgate status
    owlgate why <sha|case_id>
-   owlgate report --since <iso-timestamp>
+   owlgate report [--since <iso-timestamp> | --days <n>] [--project] [--repo-root <dir>] [--usage]
    owlgate guidance status
-   owlgate guidance install [--agent claude|codex|agy|opencode|pi]
+   owlgate guidance install [--agent claude|antigravity|agy|codex|opencode|pi]
    owlgate guidance on|off
-   owlgate guidance uninstall [--agent claude|codex|agy|opencode|pi]
+   owlgate guidance uninstall [--agent claude|antigravity|agy|codex|opencode|pi]
    owlgate doctor
    ```
    - `owlgate guidance` manages user-level client hooks/plugins (Claude Code, Codex, Antigravity, OpenCode, Pi) without touching any Git repository; hooks call `owlgate remind --client <client> --event <session_start|turn_start>` (read-only, fail-open `exit 0`).

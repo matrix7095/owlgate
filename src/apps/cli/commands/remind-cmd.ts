@@ -18,6 +18,7 @@ import { isRunningCaseFresh, STARTUP_SUPPRESSION_WINDOW_MS } from "../../../kern
 import { assessRisk } from "../../../kernel/risk.js";
 import { okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
+import { isPlainRecord } from "../text-format.js";
 import { resolveWorkerLivenessMaxAgeMs } from "./guidance-cmd.js";
 import { collectRangeChangedFiles, resolveRepoContext, resolveReviewBaseDetails } from "./review-helpers.js";
 
@@ -27,8 +28,8 @@ interface RemindDebounceState { planReminded: Record<string, number>; reviewRemi
 function parseHookStdin(stdinText: string | undefined) {
   if (!stdinText?.trim()) return {};
   try {
-    const raw = JSON.parse(stdinText) as Record<string, unknown>;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const raw: unknown = JSON.parse(stdinText);
+    if (!isPlainRecord(raw)) return {};
     const str = (...ks: string[]) => ks.map((k) => raw[k]).find((v): v is string => typeof v === "string" && v.trim().length > 0)?.trim();
     const cwd = str("cwd"), sessionId = str("session_id", "conversationId"), source = str("source")?.toLowerCase();
     const invocationNum = typeof raw["invocationNum"] === "number" && Number.isFinite(raw["invocationNum"]) ? raw["invocationNum"] : undefined;
@@ -40,15 +41,25 @@ function parseHookStdin(stdinText: string | undefined) {
   } catch { return {}; }
 }
 
+function readTimestampRecord(raw: unknown): Record<string, number> {
+  if (!isPlainRecord(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+  }
+  return out;
+}
+
 function readDebounceState(filePath: string): RemindDebounceState {
   const empty: RemindDebounceState = { planReminded: {}, reviewReminded: {}, updatedAt: 0 };
   if (!existsSync(filePath)) return empty;
   try {
-    const p = JSON.parse(readFileSync(filePath, "utf8")) as Partial<RemindDebounceState>;
+    const p: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!isPlainRecord(p)) return empty;
     return {
-      planReminded: p.planReminded && typeof p.planReminded === "object" ? { ...p.planReminded } : {},
-      reviewReminded: p.reviewReminded && typeof p.reviewReminded === "object" ? { ...p.reviewReminded } : {},
-      updatedAt: typeof p.updatedAt === "number" ? p.updatedAt : 0,
+      planReminded: readTimestampRecord(p["planReminded"]),
+      reviewReminded: readTimestampRecord(p["reviewReminded"]),
+      updatedAt: typeof p["updatedAt"] === "number" && Number.isFinite(p["updatedAt"]) ? p["updatedAt"] : 0,
     };
   } catch { return empty; }
 }
