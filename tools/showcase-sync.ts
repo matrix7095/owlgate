@@ -50,6 +50,11 @@ export interface ShowcasePrecheckDecision {
 }
 
 export interface DocsConsistencyInput {
+  readonly guides?: {
+    readonly architecture: string;
+    readonly gettingStarted: string;
+    readonly files: ReadonlySet<string>;
+  };
   readonly cliCommands: readonly string[];
   readonly readmeEn: string;
   readonly readmeZh: string;
@@ -260,6 +265,26 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
     }
   }
 
+  if (input.guides) {
+    for (const [label, content] of [
+      ["ARCHITECTURE.md", input.guides.architecture],
+      ["docs/guide/getting-started.md", input.guides.gettingStarted],
+    ] as const) {
+      const invoked = new Set(extractInvokedCliCommands(content));
+      for (const match of content.matchAll(/`owlgate[ \t]+([\w-]+)(?=[ \t`])/g)) {
+        const name = match[1]!;
+        if (!BUILTIN_CLI_TOKENS.has(name)) invoked.add(name);
+      }
+      for (const name of invoked) {
+        if (!commandSet.has(name)) errors.push(`${label} references unknown command \`owlgate ${name}\`.`);
+      }
+    }
+    for (const match of input.guides.architecture.matchAll(/`((?:src|tests|tools|bin|contracts|policy)\/[^\s`]+)`/g)) {
+      const path = match[1]!;
+      if (!input.guides.files.has(path)) errors.push(`ARCHITECTURE.md references missing project file \`${path}\`.`);
+    }
+  }
+
   const syncedVersion = extractSyncedVersion(input.readmeEn);
   if (!syncedVersion) {
     errors.push("README.md is missing showcase watermark `<!-- owlgate:showcase-synced X.Y.Z -->`.");
@@ -375,7 +400,13 @@ function readLocalRepoDocsCheck(repoDir: string): DocsConsistencyResult {
   const coverRel = typeof manifest.cover?.path === "string" ? manifest.cover.path : "";
   const iconPng = iconRel && existsSync(join(repoDir, iconRel)) ? readFileSync(join(repoDir, iconRel)) : null;
   const coverPng = coverRel && existsSync(join(repoDir, coverRel)) ? readFileSync(join(repoDir, coverRel)) : null;
-  return checkDocsConsistency({ cliCommands, readmeEn, readmeZh, manifest, iconPng, coverPng });
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: repoDir, encoding: "utf8" }).split("\0");
+  const guides = {
+    architecture: readFileSync(join(repoDir, "ARCHITECTURE.md"), "utf8"),
+    gettingStarted: readFileSync(join(repoDir, "docs/guide/getting-started.md"), "utf8"),
+    files: new Set(files.filter((file) => file && existsSync(join(repoDir, file)))),
+  };
+  return checkDocsConsistency({ cliCommands, readmeEn, readmeZh, manifest, iconPng, coverPng, guides });
 }
 
 function computeMinorAgeDays(repoDir: string, syncedVersion: string | null, ref: string): number | null {

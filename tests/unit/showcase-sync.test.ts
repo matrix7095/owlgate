@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { runCli } from "../../src/apps/cli/index.js";
 import { CLI_COMMANDS } from "../../src/apps/cli/dispatch.js";
 import {
   checkDocsConsistency,
@@ -22,6 +23,19 @@ function makePngHeader(width: number, height: number): Buffer {
 }
 
 describe("tools/showcase-sync", () => {
+  it.each(["README.md", "README.zh-CN.md"])("checks the Quick Start argv against CLI help in %s", async (file) => {
+    const readme = readFileSync(join(process.cwd(), file), "utf8");
+    const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(readme);
+    const examples = block?.[1]?.split(/\r?\n/).filter((line) => line.startsWith("owlgate ")) ?? [];
+    expect(examples).toEqual(["owlgate init", "owlgate doctor", "owlgate policy test", "owlgate review", "owlgate why HEAD"]);
+    for (const line of examples) {
+      const [, cmd, ...args] = line.split(" ");
+      const result = await runCli([cmd!, ...args, "--help", "--json"]);
+      expect(result.output.command).toBe("help");
+      expect(Object.keys(result.output.data?.["commands"] as object)).toEqual([cmd]);
+    }
+  });
+
   it("extractCliCommandsFromDispatch matches runtime CLI_COMMANDS keys exactly", () => {
     const src = readFileSync(join(process.cwd(), "src/apps/cli/dispatch.ts"), "utf8");
     expect(extractCliCommandsFromDispatch(src)).toEqual(Object.keys(CLI_COMMANDS));
@@ -108,6 +122,11 @@ describe("tools/showcase-sync", () => {
   it("allows valid watermark to differ from package.json version (Version Packages compatibility)", () => {
     const res = checkDocsConsistency({
       cliCommands: ["init", "version"],
+      guides: {
+        architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`",
+        gettingStarted: "`owlgate init` and `owlgate --help`",
+        files: new Set(["src/apps/cli/index.ts"]),
+      },
       readmeEn: [
         "# OwlGate",
         "",

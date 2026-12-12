@@ -394,6 +394,11 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     };
     const res = checkDocsConsistency({
       cliCommands: ["init", "review"],
+      guides: {
+        architecture: "`owlgate submit` and `src/kernel/seams.ts` and `src/../outside.ts`",
+        gettingStarted: ["```sh", "owlgate verify-push", "```"].join("\n"),
+        files: new Set(["src/apps/cli/dispatch.ts"]),
+      },
       readmeEn: [
         "# OwlGate",
         "",
@@ -427,6 +432,9 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       coverPng: fakePng(800, 600),
     });
     expect(res.ok).toBe(false);
+    for (const stale of ["owlgate submit", "owlgate verify-push", "src/kernel/seams.ts", "src/../outside.ts"]) {
+      expect(res.errors.some((e) => e.includes(stale)), stale).toBe(true);
+    }
     expect(res.errors.some((e) => e.includes("README.md does not document CLI command `owlgate review`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("README.zh-CN.md does not document CLI command `owlgate review`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-cmd`"))).toBe(true);
