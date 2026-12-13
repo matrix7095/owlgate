@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   buildWorkerStartArgs,
   classifyReceipt,
@@ -32,14 +32,6 @@ import {
 import { CLI_VERSION } from "../../src/apps/cli/dispatch.js";
 import { failReview, reviewProgress, waitingProgress } from "../../src/apps/cli/commands/review-output.js";
 import type { OrcaPort, OrcaWorkerStartRequest } from "../../src/ports/orca.js";
-import {
-  cloneGitRepoTemplate,
-  commitAll,
-  commitTracked,
-  createGitRepoTemplate,
-  readHeadSha,
-  type GitRepoTemplate,
-} from "../helpers/git-template.js";
 
 const LOOP_CFG: ReviewLoopConfig = {
   arbitrateAfter: 3,
@@ -1638,39 +1630,33 @@ describe("Phase 3: SQLite v1 StorePort (src/adapters/sqlite/store.ts)", () => {
 });
 
 describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
-  let bugRepoTpl: GitRepoTemplate;
-  let bugRepoBaseSha = "";
-  let emptyRepoTpl: GitRepoTemplate;
-  let retryBaseTpl: GitRepoTemplate;
-
-  beforeAll(() => {
-    bugRepoTpl = createGitRepoTemplate({
-      prefix: "owlgate-review-e2e-tpl-",
-      files: { "app.ts": "export const x = 1;\n" },
-      setup: (tpl) => {
-        bugRepoBaseSha = readHeadSha(tpl)!;
-        execFileSync("git", ["checkout", "-b", "feat/bug"], { cwd: tpl, stdio: "ignore" });
-        writeFileSync(join(tpl, "app.ts"), "export const x = null!.toString();\n", "utf8");
-        commitTracked(tpl, "introduce bug");
-      },
-    });
-    emptyRepoTpl = createGitRepoTemplate({ prefix: "owlgate-review-empty-tpl-" });
-    retryBaseTpl = createGitRepoTemplate({
-      prefix: "owlgate-retry-base-tpl-",
-      files: { "app.ts": "export const v = 1;\n" },
-      commitMessage: "base",
-    });
-  });
-
+  let templateRepo: { dir: string; baseSha: string; headSha: string } | null = null;
   afterAll(() => {
-    bugRepoTpl?.cleanup();
-    emptyRepoTpl?.cleanup();
-    retryBaseTpl?.cleanup();
+    if (templateRepo) {
+      rmSync(templateRepo.dir, { recursive: true, force: true });
+      templateRepo = null;
+    }
   });
-
   function initRepo(): { dir: string; baseSha: string; headSha: string } {
-    const dir = cloneGitRepoTemplate(bugRepoTpl, { prefix: "owlgate-review-e2e-" });
-    return { dir, baseSha: bugRepoBaseSha, headSha: bugRepoTpl.headSha! };
+    if (!templateRepo) {
+      const tpl = mkdtempSync(join(tmpdir(), "owlgate-review-e2e-tpl-"));
+      execFileSync("git", ["init", "--template=", "-b", "main"], { cwd: tpl, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tpl });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: tpl });
+      writeFileSync(join(tpl, "app.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: tpl });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: tpl, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tpl, encoding: "utf8" }).trim();
+      execFileSync("git", ["checkout", "-b", "feat/bug"], { cwd: tpl, stdio: "ignore" });
+      writeFileSync(join(tpl, "app.ts"), "export const x = null!.toString();\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: tpl });
+      execFileSync("git", ["commit", "-m", "introduce bug"], { cwd: tpl, stdio: "ignore" });
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: tpl, encoding: "utf8" }).trim();
+      templateRepo = { dir: tpl, baseSha, headSha };
+    }
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-review-e2e-"));
+    cpSync(templateRepo.dir, dir, { recursive: true });
+    return { dir, baseSha: templateRepo.baseSha, headSha: templateRepo.headSha };
   }
 
   function extractConclusionPath(specPath: string): string {
@@ -1718,7 +1704,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         workerStart: async (req) => {
           startCalls.push(req);
           const conclusionPath = extractConclusionPath(req.specPath);
-          const curHead = readHeadSha(dir)!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
           if (nextMode === "block") {
             writeFileSync(conclusionPath, JSON.stringify(makeConclusion("BLOCK", curHead)), "utf8");
           } else if (nextMode === "pass") {
@@ -1780,7 +1766,9 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(retained).toEqual(["ctx_1"]);
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
-      const sha2 = commitTracked(dir, "fix bug");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix bug"], { cwd: dir, stdio: "ignore" });
+      const sha2 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
       nextMode = "pass";
 
       const r2 = await runCli(["review"], ctx);
@@ -1815,7 +1803,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       );
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'retry';\n", "utf8");
-      commitTracked(dir, "retry test");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "retry test"], { cwd: dir, stdio: "ignore" });
       nextMode = "invalid_once";
       stages.length = 0;
       const rRetry = await runCli(["review", "--json"], observed);
@@ -1903,7 +1892,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         workerStart: async (req) => {
           const specText = readFileSync(req.specPath, "utf8");
           const conclusionPath = extractConclusionPath(req.specPath);
-          const curHead = readHeadSha(dir)!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
           if (specText.includes("Review Task Metadata")) {
             reviewSpecs.push(specText);
@@ -2033,7 +2022,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(arbSpecs[0]).not.toContain("[F2]");
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
-      commitTracked(dir, "fix F1");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
       const r2 = await runCli(["review", "--json"], ctx);
       expect(r2.exitCode).toBe(0);
       expect(r2.output.data?.["verdict"]).toBe("PASS");
@@ -2062,7 +2052,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       }
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed-again';\n", "utf8");
-      commitTracked(dir, "follow-up");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "follow-up"], { cwd: dir, stdio: "ignore" });
       const r3 = await runCli(["review", "--json"], ctx);
       expect(r3.exitCode).toBe(0);
       expect(reviewSpecs[2]).toContain("Oracle Overruled Findings (Do Not Re-Raise)");
@@ -2083,7 +2074,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "app.ts"), "export const x = 'main-bug';\n", "utf8");
-      commitTracked(dir, "main commit 1");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "main commit 1"], { cwd: dir, stdio: "ignore" });
       const mainOriginalBase = execFileSync("git", ["rev-parse", "HEAD~1"], { cwd: dir, encoding: "utf8" }).trim();
       reviewCall = 0;
       const rMain1 = await runCli(["review", "--json"], ctx);
@@ -2091,7 +2083,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const mainCaseId = String(rMain1.output.data?.["caseId"]);
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'main-fix';\n", "utf8");
-      commitTracked(dir, "main follow-up fix");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "main follow-up fix"], { cwd: dir, stdio: "ignore" });
       reviewCall = 2;
       const rMain2 = await runCli(["review", "--json"], ctx);
       expect(rMain2.exitCode).toBe(0);
@@ -2101,7 +2094,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "-b", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "feature.ts"), "export const f = 1;\n", "utf8");
-      commitAll(dir, "feature work");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feature work"], { cwd: dir, stdio: "ignore" });
       reviewCall = 0;
       const rFeat1 = await runCli(["review", "--json"], ctx);
       expect(rFeat1.exitCode).toBe(1);
@@ -2109,7 +2103,9 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "upstream.ts"), "export const up = 1;\n", "utf8");
-      const updatedMainSha = commitAll(dir, "upstream main commit");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "upstream main commit"], { cwd: dir, stdio: "ignore" });
+      const updatedMainSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       execFileSync("git", ["checkout", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
@@ -2127,10 +2123,11 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "other.ts"), "export const other = 42;\n", "utf8");
-      commitAll(dir, "unrelated main commit");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "unrelated main commit"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["checkout", "feat/merge-main"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
-      const mergedSha = readHeadSha(dir)!;
+      const mergedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       const pushedShas = new Set<string>();
       const strictForge = {
@@ -2172,17 +2169,22 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
   }, 60_000);
 
   it("enforces Round 2+ convergence freeze end-to-end and downgrades promoted non-blockers and untouched-file blockers to PASS", async () => {
-    const dir = cloneGitRepoTemplate(emptyRepoTpl, { prefix: "owlgate-r2-freeze-" });
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-r2-freeze-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-r2-freeze-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
     try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
       writeFileSync(join(dir, "app.ts"), "export const a = 1;\n", "utf8");
       writeFileSync(join(dir, "untouched.ts"), "export const u = 1;\n", "utf8");
-      commitAll(dir, "base");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["checkout", "-b", "feat/freeze-e2e"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "app.ts"), "export const a = 2;\n", "utf8");
       writeFileSync(join(dir, "untouched.ts"), "export const u = 2;\n", "utf8");
-      commitTracked(dir, "feat work");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feat work"], { cwd: dir, stdio: "ignore" });
 
       let callNum = 0;
       const seenSpecs: string[] = [];
@@ -2205,7 +2207,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
           seenSpecs.push(spec);
           const m = /conclusion_path:\s*`([^`]+)`/.exec(spec);
           const conclusionPath = m![1]!;
-          const curHead = readHeadSha(dir)!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
           if (callNum === 1) {
             writeFileSync(
               conclusionPath,
@@ -2308,7 +2310,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(seenSpecs[0]).toContain("+export const a = 2;");
 
       writeFileSync(join(dir, "app.ts"), "export const a = 3;\n", "utf8");
-      commitTracked(dir, "fix F1");
+      execFileSync("git", ["add", "app.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
 
       const r2 = await runCli(["review", "--json"], ctx);
       expect(r2.exitCode).toBe(0);
@@ -2341,20 +2344,27 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
   });
 
   it("preserves block continuity and overruled rulings across origin/main merge, restores block on dispatch_failed, scopes post-PASS follow-ups incrementally, and honors renamed-branch lineage guard", async () => {
-    const dir = cloneGitRepoTemplate(emptyRepoTpl, { prefix: "owlgate-multi-wt-" });
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-multi-wt-"));
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-multi-wt-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
 
     try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
       writeFileSync(join(dir, "feature.ts"), "export const v = 1;\n", "utf8");
       writeFileSync(join(dir, "passed.ts"), "export const p = 1;\n", "utf8");
       writeFileSync(join(dir, "upstream.ts"), "export const up = 1;\n", "utf8");
-      const base1 = commitAll(dir, "init");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "ignore" });
+      const base1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       execFileSync("git", ["checkout", "-b", "matrix7095/fish-temp"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "feature.ts"), "export const v = 2;\n", "utf8");
       writeFileSync(join(dir, "passed.ts"), "export const p = 2;\n", "utf8");
-      const feat1 = commitTracked(dir, "feat initial");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "feat initial"], { cwd: dir, stdio: "ignore" });
+      const feat1 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       const repoSlug = `local/${basename(dir)}`;
       const planFile = join(stateDir, "approved-plan.md");
@@ -2439,7 +2449,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
             };
           }
           const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
-          const curHead = readHeadSha(dir)!;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
           if (mode === "block_r1") {
             writeFileSync(
               conclusionPath,
@@ -2525,7 +2535,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["branch", "-m", "matrix7095/fish-temp", "matrix7095/feat-deterministic"], { cwd: dir });
       writeFileSync(join(dir, "feature.ts"), "export const v = 20;\n", "utf8");
-      commitTracked(dir, "update feature after branch rename");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "update feature after branch rename"], { cwd: dir, stdio: "ignore" });
 
       mode = "block_r1";
       const r1 = await runCli(["review", "--json"], ctx);
@@ -2538,12 +2549,15 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "upstream.ts"), "export const up = 99;\n", "utf8");
-      const base2 = commitTracked(dir, "other worktree PR");
+      execFileSync("git", ["add", "upstream.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "other worktree PR"], { cwd: dir, stdio: "ignore" });
+      const base2 = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       execFileSync("git", ["checkout", "matrix7095/feat-deterministic"], { cwd: dir, stdio: "ignore" });
       execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "feature.ts"), "export const v = 3;\n", "utf8");
-      commitTracked(dir, "fix F1 after main merge");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "fix F1 after main merge"], { cwd: dir, stdio: "ignore" });
 
       mode = "dispatch_fail";
       const r2Fail = await runCli(["review", "--json"], ctx);
@@ -2577,7 +2591,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       }
 
       writeFileSync(join(dir, "feature.ts"), "export const v = 4;\n", "utf8");
-      commitTracked(dir, "follow-up tweak to feature.ts only");
+      execFileSync("git", ["add", "feature.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "follow-up tweak to feature.ts only"], { cwd: dir, stdio: "ignore" });
 
       mode = "followup_untouched_block";
       const rFollow = await runCli(["review", "--json"], ctx);
@@ -2593,7 +2608,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       execFileSync("git", ["checkout", "-b", "matrix7095/new-sibling-branch", base2], { cwd: dir, stdio: "ignore" });
       writeFileSync(join(dir, "upstream.ts"), "export const up = 100;\n", "utf8");
-      commitTracked(dir, "independent sibling branch");
+      execFileSync("git", ["add", "upstream.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "independent sibling branch"], { cwd: dir, stdio: "ignore" });
       mode = "pass_r2";
       const rSib = await runCli(["review", "--json"], ctx);
       expect(rSib.exitCode).toBe(0);
@@ -2608,16 +2624,23 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
   it("allocates a fresh retryRequestId when retrying a restored blocked round after dispatch_failed or timeout with retry-request caching", async () => {
     for (const failMode of ["dispatch_failed", "timeout"] as const) {
-      const dir = cloneGitRepoTemplate(retryBaseTpl, { prefix: `owlgate-retry-id-${failMode}-` });
+      const dir = mkdtempSync(join(tmpdir(), `owlgate-retry-id-${failMode}-`));
       const stateDir = mkdtempSync(join(tmpdir(), `owlgate-retry-id-${failMode}-state-`));
       const dbPath = join(stateDir, "owlgate.v1.sqlite");
 
       try {
-        const baseSha = retryBaseTpl.headSha!;
+        execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+        writeFileSync(join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+        execFileSync("git", ["add", "."], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
+        const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
         execFileSync("git", ["checkout", "-b", `feat/retry-${failMode}`], { cwd: dir, stdio: "ignore" });
         writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
-        commitTracked(dir, "initial change");
+        execFileSync("git", ["add", "."], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "initial change"], { cwd: dir, stdio: "ignore" });
 
         const cachedByRequestId = new Map<string, Awaited<ReturnType<NonNullable<OrcaPort["workerStart"]>>>>();
         const requestIds: string[] = [];
@@ -2661,7 +2684,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
             const spec = readFileSync(req.specPath, "utf8");
             const conclusionPath = /conclusion_path:\s*`([^`]+)`/.exec(spec)![1]!;
-            const curHead = readHeadSha(dir)!;
+            const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
             let receipt: Awaited<ReturnType<NonNullable<OrcaPort["workerStart"]>>>;
             if (phase === "r1_block") {
@@ -2755,7 +2778,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         const caseId = String(r1.output.data?.["caseId"]);
 
         writeFileSync(join(dir, "app.ts"), "export const v = 3;\n", "utf8");
-        commitTracked(dir, "fix F1");
+        execFileSync("git", ["add", "app.ts"], { cwd: dir });
+        execFileSync("git", ["commit", "-m", "fix F1"], { cwd: dir, stdio: "ignore" });
 
         phase = "r2_fail";
         const r2FailArgs =
