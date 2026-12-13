@@ -102,7 +102,8 @@ describe("worktree-badge-service single-pass reconcile & shared resolver", () =>
       });
       resolveOrca.mockReturnValue(orca);
 
-      expect(await reconcileWorktreeBadgesIfNeeded(store, resolveOrca, { nowMs })).toBe(1);
+      // wt-s2 has no Orca record and no directory on disk, so its lease is dropped too
+      expect(await reconcileWorktreeBadgesIfNeeded(store, resolveOrca, { nowMs })).toBe(2);
       expect(listSpy).toHaveBeenCalledTimes(1);
       // 2 unique caseIds (rev-running + rev-shared) across 4 leases
       expect(getCaseSpy).toHaveBeenCalledTimes(2);

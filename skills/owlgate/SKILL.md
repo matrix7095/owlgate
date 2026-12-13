@@ -32,7 +32,7 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
      ```bash
      owlgate review
      ```
-   - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (reuses the same Reviewer terminal via `--terminal`).
+   - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (starts a fresh Reviewer with the prior blockers and the incremental diff).
    - On `PASS` (exit `0`): writes `owlgate/review = success` on GitHub/GitLab/Gitea and closes the review tab (preserving Orca session history).
    - If you disagree with a finding:
      ```bash

@@ -8,6 +8,7 @@ import type {
   HostApiProjectRow, HostApiSyncTerminalHandle, HostApiWorkspaceRow, InFlightSyncTerminal, NoPairedCache,
   PersistedEnvWorktree, RepoOptionView, StatusSession, SyncTerminalHandle,
 } from "./types.js";
+import { SYNC_TERMINAL_IDLE_MS } from "./types.js";
 
 export const resolvePluginRoot = (): string => {
   const c = fileURLToPath(import.meta.url);
@@ -64,6 +65,7 @@ export const hostApiSyncTerminals = new Map<string, HostApiSyncTerminalHandle>()
 export const envStatusTerminals = new Map<string, SyncTerminalHandle>();
 export const hostStatusTerminals = new Map<string, HostApiSyncTerminalHandle>();
 export const statusSessions = new Map<string, StatusSession>();
+const syncIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 export const statusCapabilities = new Map<string, { identity: string; retryAt: number }>();
 export const inFlightSyncTerminals = new Map<string, InFlightSyncTerminal>();
 export const inFlightHostApiTerminals = new Map<string, { readonly terminalId: string; readonly hostApi: HostApiBridge }>();
@@ -129,6 +131,8 @@ export async function clearSyncTerminals(opts: { readonly close?: boolean; reado
   inFlightReadOnlyEnvCommands.clear();
   for (const session of statusSessions.values()) clearTimeout(session.expiry);
   statusSessions.clear();
+  for (const timer of syncIdleTimers.values()) clearTimeout(timer);
+  syncIdleTimers.clear();
   if (opts.deactivate) {
     envState.syncTransportDeactivated = true;
     for (const entry of activeExecControllers) if (entry.epoch <= prevEpoch) entry.controller.abort();
@@ -172,7 +176,21 @@ export function closeStatusSession(envName: string): void {
 export function closeSyncTerminalForEnv(envName: string): void {
   closeStatusSession(envName);
   statusCapabilities.delete(envName);
+  clearTimeout(syncIdleTimers.get(envName));
+  syncIdleTimers.delete(envName);
   closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
+}
+
+export function touchSyncTerminalIdle(envName: string): void {
+  clearTimeout(syncIdleTimers.get(envName));
+  const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+    if (syncIdleTimers.get(envName) !== timer) return;
+    if (envCommandQueues.get(envName)?.running) { touchSyncTerminalIdle(envName); return; }
+    syncIdleTimers.delete(envName);
+    closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
+  }, SYNC_TERMINAL_IDLE_MS);
+  timer.unref?.();
+  syncIdleTimers.set(envName, timer);
 }
 
 export function invalidateHostApiWorkspaceCache(): void { envState.hostApiWorkspaceCacheEpoch += 1; }

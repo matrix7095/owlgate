@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runGit } from "../../src/adapters/git/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { evaluateToolBeforeHook } from "../../src/apps/plugin/hook.js";
@@ -56,6 +56,8 @@ import {
   type RunOrcaJsonFn,
 } from "../../src/apps/plugin/orca-env.js";
 import { buildPairedEnvSnapshot, clearRemoteRootProbeCache, installRemoteCli, type RemoteHostOps } from "../../src/apps/plugin/remote-host-service.js";
+import { envCommandQueues, envSyncTerminals, touchSyncTerminalIdle } from "../../src/apps/plugin/orca-env/state.js";
+import { SYNC_TERMINAL_IDLE_MS } from "../../src/apps/plugin/orca-env/types.js";
 import {
   loadLocalScopedPolicy,
   mergeScopedPolicyOverlays,
@@ -8392,7 +8394,9 @@ if (args[0] === "worktree" && args[1] === "list") {
                   { handle: "t-active-sync", title: "[owlgate · sync]" },
                   { handle: "t-old-1", title: "[owlgate · sync]" },
                   { handle: "t-old-2", title: "[owlgate · models]" },
-                  { handle: "t-install", title: "[owlgate · install]" },
+                  { handle: "t-install", title: "[owlgate · install]", preview: "@@OG-INSTALL-READY" },
+                  { handle: "t-install-done", title: "[owlgate · install]", preview: "$ . '/tmp/orca-launch.sh'\n@@OG-INSTALL-READY\n@@OG-INSTALL-OK\nuser@host:~$" },
+                  { handle: "t-install-err", title: "[owlgate · install]", preview: "@@OG-INSTALL-ERR Node >= 24 required\nuser@host:~$" },
                 ],
               },
             };
@@ -8401,11 +8405,37 @@ if (args[0] === "worktree" && args[1] === "list") {
           return { ok: true };
         },
       });
-      expect(count).toBe(2);
-      expect(directClosed.sort()).toEqual(["t-old-1", "t-old-2"]);
+      expect(count).toBe(4);
+      expect(directClosed.sort()).toEqual(["t-install-done", "t-install-err", "t-old-1", "t-old-2"]);
     } finally {
       clearOrcaEnvCaches();
       await clearSyncTerminals({ close: false });
+    }
+  });
+
+  it("closes an idle cached sync terminal after SYNC_TERMINAL_IDLE_MS, but not while the env queue is busy", () => {
+    vi.useFakeTimers();
+    const closed: string[] = [];
+    const runJson: RunOrcaJsonFn = async (_bin, args) => {
+      if (args[1] === "close") closed.push(args[args.indexOf("--terminal") + 1] ?? "");
+      return { ok: true };
+    };
+    try {
+      envSyncTerminals.set("IdleBox", { handle: "t-idle", selector: "path:/w", isWindows: false, orcaBin: "orca", runJson, cursor: 3 });
+      envCommandQueues.set("IdleBox", { running: true, high: [], low: [] });
+      touchSyncTerminalIdle("IdleBox");
+      vi.advanceTimersByTime(SYNC_TERMINAL_IDLE_MS);
+      expect(closed).toEqual([]);
+      envCommandQueues.delete("IdleBox");
+      vi.advanceTimersByTime(SYNC_TERMINAL_IDLE_MS - 1);
+      expect(closed).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(closed).toEqual(["t-idle"]);
+      expect(envSyncTerminals.has("IdleBox")).toBe(false);
+    } finally {
+      envSyncTerminals.delete("IdleBox");
+      envCommandQueues.delete("IdleBox");
+      vi.useRealTimers();
     }
   });
 

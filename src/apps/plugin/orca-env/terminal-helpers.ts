@@ -7,7 +7,7 @@ import {
   trackCreate, trimOpt, withCallTimeout,
 } from "./state.js";
 import {
-  HANDLE_GONE_CODE_RE, HANDLE_GONE_MSG_RE, MANAGED_SYNC_TITLES, MAX_TERMINAL_LINES,
+  HANDLE_GONE_CODE_RE, HANDLE_GONE_MSG_RE, INSTALL_ERR_RE, INSTALL_OK_RE, INSTALL_TITLE, MANAGED_SYNC_TITLES, MAX_TERMINAL_LINES,
   type PersistedEnvWorktree, type RunOrcaJsonFn, type TerminalReadResult,
 } from "./types.js";
 
@@ -38,7 +38,9 @@ export async function sweepOrphanSyncTerminals(
     for (const item of rows) {
       if (!isPlainObject(item)) continue;
       const [h, title] = [trimOpt(item["handle"]) ?? "", trimOpt(item["title"]) ?? ""];
-      if (!h || !MANAGED_SYNC_TITLES.has(title)) continue;
+      const installDone = title === INSTALL_TITLE && typeof item["preview"] === "string"
+        && item["preview"].split(/\r?\n/).some((l) => INSTALL_OK_RE.test(l.trim()) || INSTALL_ERR_RE.test(l.trim()));
+      if (!h || !(MANAGED_SYNC_TITLES.has(title) || installDone)) continue;
       if (h === keepHandle || h === curActive || inFlightSyncTerminals.has(h)) continue;
       if (h === envStatusTerminals.get(envName)?.handle || h === hostStatusTerminals.get(envName)?.terminalId || inFlightHostApiTerminals.has(h)) continue;
       staleHandles.push(h);

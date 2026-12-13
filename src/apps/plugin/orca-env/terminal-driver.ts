@@ -5,7 +5,7 @@ import {
   computePollSleepMs, envProjectSetupsCache, envState, envStatusTerminals, envSyncTerminals,
   envWorktreeCache, hostApiSendTextUnsupported, hostApiSyncTerminals, hostStatusTerminals,
   inFlightHostApiTerminals, inFlightSyncTerminals, invalidateHostApiWorkspaceCache, isSyncAborted,
-  sleep, subTermArgs, sweptOrphanEpochs, trackClose, trackCreate, trimOpt, withCallTimeout,
+  sleep, subTermArgs, sweptOrphanEpochs, touchSyncTerminalIdle, trackClose, trackCreate, trimOpt, withCallTimeout,
 } from "./state.js";
 import {
   createTrackedSubprocessTerminal, extractRateLimitRetryAfterMs, isConfirmedHandleGoneError,
@@ -96,7 +96,7 @@ export function runPairedTerminalOnce(
     return {
       abortBeforeCreateMsg: `Plugin unloaded; cancelled opening terminal on ${envName}.`,
       abortAfterCreateMsg: `Plugin unloaded; closed terminal on ${envName}.`,
-      getCached: () => { const c = opts.reuse ? cache.get(envName) : undefined; return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null; },
+      getCached: () => { const c = opts.reuse ? cache.get(envName) : undefined; if (c && !opts.statusToken) touchSyncTerminalIdle(envName); return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null; },
       evictCached: (h) => { cache.delete(envName); closeHandle(h); },
       sendCached: async (h) => {
         let sendAttempted = false;
@@ -166,6 +166,7 @@ export function runPairedTerminalOnce(
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
         cache.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor });
+        if (!opts.statusToken) touchSyncTerminalIdle(envName);
         const shouldSweep = opts.sweepOrphans ?? true;
         if (shouldSweep && sweptOrphanEpochs.get(envName) !== startEpoch) {
           sweptOrphanEpochs.set(envName, startEpoch);
@@ -233,7 +234,7 @@ export function runPairedTerminalViaHostApi(
     return {
       abortBeforeCreateMsg: "Plugin unloaded; cancelled opening remote terminal.", abortAfterCreateMsg: "Plugin unloaded; closed remote terminal.",
       checkAvailable: () => (!hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: true } : null),
-      getCached: () => { const c = opts.reuse ? cache.get(envName) : undefined; return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null; },
+      getCached: () => { const c = opts.reuse ? cache.get(envName) : undefined; if (c && !opts.statusToken) touchSyncTerminalIdle(envName); return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null; },
       evictCached: (tid) => { cache.delete(envName); closeTerm(tid); },
       sendCached: (tid) => attemptSendText(tid, true),
       create: async () => {
@@ -294,7 +295,7 @@ export function runPairedTerminalViaHostApi(
           pollAttempt += 1;
         }
       },
-      saveReusable: (terminalId) => { inFlightHostApiTerminals.delete(terminalId); cache.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi }); },
+      saveReusable: (terminalId) => { inFlightHostApiTerminals.delete(terminalId); cache.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi }); if (!opts.statusToken) touchSyncTerminalIdle(envName); },
       cleanup: (terminalId, reusing, aborted) => { if (cache.get(envName)?.terminalId === terminalId) cache.delete(envName); if (terminalId && (inFlightHostApiTerminals.has(terminalId) || (reusing && !aborted))) closeTerm(terminalId); },
       closeIfInFlight: (terminalId) => { if (inFlightHostApiTerminals.has(terminalId)) closeTerm(terminalId); },
     };

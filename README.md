@@ -15,7 +15,7 @@ OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR m
 | Role | Responsibility | Model Selection | Session Lifecycle |
 |---|---|---|---|
 | **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` honoring `cross_family.oracle` (`prefer_cross` default, default effort `xhigh`) and quota floors | One session per question/case |
-| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) and quota floors | Reused per branch via `--terminal` until `rotate_after_rounds` / `rotate_after_tokens`, closed on `PASS` |
+| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) and quota floors | Released when each round settles (`PASS` or `BLOCK`); the next round starts a fresh reviewer with re-review context. Kept open only for a reviewer question |
 
 ## Composable Rubrics
 

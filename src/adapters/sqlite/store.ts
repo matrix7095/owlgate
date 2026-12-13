@@ -21,6 +21,14 @@ export const defaultV1StateDir = (env: Readonly<Record<string, string | undefine
 export const defaultV1DbPath = (env: Readonly<Record<string, string | undefined>> = process.env): string =>
   env["OWLGATE_V1_DB_PATH"]?.trim() || join(defaultV1StateDir(env), "owlgate.v1.sqlite");
 
+export function resolveV1StateDir(ctx: { readonly stateDir?: string | undefined; readonly v1DbPath?: string | undefined; readonly env?: Readonly<Record<string, string | undefined>> | undefined }): string {
+  const env = ctx.env ?? process.env;
+  if (ctx.stateDir) return ctx.stateDir;
+  if (env["OWLGATE_STATE_DIR"]?.trim()) return env["OWLGATE_STATE_DIR"].trim();
+  const db = ctx.v1DbPath?.trim();
+  return db && db !== ":memory:" && db !== env["OWLGATE_V1_DB_PATH"]?.trim() ? dirname(db) : defaultV1StateDir(env);
+}
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
   case_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('reviewer','oracle')), kind TEXT NOT NULL,

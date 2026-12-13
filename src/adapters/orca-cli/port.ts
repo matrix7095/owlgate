@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { promisify } from "node:util";
 import type { OrcaAgentInfo, OrcaAgentQuotaSnapshot, OrcaCheckMessagesRequest, OrcaCheckMessagesResult, OrcaCloseTerminalResult, OrcaInboxMessage, OrcaModelInfo, OrcaPort, OrcaSendMessageRequest, OrcaSendMessageResult, OrcaTerminalInfo, OrcaWorkerReadRequest, OrcaWorkerReadResult, OrcaWorkerReleaseRequest, OrcaWorkerReleaseResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorkerStopRequest, OrcaWorkerStopResult, OrcaWorktreeAgent, OrcaWorktreeDisplayInfo, OrcaWorktreeDisplayUpdateRequest } from "../../ports/orca.js";
 import { parseAgentModels, parseInstalledAgents, parseOrcaRateLimits, parseWorktreeAgents, resolveOrcaCliBin } from "./index.js";
@@ -57,7 +58,8 @@ export class OrcaCliPort implements OrcaPort {
 
   private async run(args: readonly string[], opts: { readonly cwd?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal } = {}): Promise<ExecOutcome> {
     try {
-      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15_000 });
+      const cwd = opts.cwd ?? this.defaultCwd;
+      const { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: false, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: true, cwd: cwd && existsSync(cwd) ? cwd : undefined, timeout: opts.timeoutMs ?? 15_000 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: false };
     } catch (err) {
       const e = err as { stdout?: unknown; stderr?: unknown; code?: unknown; signal?: NodeJS.Signals | null; killed?: boolean };
@@ -210,6 +212,9 @@ export class OrcaCliPort implements OrcaPort {
   stopOnExit(dispatchId: string): void {
     spawnSync(this.cliBin, buildWorkerStopArgs({ dispatchId }), {
       cwd: this.defaultCwd, stdio: "ignore", windowsHide: true, timeout: 5000, killSignal: "SIGKILL",
+    });
+    spawnSync(this.cliBin, buildWorkerReleaseArgs({ dispatchId }), {
+      cwd: this.defaultCwd, stdio: "ignore", windowsHide: true, timeout: 3000, killSignal: "SIGKILL",
     });
   }
 

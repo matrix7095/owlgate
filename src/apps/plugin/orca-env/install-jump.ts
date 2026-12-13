@@ -14,7 +14,7 @@ import {
 import { createTrackedSubprocessTerminal, pollSubprocessTerminal } from "./terminal-helpers.js";
 import {
   BUNDLED_CLI_OPTIONAL_FILES, BUNDLED_CLI_REQUIRED_FILES, INSTALL_ERR_RE, INSTALL_OK_RE,
-  INSTALL_READY_MARKER, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER, SAFE_RESUME_SESSION_ID_RE,
+  INSTALL_READY_MARKER, INSTALL_TITLE, PAYLOAD_BEGIN_MARKER, PAYLOAD_END_MARKER, SAFE_RESUME_SESSION_ID_RE,
   SHA256_HEX_RE, type BundledCliPayload, type RunOrcaJsonFn,
 } from "./types.js";
 import { resolvePairedEnvWorktreeAsync } from "./worktrees.js";
@@ -139,7 +139,7 @@ export async function installCliOnPairedEnv(
     try {
       const createBudget = deadline - Date.now();
       if (createBudget <= 0) return { ok: false, message: m.worker_remote_cli_install_timeout({ envName }, o) };
-      handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: "[owlgate · install]", command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12_000, createBudget), runJson: runOrcaJsonAsync });
+      handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: INSTALL_TITLE, command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12_000, createBudget), runJson: runOrcaJsonAsync });
     } catch (err) { envWorktreeCache.delete(envName); return { ok: false, message: m.worker_remote_cli_open_term_failed({ envName, detail: extractExecErrorDetail(err) }, o) }; }
     if (!handle) { envWorktreeCache.delete(envName); return { ok: false, message: m.worker_remote_cli_no_handle({ envName }, o) }; }
 

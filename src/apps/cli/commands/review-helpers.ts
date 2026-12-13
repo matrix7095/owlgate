@@ -15,6 +15,7 @@ import {
 } from "../../../adapters/git/index.js";
 import { deriveRetryRequestUUID, discoverOrcaModelCatalog, fetchOrcaRateLimits, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { parseRoundResultJson } from "../../../kernel/case-summary.js";
 import {
   formatOrcaSessionHandle, isOrcaSessionHandle, matchesOrcaSessionAgent, parseOrcaSessionHandle,
 } from "../../../kernel/orca-handle.js";
@@ -267,11 +268,12 @@ export async function teardownWorker(
   const ids = uniqueNonEmptyIds([...input.dispatchIds, ...(input.activeDispatchId ? [input.activeDispatchId] : [])]);
   const releaseSettled = async (): Promise<boolean> => {
     if (!orca.workerRelease || ids.length === 0) return false;
+    let released = false;
     for (const dispatchId of ids) {
       const res = await orca.workerRelease({ dispatchId }).catch(() => null);
-      if (res?.ok && res.state && RELEASED_STATES.has(res.state)) return true;
+      if (res?.ok && res.state && RELEASED_STATES.has(res.state)) released = true;
     }
-    return false;
+    return released;
   };
   if (input.settled) {
     if (await releaseSettled()) return;
@@ -306,9 +308,24 @@ export async function teardownAndDrainWorker(
   }
 }
 
-export async function closeCaseLastTerminal(store: SqliteV1Store, orca: OrcaPort, caseId: string): Promise<void> {
-  const handle = store.listRounds(caseId).at(-1)?.terminalHandle ?? null;
-  if (handle) await teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, handle), terminalHandle: handle, settled: false });
+export async function closeCaseTerminals(store: SqliteV1Store, orca: OrcaPort, caseId: string, extraDispatchIds: readonly string[] = []): Promise<void> {
+  const byHandle = new Map<string, RoundRecord[]>();
+  let lastHandle: string | undefined;
+  for (const r of store.listRounds(caseId)) {
+    if (!r.terminalHandle) continue;
+    lastHandle = r.terminalHandle;
+    const list = byHandle.get(r.terminalHandle);
+    if (list) list.push(r);
+    else byHandle.set(r.terminalHandle, [r]);
+  }
+  for (const [handle, rounds] of byHandle) {
+    const settled = rounds.every((r) => r.endedAt)
+      && !rounds.some((r) => parseRoundResultJson(r.result)?.["attention"] === "reviewer_question");
+    await teardownWorker(orca, {
+      dispatchIds: collectTerminalDispatchIds(store, caseId, handle, handle === lastHandle ? extraDispatchIds : []),
+      terminalHandle: handle, settled,
+    });
+  }
 }
 
 const CLOSED_WORKER_STATES = new Set(["closed", "stopped", "exited", "released"]);
@@ -484,6 +501,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       orca: input.orca, dispatchId, runId: activeRunId, repoRoot: input.repoRoot, headSha: input.headSha ?? "",
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
     }).finally(async () => { process.off("exit", onExit); controller.abort(); await watcher; });
+    if (poll.kind === "settled") await drain();
     const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord);
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
     const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;

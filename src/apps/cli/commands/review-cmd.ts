@@ -7,7 +7,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
-import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
@@ -30,7 +30,7 @@ import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { failReview, FIX_BLOCKERS, reviewProgress, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
-  closeCaseLastTerminal, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
+  closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveReviewBaseDetails, runWorkerSessionLoop, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, writeCommitStatusSafe,
@@ -136,7 +136,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const existing = s.findLatestCase({ role: "reviewer", kind: "review", repo, branch });
       const caseId = existing?.caseId ?? `rev-${randomUUID().slice(0, 8)}`, skipDesc = `User skipped: ${skipReason!}`;
       recordInstant(caseId, "skipped", (existing?.round ?? 0) + 1, headSha, skipDesc, { from: existing, result: JSON.stringify({ skipped: true, reason: skipReason }) });
-      if (existing) await closeCaseLastTerminal(s, orca, existing.caseId);
+      if (existing) await closeCaseTerminals(s, orca, existing.caseId);
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", skipDesc);
       return { ...okOutput("review", { caseId, status: "skipped", headSha, description: skipDesc, forgeStatus }), plainText: `owlgate review: ${skipDesc} (${caseId}, ${headSha.slice(0, 7)})\n` };
     }
@@ -182,7 +182,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
 
     if (preDecision.action === "skip" || preDecision.action === "human") {
       const s = ensureRecoveredStore(), nextRound = (reusableCase?.round ?? 0) + 1;
-      if (latestBranchCase?.status === "block" && !reusableCase) await closeCaseLastTerminal(s, orca, latestBranchCase.caseId);
+      if (latestBranchCase?.status === "block") await closeCaseTerminals(s, orca, latestBranchCase.caseId);
       if (preDecision.action === "skip") {
         const desc = `Policy skip: ${preDecision.reason}`;
         recordInstant(caseId, "skipped", nextRound, headSha, desc, { baseSha, from: reusableCase, now, ruleIndex: preDecision.ruleIndex, result: JSON.stringify({ skipped: true, policySkip: true }) });
@@ -229,7 +229,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     if (!canDispatch) return (await trySyncExisting("ruleIndex" in preDecision ? preDecision.ruleIndex : null)) ?? failReview("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG, 2);
 
     const store = ensureRecoveredStore();
-    if (latestBranchCase?.status === "block" && !reusableCase) await closeCaseLastTerminal(store, orca, latestBranchCase.caseId);
+    if (latestBranchCase?.status === "block" && !reusableCase) await closeCaseTerminals(store, orca, latestBranchCase.caseId);
     progress(`Checking models for ${changedPaths.length} changed file(s) at ${headSha.slice(0, 7)}`);
     const [available, { authorAgent, authorFamily }] = await Promise.all([listAvailableModels(orca), resolveAuthor({ ...ctx, orca }, explicitFrom)]);
     const lastRound = reusableCase ? (store.listRounds(reusableCase.caseId).at(-1) ?? null) : null;
@@ -275,7 +275,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       await teardownWorker(orca, { dispatchIds: reusableCase ? collectTerminalDispatchIds(store, reusableCase.caseId, startStep.action.closePreviousTerminal) : [], terminalHandle: startStep.action.closePreviousTerminal, settled: false });
     }
 
-    const stateDir = ctx.stateDir ?? defaultV1StateDir(), template = loadReviewerPromptTemplate(repoRoot);
+    const stateDir = resolveV1StateDir(ctx), template = loadReviewerPromptTemplate(repoRoot);
     let initialDiff: string | null = null, incrementalDiff: string | null = null, incrementalChangedFiles: readonly string[] = [];
     let incrementalScope = false, effectiveLastReviewedSha: string | null = reusableCase?.lastReviewedSha ?? null;
     if (reusableCase?.lastReviewedSha && reusableCase.lastReviewedSha !== headSha) {
@@ -460,14 +460,13 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
           }
         : conclusion;
       store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
-      if ("closeTerminal" in verdictStep.action && !verdictStep.action.closeTerminal) await retainReviewer(session.dispatchId);
 
       const baseData = {
         caseId, round, headSha, summary: conclusion.summary, findings: conclusion.findings, resolvedPriorIds: conclusion.resolved_prior_ids,
         agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, crossFamily: decision.pick.crossFamily,
         terminalHandle: activeTerminal, reusedSession: isReuse, scope,
       };
-      const closeSettled = () => teardownWorker(orca, { dispatchIds: collectTerminalDispatchIds(store, caseId, activeTerminal, session.ownedDispatchIds), terminalHandle: activeTerminal, settled: true });
+      const closeSettled = () => closeCaseTerminals(store, orca, caseId, session.ownedDispatchIds);
 
       if (verdictStep.action.kind === "pass") {
         store.upsertCase({ ...caseBaseRecord, status: "pass", lastReviewedSha: headSha, updatedAt: endIso });
@@ -495,6 +494,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       store.upsertCase({ ...caseBaseRecord, status: "block", lastReviewedSha: headSha, updatedAt: endIso });
       if (verdictStep.action.kind === "trigger_arbitration") {
         progress("Requesting Oracle arbitration");
+        if (verdictStep.action.closeTerminal) await closeSettled();
         const arb = await runOracleArbitration({
           reviewCaseId: caseId, repoRoot, trigger: "auto_arbitrate", store, orca, forge, isFakeOrca: isFake,
           fromTerminal, stateDir, authorFamily, cliVersion, ...(ctx.env ? { env: ctx.env } : {}), timeoutMinutes,
@@ -524,7 +524,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       forgeFinalized = true;
       await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: "clear", round }).catch(() => {});
       badgeSettled = true;
-      if (orca.renameTerminal && !isOrcaSessionHandle(activeTerminal)) await orca.renameTerminal(activeTerminal, formatWorkerTerminalTitle("review", round, "block")).catch(() => {});
+      if ("closeTerminal" in verdictStep.action && verdictStep.action.closeTerminal) await closeSettled();
       return {
         exitCode: 1,
         output: okOutput("review", { ...baseData, verdict: "BLOCK", arbitrationPending: false, forgeStatus, recovery: FIX_BLOCKERS, skipCommand: SKIP_ESCAPE_COMMAND }).output,

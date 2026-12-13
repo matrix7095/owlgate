@@ -138,9 +138,9 @@ export function stepReviewLoop(state: ReviewState, event: ReviewLoopEvent, cfg: 
       }
       if (state.round >= cfg.maxRounds) return escalate(updated, `reached max_rounds (${cfg.maxRounds}) with remaining blockers`);
       if (shouldAutoArbitrateRound(state.round, state.arbitrations, cfg)) {
-        return { nextState: updated, action: { kind: "trigger_arbitration", exitCode: 1, closeTerminal: false, reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds` } };
+        return { nextState: updated, action: { kind: "trigger_arbitration", exitCode: 1, closeTerminal: true, reason: `reached arbitrate_after (${cfg.arbitrateAfter}) consecutive BLOCK rounds` } };
       }
-      return { nextState: updated, action: { kind: "block", exitCode: 1, closeTerminal: false } };
+      return { nextState: updated, action: { kind: "block", exitCode: 1, closeTerminal: true } };
     }
     case "arbitration_ruled": {
       const rulingMap = new Map(event.rulings.map((r) => [r.findingId, r]));
@@ -152,7 +152,7 @@ export function stepReviewLoop(state: ReviewState, event: ReviewLoopEvent, cfg: 
       if (arbitrations >= 2) {
         return escalate({ ...state, openFindings: remaining, arbitrations }, "findings remained upheld after second arbitration; escalating to human");
       }
-      return { nextState: { ...state, openFindings: remaining, arbitrations }, action: { kind: "block", exitCode: 1, closeTerminal: false } };
+      return { nextState: { ...state, openFindings: remaining, arbitrations }, action: { kind: "block", exitCode: 1, closeTerminal: true } };
     }
     case "skipped":
       return {

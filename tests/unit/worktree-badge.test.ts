@@ -403,7 +403,6 @@ describe("worktree badge kernel & lease lifecycle", () => {
       expect(startTaskTitles).toEqual(["OwlGate · Reviewing R1"]);
       expect(renameCalls).toEqual([
         { terminal: "term-rev-1", title: "OwlGate · Reviewing R1" },
-        { terminal: "term-rev-1", title: "OwlGate · Review blocked R1" },
       ]);
       expect(state.get(repoDir)?.displayName).toBe("Feat badge");
       expect(forgeWrites.map((w) => w.state)).toEqual(["pending", "failure"]);
@@ -425,9 +424,11 @@ describe("worktree badge kernel & lease lifecycle", () => {
   it("[F1] retains lease on failed Orca read/write during settle, reconcile, and badge off, then recovers on retry", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-f1-"));
     const dbPath = join(tmpDir, "v1.sqlite");
+    const wtA = join(tmpDir, "wt-a");
+    mkdirSync(wtA);
     try {
       const { orca: baseOrca, state } = createFakeWorktreeOrca({
-        a: { id: "r1::/repo/wt-a", path: "/repo/wt-a", displayName: "Alpha", displayNameMode: "fixed" },
+        a: { id: `r1::${wtA}`, path: wtA, displayName: "Alpha", displayNameMode: "fixed" },
       });
       let failGet = false;
       let failSet = false;
@@ -439,29 +440,29 @@ describe("worktree badge kernel & lease lifecycle", () => {
 
       const t0 = Date.parse("2026-12-09T10:00:00.000Z");
       const store = new SqliteV1Store(dbPath);
-      store.upsertCase(makeCase({ caseId: "rev-f1", worktreePath: "/repo/wt-a", status: "running" }));
-      await acquireWorktreeBadge(store, flakyOrca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-f1", stage: "review", round: 1, nowMs: t0 });
-      expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
-      expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
+      store.upsertCase(makeCase({ caseId: "rev-f1", worktreePath: wtA, status: "running" }));
+      await acquireWorktreeBadge(store, flakyOrca, { repoRoot: wtA, worktreePath: wtA, caseId: "rev-f1", stage: "review", round: 1, nowMs: t0 });
+      expect(state.get(wtA)?.displayName).toBe("🔦 Alpha");
+      expect(store.getSetting(leaseKeyForWorktree(wtA))).not.toBeNull();
 
-      store.upsertCase(makeCase({ caseId: "rev-f1", worktreePath: "/repo/wt-a", status: "pass" }));
+      store.upsertCase(makeCase({ caseId: "rev-f1", worktreePath: wtA, status: "pass" }));
       failGet = true;
-      await settleWorktreeBadge(store, flakyOrca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-f1", outcome: "clear" });
-      expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
-      expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
+      await settleWorktreeBadge(store, flakyOrca, { repoRoot: wtA, worktreePath: wtA, caseId: "rev-f1", outcome: "clear" });
+      expect(store.getSetting(leaseKeyForWorktree(wtA))).not.toBeNull();
+      expect(state.get(wtA)?.displayName).toBe("🔦 Alpha");
 
       failGet = false;
       failSet = true;
-      await settleWorktreeBadge(store, flakyOrca, { repoRoot: "/repo/wt-a", worktreePath: "/repo/wt-a", caseId: "rev-f1", outcome: "clear" });
-      expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
-      expect(state.get("/repo/wt-a")?.displayName).toBe("🔦 Alpha");
+      await settleWorktreeBadge(store, flakyOrca, { repoRoot: wtA, worktreePath: wtA, caseId: "rev-f1", outcome: "clear" });
+      expect(store.getSetting(leaseKeyForWorktree(wtA))).not.toBeNull();
+      expect(state.get(wtA)?.displayName).toBe("🔦 Alpha");
 
       expect(await reconcileWorktreeBadges(store, flakyOrca, { nowMs: t0 + 30_000 })).toBe(0);
-      expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
+      expect(store.getSetting(leaseKeyForWorktree(wtA))).not.toBeNull();
       failSet = false;
       failGet = true;
       expect(await reconcileWorktreeBadges(store, flakyOrca, { nowMs: t0 + 30_000 })).toBe(0);
-      expect(store.getSetting(leaseKeyForWorktree("/repo/wt-a"))).not.toBeNull();
+      expect(store.getSetting(leaseKeyForWorktree(wtA))).not.toBeNull();
       store.close();
 
       failGet = false;
@@ -478,11 +479,40 @@ describe("worktree badge kernel & lease lifecycle", () => {
       const store2 = new SqliteV1Store(dbPath);
       try {
         expect(await reconcileWorktreeBadges(store2, flakyOrca, { nowMs: t0 + 30_000 })).toBe(1);
-        expect(state.get("/repo/wt-a")?.displayName).toBe("Alpha");
-        expect(state.get("/repo/wt-a")?.displayNameMode).toBe("fixed");
-        expect(store2.getSetting(leaseKeyForWorktree("/repo/wt-a"))).toBeNull();
+        expect(state.get(wtA)?.displayName).toBe("Alpha");
+        expect(state.get(wtA)?.displayNameMode).toBe("fixed");
+        expect(store2.getSetting(leaseKeyForWorktree(wtA))).toBeNull();
       } finally {
         store2.close();
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("drops the lease of a deleted worktree that Orca no longer reports", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-badge-gone-"));
+    const wt = join(tmpDir, "wt-gone");
+    mkdirSync(wt);
+    try {
+      const { orca: baseOrca } = createFakeWorktreeOrca({
+        g: { id: `r1::${wt}`, path: wt, displayName: "Gone", displayNameMode: "fixed" },
+      });
+      let gone = false;
+      const orca: OrcaPort = { ...baseOrca, getWorktreeInfo: async (sel, cwd) => (gone ? null : baseOrca.getWorktreeInfo!(sel, cwd)) };
+      const t0 = Date.parse("2026-12-09T10:00:00.000Z");
+      const store = new SqliteV1Store(join(tmpDir, "v1.sqlite"));
+      try {
+        store.upsertCase(makeCase({ caseId: "rev-gone", worktreePath: wt, status: "running" }));
+        await acquireWorktreeBadge(store, orca, { repoRoot: wt, worktreePath: wt, caseId: "rev-gone", stage: "review", round: 1, nowMs: t0 });
+        store.upsertCase(makeCase({ caseId: "rev-gone", worktreePath: wt, status: "pass" }));
+        gone = true;
+        expect(await reconcileWorktreeBadges(store, orca, { nowMs: t0 + 30_000 })).toBe(0);
+        rmSync(wt, { recursive: true, force: true });
+        expect(await reconcileWorktreeBadges(store, orca, { nowMs: t0 + 30_000 })).toBe(1);
+        expect(store.getSetting(leaseKeyForWorktree(wt))).toBeNull();
+      } finally {
+        store.close();
       }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
