@@ -20,7 +20,7 @@ describe("CLI JSON Contract Golden Snapshots", () => {
       command: "version",
       protocol_version: 1,
       data: {
-        version: "4.2.0",
+        version: "4.2.1",
         protocolVersion: 1,
         protocolRange: ">=1 <2",
         nodeVersion: "<node-version>",
