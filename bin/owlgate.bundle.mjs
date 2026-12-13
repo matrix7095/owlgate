@@ -54,13 +54,13 @@ path_globs:
 
 command_patterns:
   - id: L2-CMD-FORCE-PUSH-DEFAULT
-    regex: "\\\\bgit\\\\s+push\\\\b.*(--force|-f\\\\b|--force-with-lease).*\\\\b(main|master)\\\\b"
+    regex: '\\bgit\\s+push\\b(?:(?=[^;&|\\r\\n<>]*\\s(?:--force(?:-with-lease(?:=[^\\s''"]*)?)?|-[quvnd46]*f[quvnd46]*)[''"]?(?=\\s|$|[;&|<>)]))(?=[^;&|\\r\\n<>]*\\s[''"]?(?:\\+?|(?:[^-\\s=''"][^=\\s''"]*)?:)(?:refs/heads/)?(?:main|master)[''"]?(?=\\s|$|[;&|<>)]))|(?=[^;&|\\r\\n<>]*\\s[''"]?\\+(?:[^-\\s=''"][^=\\s''"]*:)?(?:refs/heads/)?(?:main|master)[''"]?(?=\\s|$|[;&|<>)])))'
     reason: Force pushing to a default branch is irreversible.
   - id: L2-CMD-DROP-TABLE
     regex: "\\\\bDROP\\\\s+(TABLE|DATABASE|SCHEMA)\\\\b"
     reason: Destructive DDL command requires human approval.
   - id: L2-CMD-RM-ROOT
-    regex: "\\\\brm\\\\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\\\\s+/(\\\\s|$)"
+    regex: '\\brm\\b(?=[^;&|\\r\\n<>]*\\s(?:--recursive|-[a-z]*r[a-z]*)[''"]?(?=\\s|$|[;&|<>)]))(?=[^;&|\\r\\n<>]*\\s(?:--force|--no-preserve-root|-[a-z]*f[a-z]*)[''"]?(?=\\s|$|[;&|<>)]))(?=[^;&|\\r\\n<>]*\\s[''"]?/+\\*?[''"]?(?=\\s|$|[;&|<>)]))'
     reason: Destructive root filesystem removal is forbidden without human approval.
   - id: L2-CMD-NO-VERIFY
     regex: "\\\\bgit\\\\s+push\\\\b.*--no-verify\\\\b"
