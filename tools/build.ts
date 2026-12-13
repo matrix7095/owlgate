@@ -17,6 +17,7 @@ const WORKER_BANNER = [
 ].join("\n");
 
 async function main(): Promise<void> {
+  const buildShipped = process.argv.includes("--shipped");
   const outDir = join(ROOT, "dist");
   mkdirSync(outDir, { recursive: true });
   const embeddedDefaultPolicy = readFileSync(join(ROOT, "policy", "default.yaml"), "utf8");
@@ -49,43 +50,44 @@ async function main(): Promise<void> {
     banner: { js: BANNER },
   };
 
-  await Promise.all([
-    esbuild.build({
-      ...common,
-      outfile: join(outDir, "owlgate.mjs"),
-    }),
+  const workerCommon: esbuild.BuildOptions = {
+    entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node24",
+    external: ["node:*", "orca", "orca/*"],
+    mainFields: ["module", "main"],
+    sourcemap: false,
+    minifyWhitespace: false,
+    minifySyntax: true,
+    minifyIdentifiers: false,
+    legalComments: "none",
+    preserveSymlinks: true, // Keep pnpm store paths out of the checked-in worker.
+    define,
+    banner: { js: WORKER_BANNER },
+  };
 
-    // Ship a compact minified zero-dep bundle inside bin/ so Orca plugin Git installs work without installing dependencies.
-    esbuild.build({
-      ...common,
-      minify: true,
-      outfile: join(ROOT, "bin", "owlgate.bundle.mjs"),
-    }),
+  const tasks: Promise<esbuild.BuildResult>[] = [
+    esbuild.build({ ...common, outfile: join(outDir, "owlgate.mjs") }),
+    esbuild.build({ ...workerCommon, outfile: join(outDir, "owlgate-worker.mjs") }),
+  ];
 
-    // Ship a zero-dep Orca plugin worker bundle inside bin/ with multi-line formatting
-    // and readable identifiers (syntax minified, whitespace & identifiers preserved) so Orca
-    // GitHub plugin installs start with zero node_modules while remaining line-auditable.
-    esbuild.build({
-      entryPoints: [join(ROOT, "src", "apps", "plugin", "worker.ts")],
-      bundle: true,
-      format: "esm",
-      platform: "node",
-      target: "node24",
-      external: ["node:*", "orca", "orca/*"],
-      mainFields: ["module", "main"],
-      sourcemap: false,
-      minifyWhitespace: false,
-      minifySyntax: true,
-      minifyIdentifiers: false,
-      legalComments: "none",
-      preserveSymlinks: true, // Keep pnpm store paths out of the checked-in worker.
-      define,
-      banner: { js: WORKER_BANNER },
-      outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs"),
-    }),
-  ]);
+  if (buildShipped) {
+    // Ship compact zero-dep bundles inside bin/ for release tags and zero-node_modules Orca plugin installs.
+    tasks.push(
+      esbuild.build({ ...common, minify: true, outfile: join(ROOT, "bin", "owlgate.bundle.mjs") }),
+      esbuild.build({ ...workerCommon, outfile: join(ROOT, "bin", "owlgate-worker.bundle.mjs") }),
+    );
+  }
 
-  console.log("Built dist/owlgate.mjs, bin/owlgate.bundle.mjs, and bin/owlgate-worker.bundle.mjs");
+  await Promise.all(tasks);
+
+  console.log(
+    buildShipped
+      ? "Built dist/owlgate.mjs, dist/owlgate-worker.mjs, bin/owlgate.bundle.mjs, and bin/owlgate-worker.bundle.mjs"
+      : "Built dist/owlgate.mjs and dist/owlgate-worker.mjs",
+  );
 }
 
 await main();

@@ -421,6 +421,7 @@ type SessionBase = { readonly terminalHandle: string; readonly roundRecord: Roun
 export type WorkerSessionResult<TConclusion> =
   | (SessionBase & { readonly ok: true; readonly conclusion: TConclusion; readonly sessionId: string | null })
   | { readonly ok: false; readonly kind: "dispatch_failed"; readonly errorMessage: string | undefined; readonly notes: readonly string[] }
+  | { readonly ok: false; readonly kind: "budget_exhausted" }
   | (SessionBase & { readonly ok: false; readonly kind: "tampered" | "timeout" })
   | (SessionBase & { readonly ok: false; readonly kind: "question"; readonly questionBody: string })
   | (SessionBase & { readonly ok: false; readonly kind: "invalid"; readonly errors: readonly string[] });
@@ -431,6 +432,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   readonly headSha: string | null; readonly trigger: RoundTrigger; readonly ruleIndex: number | null; readonly reason: string;
   readonly pick: WorkerPick; readonly cliVersion: string | null; readonly promptHash: string | null; readonly startedAt: string;
   readonly fromTerminal: string | undefined; readonly checkTamper: boolean; readonly timeoutMinutes: number;
+  readonly deadlineMs?: number;
   readonly pollIntervalMs: number; readonly retrySeedPrefix: string;
   readonly workerTitle?: string;
   readonly workerLabel?: string;
@@ -450,7 +452,14 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   const label = input.workerLabel ?? "reviewer";
   const drain = () => drainOwnedRunInbox(input.orca, { runId: activeRunId, fromTerminal: input.fromTerminal, ownedDispatchIds: new Set(ownedDispatchIds) });
 
+  const effectiveDeadlineMs = input.deadlineMs ?? (Date.now() + Math.round(input.timeoutMinutes * 60_000));
+  let lastBase: SessionBase | null = null;
+
   while (true) {
+    if (effectiveDeadlineMs - Date.now() <= 0) {
+      if (lastBase) return { ok: false, kind: "timeout", ...lastBase };
+      return { ok: false, kind: "budget_exhausted" };
+    }
     if (existsSync(conclusionPath)) rmSync(conclusionPath, { force: true });
     writeFileSync(specPath, input.renderSpec(conclusionPath, retryErrors), "utf8");
     const seed = retryCount === 0 ? input.retrySeedPrefix : `${input.retrySeedPrefix}:retry${retryCount}`;
@@ -486,7 +495,10 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     input.store.upsertRound(roundRecord);
 
     const controller = new AbortController();
-    const timeoutMs = Math.round(input.timeoutMinutes * 60_000);
+    const timeoutMs = Math.max(0, effectiveDeadlineMs - Date.now());
+    if (timeoutMs <= 0) {
+      return { ok: false, kind: "timeout", terminalHandle: activeTerminal, roundRecord, dispatchId, ownedDispatchIds: [...ownedDispatchIds], runId: activeRunId };
+    }
     const onExit = () => {
       controller.abort();
       if (input.orca instanceof OrcaCliPort) input.orca.stopOnExit(dispatchId);
@@ -506,6 +518,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
     const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;
     const base: SessionBase = { terminalHandle: activeTerminal, roundRecord: settledRoundRecord, dispatchId, ownedDispatchIds: [...ownedDispatchIds], runId: activeRunId };
+    lastBase = base;
     if (input.checkTamper && input.headSha && (poll.kind === "tampered" || isWorktreeTampered(input.repoRoot, input.headSha))) return { ok: false, kind: "tampered", ...base };
     if (poll.kind === "timeout") return { ok: false, kind: "timeout", ...base };
     if (poll.kind === "question") return { ok: false, kind: "question", questionBody: poll.questionBody ?? "", ...base };
@@ -517,11 +530,14 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     const validated = parseErrors.length === 0 ? input.validateConclusion(parsed) : ({ ok: false, errors: parseErrors } as const);
     if (!validated.ok) {
       if (input.canRetryInvalid(retryCount, validated.errors)) {
+        const retryRemainMs = effectiveDeadlineMs - Date.now();
+        if (retryRemainMs <= 0) return { ok: false, kind: "timeout", ...base };
         const settle = await waitForTerminalTurnIdle(input.orca, {
-          terminalHandle: activeTerminal, maxWaitMs: Math.min(15_000, Math.max(input.pollIntervalMs * 8, 20)),
+          terminalHandle: activeTerminal, maxWaitMs: Math.min(15_000, Math.max(input.pollIntervalMs * 8, 20), retryRemainMs),
           pollIntervalMs: input.pollIntervalMs, repoRoot: input.repoRoot, headSha: input.headSha, checkTamper: input.checkTamper,
         });
         if (settle === "tampered") return { ok: false, kind: "tampered", ...base };
+        if (effectiveDeadlineMs - Date.now() <= 0) return { ok: false, kind: "timeout", ...base };
         retryCount += 1; retryErrors = validated.errors; continue;
       }
       await drain();
@@ -546,6 +562,7 @@ export async function pollWorkerUntilDone(input: {
   readonly orca: OrcaPort; readonly dispatchId: string; readonly runId: string | undefined; readonly repoRoot: string;
   readonly headSha: string; readonly checkTamper?: boolean; readonly timeoutMs: number; readonly pollIntervalMs: number;
 }): Promise<PollWorkerOutcome> {
+  if (input.timeoutMs <= 0) return { kind: "timeout" };
   const enforceTamper = input.checkTamper !== false, deadline = Date.now() + input.timeoutMs;
   while (Date.now() <= deadline) {
     if (enforceTamper && isWorktreeTampered(input.repoRoot, input.headSha)) return { kind: "tampered" };

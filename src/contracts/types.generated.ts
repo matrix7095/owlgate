@@ -75,6 +75,8 @@ export interface OwlGatePolicyOverlay {
     rotate_after_rounds?: number;
     rotate_after_tokens?: number;
     timeout_minutes?: number;
+    max_concurrent_per_agent?: number;
+    generated_paths?: string[];
   };
   oracle?: {
     plan_max_rounds?: number;
@@ -170,6 +172,8 @@ export interface OwlGatePolicy {
     rotate_after_rounds?: number;
     rotate_after_tokens?: number;
     timeout_minutes?: number;
+    max_concurrent_per_agent?: number;
+    generated_paths?: string[];
   };
   oracle?: {
     plan_max_rounds?: number;

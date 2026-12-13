@@ -110,6 +110,9 @@ export function checkPluginZeroNodeModulesDeps(repoRoot: string = ROOT): PluginD
 
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
   const entries = collectManifestEntries(manifest);
+  if (existsSync(resolve(root, "dist/owlgate-worker.mjs")) && !entries.includes("dist/owlgate-worker.mjs")) {
+    entries.push("dist/owlgate-worker.mjs");
+  }
   const violations: PluginDepViolation[] = [];
   const globalVisited = new Set<string>();
 

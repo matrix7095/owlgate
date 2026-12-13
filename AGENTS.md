@@ -11,9 +11,10 @@ Before editing source code for any non-trivial change (new features, multi-file 
 
 ## Before merging a branch
 
-1. Merge the latest `origin/main` into the branch.
-2. `bin/owlgate.bundle.mjs` is generated. On a conflict, do not edit it by hand: run `pnpm run build` on the merged source and stage the result.
+1. Merge the latest `origin/main` into the branch (or enqueue the PR once GitHub Merge Queue is enabled).
+2. Feature PRs do **not** commit `bin/owlgate.bundle.mjs` or `bin/owlgate-worker.bundle.mjs`: `pnpm run build` writes gitignored `dist/owlgate.mjs` and `dist/owlgate-worker.mjs`, while `pnpm run build:shipped` updates committed `bin/*.bundle.mjs` on the rolling `Version Packages` PR. For local `orca plugin dev load <dir>` or L3 live shots, run `pnpm run build:shipped` without committing `bin/*.bundle.mjs`.
 3. Run `pnpm run verify` and fix every failure before you open or update the pull request.
+4. When developing across parallel worktrees, prefer adding a dedicated `tests/unit/<feature>.test.ts` file rather than appending to monolithic suites (`tests/unit/reviewer-flow.test.ts`, `tests/plugin/v1-panel.test.ts`), and merge directly when `owlgate review` returns `PASS` with only non-blocking notes.
 
 ## After a panel or UI change
 

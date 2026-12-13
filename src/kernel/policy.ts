@@ -22,6 +22,8 @@ export interface PolicyInput {
   readonly event: PolicyEvent; readonly changedFiles: readonly ChangedFileStat[]; readonly risk: RiskTier;
   readonly authorAgent: string | null; readonly authorFamily: string | null;
   readonly available: readonly AvailableModel[]; readonly reviewState: ReviewSessionState | null;
+  readonly busyAgents?: ReadonlySet<string>;
+  readonly extraGeneratedPaths?: readonly string[];
 }
 export interface ModelPick {
   readonly agent: string; readonly model: string; readonly effort: OrcaEffort; readonly family: string; readonly crossFamily: boolean | null;
@@ -37,9 +39,11 @@ export type PolicyDecision =
 export interface ResolvedReviewConfig {
   readonly arbitrate_after: number; readonly max_rounds: number; readonly rotate_after_rounds: number;
   readonly rotate_after_tokens: number; readonly timeout_minutes: number;
+  readonly max_concurrent_per_agent: number; readonly generated_paths: readonly string[];
 }
 export const DEFAULT_REVIEW_CONFIG: ResolvedReviewConfig = {
   arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30,
+  max_concurrent_per_agent: 2, generated_paths: [],
 };
 export interface ResolvedOracleConfig { readonly plan_max_rounds: number; }
 export const DEFAULT_ORACLE_CONFIG: ResolvedOracleConfig = { plan_max_rounds: 2 };
@@ -59,6 +63,8 @@ export const resolveReviewConfig = (policy: OwlGatePolicy): ResolvedReviewConfig
     rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
     rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
     timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes,
+    max_concurrent_per_agent: r?.max_concurrent_per_agent ?? DEFAULT_REVIEW_CONFIG.max_concurrent_per_agent,
+    generated_paths: r?.generated_paths ? [...r.generated_paths] : [],
   };
 };
 
@@ -78,19 +84,47 @@ export function evaluateLinesChanged(expr: string, totalLines: number): boolean 
 }
 
 const GENERATED_BASENAMES = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]);
-const GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts", ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"] as const;
+const GENERATED_SUFFIXES = [
+  ".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts",
+  ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map",
+  ".pb.go", "_pb2.py", "_pb2.pyi", ".pb.ts", ".g.dart", ".freezed.dart",
+] as const;
 
-export function isGeneratedArtifactPath(filePath: string): boolean {
-  const norm = normalizeRepoPath(filePath).toLowerCase();
-  const base = norm.slice(norm.lastIndexOf("/") + 1);
-  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s));
+export function isGeneratedArtifactPath(filePath: string, extraPatterns?: readonly string[], glob?: GlobMatcher): boolean {
+  const norm = normalizeRepoPath(filePath);
+  const lower = norm.toLowerCase();
+  const base = lower.slice(lower.lastIndexOf("/") + 1);
+  if (GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s))) return true;
+  if (extraPatterns?.length && glob) return extraPatterns.some((pat) => glob.match(pat, norm));
+  return false;
 }
 
 export const totalLinesChanged = (files: readonly ChangedFileStat[]): number => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
 
-export function sourceLinesChanged(files: readonly ChangedFileStat[]): number {
-  const nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path));
+export function sourceLinesChanged(files: readonly ChangedFileStat[], extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): number {
+  const nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob));
   return totalLinesChanged(nonGen.length > 0 ? nonGen : files);
+}
+
+export function matchesPathOnlySkipRule(
+  policy: OwlGatePolicy,
+  input: Pick<PolicyInput, "event" | "changedFiles" | "risk"> & { readonly hasBinary?: boolean },
+  glob: GlobMatcher,
+): { readonly matched: true; readonly reason: string; readonly ruleIndex: number } | { readonly matched: false } {
+  if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: false };
+  const probe: PolicyInput = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null };
+  const lines = totalLinesChanged(input.changedFiles);
+  for (let i = 0; i < policy.rules.length; i += 1) {
+    const rule = policy.rules[i]!;
+    if ("default" in rule) return { matched: false };
+    if (input.hasBinary && rule.when.lines_changed !== undefined) return { matched: false };
+    if (!matchesCondition(rule.when, probe, lines, glob)) continue;
+    if (rule.then.action === "skip" && rule.when.paths !== undefined && rule.when.only === true && rule.when.lines_changed === undefined) {
+      return { matched: true, reason: describeRule(rule, i), ruleIndex: i };
+    }
+    return { matched: false };
+  }
+  return { matched: false };
 }
 
 function matchesCondition(cond: RuleCondition, input: PolicyInput, totalLines: number, glob: GlobMatcher): boolean {
@@ -120,26 +154,13 @@ const normalizeFamily = (v: string | null | undefined): string | null => {
   return t && t !== "unknown" ? t : null;
 };
 
-interface SkippedQuotaCandidate {
-  readonly agent: string;
-  readonly model: string;
-  readonly state: "degraded" | "exhausted";
-  readonly detail: string;
-}
-
-interface QuotaPickScanResult {
-  readonly pick: ModelPick | null;
-  readonly skipped: readonly SkippedQuotaCandidate[];
-}
+interface SkippedQuotaCandidate { readonly agent: string; readonly model: string; readonly state: "degraded" | "exhausted"; readonly detail: string; }
+interface QuotaPickScanResult { readonly pick: ModelPick | null; readonly skipped: readonly SkippedQuotaCandidate[]; }
 
 function scanCandidatesWithQuota(
-  candidates: readonly RoleCandidate[],
-  available: readonly AvailableModel[],
-  excludeFamily: string | readonly string[] | null,
-  defaultEffort: OrcaEffort,
-  overrideEffort: OrcaEffort | undefined,
-  quotaConfig: ResolvedQuotaConfig | undefined,
-  opts: { readonly acceptDegraded: boolean; readonly treatDegradedAsHealthy?: boolean },
+  candidates: readonly RoleCandidate[], available: readonly AvailableModel[], excludeFamily: string | readonly string[] | null,
+  defaultEffort: OrcaEffort, overrideEffort: OrcaEffort | undefined, quotaConfig: ResolvedQuotaConfig | undefined,
+  opts: { readonly acceptDegraded: boolean; readonly treatDegradedAsHealthy?: boolean; readonly busyAgents?: ReadonlySet<string>; readonly acceptBusy?: boolean },
 ): QuotaPickScanResult {
   const excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : [])
     .map(normalizeFamily).filter((f): f is string => f !== null);
@@ -159,6 +180,7 @@ function scanCandidatesWithQuota(
       skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
       continue;
     }
+    if (opts.acceptBusy === false && opts.busyAgents?.has(c.agent.trim().toLowerCase())) continue;
     const isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
     return {
       pick: {
@@ -211,16 +233,28 @@ function selectCrossFamilyCandidate(inp: {
   readonly candidates: readonly RoleCandidate[]; readonly available: readonly AvailableModel[]; readonly mode: CrossFamilyMode;
   readonly authorFamily: string | null; readonly avoidFamily?: string | null; readonly defaultEffort: OrcaEffort;
   readonly overrideEffort?: OrcaEffort; readonly quotaConfig?: ResolvedQuotaConfig; readonly treatDegradedAsHealthy?: boolean;
+  readonly busyAgents?: ReadonlySet<string>;
 }): CrossFamilySelectionOutcome {
-  const { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = false } = inp;
+  const { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = false, busyAgents } = inp;
   const avoid = inp.avoidFamily ?? null, skippedAll: SkippedQuotaCandidate[] = [];
+  const hasBusy = Boolean(busyAgents && busyAgents.size > 0);
   const pickHealthy = (ex: string | readonly string[] | null): ModelPick | null => {
+    if (hasBusy) {
+      const idleRes = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: false, treatDegradedAsHealthy, ...(busyAgents ? { busyAgents } : {}), acceptBusy: false });
+      if (idleRes.pick) { skippedAll.push(...idleRes.skipped); return idleRes.pick; }
+    }
     const res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: false, treatDegradedAsHealthy });
     skippedAll.push(...res.skipped);
     return res.pick;
   };
-  const pickDegraded = (ex: string | readonly string[] | null): ModelPick | null =>
-    treatDegradedAsHealthy ? null : scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
+  const pickDegraded = (ex: string | readonly string[] | null): ModelPick | null => {
+    if (treatDegradedAsHealthy) return null;
+    if (hasBusy) {
+      const idle = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true, treatDegradedAsHealthy, ...(busyAgents ? { busyAgents } : {}), acceptBusy: false }).pick;
+      if (idle) return idle;
+    }
+    return scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: true, treatDegradedAsHealthy }).pick;
+  };
   const ok = (p: ModelPick, crossFamily: boolean | null, branch: "unknown_author" | "any" | "cross" | "same_fallback"): CrossFamilySelectionOutcome =>
     ({ ok: true, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
 
@@ -276,7 +310,8 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
       reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx]!, l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order",
     };
   }
-  const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles);
+  const extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths;
+  const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob);
   const matchFirst = (lines: number) => {
     const idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
     return idx >= 0 ? { rule: policy.rules[idx]!, index: idx } : null;
@@ -306,6 +341,7 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
         const res = selectCrossFamilyCandidate({
           candidates: cands, available: input.available, mode: reviewerMode, authorFamily, defaultEffort: "high",
           ...(thenAction.effort !== undefined ? { overrideEffort: thenAction.effort } : {}), quotaConfig: quotaCfg, treatDegradedAsHealthy,
+          ...(input.busyAgents ? { busyAgents: input.busyAgents } : {}),
         });
         if (!res.ok) {
           const note = formatSkippedQuotaNote(res.skipped), suffix = note ? ` (${note})` : "";
@@ -323,27 +359,18 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
       };
 
       const buildReviewDecision = (
-        selected: { readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string },
-        reuseSession: boolean,
-        extraNote?: string,
+        selected: { readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string }, reuseSession: boolean, extraNote?: string,
       ): PolicyDecision => ({
-        action: "review", role: "reviewer", pick: { ...selected.pick, crossFamily: selected.crossFamily },
-        reuseSession, ruleIndex,
+        action: "review", role: "reviewer", pick: { ...selected.pick, crossFamily: selected.crossFamily }, reuseSession, ruleIndex,
         reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== undefined ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`,
       });
 
       const fresh = selectReviewer(false);
-      const prevAgent = input.reviewState?.agent?.trim() || null;
-      const prevModel = input.reviewState?.model?.trim() || null;
+      const prevAgent = input.reviewState?.agent?.trim() || null, prevModel = input.reviewState?.model?.trim() || null;
       const freshMatchesPrev = Boolean(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
       if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
         const nonDegraded = selectReviewer(true);
-        if (
-          nonDegraded.ok
-          && nonDegraded.pick.agent === prevAgent
-          && nonDegraded.pick.model === prevModel
-          && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)
-        ) {
+        if (nonDegraded.ok && nonDegraded.pick.agent === prevAgent && nonDegraded.pick.model === prevModel && shouldReuseSession(policy, input.reviewState, nonDegraded.pick)) {
           return buildReviewDecision(nonDegraded, true, "Reusing live session (low quota, not exhausted)");
         }
       }

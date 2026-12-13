@@ -35,6 +35,7 @@
     "i18n:check": "node --import tsx tools/compile-i18n.ts --check",
     "typecheck": "tsc --noEmit",
     "build": "node tools/build.ts",
+    "build:shipped": "node tools/build.ts --shipped",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
     "test:arch": "vitest run tests/arch",

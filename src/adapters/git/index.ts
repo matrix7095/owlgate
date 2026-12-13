@@ -353,14 +353,29 @@ export function localBranchExists(repoRoot: string, branch: string): boolean {
 export const tryGetCommitMergeBase = (repoRoot: string, commitA: string, commitB: string): string | null => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
 export type MergeTreeWriteResult = { readonly ok: true; readonly treeOid: string; readonly conflictedPaths: readonly string[] } | { readonly ok: false };
 
-export function runMergeTreeWriteTree(repoRoot: string, branch1: string, branch2: string): MergeTreeWriteResult {
-  const res = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
+export function runMergeTreeWriteTree(
+  repoRoot: string,
+  branch1: string,
+  branch2: string,
+  options?: { readonly conflictStyle?: "diff3" },
+): MergeTreeWriteResult {
+  const prefix = options?.conflictStyle === "diff3" ? ["-c", "merge.conflictStyle=diff3"] : [];
+  const res = spawnSync("git", [...prefix, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
     cwd: repoRoot, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, timeout: MERGE_TREE_TIMEOUT_MS, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   if (res.error || (res.status !== 0 && res.status !== 1)) return { ok: false };
   const tokens = (typeof res.stdout === "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
   if (!/^[0-9a-f]{40,64}$/i.test(treeOid)) return { ok: false };
   return { ok: true, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] };
+}
+
+export function readGitBlobTextAtRef(repoRoot: string, ref: string, repoRelPath: string): string | null {
+  const res = spawnSync("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
+    cwd: repoRoot, maxBuffer: GIT_MAX_BUFFER, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return null;
+  if (res.stdout.includes(0)) return null;
+  return res.stdout.toString("utf8");
 }
 
 const pickPreferredLocalOrRemote = <T>(repoRoot: string, localSha: string, remoteSha: string, localVal: T, remoteVal: T): T =>

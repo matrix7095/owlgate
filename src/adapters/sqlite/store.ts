@@ -217,20 +217,75 @@ export class SqliteV1Store implements StorePort {
     }
   }
 
-  beginRunningCase(record: CaseRecord): void {
+  beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): void {
     const { caseId, round, updatedAt } = record;
     const key = "round-owner:" + caseId;
+    const agentKey = opts?.agent?.trim().toLowerCase() || null;
     let value: string;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, previous });
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...(agentKey ? { agent: agentKey } : {}), previous });
       this.upsertCase(record);
       this.setSetting(key, value);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
     this.ownedRounds.set(key, value);
+  }
+
+  countActiveRunningAgents(freshCutoffIso: string, excludeCaseId?: string): ReadonlyMap<string, number> {
+    const rows = this.allRows(
+      "SELECT c.case_id, r.agent AS round_agent, s.value AS owner_json " +
+      "FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round " +
+      "LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id) " +
+      "WHERE c.status = 'running' AND julianday(c.updated_at) >= julianday(?)",
+      freshCutoffIso,
+    );
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const cid = optStr(row, "case_id");
+      if (!cid || (excludeCaseId && cid === excludeCaseId)) continue;
+      let agent = optStr(row, "round_agent")?.trim().toLowerCase() || null;
+      if (!agent) {
+        const raw = optStr(row, "owner_json");
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as { agent?: unknown };
+            if (typeof parsed.agent === "string" && parsed.agent.trim()) agent = parsed.agent.trim().toLowerCase();
+          } catch {}
+        }
+      }
+      if (agent) counts.set(agent, (counts.get(agent) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  tryBeginRunningCaseWithSlot(
+    record: CaseRecord,
+    opts: { readonly agent: string; readonly maxConcurrentPerAgent: number; readonly freshCutoffIso: string },
+  ): { readonly acquired: true } | { readonly acquired: false; readonly activeCount: number; readonly limit: number } {
+    const { caseId, round, updatedAt } = record;
+    const key = "round-owner:" + caseId;
+    const agentKey = opts.agent.trim().toLowerCase();
+    const limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent));
+    let value: string;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
+      if (activeCount >= limit) {
+        this.db.exec("COMMIT");
+        return { acquired: false, activeCount, limit };
+      }
+      const previous = round > 1 ? this.getCase(caseId) : null;
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, agent: agentKey, previous });
+      this.upsertCase(record);
+      this.setSetting(key, value);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    if (!this.ownedRounds.size) process.once("exit", this.finishOwnedRounds);
+    this.ownedRounds.set(key, value);
+    return { acquired: true };
   }
 
   upsertCase(r: CaseRecord): void {
