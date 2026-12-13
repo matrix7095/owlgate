@@ -30,14 +30,14 @@ Attach role-scoped review and planning rubrics without modifying core prompt tem
 
 Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292** (supports `claude`, `codex`, `opencode`, `pi`, and `antigravity` coding agents).
 
-Run `owlgate version` to check whether the CLI is already installed. If the command is missing, choose one package manager to install the CLI from a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest). Replace `v4.0.3` with the release tag you want.
+Run `owlgate version` to check whether the CLI is already installed. If the command is missing, choose one package manager to install the CLI from a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest). Replace `v4.2.0` with the release tag you want.
 
 | Package manager | Install the CLI globally |
 | --- | --- |
-| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
-| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.0.3.tar.gz` |
+| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
+| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
 
-Confirm the version with `owlgate version`, then open your repository in an Orca terminal.
+Confirm the version with `owlgate version`, then open your repository in an Orca terminal or chat session.
 
 ```bash
 # 1. Initialize .owlgate/policy.yaml, install local pre-push hook, and set `owlgate/review` as required status check
@@ -56,11 +56,11 @@ owlgate review
 owlgate why HEAD
 ```
 
-### Review progress and recovery
+### Progress, preconditions, and recovery
 
-In an interactive terminal, `owlgate review` sends progress to stderr. It shows the round, model, dispatch, validation and publication stages. While waiting for a reviewer, it reports elapsed and remaining time about every 30 seconds. Redirecting stdout or stderr, or using `--json`, disables this progress.
+In an interactive terminal, both `owlgate review` and `owlgate oracle` (`plan`, `decide`, `arbitrate`) stream stage progress to stderr (round/stage, model, dispatch, validation, and publication) and report elapsed and remaining time about every 30 seconds while waiting. Redirecting stdout or stderr, or using `--json`, disables this progress.
 
-On failure, follow the suggested recovery step. JSON callers can read `error.details.recovery` and the optional `error.next_command`. For a blocked verdict, see `data.recovery` and `data.findings`. A manual override is separate and requires explicit authorization. It appears on the last line of plain-text failures and in `error.details.skipCommand` or `data.skipCommand`.
+Preconditions such as `--timeout`, missing input files, Git repository detection (`NOT_A_GIT_REPO`, with `--repo-root <dir>` guidance), and Orca caller context (`NO_ORCA_TERMINAL`) fail fast before opening SQLite or probing models, while `already_passed` and `carried_forward` `review` status syncs still work outside an Orca terminal. On failure, follow the suggested recovery step; JSON callers can read `error.details.recovery` and the optional `error.next_command`. For a blocked verdict, see `data.recovery` and `data.findings`. A manual override is separate and requires explicit authorization. It appears on the last line of plain-text failures and in `error.details.skipCommand` or `data.skipCommand`.
 
 - Only use the following command when explicitly authorized.
   ```bash
@@ -78,22 +78,22 @@ During review, `data.scope` explains the actual range and prior commit when appl
 
 ## CLI Reference (v1)
 
-Use `owlgate --help` or `owlgate <command> --help` to inspect commands without running them. Use `owlgate --version` to check the CLI version.
+Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcommand> --help` to inspect structured flags and examples without running commands; mistyped commands, subcommands, and flags show near-miss `"Did you mean ...?"` suggestions. Use `owlgate --version` to check the CLI version.
 
 | Command | Description |
 |---|---|
 | `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
 | `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
-| `owlgate review [--pr <n>] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
+| `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
 | `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `User skipped:`) |
-| `owlgate oracle plan <file>` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
 | `owlgate oracle decide <file>` | L1 proxy decision while `resting` (`DECIDE` with non-empty `rollback_plan` / `ESCALATE_HUMAN`) |
 | `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
-| `owlgate dispute <case_id> <finding_id> --reason <text>` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
-| `owlgate policy test [--event <e>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
+| `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
+| `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
 | `owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
-| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (including per-rubric overruled false-positive rates) |
+| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
@@ -126,12 +126,12 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
 
 - **Timeline view (3 scopes: `Worktree` / `Project` / `Host`)**:
   - **Sync and next steps**. Paired worktrees show when the timeline last synced. Saving settings does not reset that time. When the latest step needs human input, the worktree view suggests what to do. For recorded reviewer questions, Open terminal attempts to focus the existing terminal without restarting the agent. Older records use general guidance.
-  - **Worktree**: reverse-chronological pipeline of Oracle plan reviews, Reviewer rounds, findings raised/resolved, disputes/arbitrations, model, duration, and `totalTokens`. Clicking a step expands details in place with direct session jump (`agent.resume` or terminal focus) and file links (`editor.open`).
-  - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host.
-  - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**.
+  - **Worktree**: reverse-chronological pipeline of Oracle plan reviews, Reviewer rounds, findings raised/resolved, disputes/arbitrations, model, duration, and `totalTokens`. Clicking a step expands finding fix criteria, evidence, repro commands, remaining prior blockers, copyable `owlgate why` recovery commands for blocked/human steps, direct session jump (`agent.resume` or terminal focus), and clickable file links (`editor.open`). Empty worktrees show an event-driven policy preview for the current diff.
+  - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host, plus a collapsible **Last 30 days** project quality summary (reviews, first-pass rate, average rounds, median round time, multi-round blockers, frequent hotspot files, and rubric hit/overruled counts).
+  - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**. Persistent status notices (offline, CLI missing/outdated, policy errors) stay distinct from transient action receipts.
 - **Settings view (2 sub-tabs)**:
-  - **Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, cached-model fallback with login-renewal/signed-out hints, round/token limits), manage composable **Rubrics** (`owlgate/*`, `user/*`, `repo/*` enforcement levels, stage token budget, and local template creation), configure per-agent **Quota Floor** (`quotas`), configure **Delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
-  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`, including `pi`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts, check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
+  - **Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, cached-model fallback with login-renewal/signed-out hints, round/token limits) with inline field validation and a docked Save/Discard bar, manage composable **Rubrics** (`owlgate/*`, `user/*`, `repo/*` enforcement levels, stage token budget, and local template creation), configure per-agent **Quota Floor** (`quotas`), configure **Delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
+  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`, including `pi`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts (with automatic idle cleanup for helper sync/model/install tabs), check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
 
 ### Paired-Host Execution & Files Written Outside the Plugin Directory
 
@@ -251,6 +251,7 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [ADR-0003: Oracle + Reviewer Policy Layer](./docs/adr/0003-oracle-reviewer-policy-layer.md)
 - [ADR-0010: Composable Rubrics](./docs/adr/0010-composable-rubrics.md)
 - [ADR-0012: Drop Legacy Compatibility Shims](./docs/adr/0012-drop-legacy-compat-and-simplify-architecture.md)
+- [ADR-0014: Multi-Worktree Re-Review & Concurrency](./docs/adr/0014-multi-worktree-rereview-and-concurrency.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 4.0.1 -->
+<!-- owlgate:showcase-synced 4.2.0 -->
