@@ -11190,7 +11190,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.2.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.2.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 setRuntimePluginVersion(PLUGIN_VERSION);
 
 // src/apps/plugin/worktree-index.ts
