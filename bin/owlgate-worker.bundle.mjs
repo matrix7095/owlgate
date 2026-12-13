@@ -9885,7 +9885,7 @@ function createValidator(schema) {
   }
   return validate.errors = null, validate;
 }
-var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
+var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -11190,7 +11190,7 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.1.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.2.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 setRuntimePluginVersion(PLUGIN_VERSION);
 
 // src/apps/plugin/worktree-index.ts
@@ -11423,6 +11423,12 @@ function detectRubricRelaxation(previous, next, glob) {
   }
   return reasons;
 }
+function detectReviewGeneratedPathsRelaxation(previous, next, glob) {
+  let prevPaths = previous.review?.generated_paths ?? [], nextPaths = next.review?.generated_paths ?? [];
+  if (nextPaths.length === 0) return [];
+  let broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob)));
+  return broadened.length > 0 ? [`gate-relaxation: review.generated_paths added or broadened (${broadened.join(", ")})`] : [];
+}
 function detectPolicyRelaxation(diff, glob) {
   let reasons = [];
   diff.l2RulesRemovedOrWeakened && reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -11431,7 +11437,7 @@ function detectPolicyRelaxation(diff, glob) {
     ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"]
   ])
     FAMILY_STRICTNESS[nextFam] < FAMILY_STRICTNESS[prevFam] && reasons.push(`gate-relaxation: cross_family.${role} weakened (${prevFam} -> ${nextFam})`);
-  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons;
+  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob)), reasons;
 }
 var MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = /* @__PURE__ */ new Map();
 function getCompiledCommandRegex(pattern) {
@@ -11634,7 +11640,9 @@ var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cr
   max_rounds: 6,
   rotate_after_rounds: 3,
   rotate_after_tokens: 4e5,
-  timeout_minutes: 30
+  timeout_minutes: 30,
+  max_concurrent_per_agent: 2,
+  generated_paths: []
 };
 var resolveCrossFamilyConfig = (policy) => ({
   reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
@@ -11646,7 +11654,9 @@ var resolveCrossFamilyConfig = (policy) => ({
     max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
     rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
     rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
-    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes
+    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes,
+    max_concurrent_per_agent: r?.max_concurrent_per_agent ?? DEFAULT_REVIEW_CONFIG.max_concurrent_per_agent,
+    generated_paths: r?.generated_paths ? [...r.generated_paths] : []
   };
 };
 function inferAuthorFamily(agent, model) {
@@ -11668,15 +11678,49 @@ function evaluateLinesChanged(expr, totalLines) {
   let m2 = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
   return !!(m2 && LINE_CMP[m2[1]]?.(totalLines, Number.parseInt(m2[2], 10)));
 }
-var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [".bundle.mjs", ".bundle.cjs", ".bundle.js", ".generated.d.ts", ".generated.d.mts", ".generated.ts", ".generated.mts", ".generated.js", ".generated.mjs", ".generated.cjs", ".min.js", ".min.css", ".js.map", ".mjs.map", ".css.map"];
-function isGeneratedArtifactPath(filePath) {
-  let norm = normalizeRepoPath(filePath).toLowerCase(), base = norm.slice(norm.lastIndexOf("/") + 1);
-  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s));
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.d.ts",
+  ".generated.d.mts",
+  ".generated.ts",
+  ".generated.mts",
+  ".generated.js",
+  ".generated.mjs",
+  ".generated.cjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map",
+  ".pb.go",
+  "_pb2.py",
+  "_pb2.pyi",
+  ".pb.ts",
+  ".g.dart",
+  ".freezed.dart"
+];
+function isGeneratedArtifactPath(filePath, extraPatterns, glob) {
+  let norm = normalizeRepoPath(filePath), lower = norm.toLowerCase(), base = lower.slice(lower.lastIndexOf("/") + 1);
+  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s)) ? !0 : extraPatterns?.length && glob ? extraPatterns.some((pat) => glob.match(pat, norm)) : !1;
 }
 var totalLinesChanged = (files) => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
-function sourceLinesChanged(files) {
-  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path));
+function sourceLinesChanged(files, extraGeneratedPaths, glob) {
+  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob));
   return totalLinesChanged(nonGen.length > 0 ? nonGen : files);
+}
+function matchesPathOnlySkipRule(policy, input, glob) {
+  if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: !1 };
+  let probe = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null }, lines = totalLinesChanged(input.changedFiles);
+  for (let i = 0; i < policy.rules.length; i += 1) {
+    let rule = policy.rules[i];
+    if ("default" in rule) return { matched: !1 };
+    if (input.hasBinary && rule.when.lines_changed !== void 0) return { matched: !1 };
+    if (matchesCondition(rule.when, probe, lines, glob))
+      return rule.then.action === "skip" && rule.when.paths !== void 0 && rule.when.only === !0 && rule.when.lines_changed === void 0 ? { matched: !0, reason: describeRule(rule, i), ruleIndex: i } : { matched: !1 };
+  }
+  return { matched: !1 };
 }
 function matchesCondition(cond, input, totalLines, glob) {
   if (cond.risk !== void 0 && input.risk !== cond.risk || cond.event !== void 0 && input.event !== cond.event || cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return !1;
@@ -11717,6 +11761,7 @@ function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEf
       skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
       continue;
     }
+    if (opts.acceptBusy === !1 && opts.busyAgents?.has(c.agent.trim().toLowerCase())) continue;
     let isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
     return {
       pick: {
@@ -11747,10 +11792,22 @@ function attachQuotaNote(pick, skipped) {
   return combined ? { ...pick, quotaNote: combined } : pick;
 }
 function selectCrossFamilyCandidate(inp) {
-  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1 } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], pickHealthy = (ex) => {
+  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1, busyAgents } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], hasBusy = !!(busyAgents && busyAgents.size > 0), pickHealthy = (ex) => {
+    if (hasBusy) {
+      let idleRes = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1 });
+      if (idleRes.pick)
+        return skippedAll.push(...idleRes.skipped), idleRes.pick;
+    }
     let res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy });
     return skippedAll.push(...res.skipped), res.pick;
-  }, pickDegraded = (ex) => treatDegradedAsHealthy ? null : scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy }).pick, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
+  }, pickDegraded = (ex) => {
+    if (treatDegradedAsHealthy) return null;
+    if (hasBusy) {
+      let idle = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1 }).pick;
+      if (idle) return idle;
+    }
+    return scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy }).pick;
+  }, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachQuotaNote({ ...p, crossFamily }, skippedAll), crossFamily, branch });
   if (authorFamily === null) {
     let p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
     return p ? ok(p, null, "unknown_author") : { ok: !1, branch: "unknown_author", skipped: skippedAll };
@@ -11793,7 +11850,7 @@ function decide(policy, input, glob) {
       reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order"
     };
   }
-  let rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles), matchFirst = (lines) => {
+  let extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
     let idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
     return idx >= 0 ? { rule: policy.rules[idx], index: idx } : null;
   }, eff = matchFirst(rawLines);
@@ -11820,7 +11877,8 @@ function decide(policy, input, glob) {
           defaultEffort: "high",
           ...thenAction.effort !== void 0 ? { overrideEffort: thenAction.effort } : {},
           quotaConfig: quotaCfg,
-          treatDegradedAsHealthy
+          treatDegradedAsHealthy,
+          ...input.busyAgents ? { busyAgents: input.busyAgents } : {}
         });
         if (!res.ok) {
           let note = formatSkippedQuotaNote(res.skipped), suffix = note ? ` (${note})` : "";
@@ -12281,8 +12339,8 @@ function localBranchExists(repoRoot, branch) {
   return !res.error && res.status === 0;
 }
 var tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
-function runMergeTreeWriteTree(repoRoot, branch1, branch2) {
-  let res = spawnSync3("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
+function runMergeTreeWriteTree(repoRoot, branch1, branch2, options) {
+  let prefix = options?.conflictStyle === "diff3" ? ["-c", "merge.conflictStyle=diff3"] : [], res = spawnSync3("git", [...prefix, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
     cwd: repoRoot,
     encoding: "utf8",
     maxBuffer: GIT_MAX_BUFFER,
@@ -12293,6 +12351,16 @@ function runMergeTreeWriteTree(repoRoot, branch1, branch2) {
   if (res.error || res.status !== 0 && res.status !== 1) return { ok: !1 };
   let tokens = (typeof res.stdout == "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
   return /^[0-9a-f]{40,64}$/i.test(treeOid) ? { ok: !0, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] } : { ok: !1 };
+}
+function readGitBlobTextAtRef(repoRoot, ref, repoRelPath) {
+  let res = spawnSync3("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
+    cwd: repoRoot,
+    maxBuffer: GIT_MAX_BUFFER,
+    timeout: resolveDefaultGitTimeoutMs(),
+    windowsHide: !0,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  return res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout) || res.stdout.includes(0) ? null : res.stdout.toString("utf8");
 }
 var pickPreferredLocalOrRemote = (repoRoot, localSha, remoteSha, localVal, remoteVal) => localSha === remoteSha ? localVal : isCommitAncestor(repoRoot, localSha, remoteSha) ? remoteVal : isCommitAncestor(repoRoot, remoteSha, localSha) ? localVal : remoteVal;
 function resolveDefaultTargetRef(repoRoot, targetRef) {
@@ -12395,7 +12463,7 @@ function getEmbeddedPackagedAssets() {
 }
 
 // src/adapters/fs/policy.ts
-var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync10(join9(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join9(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
+var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync10(join9(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join9(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
 function resolveGlobalPolicyPath(env, platform = process.platform) {
   let active = env ?? process.env, override = active.OWLGATE_GLOBAL_POLICY_PATH?.trim();
   if (override) return override;
@@ -12472,7 +12540,7 @@ function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
     if (!isPlainObject(layer[section])) continue;
     let dst = isPlainObject(acc[section]) ? { ...acc[section] } : {};
     for (let k of keys) layer[section][k] !== void 0 && (dst[k] = layer[section][k], fieldSources[`${section}.${k}`] = source);
-    (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
+    section === "review" && Array.isArray(layer[section].generated_paths) && (dst.generated_paths = structuredClone(layer[section].generated_paths), fieldSources["review.generated_paths"] = source), (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
   }
   if (isPlainObject(layer.roles)) {
     let roles = isPlainObject(acc.roles) ? { ...acc.roles } : {};
@@ -12538,7 +12606,9 @@ function loadPolicy(repoRoot, options) {
     if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
     base = Object.freeze(defChecked.value), defaultPath === EMBEDDED_DEFAULT_POLICY_PATH ? cachedEmbeddedDefaultPolicy = base : cacheSt && (DEFAULT_POLICY_CACHE.size >= 32 && DEFAULT_POLICY_CACHE.clear(), DEFAULT_POLICY_CACHE.set(defaultPath, { size: cacheSt.size, mtimeMs: cacheSt.mtimeMs, policy: base }));
   }
-  let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
+  let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS);
+  Array.isArray(base.review?.generated_paths) && (rev.generated_paths = structuredClone(base.review.generated_paths));
+  let ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
     version: 1,
     cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
@@ -12555,6 +12625,7 @@ function loadPolicy(repoRoot, options) {
     "roles.reviewer": "default",
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
+    ...Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" } : {},
     ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
     ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
@@ -13144,7 +13215,7 @@ function unsetPolicyKeys(input) {
     return null;
   });
 }
-var PROMOTABLE_CONTAINER_CHILDREN = { review: [...REVIEW_SCALAR_KEYS], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"], delegation: ["enabled", "allowed_paths"] };
+var PROMOTABLE_CONTAINER_CHILDREN = { review: [...REVIEW_SCALAR_KEYS, "generated_paths"], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"], delegation: ["enabled", "allowed_paths"] };
 function promotePolicyKeys(input) {
   let baseEnv = { ...input.env ? { env: input.env } : {}, ...input.platform ? { platform: input.platform } : {} }, repoIn = { repoRoot: input.repoRoot, scope: "repo", ...baseEnv, ...input.expectRepoHash !== void 0 ? { expectHash: input.expectRepoHash } : {}, ...input.expectRepoPath !== void 0 ? { expectPath: input.expectRepoPath } : {} }, globalIn = { repoRoot: input.repoRoot, scope: "global", ...baseEnv, ...input.expectGlobalHash !== void 0 ? { expectHash: input.expectGlobalHash } : {} }, repoTarget = resolveTargetPath(repoIn.repoRoot, "repo", input.env, input.platform);
   if (!repoTarget.ok) return repoTarget;
@@ -14160,16 +14231,52 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
         }
     }
   }
-  beginRunningCase(record) {
-    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, value;
+  beginRunningCase(record, opts) {
+    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts?.agent?.trim().toLowerCase() || null, value;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       let previous = round > 1 ? this.getCase(caseId) : null;
-      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, ...agentKey ? { agent: agentKey } : {}, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
     } catch (error) {
       throw this.db.exec("ROLLBACK"), error;
     }
     this.ownedRounds.size || process.once("exit", this.finishOwnedRounds), this.ownedRounds.set(key, value);
+  }
+  countActiveRunningAgents(freshCutoffIso, excludeCaseId) {
+    let rows = this.allRows(
+      "SELECT c.case_id, r.agent AS round_agent, s.value AS owner_json FROM cases c LEFT JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round LEFT JOIN settings s ON s.key = ('round-owner:' || c.case_id) WHERE c.status = 'running' AND julianday(c.updated_at) >= julianday(?)",
+      freshCutoffIso
+    ), counts = /* @__PURE__ */ new Map();
+    for (let row of rows) {
+      let cid = optStr(row, "case_id");
+      if (!cid || excludeCaseId && cid === excludeCaseId) continue;
+      let agent = optStr(row, "round_agent")?.trim().toLowerCase() || null;
+      if (!agent) {
+        let raw = optStr(row, "owner_json");
+        if (raw)
+          try {
+            let parsed = JSON.parse(raw);
+            typeof parsed.agent == "string" && parsed.agent.trim() && (agent = parsed.agent.trim().toLowerCase());
+          } catch {
+          }
+      }
+      agent && counts.set(agent, (counts.get(agent) ?? 0) + 1);
+    }
+    return counts;
+  }
+  tryBeginRunningCaseWithSlot(record, opts) {
+    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts.agent.trim().toLowerCase(), limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), value;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      let activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
+      if (activeCount >= limit)
+        return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit };
+      let previous = round > 1 ? this.getCase(caseId) : null;
+      value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, agent: agentKey, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
+    } catch (error) {
+      throw this.db.exec("ROLLBACK"), error;
+    }
+    return this.ownedRounds.size || process.once("exit", this.finishOwnedRounds), this.ownedRounds.set(key, value), { acquired: !0 };
   }
   upsertCase(r) {
     this.runCached(
@@ -14567,6 +14674,10 @@ function resolveRefPolicyOverrides(repoRoot, ref) {
     }
   } else defaultPolicyOverride = readPackagedDefaultOverride() ?? void 0;
   return { ok: !0, loadOverrides: { repoPolicyOverride, ...defaultPolicyOverride ? { defaultPolicyOverride } : {} } };
+}
+function loadPolicyForRef(repoRoot, ref, options) {
+  let res = resolveRefPolicyOverrides(repoRoot, ref);
+  return res.ok ? loadPolicy(repoRoot, { ...options, ...res.loadOverrides }) : { ok: !1, source: "repo", path: res.path, error: res.error, issues: [] };
 }
 function resolvePolicyForRef(repoRoot, ref, options) {
   let res = resolveRefPolicyOverrides(repoRoot, ref);
@@ -19086,13 +19197,54 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 // src/kernel/oracle-roles.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
+// src/kernel/clean-sync-diff3.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function isAdditiveConflictEligiblePath(filePath) {
+  let norm = normalizeRepoPath(filePath);
+  if (!norm) return !1;
+  let lower = norm.toLowerCase(), origBase = norm.slice(norm.lastIndexOf("/") + 1), base = origBase.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".mdx") || /^docs\/.+\.(?:rst|adoc|txt)$/.test(lower) || lower.startsWith("tests/") || lower.startsWith("test/") || lower.startsWith("__tests__/") || lower.startsWith("src/test/") || lower.includes("/__tests__/") || lower.includes("/src/test/") ? !0 : /\.(?:test|spec)\.[a-z0-9]+$/.test(base) || /^test_.*\.py$/.test(base) || /_test\.(?:py|go|rs|ts|tsx|js|jsx|mjs|cjs)$/.test(base) || /^[A-Za-z0-9_]+(?:Test|Tests|Spec)\.(?:java|kt|cs)$/.test(origBase) || /^Test[A-Z][A-Za-z0-9_]*\.(?:java|kt|cs)$/.test(origBase);
+}
+function isPureAdditiveDiff3Resolution(diff3Text, resolvedText) {
+  let lines = diff3Text.match(/[^\n]*\n|[^\n]+/g) ?? [], i = 0, pos = 0, blocks = 0;
+  for (; i < lines.length; ) {
+    let line = lines[i], openMatch = /^(<{7,}) /.exec(line);
+    if (!openMatch) {
+      if (!resolvedText.startsWith(line, pos)) return { ok: !1, blocks, reason: "non_conflict_line_modified" };
+      pos += line.length, i += 1;
+      continue;
+    }
+    let mlen = openMatch[1].length, baseMarkerRe = new RegExp(`^\\|{${mlen}} `), sepMarkerRe = new RegExp(`^={${mlen}}\\r?\\n?$`), endMarkerRe = new RegExp(`^>{${mlen}} `);
+    i += 1;
+    let ours = "", base = "", theirs = "";
+    for (; i < lines.length && !baseMarkerRe.test(lines[i]); ) {
+      if (sepMarkerRe.test(lines[i])) return { ok: !1, blocks, reason: "missing_diff3_base_marker" };
+      ours += lines[i], i += 1;
+    }
+    if (i >= lines.length) return { ok: !1, blocks, reason: "unterminated_conflict_block" };
+    for (i += 1; i < lines.length && !sepMarkerRe.test(lines[i]); )
+      base += lines[i], i += 1;
+    if (i >= lines.length) return { ok: !1, blocks, reason: "unterminated_conflict_block" };
+    for (i += 1; i < lines.length && !endMarkerRe.test(lines[i]); )
+      theirs += lines[i], i += 1;
+    if (i >= lines.length) return { ok: !1, blocks, reason: "unterminated_conflict_block" };
+    if (i += 1, blocks += 1, base.length > 0) return { ok: !1, blocks, reason: "non_empty_conflict_base" };
+    if (ours.length === 0 || theirs.length === 0) return { ok: !1, blocks, reason: "empty_conflict_side" };
+    let oursFirst = ours + theirs, theirsFirst = theirs + ours;
+    if (resolvedText.startsWith(oursFirst, pos)) pos += oursFirst.length;
+    else if (resolvedText.startsWith(theirsFirst, pos)) pos += theirsFirst.length;
+    else return { ok: !1, blocks, reason: "conflict_resolution_modified" };
+  }
+  return pos !== resolvedText.length ? { ok: !1, blocks, reason: "trailing_resolved_content" } : blocks > 0 ? { ok: !0, blocks, reason: "pure_additive_diff3_verified" } : { ok: !1, blocks: 0, reason: "no_conflict_blocks" };
+}
+
 // src/kernel/roles.ts
 var normPath = (p) => p ? normalizeRepoPath(p) : "", isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s), rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`, rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
-function normalizeSourceDiffSections(rawDiff) {
+function normalizeSourceDiffSections(rawDiff, extraGeneratedPaths, glob) {
   let out = /* @__PURE__ */ new Map();
   for (let section of splitUnifiedDiffSections(rawDiff)) {
     let p = normPath(extractUnifiedDiffPath(section));
-    if (!p || isGeneratedArtifactPath(p)) continue;
+    if (!p || isGeneratedArtifactPath(p, extraGeneratedPaths, glob)) continue;
     let kept = [];
     for (let line of section.split(`
 `)) {
@@ -19104,11 +19256,11 @@ function normalizeSourceDiffSections(rawDiff) {
   }
   return out;
 }
-function partitionRawEntries(entries) {
+function partitionRawEntries(entries, extraGeneratedPaths, glob) {
   let source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
   for (let e of entries) {
     let p = normPath(e.path);
-    (isGeneratedArtifactPath(p) ? gen : source).set(p, e);
+    (isGeneratedArtifactPath(p, extraGeneratedPaths, glob) ? gen : source).set(p, e);
   }
   return { source, gen };
 }
@@ -19122,7 +19274,7 @@ function checkUnexpectedGenerated(currGen, prevGen, upstreamPaths, sc) {
 }
 function canCarryForwardCleanSync(input) {
   if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
-  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath)), sc = curr.source.size;
+  let prev = partitionRawEntries(input.prevRaw, input.extraGeneratedPaths, input.glob), curr = partitionRawEntries(input.currRaw, input.extraGeneratedPaths, input.glob), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath)), sc = curr.source.size;
   if (prev.source.size !== sc) return { ok: !1, reason: "source_file_set_changed", sourceFileCount: sc };
   if (sc === 0) {
     if (prev.gen.size !== curr.gen.size) return { ok: !1, reason: "generated_only_set_changed", sourceFileCount: 0 };
@@ -19132,7 +19284,7 @@ function canCarryForwardCleanSync(input) {
     }
     return { ok: !0, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
   }
-  let prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
+  let prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff, input.extraGeneratedPaths, input.glob), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff, input.extraGeneratedPaths, input.glob);
   for (let [p, currEntry] of curr.source) {
     let prevEntry = prev.source.get(p);
     if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: !1, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
@@ -19147,15 +19299,21 @@ function canCarryForwardCleanSync(input) {
 }
 function evaluateMergeTreeCleanSync(input) {
   if (input.currRaw.length === 0) return { ok: !1, reason: "empty_current_diff", sourceFileCount: 0 };
-  let prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
+  let prev = partitionRawEntries(input.prevRaw, input.extraGeneratedPaths, input.glob), curr = partitionRawEntries(input.currRaw, input.extraGeneratedPaths, input.glob), post = partitionRawEntries(input.postMergeDiffRaw, input.extraGeneratedPaths, input.glob), upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size, verifiedAdditive = new Set(Array.from(input.verifiedAdditiveConflicts ?? [], normPath));
   if (sc === 0 || prev.source.size === 0) return { ok: !1, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
   for (let rawPath of input.conflictedPaths) {
     let p = normPath(rawPath);
-    if (p && !isGeneratedArtifactPath(p)) return { ok: !1, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+    if (p && !isGeneratedArtifactPath(p, input.extraGeneratedPaths, input.glob) && !verifiedAdditive.has(p))
+      return { ok: !1, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
   }
-  for (let [p] of post.source) return { ok: !1, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  for (let [p] of post.source)
+    if (!verifiedAdditive.has(p)) return { ok: !1, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
   for (let [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: !1, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: !0, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? {
+    ok: !0,
+    reason: verifiedAdditive.size > 0 ? "clean_sync_pure_additive_conflict" : "clean_sync_merge_tree_identical",
+    sourceFileCount: sc
+  };
 }
 
 // src/apps/shared/clean-sync.ts
@@ -19174,6 +19332,17 @@ function parseRawDiffZ(raw) {
     if (!meta || !path) continue;
     let p = (meta.startsWith(":") ? meta.slice(1) : meta).trim().split(/\s+/);
     p.length >= 5 && out.push({ path, oldMode: p[0], newMode: p[1], oldBlob: p[2], newBlob: p[3], status: p[4] });
+  }
+  return out;
+}
+function parseBinaryPathsFromNumstatZ(raw) {
+  let out = /* @__PURE__ */ new Set();
+  for (let e of raw ? raw.split("\0") : []) {
+    let p = e.split("	");
+    if (p.length >= 3 && p[0] === "-" && p[1] === "-") {
+      let f = p.slice(2).join("	");
+      f && out.add(f);
+    }
   }
   return out;
 }
@@ -19200,7 +19369,56 @@ function parseRawAndNumstatZ(raw) {
   }
   return { raw: entries, binaryPaths };
 }
-var rawDiffZ = (repoRoot, a, b) => parseRawDiffZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "-z", a, b])), rawAndNumstatDiffZ = (repoRoot, a, b) => parseRawAndNumstatZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat", "-z", a, b]));
+var rawDiffZ = (repoRoot, a, b) => parseRawDiffZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "-z", a, b])), rawAndNumstatDiffZ = (repoRoot, a, b) => parseRawAndNumstatZ(runGitRaw(repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", "--raw", "--numstat", "-z", a, b])), numstatDiffZ = (repoRoot, a, b, paths) => {
+  let raw = runGitRaw(repoRoot, [
+    "--no-optional-locks",
+    "diff",
+    "--no-renames",
+    "--no-ext-diff",
+    "--numstat",
+    "-z",
+    a,
+    b,
+    ...paths?.length ? ["--", ...paths] : []
+  ]);
+  return { files: parseNumstatZ(raw), hasBinary: parseBinaryPathsFromNumstatZ(raw).size > 0 };
+};
+function verifyPureAdditiveConflicts(input) {
+  let verified = /* @__PURE__ */ new Set(), prevByPath = new Map(input.prevRaw.map((e) => [normalizeRepoPath(e.path), e])), currByPath = new Map(input.currRaw.map((e) => [normalizeRepoPath(e.path), e]));
+  for (let rawPath of input.conflictedPaths) {
+    let p = normalizeRepoPath(rawPath);
+    if (!p || isGeneratedArtifactPath(p, input.extraGeneratedPaths, input.glob) || !isAdditiveConflictEligiblePath(p) || input.binaryPaths.has(p)) continue;
+    let prevEntry = prevByPath.get(p), currEntry = currByPath.get(p);
+    if (prevEntry && currEntry && prevEntry.newMode !== currEntry.newMode) continue;
+    let diff3Blob = readGitBlobTextAtRef(input.repoRoot, input.mergedTreeOid, p), resolvedBlob = readGitBlobTextAtRef(input.repoRoot, input.headSha, p);
+    diff3Blob === null || resolvedBlob === null || isPureAdditiveDiff3Resolution(diff3Blob, resolvedBlob).ok && verified.add(p);
+  }
+  return verified;
+}
+function tryIncrementalPolicySkipCarryForward(input, latest, upstreamPaths, existingMergeTree) {
+  if (!input.policy || !input.glob || !latest.baseSha || !latest.lastReviewedSha || !isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha)) return null;
+  let deltaFiles = [], hasBinary = !1;
+  if (latest.baseSha === input.baseSha) {
+    let rawCount = rawDiffZ(input.repoRoot, latest.lastReviewedSha, input.headSha).length, stats = numstatDiffZ(input.repoRoot, latest.lastReviewedSha, input.headSha);
+    if (stats.files.length === 0 || stats.files.length !== rawCount) return null;
+    deltaFiles = stats.files, hasBinary = stats.hasBinary;
+  } else {
+    if (!isCommitAncestor(input.repoRoot, input.baseSha, input.headSha) || tryGetCommitMergeBase(input.repoRoot, latest.lastReviewedSha, input.baseSha) !== latest.baseSha) return null;
+    let mt = existingMergeTree ?? runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha);
+    if (!mt.ok) return null;
+    let isUpstreamGen = (p) => isGeneratedArtifactPath(p, input.extraGeneratedPaths, input.glob) && upstreamPaths.has(normalizeRepoPath(p)), conflicted = [...new Set(mt.conflictedPaths.filter((p) => !isUpstreamGen(p)))], cSet = new Set(conflicted.map(normalizeRepoPath)), clean = [...new Set(
+      rawDiffZ(input.repoRoot, mt.treeOid, input.headSha).map((e) => e.path).filter((p) => !isUpstreamGen(p) && !cSet.has(normalizeRepoPath(p)))
+    )], expectedCount = conflicted.length + clean.length;
+    if (expectedCount === 0) return null;
+    let conflictStats = conflicted.length ? numstatDiffZ(input.repoRoot, input.baseSha, input.headSha, conflicted) : { files: [], hasBinary: !1 }, cleanStats = clean.length ? numstatDiffZ(input.repoRoot, mt.treeOid, input.headSha, clean) : { files: [], hasBinary: !1 };
+    if (deltaFiles = [...conflictStats.files, ...cleanStats.files], hasBinary = conflictStats.hasBinary || cleanStats.hasBinary, deltaFiles.length !== expectedCount) return null;
+  }
+  return matchesPathOnlySkipRule(
+    input.policy,
+    { event: input.event ?? "manual", changedFiles: deltaFiles, risk: input.riskTier, hasBinary },
+    input.glob
+  ).matched ? { passedCase: latest, sourceFileCount: deltaFiles.length, reason: "clean_sync_incremental_policy_skip" } : null;
+}
 function findCleanSyncPassedCase(input) {
   try {
     if (input.riskTier === "L2" || input.usedRollingParentFallback || input.hasExplicitBase || !input.branch || input.branch === "HEAD") return null;
@@ -19211,19 +19429,36 @@ function findCleanSyncPassedCase(input) {
       headSha: input.headSha
     });
     if (!latest || latest.status !== "pass" || !latest.baseSha || !latest.lastReviewedSha || latest.lastReviewedSha === input.headSha || latest.baseSha !== input.baseSha && !isCommitAncestor(input.repoRoot, latest.baseSha, input.baseSha) || input.baseSha !== input.headSha && !isCommitAncestor(input.repoRoot, input.baseSha, input.headSha)) return null;
-    let gitDiff = (flags, a, b) => runGitRaw(input.repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", ...flags, a, b]), prev = rawAndNumstatDiffZ(input.repoRoot, latest.baseSha, latest.lastReviewedSha), curr = rawAndNumstatDiffZ(input.repoRoot, input.baseSha, input.headSha), prevRaw = prev.raw, currRaw = curr.raw, upstreamRaw = latest.baseSha === input.baseSha ? [] : rawDiffZ(input.repoRoot, latest.baseSha, input.baseSha);
+    let gitDiff = (flags, a, b) => runGitRaw(input.repoRoot, ["--no-optional-locks", "diff", "--no-renames", "--no-ext-diff", ...flags, a, b]), prev = rawAndNumstatDiffZ(input.repoRoot, latest.baseSha, latest.lastReviewedSha), curr = rawAndNumstatDiffZ(input.repoRoot, input.baseSha, input.headSha), prevRaw = prev.raw, currRaw = curr.raw;
+    if (currRaw.length === 0)
+      return isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha) ? { passedCase: latest, sourceFileCount: 0, reason: "clean_sync_empty_diff_landed" } : null;
+    let upstreamRaw = latest.baseSha === input.baseSha ? [] : rawDiffZ(input.repoRoot, latest.baseSha, input.baseSha), upstreamPaths = new Set(upstreamRaw.map((e) => normalizeRepoPath(e.path))), binaryPaths = new Set([...prev.binaryPaths, ...curr.binaryPaths].map(normalizeRepoPath)), genOpts = {
+      ...input.extraGeneratedPaths?.length ? { extraGeneratedPaths: input.extraGeneratedPaths } : {},
+      ...input.glob ? { glob: input.glob } : {}
+    }, mergeTreeResult;
     if (latest.baseSha !== input.baseSha && isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha) && tryGetCommitMergeBase(input.repoRoot, latest.lastReviewedSha, input.baseSha) === latest.baseSha) {
-      let mt = runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha);
-      if (mt.ok) {
-        let mc = evaluateMergeTreeCleanSync({
+      let mt = runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha, { conflictStyle: "diff3" });
+      if (mergeTreeResult = mt, mt.ok) {
+        let verifiedAdditiveConflicts = mt.conflictedPaths.length > 0 ? verifyPureAdditiveConflicts({
+          repoRoot: input.repoRoot,
+          mergedTreeOid: mt.treeOid,
+          headSha: input.headSha,
+          conflictedPaths: mt.conflictedPaths,
+          prevRaw,
+          currRaw,
+          binaryPaths,
+          ...genOpts
+        }) : void 0, mc = evaluateMergeTreeCleanSync({
           prevRaw,
           currRaw,
           upstreamRaw,
           conflictedPaths: mt.conflictedPaths,
-          postMergeDiffRaw: rawDiffZ(input.repoRoot, mt.treeOid, input.headSha)
+          postMergeDiffRaw: rawDiffZ(input.repoRoot, mt.treeOid, input.headSha),
+          ...verifiedAdditiveConflicts?.size ? { verifiedAdditiveConflicts } : {},
+          ...genOpts
         });
         if (mc.ok) return { passedCase: latest, sourceFileCount: mc.sourceFileCount, reason: mc.reason };
-        if (mc.reason !== "generated_only_requires_blob_check") return null;
+        if (mc.reason !== "generated_only_requires_blob_check") return tryIncrementalPolicySkipCarryForward(input, latest, upstreamPaths, mt);
       }
     }
     let check = canCarryForwardCleanSync({
@@ -19232,9 +19467,10 @@ function findCleanSyncPassedCase(input) {
       upstreamRaw,
       prevUnifiedDiff: gitDiff(["-U3"], latest.baseSha, latest.lastReviewedSha),
       currUnifiedDiff: gitDiff(["-U3"], input.baseSha, input.headSha),
-      binaryPaths: /* @__PURE__ */ new Set([...prev.binaryPaths, ...curr.binaryPaths])
+      binaryPaths,
+      ...genOpts
     });
-    return check.ok ? { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason } : null;
+    return check.ok ? { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason } : tryIncrementalPolicySkipCarryForward(input, latest, upstreamPaths, mergeTreeResult);
   } catch {
     return null;
   }
@@ -19439,7 +19675,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
       }
       let glob = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       relaxed && (gateRelaxed = !0);
-      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob), trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null, basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null, trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       if (decide(effectivePolicy, {
         event: input.event,
         changedFiles,
@@ -19447,7 +19683,8 @@ ${globalNotice.notifyBody}` : timeoutBody,
         authorAgent: null,
         authorFamily: null,
         available: [],
-        reviewState: null
+        reviewState: null,
+        extraGeneratedPaths: trustedGeneratedPaths
       }, glob).action === "skip" && (ensurePolicyDiff(), !gateRelaxed))
         return allow("policy_skip");
       let st1 = openStore();
@@ -19455,7 +19692,11 @@ ${globalNotice.notifyBody}` : timeoutBody,
         ensurePolicyDiff();
         let carryBase = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, void 0, branch);
         if (carryBase.baseSha) {
-          let carryRiskTier = gateRelaxed ? "L2" : risk.tier;
+          let carryRiskTier = gateRelaxed ? "L2" : risk.tier, carryGeneratedPaths = trustedGeneratedPaths;
+          if (carryBase.baseSha !== baseSha) {
+            let carryBasePol = loadPolicyForRef(repoRoot, carryBase.baseSha, policyOpts);
+            carryGeneratedPaths = carryBasePol.ok ? resolveReviewConfig(carryBasePol.policy).generated_paths : [];
+          }
           if (carryRiskTier !== "L2" && carryBase.baseSha !== baseSha) {
             let bChanged;
             try {
@@ -19477,7 +19718,11 @@ ${globalNotice.notifyBody}` : timeoutBody,
             headSha,
             riskTier: carryRiskTier,
             usedRollingParentFallback: carryBase.usedRollingParentFallback,
-            hasExplicitBase: !1
+            hasExplicitBase: !1,
+            policy: effectivePolicy,
+            event: input.event,
+            extraGeneratedPaths: carryGeneratedPaths,
+            glob
           });
           if (carry?.passedCase.lastReviewedSha) {
             let sha7 = carry.passedCase.lastReviewedSha.slice(0, 7), body = `owlgate: Branch source patch matches passed review ${carry.passedCase.caseId} (${sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`, carryItem = { kind: "clean_sync_carry_forward", caseId: carry.passedCase.caseId, sha7 };
