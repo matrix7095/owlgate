@@ -949,7 +949,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             orcaBin: fakeOrcaBin,
             pluginRoot: process.cwd(),
             chunkSize: 16_000,
-            timeoutMs: 1_500,
+            timeoutMs: 3_000,
           });
           const hangState = JSON.parse(readFileSync(stateFile, "utf8")) as { sent: string[] };
           expect(timeoutRes.ok).toBe(false);
@@ -9350,5 +9350,27 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(merged?.rubrics?.max_tokens_per_stage).toBe(1500);
     expect(merged?.rubrics?.items["owlgate/reviewer-lean-diff"]).toEqual({ enforcement: "blocking" });
     expect(merged?.rubrics?.items["owlgate/oracle-plan-sharpen"]).toEqual({ enforcement: "off" });
+  });
+
+  it("keeps src/apps/plugin and src/apps/shared free of imports from src/apps/cli", () => {
+    const collectTs = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectTs(full));
+        else if (/\.(?:ts|tsx|mts|mjs)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) out.push(full);
+      }
+      return out;
+    };
+    const offenders: string[] = [];
+    const cliImportRe = /(?:from|import\s*\(|require\s*\()\s*["'][^"']*(?:\.\.\/cli\/|\/apps\/cli\/)[^"']*["']/g;
+    for (const root of [join(process.cwd(), "src/apps/plugin"), join(process.cwd(), "src/apps/shared")]) {
+      for (const file of collectTs(root)) {
+        const text = readFileSync(file, "utf8");
+        if (cliImportRe.test(text)) offenders.push(file);
+        cliImportRe.lastIndex = 0;
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 });
