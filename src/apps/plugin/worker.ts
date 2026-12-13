@@ -13,14 +13,13 @@ import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
 import type { OrcaAgentQuotaSnapshot } from "../../ports/orca.js";
 import { isValidDelegationRouteState, resolveDelegationConfig } from "../../kernel/delegation.js";
-import { parseCodexTrustReceipt, type CodexTrustReceipt } from "../../kernel/guidance.js";
+import type { CodexTrustReceipt } from "../../kernel/guidance.js";
 import { isWorktreeBadgeStyle, stripManagedWorktreeBadgePrefix, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { isPlainObject as isObj } from "../../kernel/utils.js";
-import { parseCliArgs } from "../cli/args.js";
-import { handleDecideReview } from "../cli/commands/delegation-cmd.js";
-import { buildGuidanceStatus, checkGateInitiationWithDb, handleGuidance } from "../cli/commands/guidance-cmd.js";
+import { executeDecideReview } from "../shared/delegation-ops.js";
+import { buildGuidanceStatus, checkGateInitiationWithDb, executeGuidanceAction } from "../shared/guidance-ops.js";
 import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../shared/delegation-state.js";
-import { loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
+import { loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig } from "../shared/worktree-badge-service.js";
 import { DiagnosticRingBuffer, formatDiagnosticReport, HostTimingTracker, redactSecrets, type DiagnosticLogEntry } from "./diagnostics.js";
 import { deriveStatusBarUpdate, normalizeFindingPathForEditor, supportsHostApiMinor } from "./host-capabilities.js";
 import { callHost } from "./host-rpc.js";
@@ -2026,16 +2025,21 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (!req?.caseId?.trim()) return { ok: false, error: m.worker_decision_missing_id({}, lo(locale)) };
         const action = req.action === "rollback" ? "rollback" : "accept";
         if (parsed.kind === "local") {
-          const cliRes = handleDecideReview(parseCliArgs(["decide-review", req.caseId, action === "accept" ? "--accept" : "--rollback"]), { cwd: req.repoRoot || process.cwd(), ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}) });
+          const reviewRes = executeDecideReview({
+            caseId: req.caseId,
+            accept: action === "accept",
+            rollback: action === "rollback",
+            ...(deps.v1DbPath ? { v1DbPath: deps.v1DbPath } : {}),
+          });
           const snapshot = await buildSnapshotForHost({ hostId: targetHost, ...(req.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
           orca.panels.post("v1.snapshot.updated", snapshot);
-          const data = isObj(cliRes.output.data) ? cliRes.output.data : null;
-          if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false) || (cliRes.exitCode === 0 && (action === "accept" || data?.["executed"] === true))) {
+          const data = reviewRes.ok ? reviewRes.data : null;
+          if (data?.["alreadyRolledBack"] === true || data?.["manualRequired"] === true || (action === "rollback" && data?.["executed"] === false) || (reviewRes.ok && reviewRes.exitCode === 0 && (action === "accept" || data?.["executed"] === true))) {
             const formatted = formatDecisionReviewOutcome(req.caseId, action, data, locale);
             if (formatted) return { ...formatted, snapshot };
           }
-          if (cliRes.exitCode === 0) return { ok: true, message: m.worker_decision_updated({}, lo(locale)), snapshot };
-          return { ok: false, error: cliRes.output.error?.message ?? cliRes.plainText?.trim() ?? m.delegation_review_failed({}, lo(locale)), snapshot };
+          if (reviewRes.ok && reviewRes.exitCode === 0) return { ok: true, message: m.worker_decision_updated({}, lo(locale)), snapshot };
+          return { ok: false, error: (!reviewRes.ok ? reviewRes.message : reviewRes.plainText.trim()) || m.delegation_review_failed({}, lo(locale)), snapshot };
         }
         if (!cacheHydrated) await ensureCacheHydrated();
         await ensurePairedHostIdentity(parsed);
@@ -2202,14 +2206,11 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
             return { ok: true, hostId: targetHost, status, message: okLabel };
           }
           const installedAgents = await resolveLocalInstalledAgentsAsync(false);
-          const res = await handleGuidance(parseCliArgs(["guidance", action, ...(agent ? ["--agent", agent] : [])]), { cwd: process.cwd(), ...localDbOpts }, { installedAgents });
-          if (res.exitCode !== 0 || !res.output.ok) return { ok: false, hostId: targetHost, error: res.output.error?.message ?? m.guidance_update_failed({}, lo(locale)) };
-          const warnings = res.output.warnings ?? [], data = res.output.data as Record<string, unknown> | undefined;
-          const status: GuidanceStatusPayload = data && typeof data["enabled"] === "boolean" && Array.isArray(data["agents"])
-            ? { enabled: data["enabled"], agents: data["agents"] as GuidanceStatusPayload["agents"] }
-            : buildGuidanceStatus({ ...localDbOpts, installedAgents });
+          const res = await executeGuidanceAction({ action, ...(agent ? { agent } : {}), ...localDbOpts, installedAgents });
+          if (!res.ok) return { ok: false, hostId: targetHost, error: res.message || m.guidance_update_failed({}, lo(locale)) };
+          const { warnings, status } = res;
           setGuidanceCache(targetHost, status);
-          return { ok: true, hostId: targetHost, status, message: formatLocalizedGuidanceActionMessage(okLabel, parseCodexTrustReceipt(data?.["codexTrust"]), warnings, locale), ...(warnings.length ? { warnings } : {}) };
+          return { ok: true, hostId: targetHost, status, message: formatLocalizedGuidanceActionMessage(okLabel, res.codexTrust ?? null, warnings, locale), ...(warnings.length ? { warnings } : {}) };
         } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, m.guidance_update_failed({}, lo(locale))) }; }
       }
       await ensurePairedHostIdentity(parsed);
