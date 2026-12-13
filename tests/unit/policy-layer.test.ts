@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import {
   computePolicyFileHash,
@@ -37,6 +37,42 @@ import { assessRisk, detectPolicyRelaxation } from "../../src/kernel/risk.js";
 import { buildV1PanelSnapshot, policyObjectToSummaryView } from "../../src/apps/plugin/v1-panel-service.js";
 import { saveLocalScopedPolicyPatch } from "../../src/apps/plugin/policy-scope-store.js";
 import { stepReviewLoop } from "../../src/kernel/review-loop.js";
+import {
+  cloneGitRepoTemplate,
+  commitAll,
+  commitTracked,
+  createGitRepoTemplate,
+  readHeadSha,
+  type GitRepoTemplate,
+} from "../helpers/git-template.js";
+
+let emptyMainTpl: GitRepoTemplate;
+let readmeMainTpl: GitRepoTemplate;
+let aTsMainTpl: GitRepoTemplate;
+let appTsMainTpl: GitRepoTemplate;
+
+beforeAll(() => {
+  emptyMainTpl = createGitRepoTemplate({ prefix: "owlgate-pol-empty-tpl-" });
+  readmeMainTpl = createGitRepoTemplate({
+    prefix: "owlgate-pol-readme-tpl-",
+    files: { "README.md": "# init\n" },
+  });
+  aTsMainTpl = createGitRepoTemplate({
+    prefix: "owlgate-pol-ats-tpl-",
+    files: { "a.ts": "export const a = 1;\n" },
+  });
+  appTsMainTpl = createGitRepoTemplate({
+    prefix: "owlgate-pol-appts-tpl-",
+    files: { "app.ts": "export const x = 1;\n" },
+  });
+});
+
+afterAll(() => {
+  emptyMainTpl?.cleanup();
+  readmeMainTpl?.cleanup();
+  aTsMainTpl?.cleanup();
+  appTsMainTpl?.cleanup();
+});
 
 const glob = new PicomatchGlobMatcher();
 
@@ -657,14 +693,8 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
   });
 
   it("runs `owlgate policy test` and `owlgate why` on temp git repos (review, md-only skip, invalid config)", async () => {
-    const repo = mkdtempSync(join(tmpdir(), "owlgate-policy-cli-"));
+    const repo = cloneGitRepoTemplate(readmeMainTpl, { prefix: "owlgate-policy-cli-" });
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
-      writeFileSync(join(repo, "README.md"), "# init\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
 
       const fakeOrca = {
         listInstalledAgents: async () => [
@@ -734,18 +764,18 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
 
       const whyPiped = await runCli(["why", "--json"], {
         cwd: repo,
+        env: {},
         stdinText: JSON.stringify(codeRes.output),
       });
       expect(whyPiped.exitCode).toBe(0);
       expect(whyPiped.output.data?.["summary"]).toContain("codex/gpt-6.2-astra");
       expect(whyPiped.output.data?.["summary"]).toContain("cross-family");
 
-      const whyDirect = await runCli(["why", "--json"], { cwd: repo, orca: fakeOrca });
+      const whyDirect = await runCli(["why", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(whyDirect.exitCode).toBe(0);
       expect(whyDirect.output.data?.["action"]).toBe("review");
 
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "preview"], { cwd: repo, stdio: "ignore" });
+      commitAll(repo, "preview");
       expect((await preview([])).plainText).toContain("committed changes");
 
       mkdirSync(join(repo, ".owlgate"), { recursive: true });
@@ -754,7 +784,7 @@ describe("Phase 2: Policy loader & CLI (`policy test`, `why`)", () => {
         "version: 1\nroles:\n  oracle: []\n  reviewer: []\nrules:\n  - when: { lines_changed: 'not-a-cmp' }\n    then: { action: review }\n",
         "utf8",
       );
-      const errRes = await runCli(["policy", "test", "--json"], { cwd: repo, orca: fakeOrca });
+      const errRes = await runCli(["policy", "test", "--json"], { cwd: repo, env: {}, orca: fakeOrca });
       expect(errRes.exitCode).toBe(2);
       expect(errRes.output.ok).toBe(false);
       expect(errRes.output.error?.message).toMatch(/\.owlgate[\\/]policy\.yaml/);
@@ -845,11 +875,8 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
     });
     expect(envUnmatched.authorFamily).toBeNull();
 
-    const repo = mkdtempSync(join(tmpdir(), "owlgate-b1-diff-"));
+    const repo = cloneGitRepoTemplate(emptyMainTpl, { prefix: "owlgate-b1-diff-" });
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.name", "t"], { cwd: repo, stdio: "ignore" });
       mkdirSync(join(repo, ".owlgate"), { recursive: true });
       const strictYaml = [
         "version: 1",
@@ -860,13 +887,11 @@ describe("B1: Role-level cross_family, RoleCandidate.enabled, and review fixes",
         "rules: [{ when: { risk: L2 }, then: { action: human } }, { default: null, then: { action: review } }]",
       ].join("\n");
       writeFileSync(join(repo, ".owlgate", "policy.yaml"), strictYaml, "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "base"], { cwd: repo, stdio: "ignore" });
-      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const baseSha = commitAll(repo, "base");
 
       execFileSync("git", ["mv", ".owlgate/policy.yaml", ".owlgate/policy.yaml.old"], { cwd: repo, stdio: "ignore" });
       execFileSync("git", ["commit", "-m", "rename"], { cwd: repo, stdio: "ignore" });
-      const renameSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const renameSha = readHeadSha(repo)!;
       const renameDiff = resolvePolicyDiffForRange(repo, baseSha, renameSha);
       expect(renameDiff).toBeDefined();
       expect(assessRisk({ changedPaths: [".owlgate/policy.yaml.old"], policyDiff: renameDiff! }, loadBundledL2Rules(repo), glob).tier).toBe("L2");
@@ -960,20 +985,12 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("fails loud on malformed global file in loadPolicy, but never fail-opens hooks and surfaces global relaxations", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-hook-global-"));
     const globalPath = join(dir, "global.yaml");
-    const repo = join(dir, "repo");
-    mkdirSync(repo, { recursive: true });
+    const repo = cloneGitRepoTemplate(aTsMainTpl, join(dir, "repo"));
     const prevEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
-      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
       execFileSync("git", ["checkout", "-b", "feat/x"], { cwd: repo, stdio: "ignore" });
       writeFileSync(join(repo, "a.ts"), "export const a = 2;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "edit"], { cwd: repo, stdio: "ignore" });
+      commitTracked(repo, "edit");
 
       writeFileSync(globalPath, "review:\n  max_rounds: not_a_num\n", "utf8");
       const badGlobal = loadPolicy(repo, { globalPolicyPath: globalPath });
@@ -1035,16 +1052,10 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("merges partial repo overlays at git commits and detects L2 relaxations across partial overlays", () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-commit-overlay-"));
     const globalPath = join(dir, "global.yaml");
-    const repo = join(dir, "repo");
+    const repo = cloneGitRepoTemplate(aTsMainTpl, join(dir, "repo"));
     mkdirSync(join(repo, ".owlgate"), { recursive: true });
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
-      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
-      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const baseSha = aTsMainTpl.headSha!;
 
       execFileSync("git", ["checkout", "-b", "feat/relax"], { cwd: repo, stdio: "ignore" });
       writeFileSync(
@@ -1052,9 +1063,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         "version: 1\ncross_family:\n  oracle: any\n",
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "partial relax"], { cwd: repo, stdio: "ignore" });
-      const relaxSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const relaxSha = commitAll(repo, "partial relax");
 
       const resolved = resolvePolicyForRef(repo, relaxSha, { globalPolicyPath: globalPath });
       expect(resolved.ok).toBe(true);
@@ -1089,13 +1098,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         "version: 1\ncross_family:\n  reviewer: require_cross\n",
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "strict"], { cwd: repo, stdio: "ignore" });
-      const strictSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const strictSha = commitAll(repo, "strict");
       rmSync(join(repo, ".owlgate", "policy.yaml"));
-      execFileSync("git", ["add", "-A"], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "remove strict"], { cwd: repo, stdio: "ignore" });
-      const removedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const removedSha = commitAll(repo, "remove strict");
       const removeDiff = resolvePolicyDiffForRange(repo, strictSha, removedSha, undefined, {
         globalPolicyPath: globalPath,
       });
@@ -1117,13 +1122,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
     const dir = mkdtempSync(join(tmpdir(), "owlgate-b2-regressions-"));
     const globalPath = join(dir, "global.yaml");
-    const repo = join(dir, "repo");
+    const repo = cloneGitRepoTemplate(emptyMainTpl, join(dir, "repo"));
     mkdirSync(join(repo, "policy"), { recursive: true });
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: repo });
-
       writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "example-app" }), "utf8");
       writeFileSync(
         join(repo, "policy", "l2-rules.yaml"),
@@ -1173,13 +1174,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         ].join("\n"),
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "owlgate dev default"], { cwd: repo, stdio: "ignore" });
-      const owlgateSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const owlgateSha = commitAll(repo, "owlgate dev default");
       writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "renamed-pkg" }), "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "rename pkg"], { cwd: repo, stdio: "ignore" });
-      const renamedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const renamedSha = commitTracked(repo, "rename pkg");
       const atOld = resolvePolicyForRef(repo, owlgateSha, { globalPolicyPath: join(dir, "missing.yaml") });
       expect(atOld.ok).toBe(true);
       if (atOld.ok) expect(atOld.policy.cross_family?.reviewer).toBe("require_cross");
@@ -1195,8 +1192,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
 
       execFileSync("git", ["checkout", "-b", "feat/check-push-warn"], { cwd: repo, stdio: "ignore" });
       writeFileSync(join(repo, "x.ts"), "export const x = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "change"], { cwd: repo, stdio: "ignore" });
+      commitAll(repo, "change");
       writeFileSync(globalPath, "review:\n  max_rounds: not_a_num\n", "utf8");
       const pushRes = await runCli(["check-push", "--repo-root", repo, "--json"], {
         cwd: repo,
@@ -1214,9 +1210,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       expect(pushPlain.exitCode).toBe(1);
       expect(pushPlain.plainText ?? "").toContain(globalPath);
 
-      const panelRepo = join(dir, "panel-repo");
-      mkdirSync(panelRepo, { recursive: true });
-      execFileSync("git", ["init", "-b", "main"], { cwd: panelRepo, stdio: "ignore" });
+      const panelRepo = cloneGitRepoTemplate(emptyMainTpl, join(dir, "panel-repo"));
       writeFileSync(globalPath, "review:\n  max_rounds: 9\n", "utf8");
       const prevGlobalEnv = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPath;
@@ -1301,13 +1295,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const envBase = { OWLGATE_GLOBAL_POLICY_PATH: globalPath, OWLGATE_V1_DB_PATH: dbPath };
 
       const initGitRepo = (repoDir: string) => {
-        mkdirSync(repoDir, { recursive: true });
-        execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
-        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
-        execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
-        writeFileSync(join(repoDir, "README.md"), "# init\n", "utf8");
-        execFileSync("git", ["add", "."], { cwd: repoDir });
-        execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+        cloneGitRepoTemplate(readmeMainTpl, repoDir);
       };
 
       const primary = join(dir, "primary");
@@ -1482,13 +1470,9 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
     try {
       const dbPath = join(dir, "owlgate.v1.sqlite");
       const initGitRepo = (repoDir: string) => {
-        mkdirSync(repoDir, { recursive: true });
-        execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
-        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
-        execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+        cloneGitRepoTemplate(emptyMainTpl, repoDir);
         writeFileSync(join(repoDir, "src.ts"), "export const v = 1;\n", "utf8");
-        execFileSync("git", ["add", "."], { cwd: repoDir });
-        execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+        commitAll(repoDir, "init");
       };
 
       const primaryFirst = join(dir, "primary-first");
@@ -1643,9 +1627,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("merges, sets, unsets, promotes, and detects redundant overrides for oracle.plan_max_rounds", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-oracle-policy-"));
     const globalPath = join(dir, "global.yaml");
-    const repo = join(dir, "repo");
-    mkdirSync(repo, { recursive: true });
-    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
+    const repo = cloneGitRepoTemplate(emptyMainTpl, join(dir, "repo"));
     try {
       const env = { OWLGATE_GLOBAL_POLICY_PATH: globalPath };
       const initial = loadPolicy(repo, { env });
@@ -1720,30 +1702,19 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
       const absentGlobal = join(dir, "absent-global.yaml");
       const env = { OWLGATE_GLOBAL_POLICY_PATH: absentGlobal, OWLGATE_V1_DB_PATH: dbPath };
 
-      const primary = join(dir, "primary");
+      const primary = cloneGitRepoTemplate(appTsMainTpl, join(dir, "primary"));
       const child = join(dir, "child");
-      mkdirSync(primary, { recursive: true });
-      execFileSync("git", ["init", "-b", "main"], { cwd: primary, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: primary });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: primary });
-      writeFileSync(join(primary, "app.ts"), "export const x = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: primary });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: primary, stdio: "ignore" });
-      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: primary, encoding: "utf8" }).trim();
+      const baseSha = appTsMainTpl.headSha!;
 
       execFileSync("git", ["worktree", "add", "-b", "feat/clean", child], { cwd: primary, stdio: "ignore" });
       const realPrimary = realpathSync.native(primary);
       const realChild = realpathSync.native(child);
 
       writeFileSync(join(realChild, "app.ts"), "export const x = 2;\n", "utf8");
-      execFileSync("git", ["add", "app.ts"], { cwd: realChild });
-      execFileSync("git", ["commit", "-m", "feat commit 1"], { cwd: realChild, stdio: "ignore" });
-      const otherSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: realChild, encoding: "utf8" }).trim();
+      const otherSha = commitTracked(realChild, "feat commit 1");
 
       writeFileSync(join(realChild, "app.ts"), "export const x = 3;\n", "utf8");
-      execFileSync("git", ["add", "app.ts"], { cwd: realChild });
-      execFileSync("git", ["commit", "-m", "feat commit 2"], { cwd: realChild, stdio: "ignore" });
-      const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: realChild, encoding: "utf8" }).trim();
+      const headSha = commitTracked(realChild, "feat commit 2");
 
       mkdirSync(join(realPrimary, ".owlgate"), { recursive: true });
       const primaryPolicy = join(realPrimary, ".owlgate", "policy.yaml");
@@ -1865,14 +1836,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("F3 (rev-a9f7d146): treats bare repo stored at <project>/.git as non-primary so reads, CLI commands, init, and plugin scopes stay in child worktree", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-bare-dotgit-"));
     try {
-      const seed = join(dir, "seed");
-      mkdirSync(seed, { recursive: true });
-      execFileSync("git", ["init", "-b", "main"], { cwd: seed, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: seed });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: seed });
-      writeFileSync(join(seed, "README.md"), "hi\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: seed });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: seed, stdio: "ignore" });
+      const seed = cloneGitRepoTemplate(readmeMainTpl, join(dir, "seed"));
 
       const bareContainer = join(dir, "bare-project");
       mkdirSync(bareContainer, { recursive: true });
@@ -2003,14 +1967,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("F2 (rev-a9f7d146): rejects guarded write/unset/promote when child override disappears and primary has identical bytes", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-target-guard-"));
     try {
-      const primary = join(dir, "app");
-      mkdirSync(primary, { recursive: true });
-      execFileSync("git", ["init", "-b", "main"], { cwd: primary, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: primary });
-      execFileSync("git", ["config", "user.name", "T"], { cwd: primary });
-      writeFileSync(join(primary, "a.ts"), "export const a = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: primary });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: primary, stdio: "ignore" });
+      const primary = cloneGitRepoTemplate(aTsMainTpl, join(dir, "app"));
 
       const child = join(dir, "app-wt");
       execFileSync("git", ["worktree", "add", "-b", "feat/child", child], { cwd: primary, stdio: "ignore" });
@@ -2127,20 +2084,13 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
   it("F1: enforces local review gate (check-push with/without --stdin and Orca hooks) for retired keys with generic validation errors and restores usual decision on removal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-f1-retired-gate-"));
     try {
-      const repo = join(dir, "repo");
+      const repo = cloneGitRepoTemplate(appTsMainTpl, join(dir, "repo"));
       const dbPath = join(dir, "owlgate.v1.sqlite");
       const env = {
         OWLGATE_GLOBAL_POLICY_PATH: join(dir, "absent-global.yaml"),
         OWLGATE_V1_DB_PATH: dbPath,
       };
-      mkdirSync(repo, { recursive: true });
-      execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
-      writeFileSync(join(repo, "app.ts"), "export const v = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: repo });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repo, stdio: "ignore" });
-      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+      const baseSha = appTsMainTpl.headSha!;
 
       execFileSync("git", ["checkout", "-b", "feat/retired-gate"], { cwd: repo, stdio: "ignore" });
       mkdirSync(join(repo, ".owlgate"), { recursive: true });
@@ -2154,9 +2104,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
           ["version: 1\nreview:\n  reviewer_family: require_cross\n", '"reviewer_family"'],
         ] as const) {
           writeFileSync(join(repo, ".owlgate", "policy.yaml"), yamlText, "utf8");
-          execFileSync("git", ["add", "."], { cwd: repo });
-          execFileSync("git", ["commit", "-m", `add retired key ${expectedProp}`], { cwd: repo, stdio: "ignore" });
-          const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+          const headSha = commitAll(repo, `add retired key ${expectedProp}`);
 
           const pushNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
           expect(pushNoStdin.exitCode).toBe(1);
@@ -2181,9 +2129,7 @@ describe("B2a: Three-layer policy merge, fail-loud, hook safety, and default iso
         }
 
         writeFileSync(join(repo, ".owlgate", "policy.yaml"), "version: 1\n", "utf8");
-        execFileSync("git", ["add", "."], { cwd: repo });
-        execFileSync("git", ["commit", "-m", "remove retired key"], { cwd: repo, stdio: "ignore" });
-        const cleanHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+        const cleanHeadSha = commitTracked(repo, "remove retired key");
 
         const unrevNoStdin = await runCli(["check-push", "--repo-root", repo, "--json"], { cwd: repo, v1DbPath: dbPath, env });
         expect(unrevNoStdin.exitCode).toBe(1);

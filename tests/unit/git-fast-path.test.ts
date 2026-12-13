@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { OrcaToolBeforeEvent, OrcaWorkerApi } from "orca/worker";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../src/adapters/forge/status-port.js";
 import {
   hasExternalOriginOrUrlRewriteConfig,
@@ -23,20 +23,35 @@ import { runCli } from "../../src/apps/cli/index.js";
 import { resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
 import { createPluginWorker } from "../../src/apps/plugin/worker.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
+import {
+  cloneGitRepoTemplate,
+  createGitRepoTemplate,
+  type GitRepoTemplate,
+} from "../helpers/git-template.js";
+
+let emptyRepoTpl: GitRepoTemplate;
+let committedRepoTpl: GitRepoTemplate;
+
+beforeAll(() => {
+  emptyRepoTpl = createGitRepoTemplate({ prefix: "owlgate-git-fast-empty-tpl-" });
+  committedRepoTpl = createGitRepoTemplate({
+    prefix: "owlgate-git-fast-commit-tpl-",
+    name: "Tester",
+    files: { "a.ts": "export const a = 1;\n" },
+  });
+});
+
+afterAll(() => {
+  emptyRepoTpl?.cleanup();
+  committedRepoTpl?.cleanup();
+});
 
 describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
   it("resolves root, nested subdirs, linked worktrees, and origin URL without regressions", () => {
     const base = mkdtempSync(join(tmpdir(), "owlgate-git-fast-"));
     try {
-      const repo = join(base, "repo");
-      mkdirSync(repo, { recursive: true });
-      runGit(repo, ["init", "-b", "main"]);
-      runGit(repo, ["config", "user.email", "test@example.com"]);
-      runGit(repo, ["config", "user.name", "Tester"]);
+      const repo = cloneGitRepoTemplate(committedRepoTpl, join(base, "repo"));
       runGit(repo, ["remote", "add", "origin", "https://github.com/example/fast-path.git"]);
-      writeFileSync(join(repo, "README.md"), "# hi\n", "utf8");
-      runGit(repo, ["add", "."]);
-      runGit(repo, ["commit", "-m", "init"]);
 
       const nested = join(repo, "a", "b");
       mkdirSync(nested, { recursive: true });
@@ -65,9 +80,7 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       expect(() => installPrePushHook(wt)).toThrow("Existing pre-push hook");
       expect(inspectPrePushHook(wt).installed).toBe(false);
 
-      const noOrigin = join(base, "no-origin");
-      mkdirSync(noOrigin, { recursive: true });
-      runGit(noOrigin, ["init", "-b", "main"]);
+      const noOrigin = cloneGitRepoTemplate(emptyRepoTpl, join(base, "no-origin"));
       expect(resolveOriginUrl(noOrigin)).toBeNull();
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -78,20 +91,13 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
     const base = mkdtempSync(join(tmpdir(), "owlgate-git-multi-url-"));
     const prevToken = process.env["GITHUB_TOKEN"];
     try {
-      const repo = join(base, "repo");
-      mkdirSync(repo, { recursive: true });
-      runGit(repo, ["init", "-b", "main"]);
-      runGit(repo, ["config", "user.email", "test@example.com"]);
-      runGit(repo, ["config", "user.name", "Tester"]);
+      const repo = cloneGitRepoTemplate(committedRepoTpl, join(base, "repo"));
       const primaryUrl = "https://github.com/primary-org/primary-repo.git";
       const mirrorUrl = "https://github.com/mirror-org/mirror-repo.git";
       runGit(repo, ["remote", "add", "origin", primaryUrl]);
       runGit(repo, ["config", "--add", "remote.origin.url", mirrorUrl]);
       runGit(repo, ["config", "--add", "core.bare", "true"]);
       runGit(repo, ["config", "--add", "core.bare", "false"]);
-      writeFileSync(join(repo, "README.md"), "# multi-url\n", "utf8");
-      runGit(repo, ["add", "."]);
-      runGit(repo, ["commit", "-m", "init"]);
 
       const wt = join(base, "wt");
       runGit(repo, ["worktree", "add", "-b", "feat/multi-url", wt]);
@@ -130,21 +136,12 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
     const base = mkdtempSync(join(tmpdir(), "owlgate-git-head-fast-"));
     const prevGitDir = process.env["GIT_DIR"];
     try {
-      const unborn = join(base, "unborn");
-      mkdirSync(unborn, { recursive: true });
-      runGit(unborn, ["init", "-b", "main"]);
+      const unborn = cloneGitRepoTemplate(emptyRepoTpl, join(base, "unborn"));
       expect(() => resolveCurrentBranch(unborn)).toThrow();
       expect(() => resolveHeadSha(unborn)).toThrow();
       expect(localBranchExists(unborn, "main")).toBe(false);
 
-      const repo = join(base, "repo");
-      mkdirSync(repo, { recursive: true });
-      runGit(repo, ["init", "-b", "main"]);
-      runGit(repo, ["config", "user.email", "test@example.com"]);
-      runGit(repo, ["config", "user.name", "Tester"]);
-      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(repo, ["add", "."]);
-      runGit(repo, ["commit", "-m", "init"]);
+      const repo = cloneGitRepoTemplate(committedRepoTpl, join(base, "repo"));
       const mainSha = runGit(repo, ["rev-parse", "HEAD"]);
       const nested = join(repo, "nested", "sub");
       mkdirSync(nested, { recursive: true });
@@ -276,7 +273,14 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
         events: { on: () => {} },
         storage: { get: async () => null, set: async () => {} },
       };
-      createPluginWorker({ v1DbPath: dbPath })(fakeOrca);
+      createPluginWorker({
+        v1DbPath: dbPath,
+        discoverHosts: async () => ({ hosts: [] }),
+        listModels: async () => ({ models: [] }),
+        listInstalledAgents: async () => [],
+        listRateLimits: async () => [],
+        fetchLatestReleaseTag: async () => ({ ok: false }),
+      })(fakeOrca);
       await Promise.resolve();
       const hookDeny = hooks.get("agent.tool.before")!({
         tool: "Bash",
@@ -315,25 +319,11 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       process.env["XDG_CONFIG_HOME"] = fakeXdg;
       process.env["GITHUB_TOKEN"] = "stub-token";
 
-      const noOriginRepo = join(base, "no-origin-repo");
-      mkdirSync(noOriginRepo, { recursive: true });
-      runGit(noOriginRepo, ["init", "-b", "main"]);
-      runGit(noOriginRepo, ["config", "user.email", "test@example.com"]);
-      runGit(noOriginRepo, ["config", "user.name", "Tester"]);
-      writeFileSync(join(noOriginRepo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(noOriginRepo, ["add", "."]);
-      runGit(noOriginRepo, ["commit", "-m", "init"]);
+      const noOriginRepo = cloneGitRepoTemplate(committedRepoTpl, join(base, "no-origin-repo"));
       await assertOriginMatchesGitEverywhere(noOriginRepo, null, "local/no-origin-repo");
 
-      const wtPrimary = join(base, "wt-primary");
+      const wtPrimary = cloneGitRepoTemplate(committedRepoTpl, join(base, "wt-primary"));
       const wtChild = join(base, "wt-child");
-      mkdirSync(wtPrimary, { recursive: true });
-      runGit(wtPrimary, ["init", "-b", "main"]);
-      runGit(wtPrimary, ["config", "user.email", "test@example.com"]);
-      runGit(wtPrimary, ["config", "user.name", "Tester"]);
-      writeFileSync(join(wtPrimary, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(wtPrimary, ["add", "."]);
-      runGit(wtPrimary, ["commit", "-m", "init"]);
       runGit(wtPrimary, ["worktree", "add", "-b", "feat/wt-cfg", wtChild]);
       runGit(wtPrimary, ["config", "extensions.worktreeConfig", "true"]);
       const wtOrigin = "https://github.com/wt-org/wt-only-repo.git";
@@ -341,14 +331,7 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       await assertOriginMatchesGitEverywhere(wtChild, wtOrigin, "wt-org/wt-only-repo");
 
       const incDir = join(base, "inc-zone");
-      const incRepo = join(incDir, "inc-repo");
-      mkdirSync(incRepo, { recursive: true });
-      runGit(incRepo, ["init", "-b", "main"]);
-      runGit(incRepo, ["config", "user.email", "test@example.com"]);
-      runGit(incRepo, ["config", "user.name", "Tester"]);
-      writeFileSync(join(incRepo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(incRepo, ["add", "."]);
-      runGit(incRepo, ["commit", "-m", "init"]);
+      const incRepo = cloneGitRepoTemplate(committedRepoTpl, join(incDir, "inc-repo"));
       const incTarget = join(fakeHome, "inc-origin.gitconfig");
       const incOrigin = "https://github.com/inc-org/inc-repo.git";
       writeFileSync(incTarget, `[remote "origin"]\n\turl = ${incOrigin}\n`, "utf8");
@@ -369,16 +352,10 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       writeFileSync(incTarget, `[url "https://github.com/"]\n\tinsteadOf = corp:\n`, "utf8");
       await assertOriginMatchesGitEverywhere(incRepo, incOrigin, "inc-org/inc-repo");
 
-      const rewriteRepo = join(base, "rewrite-repo");
+      const rewriteRepo = cloneGitRepoTemplate(committedRepoTpl, join(base, "rewrite-repo"));
       const rewriteNested = join(rewriteRepo, "packages", "sub");
       mkdirSync(rewriteNested, { recursive: true });
-      runGit(rewriteRepo, ["init", "-b", "main"]);
-      runGit(rewriteRepo, ["config", "user.email", "test@example.com"]);
-      runGit(rewriteRepo, ["config", "user.name", "Tester"]);
       runGit(rewriteRepo, ["remote", "add", "origin", "gh:rewrite-org/rewrite-repo.git"]);
-      writeFileSync(join(rewriteRepo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(rewriteRepo, ["add", "."]);
-      runGit(rewriteRepo, ["commit", "-m", "init"]);
       writeFileSync(
         join(fakeHome, ".gitconfig"),
         `[url "https://github.com/"]\n\tinsteadOf = gh:\n`,
@@ -386,16 +363,10 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       );
       await assertOriginMatchesGitEverywhere(rewriteNested, "https://github.com/rewrite-org/rewrite-repo.git", "rewrite-org/rewrite-repo");
 
-      const globalOriginRepo = join(base, "global-origin-repo");
+      const globalOriginRepo = cloneGitRepoTemplate(committedRepoTpl, join(base, "global-origin-repo"));
       const globalOriginNested = join(globalOriginRepo, "src", "nested");
       mkdirSync(globalOriginNested, { recursive: true });
-      runGit(globalOriginRepo, ["init", "-b", "main"]);
-      runGit(globalOriginRepo, ["config", "user.email", "test@example.com"]);
-      runGit(globalOriginRepo, ["config", "user.name", "Tester"]);
       runGit(globalOriginRepo, ["remote", "add", "origin", "https://github.com/local-org/local-repo.git"]);
-      writeFileSync(join(globalOriginRepo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(globalOriginRepo, ["add", "."]);
-      runGit(globalOriginRepo, ["commit", "-m", "init"]);
       const globalUrl = "https://github.com/global-org/global-repo.git";
       writeFileSync(
         join(fakeHome, ".gitconfig"),
@@ -443,16 +414,10 @@ describe("git adapter fast paths (resolveRepoRoot & resolveOriginUrl)", () => {
       rmSync(join(fakeHome, ".gitconfig"), { force: true });
       const sysCfgPath = join(base, "system.gitconfig");
       writeFileSync(sysCfgPath, '[url "https://github.com/"]\n\tinsteadOf = sysgh:\n', "utf8");
-      const sysRepo = join(base, "sys-rewrite-repo");
+      const sysRepo = cloneGitRepoTemplate(committedRepoTpl, join(base, "sys-rewrite-repo"));
       const sysNested = join(sysRepo, "deep", "dir");
       mkdirSync(sysNested, { recursive: true });
-      runGit(sysRepo, ["init", "-b", "main"]);
-      runGit(sysRepo, ["config", "user.email", "test@example.com"]);
-      runGit(sysRepo, ["config", "user.name", "Tester"]);
       runGit(sysRepo, ["remote", "add", "origin", "sysgh:sys-org/sys-repo.git"]);
-      writeFileSync(join(sysRepo, "a.ts"), "export const a = 1;\n", "utf8");
-      runGit(sysRepo, ["add", "."]);
-      runGit(sysRepo, ["commit", "-m", "init"]);
       const prevSysCfg = process.env["GIT_CONFIG_SYSTEM"];
       process.env["GIT_CONFIG_SYSTEM"] = sysCfgPath;
       try {

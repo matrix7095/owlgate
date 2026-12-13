@@ -3,10 +3,11 @@ import { extractDiffPath, formatNewCommentPrecheckSection, scanUnifiedDiffNewCom
 import { isGeneratedArtifactPath } from "./policy.js";
 import type { GlobMatcher } from "./risk.js";
 import type { RubricDocument, RubricNamespace, RubricPrecheck, RubricStage } from "./rubrics.js";
-import { normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
+import { isPlainObject, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
 const MAX_PRECHECK_GLOBS = 20;
 const MAX_MIN_ADDED_LINES = 100_000;
+const isNonEmptyString = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
 export function parseRubricPrecheck(
   rawPre: unknown,
@@ -18,11 +19,11 @@ export function parseRubricPrecheck(
   if (!stages.includes("review")) {
     return { ok: false, error: `${sourcePath}: rubric "${rawId}" declares precheck, which requires stages to include "review".` };
   }
-  if (!rawPre || typeof rawPre !== "object" || Array.isArray(rawPre) || typeof (rawPre as Record<string, unknown>)["kind"] !== "string") {
+  const rawKind = isPlainObject(rawPre) ? rawPre["kind"] : null;
+  if (!isPlainObject(rawPre) || typeof rawKind !== "string") {
     return { ok: false, error: `${sourcePath}: rubric "${rawId}" precheck must be a mapping with a string kind.` };
   }
-  const obj = rawPre as Record<string, unknown>;
-  const kind = (obj["kind"] as string).trim();
+  const kind = rawKind.trim();
   if (kind === "diff_new_comments") {
     if (expectedNamespace !== "owlgate") {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" cannot declare diff_new_comments precheck outside built-in owlgate/* rubrics.` };
@@ -30,19 +31,19 @@ export function parseRubricPrecheck(
     return { ok: true, precheck: { kind: "diff_new_comments" } };
   }
   if (kind === "missing_companion_path") {
-    const rawGlobs = obj["globs"];
+    const rawGlobs = rawPre["globs"];
     if (
       !Array.isArray(rawGlobs)
       || rawGlobs.length === 0
       || rawGlobs.length > MAX_PRECHECK_GLOBS
-      || !rawGlobs.every((g) => typeof g === "string" && g.trim().length > 0)
+      || !rawGlobs.every(isNonEmptyString)
     ) {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" missing_companion_path precheck requires globs (1-${MAX_PRECHECK_GLOBS} non-empty glob strings).` };
     }
-    return { ok: true, precheck: { kind: "missing_companion_path", globs: rawGlobs.map((g) => (g as string).trim()) } };
+    return { ok: true, precheck: { kind: "missing_companion_path", globs: rawGlobs.map((g) => g.trim()) } };
   }
   if (kind === "min_added_lines") {
-    const rawThreshold = obj["threshold"];
+    const rawThreshold = rawPre["threshold"];
     if (typeof rawThreshold !== "number" || !Number.isInteger(rawThreshold) || rawThreshold < 1 || rawThreshold > MAX_MIN_ADDED_LINES) {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" min_added_lines precheck requires an integer threshold in 1..${MAX_MIN_ADDED_LINES}.` };
     }
