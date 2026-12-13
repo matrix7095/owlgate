@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -152,7 +152,7 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA1), reviewer: reviewerRef },
       LOOP_CFG,
     );
-    expect(r1Block.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
+    expect(r1Block.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: true });
 
     const r2 = stepReviewLoop(
       r1Block.nextState,
@@ -186,7 +186,7 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
       LOOP_CFG,
     );
-    expect(r3Arb.action.kind).toBe("trigger_arbitration");
+    expect(r3Arb.action).toEqual(expect.objectContaining({ kind: "trigger_arbitration", closeTerminal: true }));
 
     const arbPass = stepReviewLoop(
       r3Arb.nextState,
@@ -211,7 +211,7 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       },
       LOOP_CFG,
     );
-    expect(arb1Upheld.action.kind).toBe("block");
+    expect(arb1Upheld.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: true });
     const arb2Upheld = stepReviewLoop(
       arb1Upheld.nextState,
       {
@@ -269,7 +269,7 @@ describe("Phase 3: Review loop state machine (src/kernel/review-loop.ts)", () =>
       { type: "conclusion_valid", conclusion: makeConclusion("BLOCK", SHA2), reviewer: reviewerRef },
       LOOP_CFG,
     );
-    expect(afterArb1Round4.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: false });
+    expect(afterArb1Round4.action).toEqual({ kind: "block", exitCode: 1, closeTerminal: true });
     expect(shouldAutoArbitrateRound(4, 1, LOOP_CFG)).toBe(false);
     expect(shouldAutoArbitrateRound(5, 1, LOOP_CFG)).toBe(true);
 
@@ -1780,10 +1780,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const r1Lines = formatCliStdout(r1).trim().split("\n");
       expect(r1Lines.at(-3)).toContain("Next:");
       expect(r1Lines[r1Lines.length - 1]).toBe('owlgate review --skip --reason "<reason>"');
-      expect(closedTerminals).toEqual([]);
+      expect(closedTerminals).toEqual(["term_review_1"]);
       expect(startCalls[0]?.terminal).toBeUndefined();
       expect(buildWorkerStartArgs(startCalls[0]!)).not.toContain("--keep-open");
-      expect(retained).toEqual(["ctx_1"]);
+      expect(retained).toEqual([]);
 
       writeFileSync(join(dir, "app.ts"), "export const x = 'fixed';\n", "utf8");
       const sha2 = commitTracked(dir, "fix bug");
@@ -1791,10 +1791,10 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
 
       const r2 = await runCli(["review"], ctx);
       expect(r2.exitCode).toBe(0);
-      expect(startCalls[1]?.terminal).toBe("term_review_1");
-      expect(retained).toEqual(["ctx_1"]);
+      expect(startCalls[1]?.terminal).toBeUndefined();
+      expect(retained).toEqual([]);
       expect(r2.output.data?.["scope"]).toMatchObject({ kind: "re_review", priorSha: sha1, fileCount: 1 });
-      expect(r2.output.data?.["reusedSession"]).toBe(true);
+      expect(r2.output.data?.["reusedSession"]).toBe(false);
       expect((await runCli(["review", "--json"], ctx)).output.data?.["scope"]).toMatchObject({ kind: "already_passed", priorSha: sha2 });
       expect(closedTerminals).toContain("term_review_1");
 
@@ -1832,7 +1832,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(afterRetry.output.data?.["activity"]).toMatchObject({ dispatchedReviewerRounds: 3 });
       expect(startCalls[3]?.terminal).toBe("term_review_1");
       expect(startCalls.flatMap(buildWorkerStartArgs)).not.toContain("--keep-open");
-      expect(retained).toEqual(["ctx_1"]);
+      expect(retained).toEqual([]);
 
       nextMode = "question";
       const closedBefore = closedTerminals.length;
@@ -1850,9 +1850,13 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       try {
         expect(JSON.parse(records.listRounds(String(questionCase)).at(-1)!.result!)).toEqual({ attention: "reviewer_question" });
       } finally { records.close(); }
-      expect(retained).toEqual(["ctx_1", "ctx_5"]);
+      expect(retained).toEqual(["ctx_5"]);
       expect(closedTerminals).toHaveLength(closedBefore);
       expect(stages.join("\n")).toContain("could not keep");
+
+      const qSkip = await runCli(["review", "--skip", "--reason", "answered elsewhere"], ctx);
+      expect(qSkip.exitCode).toBe(0);
+      expect(closedTerminals.slice(closedBefore)).toEqual(["term_review_1"]);
 
       nextMode = "tamper";
       const rTamper = await runCli(["review", "--force"], ctx);
@@ -2798,4 +2802,91 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       }
     }
   }, 60_000);
+
+  it("releases prior dispatches on PASS across terminals and policy-skip after BLOCK, and derives stateDir from v1DbPath", async () => {
+    const dir = cloneGitRepoTemplate(retryBaseTpl, { prefix: "owlgate-multi-release-" });
+    const dbDir = mkdtempSync(join(tmpdir(), "owlgate-multi-release-db-"));
+    const dbSubDir = join(dbDir, "custom-db");
+    const dbPath = join(dbSubDir, "owlgate.v1.sqlite");
+    try {
+      execFileSync("git", ["checkout", "-b", "feat/multi-release"], { cwd: dir, stdio: "pipe" });
+      writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
+      commitTracked(dir, "block r1");
+
+      let verdict: "BLOCK" | "PASS" = "BLOCK";
+      let releaseAlwaysRetain = true;
+      let startSeq = 0;
+      const released: string[] = [];
+
+      const fakeOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
+        ],
+        listAgents: async () => [{ agent: "claude", state: "idle" }],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
+        showTerminal: async (handle) => ({ handle, status: "closed" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerRelease: async (req) => {
+          released.push(req.dispatchId);
+          return { ok: true, dispatchId: req.dispatchId, state: releaseAlwaysRetain ? "retained" : "released" };
+        },
+        workerStart: async (req) => {
+          startSeq += 1;
+          const curHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+          writeFileSync(extractConclusionPath(req.specPath), JSON.stringify(makeConclusion(verdict, curHead)), "utf8");
+          return {
+            status: "ready", recoverableStartUnknown: false, runId: req.runId ?? "run_mr",
+            taskId: `t_${startSeq}`, dispatchId: `ctx_${startSeq}`, terminal: `term_${startSeq}`, notes: [],
+          };
+        },
+        workerRead: async (req) => ({
+          ok: true, dispatchId: req.dispatchId, workerState: "succeeded", dispatchState: "completed", outcome: "succeeded", attention: [],
+        }),
+      };
+
+      const ctx = {
+        cwd: dir, v1DbPath: dbPath, pollIntervalMs: 1, orca: fakeOrca as OrcaPort,
+        env: { ...process.env, HOME: dbDir, XDG_CONFIG_HOME: dbDir, XDG_STATE_HOME: dbDir, OWLGATE_STATE_DIR: undefined, OWLGATE_V1_DB_PATH: undefined },
+      };
+      const r1 = await runCli(["review", "--json"], ctx);
+      expect(r1.exitCode).toBe(1);
+      expect(existsSync(join(dbSubDir, "cases"))).toBe(true);
+      expect(existsSync(join(dbDir, "owlgate", "cases"))).toBe(false);
+
+      writeFileSync(join(dir, "app.ts"), "export const v = 3;\n", "utf8");
+      commitTracked(dir, "fix r2");
+      verdict = "PASS";
+      releaseAlwaysRetain = false;
+      released.length = 0;
+      const r2 = await runCli(["review", "--json"], ctx);
+      expect(r2.exitCode).toBe(0);
+      expect(released).toEqual(["ctx_1", "ctx_2"]);
+
+      execFileSync("git", ["checkout", "-b", "feat/docs-after-block", "main"], { cwd: dir, stdio: "pipe" });
+      writeFileSync(join(dir, "app.ts"), "export const v = 9;\n", "utf8");
+      commitTracked(dir, "code block");
+      verdict = "BLOCK";
+      releaseAlwaysRetain = true;
+      const r3 = await runCli(["review", "--json"], ctx);
+      expect(r3.exitCode).toBe(1);
+
+      writeFileSync(join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+      writeFileSync(join(dir, "README.md"), "# docs only\n", "utf8");
+      execFileSync("git", ["add", "app.ts", "README.md"], { cwd: dir, stdio: "pipe" });
+      execFileSync("git", ["commit", "-m", "docs only"], { cwd: dir, stdio: "pipe" });
+      releaseAlwaysRetain = false;
+      released.length = 0;
+      const skipped = await runCli(["review", "--json"], ctx);
+      expect(skipped.exitCode).toBe(0);
+      expect(skipped.output.data?.["status"]).toBe("skipped");
+      expect(released).toEqual(["ctx_3"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
 });

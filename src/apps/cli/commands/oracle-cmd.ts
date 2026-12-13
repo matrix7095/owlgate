@@ -9,7 +9,7 @@ import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
-import { defaultV1DbPath, defaultV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
@@ -36,7 +36,7 @@ import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { failOracle, reviewProgress } from "./review-output.js";
 import {
-  closeCaseLastTerminal, countDecidedArbitrations, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
+  closeCaseTerminals, countDecidedArbitrations, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
@@ -214,7 +214,7 @@ export async function runOracleArbitration(input: {
   if (openFindings.length === 0) {
     if (reviewCase.status === "block") {
       input.store.upsertCase({ ...reviewCase, status: "pass", updatedAt: new Date().toISOString() });
-      await closeCaseLastTerminal(input.store, input.orca, reviewCase.caseId);
+      await closeCaseTerminals(input.store, input.orca, reviewCase.caseId);
       await setStatus("success", "No open blockers remaining; review passed");
     }
     return { exitCode: 0, oracleCaseId: "", reviewCaseId: reviewCase.caseId, outcome: "pass_by_arbitration", rulings: [], arbitrationsCount: 0, message: "No open blocking findings remaining." };
@@ -294,7 +294,7 @@ export async function runOracleArbitration(input: {
     ? { status: "pass" as const, close: true, forge: "success" as const, desc: "Passed via Oracle arbitration", exitCode: 0, outcome: "pass_by_arbitration" as const, message: `Passed via Oracle arbitration (${oracleCaseId})${sameFam}` }
     : step.action.kind === "escalate_human"
       ? { status: "human" as const, close: true, forge: "failure" as const, desc: "Findings still upheld after second arbitration; escalating to human", exitCode: 3, outcome: "escalate_human" as const, message: `${step.action.reason}${sameFam}` }
-      : { status: "block" as const, close: false, forge: "failure" as const, desc: "Oracle arbitration upheld findings", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
+      : { status: "block" as const, close: true, forge: "failure" as const, desc: "Oracle arbitration upheld findings", exitCode: 1, outcome: "block" as const, message: `Oracle arbitration upheld ${step.nextState.openFindings.length} finding(s) (${oracleCaseId}).${sameFam}` };
 
   input.store.upsertCase({ ...reviewCase, status: spec.status, updatedAt: endIso });
   await settleWorktreeBadge(input.store, input.orca, {
@@ -302,7 +302,7 @@ export async function runOracleArbitration(input: {
     caseId: spec.status === "human" ? reviewCase.caseId : oracleCaseId,
     outcome: spec.status === "human" ? "human" : "clear", round: reviewCase.round,
   }).catch(() => {});
-  if (spec.close) await closeCaseLastTerminal(input.store, input.orca, reviewCase.caseId);
+  if (spec.close) await closeCaseTerminals(input.store, input.orca, reviewCase.caseId);
   await setStatus(spec.forge, spec.desc);
   return {
     exitCode: spec.exitCode, oracleCaseId, reviewCaseId: reviewCase.caseId, outcome: spec.outcome, rulings,
@@ -414,7 +414,7 @@ async function runManualArbitration(
   const { authorFamily } = await resolveAuthor({ ...ctx, orca }, explicitFrom);
   return runOracleArbitration({
     reviewCaseId, repoRoot, trigger: "manual", store, orca, forge, isFakeOrca: isFake, fromTerminal,
-    stateDir: ctx.stateDir ?? defaultV1StateDir(), authorFamily, cliVersion: ctx.cliVersion ?? null,
+    stateDir: resolveV1StateDir(ctx), authorFamily, cliVersion: ctx.cliVersion ?? null,
     ...(ctx.env ? { env: ctx.env } : {}), ...(timeoutOverride !== undefined ? { timeoutMinutes: timeoutOverride } : {}),
     ...(ctx.pollIntervalMs !== undefined ? { pollIntervalMs: ctx.pollIntervalMs } : {}),
     ...(progress ? { progress } : {}),
@@ -447,7 +447,7 @@ export async function handleOracle(
     if (recover && !storeRecovered) { lazyStore.recoverInterruptedCases(); storeRecovered = true; }
     return lazyStore;
   };
-  const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = ctx.stateDir ?? defaultV1StateDir();
+  const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = resolveV1StateDir(ctx);
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   const timeoutOverride = parsedTimeout.minutes;
   const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({ agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily });

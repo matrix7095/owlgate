@@ -11,10 +11,10 @@ import {
   buildWorkerStopArgs,
   parseOrcaInboxMessages,
 } from "../../src/adapters/orca-cli/index.js";
-import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { defaultV1StateDir, resolveV1StateDir, SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { dispatchCli } from "../../src/apps/cli/dispatch.js";
 import {
-  closeCaseLastTerminal,
+  closeCaseTerminals,
   drainOwnedRunInbox,
   loadPromptTemplate,
   makeCaseRecord,
@@ -511,11 +511,20 @@ describe("orchestration lifecycle & prompt loading", () => {
       terminalHandle: "term_3",
       settled: false,
     });
-    expect(alreadySettledReleases).toEqual(["ctx_old"]);
+    expect(alreadySettledReleases).toEqual(["ctx_old", "ctx_new"]);
     expect(alreadySettledClose).toEqual([]);
   });
 
-  it("closeCaseLastTerminal uses stop-first across all rounds sharing the last terminal handle", async () => {
+  it("resolveV1StateDir prefers explicit stateDir, then OWLGATE_STATE_DIR, then a ctx-only DB directory", () => {
+    const env = { HOME: "/home/u" };
+    expect(resolveV1StateDir({ stateDir: "/s", v1DbPath: "/d/x.sqlite", env })).toBe("/s");
+    expect(resolveV1StateDir({ v1DbPath: "/d/x.sqlite", env: { ...env, OWLGATE_STATE_DIR: "/e" } })).toBe("/e");
+    expect(resolveV1StateDir({ v1DbPath: "/d/x.sqlite", env })).toBe("/d");
+    expect(resolveV1StateDir({ v1DbPath: "/d/x.sqlite", env: { ...env, OWLGATE_V1_DB_PATH: "/d/x.sqlite" } })).toBe(defaultV1StateDir(env));
+    expect(resolveV1StateDir({ v1DbPath: ":memory:", env })).toBe(defaultV1StateDir(env));
+  });
+
+  it("closeCaseTerminals releases every dispatch on every terminal of the case and stops unsettled question rounds", async () => {
     const dir = makeTempDir("owlgate-close-last-");
     const store = new SqliteV1Store(join(dir, "owlgate.v1.sqlite"));
     try {
@@ -536,9 +545,13 @@ describe("orchestration lifecycle & prompt loading", () => {
         createdAt: now,
         updatedAt: now,
       });
-      for (const [round, dispatchId] of [
-        [1, "ctx_r1"],
-        [2, "ctx_r2"],
+      for (const [round, dispatchId, terminalHandle, result] of [
+        [1, "ctx_r1", "term_old", JSON.stringify({ verdict: "BLOCK", summary: "mentions reviewer_question in text" })],
+        [2, "ctx_r2", "term_shared", null],
+        [3, "ctx_r3", "term_shared", null],
+        [4, "ctx_q", "term_q", JSON.stringify({ attention: "reviewer_question" })],
+        [5, "ctx_r5", "term_old", null],
+        [6, null, null, null],
       ] as const) {
         store.upsertRound({
           caseId: "rev-close-1",
@@ -556,9 +569,9 @@ describe("orchestration lifecycle & prompt loading", () => {
           orcaRunId: "run_c",
           orcaTaskId: `task_${round}`,
           orcaDispatchId: dispatchId,
-          terminalHandle: "term_shared",
+          terminalHandle,
           sessionId: null,
-          result: null,
+          result,
           startedAt: now,
           endedAt: now,
         });
@@ -572,7 +585,7 @@ describe("orchestration lifecycle & prompt loading", () => {
         },
         workerRelease: async (req: OrcaWorkerReleaseRequest) => {
           events.push(`release:${req.dispatchId}`);
-          return req.dispatchId === "ctx_r1"
+          return req.dispatchId === "ctx_r2"
             ? { ok: true, dispatchId: req.dispatchId, state: "retained" }
             : { ok: true, dispatchId: req.dispatchId, state: "released" };
         },
@@ -582,8 +595,12 @@ describe("orchestration lifecycle & prompt loading", () => {
         },
       } as unknown as OrcaPort;
 
-      await closeCaseLastTerminal(store, orca, "rev-close-1");
-      expect(events).toEqual(["stop:ctx_r2", "release:ctx_r1", "release:ctx_r2"]);
+      await closeCaseTerminals(store, orca, "rev-close-1", ["ctx_extra"]);
+      expect(events).toEqual([
+        "release:ctx_r1", "release:ctx_r5", "release:ctx_extra",
+        "release:ctx_r2", "release:ctx_r3",
+        "stop:ctx_q", "release:ctx_q",
+      ]);
     } finally {
       store.close();
     }
@@ -693,10 +710,12 @@ describe("orchestration lifecycle & prompt loading", () => {
         missingConclusionError: (p) => `missing ${p}`,
         invalidJsonError: (msg) => msg,
         renderSpec: (conclusionPath) => `conclusion_path: \`${conclusionPath}\``,
-        validateConclusion: (parsed) =>
-          parsed && typeof (parsed as { okValue?: unknown }).okValue === "number"
+        validateConclusion: (parsed) => {
+          events.push("validate");
+          return parsed && typeof (parsed as { okValue?: unknown }).okValue === "number"
             ? { ok: true, conclusion: parsed as { okValue: number } }
-            : { ok: false, errors: ["missing okValue"] },
+            : { ok: false, errors: ["missing okValue"] };
+        },
         canRetryInvalid: (retryCount) => retryCount < 1,
       });
 
@@ -710,6 +729,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       expect(idleIdx).toBeGreaterThan(-1);
       expect(secondStartIdx).toBeGreaterThan(idleIdx);
       expect(events.filter((e) => e === "check:consume:1")).toHaveLength(2);
+      expect(events.indexOf("check:consume:1")).toBeLessThan(events.indexOf("validate"));
     } finally {
       store.close();
     }
@@ -1259,7 +1279,7 @@ describe("orchestration lifecycle & prompt loading", () => {
             expect(stoppedIds).toEqual([]);
             expect(drained).toBe(false);
             if (releaseState === "released") {
-              expect(releasedIds).toEqual([dispatchIds[0]!]);
+              expect(releasedIds).toEqual(dispatchIds);
               expect(closedTerminals).toEqual([]);
             } else if (!useSessionHandle) {
               expect(closedTerminals).toEqual([terminalHandle]);

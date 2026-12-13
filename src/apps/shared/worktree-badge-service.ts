@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent, formatDecoratedWorktreeDisplay,
@@ -127,7 +128,7 @@ async function restoreWorktreeFromLease(
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return false;
   const selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath);
   const info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, cwd);
-  if (!info) return false;
+  if (!info) return !existsSync(lease.worktreePath);
   const restore = computeRestoredWorktreeDisplay(info.displayName, lease);
   const targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   if (restore.action === "noop" && !lease.markedUnread) return true;

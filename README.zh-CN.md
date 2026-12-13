@@ -15,7 +15,7 @@ OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签�
 | 角色 | 职责 | 选模型策略 | 会话方式 |
 |---|---|---|---|
 | **Oracle** | 编码前方案评审（`oracle plan`）、离线 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型，按 `cross_family.oracle`（默认 `prefer_cross`、默认 `xhigh`）与配额下限筛选 | 一问一会话 |
-| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer`（默认 `prefer_cross`）与配额下限筛选 | 同分支通过 `--terminal` 复用，达轮数/token 上限后轮换，`PASS` 后自动关 tab |
+| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer`（默认 `prefer_cross`）与配额下限筛选 | 每轮结束（`PASS` 或 `BLOCK`）即释放并关 tab；下一轮用复审上下文新开审查。仅审查方提问时保留 |
 
 ## 可组合准则（Rubrics）
 

@@ -6839,7 +6839,7 @@ var require_picomatch2 = __commonJS({
 
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync22 } from "node:fs";
+import { existsSync as existsSync24 } from "node:fs";
 
 // src/kernel/utils.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -7850,6 +7850,19 @@ function callHost(host, method, params) {
   return host.call(method, params);
 }
 
+// src/apps/plugin/orca-env/types.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], CLI_HOSTS_CACHE_TTL_MS = 12e4, HOST_API_WORKSPACES_TTL_MS = 6e4, HOST_API_SCROLLBACK_ROTATE_LINES = 1800, MAX_WIN_ENCODED_CMD_CHARS = 3500, MAX_TERMINAL_LINES = 2e4, CHUNK_INLINE_MAX_B64_CHARS = 1e5, CHUNK_SLICE_CHARS = 9e4, CHUNK_MAX_SLICES = 40, POSIX_SEND_MAX_INLINE_BYTES = 768, POSIX_SEND_B64_CHUNK_CHARS = 384, LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", INSTALL_TITLE = "[owlgate \xB7 install]", SYNC_TERMINAL_IDLE_MS = 5 * 6e4, MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), UNIX_SHIM_MARKER = "# owlgate-plugin-shim", WIN_SHIM_MARKER = "rem owlgate-plugin-shim", INSTALL_READY_MARKER = "@@OG-INSTALL-READY", PAYLOAD_BEGIN_MARKER = "@@OG-PAYLOAD-BEGIN", PAYLOAD_END_MARKER = "@@OG-PAYLOAD-END", SHA256_HEX_RE = /^[0-9a-f]{64}$/, INSTALL_OK_RE = /^@@OG-INSTALL-OK(?:\s+(.*))?$/, INSTALL_ERR_RE = /^@@OG-INSTALL-ERR\b/, SAFE_RESUME_SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/, ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
+  "prompts/reviewer.md",
+  "prompts/oracle-plan.md",
+  "prompts/oracle-decide.md",
+  "prompts/oracle-arbitrate.md",
+  "policy/rubrics/reviewer-lean-diff.md",
+  "policy/rubrics/reviewer-new-comments.md",
+  "policy/rubrics/oracle-plan-sharpen.md",
+  "policy/rubrics/oracle-decide-premortem.md"
+], HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i, HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i;
+
 // src/apps/plugin/orca-env/state.ts
 var resolvePluginRoot = () => {
   let c = fileURLToPath(import.meta.url);
@@ -7879,7 +7892,7 @@ function getRuntimePluginVersion() {
   }
   return envState.pluginVersion;
 }
-var envWorktreeCache = /* @__PURE__ */ new Map(), envProjectSetupsCache = /* @__PURE__ */ new Map(), envReposStale = /* @__PURE__ */ new Set(), hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap(), hostApiProjectCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap(), hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet(), envSyncTerminals = /* @__PURE__ */ new Map(), hostApiSyncTerminals = /* @__PURE__ */ new Map(), envStatusTerminals = /* @__PURE__ */ new Map(), hostStatusTerminals = /* @__PURE__ */ new Map(), statusSessions = /* @__PURE__ */ new Map(), statusCapabilities = /* @__PURE__ */ new Map(), inFlightSyncTerminals = /* @__PURE__ */ new Map(), inFlightHostApiTerminals = /* @__PURE__ */ new Map(), inFlightCreatePromises = /* @__PURE__ */ new Set(), inFlightClosePromises = /* @__PURE__ */ new Set(), envCommandQueues = /* @__PURE__ */ new Map(), sweptOrphanEpochs = /* @__PURE__ */ new Map(), activeExecControllers = /* @__PURE__ */ new Set(), inFlightReadOnlyEnvCommands = /* @__PURE__ */ new Map(), coalesceObjIds = /* @__PURE__ */ new WeakMap(), coalesceObjKey = (obj) => {
+var envWorktreeCache = /* @__PURE__ */ new Map(), envProjectSetupsCache = /* @__PURE__ */ new Map(), envReposStale = /* @__PURE__ */ new Set(), hostApiWorkspaceCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedWorkspaces = /* @__PURE__ */ new WeakMap(), hostApiProjectCache = /* @__PURE__ */ new WeakMap(), hostApiNoPairedProjects = /* @__PURE__ */ new WeakMap(), hostApiSendTextUnsupported = /* @__PURE__ */ new WeakSet(), envSyncTerminals = /* @__PURE__ */ new Map(), hostApiSyncTerminals = /* @__PURE__ */ new Map(), envStatusTerminals = /* @__PURE__ */ new Map(), hostStatusTerminals = /* @__PURE__ */ new Map(), statusSessions = /* @__PURE__ */ new Map(), syncIdleTimers = /* @__PURE__ */ new Map(), statusCapabilities = /* @__PURE__ */ new Map(), inFlightSyncTerminals = /* @__PURE__ */ new Map(), inFlightHostApiTerminals = /* @__PURE__ */ new Map(), inFlightCreatePromises = /* @__PURE__ */ new Set(), inFlightClosePromises = /* @__PURE__ */ new Set(), envCommandQueues = /* @__PURE__ */ new Map(), sweptOrphanEpochs = /* @__PURE__ */ new Map(), activeExecControllers = /* @__PURE__ */ new Set(), inFlightReadOnlyEnvCommands = /* @__PURE__ */ new Map(), coalesceObjIds = /* @__PURE__ */ new WeakMap(), coalesceObjKey = (obj) => {
   if (!obj) return "0";
   let id = coalesceObjIds.get(obj);
   return id || (id = envState.nextCoalesceObjId++, coalesceObjIds.set(obj, id)), String(id);
@@ -7926,7 +7939,9 @@ async function clearSyncTerminals(opts = {}) {
   let prevEpoch = envState.syncTerminalEpoch;
   envState.syncTerminalEpoch += 1, inFlightReadOnlyEnvCommands.clear();
   for (let session of statusSessions.values()) clearTimeout(session.expiry);
-  if (statusSessions.clear(), opts.deactivate) {
+  statusSessions.clear();
+  for (let timer of syncIdleTimers.values()) clearTimeout(timer);
+  if (syncIdleTimers.clear(), opts.deactivate) {
     envState.syncTransportDeactivated = !0;
     for (let entry of activeExecControllers) entry.epoch <= prevEpoch && entry.controller.abort();
   }
@@ -7962,7 +7977,20 @@ function closeStatusSession(envName) {
   clearTimeout(statusSessions.get(envName)?.expiry), statusSessions.delete(envName), closeTerminals(envName, envStatusTerminals, hostStatusTerminals);
 }
 function closeSyncTerminalForEnv(envName) {
-  closeStatusSession(envName), statusCapabilities.delete(envName), closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
+  closeStatusSession(envName), statusCapabilities.delete(envName), clearTimeout(syncIdleTimers.get(envName)), syncIdleTimers.delete(envName), closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
+}
+function touchSyncTerminalIdle(envName) {
+  clearTimeout(syncIdleTimers.get(envName));
+  let timer = setTimeout(() => {
+    if (syncIdleTimers.get(envName) === timer) {
+      if (envCommandQueues.get(envName)?.running) {
+        touchSyncTerminalIdle(envName);
+        return;
+      }
+      syncIdleTimers.delete(envName), closeTerminals(envName, envSyncTerminals, hostApiSyncTerminals);
+    }
+  }, SYNC_TERMINAL_IDLE_MS);
+  timer.unref?.(), syncIdleTimers.set(envName, timer);
 }
 function invalidateHostApiWorkspaceCache() {
   envState.hostApiWorkspaceCacheEpoch += 1;
@@ -8167,30 +8195,17 @@ function mergePolicySavePatch(base, next) {
   };
 }
 
-// src/apps/plugin/orca-env/types.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEOUT_FLAG = "--network-family-autoselection-attempt-timeout=2000", RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/, GATE_EFFORTS = /* @__PURE__ */ new Set(["low", "medium", "high", "xhigh"]), FALLBACK_GATE_AGENTS = ["claude", "codex"], CLI_HOSTS_CACHE_TTL_MS = 12e4, HOST_API_WORKSPACES_TTL_MS = 6e4, HOST_API_SCROLLBACK_ROTATE_LINES = 1800, MAX_WIN_ENCODED_CMD_CHARS = 3500, MAX_TERMINAL_LINES = 2e4, CHUNK_INLINE_MAX_B64_CHARS = 1e5, CHUNK_SLICE_CHARS = 9e4, CHUNK_MAX_SLICES = 40, POSIX_SEND_MAX_INLINE_BYTES = 768, POSIX_SEND_B64_CHUNK_CHARS = 384, LARGE_OUTPUT_COMMANDS = /* @__PURE__ */ new Set(["status", "report"]), STATUS_TITLE = "[owlgate \xB7 status]", MANAGED_SYNC_TITLES = /* @__PURE__ */ new Set(["[owlgate \xB7 sync]", "[owlgate \xB7 models]", STATUS_TITLE]), UNIX_SHIM_MARKER = "# owlgate-plugin-shim", WIN_SHIM_MARKER = "rem owlgate-plugin-shim", INSTALL_READY_MARKER = "@@OG-INSTALL-READY", PAYLOAD_BEGIN_MARKER = "@@OG-PAYLOAD-BEGIN", PAYLOAD_END_MARKER = "@@OG-PAYLOAD-END", SHA256_HEX_RE = /^[0-9a-f]{64}$/, INSTALL_OK_RE = /^@@OG-INSTALL-OK(?:\s+(.*))?$/, INSTALL_ERR_RE = /^@@OG-INSTALL-ERR\b/, SAFE_RESUME_SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,160}$/, ORCA_PLUGINS_DIR_RE = /[\\/](?:appdata[\\/](?:roaming|local)|\.config|library[\\/]application support)[\\/]orca[\\/]plugins[\\/][^\\/]*owlgate[^\\/]*(?:[\\/][^\\/]+)?[\\/]bin[\\/]owlgate\.mjs$/i, BUNDLED_CLI_REQUIRED_FILES = ["bin/owlgate.mjs", "bin/owlgate.bundle.mjs", "policy/default.yaml", "policy/l2-rules.yaml"], BUNDLED_CLI_OPTIONAL_FILES = [
-  "prompts/reviewer.md",
-  "prompts/oracle-plan.md",
-  "prompts/oracle-decide.md",
-  "prompts/oracle-arbitrate.md",
-  "policy/rubrics/reviewer-lean-diff.md",
-  "policy/rubrics/reviewer-new-comments.md",
-  "policy/rubrics/oracle-plan-sharpen.md",
-  "policy/rubrics/oracle-decide-premortem.md"
-], HANDLE_GONE_CODE_RE = /^(?:terminal_handle_stale|terminal_not_found|not_found|unknown_terminal)$/i, HANDLE_GONE_MSG_RE = /\b(?:terminal_handle_stale|terminal_not_found|no such terminal|terminal (?:not found|does not exist|is closed|already closed)|unknown terminal)\b/i;
-
 // src/apps/plugin/orca-env/local-cli.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile2, spawn as spawn2 } from "node:child_process";
-import { chmodSync, existsSync as existsSync3, lstatSync, mkdirSync, readFileSync as readFileSync2, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync as existsSync4, lstatSync, mkdirSync, readFileSync as readFileSync2, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join3 } from "node:path";
 
 // src/adapters/orca-cli/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
+import { existsSync as existsSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { join as join2 } from "node:path";
 
@@ -8332,6 +8347,7 @@ function classifyModelQuota(quota, threshold) {
 // src/adapters/orca-cli/port.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile, spawn, spawnSync } from "node:child_process";
+import { existsSync as existsSync2 } from "node:fs";
 import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
@@ -8464,7 +8480,7 @@ var OrcaCliPort = class {
   }
   async run(args, opts = {}) {
     try {
-      let { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: !0, cwd: opts.cwd ?? this.defaultCwd, timeout: opts.timeoutMs ?? 15e3 });
+      let cwd = opts.cwd ?? this.defaultCwd, { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: !0, cwd: cwd && existsSync2(cwd) ? cwd : void 0, timeout: opts.timeoutMs ?? 15e3 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: !1 };
     } catch (err) {
       let e = err;
@@ -8655,6 +8671,12 @@ var OrcaCliPort = class {
       windowsHide: !0,
       timeout: 5e3,
       killSignal: "SIGKILL"
+    }), spawnSync(this.cliBin, buildWorkerReleaseArgs({ dispatchId }), {
+      cwd: this.defaultCwd,
+      stdio: "ignore",
+      windowsHide: !0,
+      timeout: 3e3,
+      killSignal: "SIGKILL"
     });
   }
   async workerStop(req) {
@@ -8727,7 +8749,7 @@ function resolveOrcaCliBin(platform = process.platform, homeDir = homedir(), env
     candidates.push(join2(appData, "orca", "cli", "bin", "orca.exe"), join2(appData, "orca", "cli", "bin", "orca.cmd"), join2(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else
     candidates.push(join2(xdgRaw ?? join2(homeDir, ".config"), "orca", "cli", "bin", "orca"), join2(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  let found = candidates.find((p) => existsSync2(p)), bin = found ?? "orca";
+  let found = candidates.find((p) => existsSync3(p)), bin = found ?? "orca";
   return ORCA_BIN_CACHE.size >= 32 && ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value), ORCA_BIN_CACHE.set(cacheKey, { bin, expiresAt: now + (found ? ORCA_BIN_FOUND_TTL_MS : ORCA_BIN_FALLBACK_TTL_MS) }), bin;
 }
 function defaultOrcaExec(args) {
@@ -8858,10 +8880,10 @@ function withHappyEyeballsEnv(baseEnv = process.env) {
 }
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   let entry = join3(pluginRoot, "bin", "owlgate.mjs");
-  return existsSync3(entry) && (existsSync3(join3(pluginRoot, "dist", "owlgate.mjs")) || existsSync3(join3(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
+  return existsSync4(entry) && (existsSync4(join3(pluginRoot, "dist", "owlgate.mjs")) || existsSync4(join3(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 }, resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir2(), platform = process.platform) => {
   let shimPath = localShimPath(homeDir, platform);
-  return existsSync3(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
+  return existsSync4(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
 function parseNextLinkHeader(linkHeader) {
   for (let part of (linkHeader ?? "").split(",")) {
@@ -8964,7 +8986,7 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
   if (!existing.exists) return { repaired: !1, installedPath: null, reason: "absent" };
   if (!existing.managed || !existing.content) return { repaired: !1, installedPath: shimPath, reason: "unmanaged" };
   let targetEntry = extractManagedShimEntry(existing.content, isWin), norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
-  if (targetEntry && existsSync3(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry)))
+  if (targetEntry && existsSync4(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry)))
     return { repaired: !1, installedPath: shimPath, reason: "up_to_date" };
   let res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
   return !res.installedPath || res.error ? { repaired: !1, installedPath: res.installedPath, reason: "error", ...res.error ? { error: res.error } : {} } : { repaired: res.created, installedPath: res.installedPath, reason: res.created ? "repaired" : "up_to_date" };
@@ -8978,7 +9000,7 @@ async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJs
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync3(file)) {
+  if (process.platform !== "win32" && existsSync4(file)) {
     let resolvedFile = file;
     try {
       resolvedFile = realpathSync(file);
@@ -8987,8 +9009,8 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
     try {
       let appMatch = /^(.*\/[^/]+\.app\/Contents)\/Resources\/bin\/[^/]+$/.exec(resolvedFile.replace(/\\/g, "/"));
       if (appMatch?.[1]) {
-        let cDir = appMatch[1], [cliJs, helperNode, appBin] = [join3(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join3(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join3(cDir, "MacOS", "Orca")], useHelper = existsSync3(helperNode);
-        if (existsSync3(cliJs) && (useHelper || existsSync3(appBin))) {
+        let cDir = appMatch[1], [cliJs, helperNode, appBin] = [join3(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join3(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join3(cDir, "MacOS", "Orca")], useHelper = existsSync4(helperNode);
+        if (existsSync4(cliJs) && (useHelper || existsSync4(appBin))) {
           let cleanEnv = { ...baseEnv };
           return delete cleanEnv.NODE_OPTIONS, delete cleanEnv.NODE_REPL_EXTERNAL_MODULE, delete cleanEnv.BUN_OPTIONS, useHelper || (cleanEnv.ELECTRON_RUN_AS_NODE = "1"), { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
@@ -8996,7 +9018,7 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
       let st = statSync(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
         let script = readFileSync2(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
-        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync3(execMatch[1]) && existsSync3(execMatch[2])) {
+        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync4(execMatch[1]) && existsSync4(execMatch[2])) {
           let cleanEnv = { ...baseEnv };
           for (let token of unsetMatch[1].trim().split(/\s+/)) /^[A-Za-z_][A-Za-z0-9_]*$/.test(token) && delete cleanEnv[token];
           let userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
@@ -9052,7 +9074,7 @@ var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await exe
 // src/apps/plugin/orca-env/hosts.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync4, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync5, readFileSync as readFileSync3 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join4 } from "node:path";
 function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir3()) {
@@ -9061,7 +9083,7 @@ function orcaEnvironmentsFile(platform = process.platform, env = process.env, ho
 }
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync4(filePath)) return null;
+    if (!existsSync5(filePath)) return null;
     let parsed = JSON.parse(readFileSync3(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return null;
     let str2 = (v) => typeof v == "string" ? v.trim() : "", normalized = parsed.environments.filter(isPlainObject).map((row) => ({
@@ -9078,7 +9100,7 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync4(filePath)) return [];
+    if (!existsSync5(filePath)) return [];
     let parsed = JSON.parse(readFileSync3(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return [];
     let out = [];
@@ -10137,8 +10159,8 @@ async function sweepOrphanSyncTerminals(envName, opts = {}) {
     let keepHandle = opts.activeHandle ?? envSyncTerminals.get(envName)?.handle ?? "", curActive = envSyncTerminals.get(envName)?.handle ?? "", staleHandles = [];
     for (let item of rows) {
       if (!isPlainObject(item)) continue;
-      let [h, title] = [trimOpt(item.handle) ?? "", trimOpt(item.title) ?? ""];
-      !h || !MANAGED_SYNC_TITLES.has(title) || h === keepHandle || h === curActive || inFlightSyncTerminals.has(h) || h === envStatusTerminals.get(envName)?.handle || h === hostStatusTerminals.get(envName)?.terminalId || inFlightHostApiTerminals.has(h) || staleHandles.push(h);
+      let [h, title] = [trimOpt(item.handle) ?? "", trimOpt(item.title) ?? ""], installDone = title === INSTALL_TITLE && typeof item.preview == "string" && item.preview.split(/\r?\n/).some((l) => INSTALL_OK_RE.test(l.trim()) || INSTALL_ERR_RE.test(l.trim()));
+      !h || !(MANAGED_SYNC_TITLES.has(title) || installDone) || h === keepHandle || h === curActive || inFlightSyncTerminals.has(h) || h === envStatusTerminals.get(envName)?.handle || h === hostStatusTerminals.get(envName)?.terminalId || inFlightHostApiTerminals.has(h) || staleHandles.push(h);
     }
     return staleHandles.length === 0 ? 0 : (await Promise.all(
       staleHandles.map((h) => trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6e3)))
@@ -10290,7 +10312,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
       abortAfterCreateMsg: `Plugin unloaded; closed terminal on ${envName}.`,
       getCached: () => {
         let c = opts.reuse ? cache.get(envName) : void 0;
-        return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null;
+        return c && !opts.statusToken && touchSyncTerminalIdle(envName), c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null;
       },
       evictCached: (h) => {
         cache.delete(envName), closeHandle(h);
@@ -10367,7 +10389,7 @@ function runPairedTerminalOnce(orcaBin, envName, wt, title, command, opts) {
         }
       },
       saveReusable: (handle) => {
-        inFlightSyncTerminals.delete(handle), cache.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor }), (opts.sweepOrphans ?? !0) && sweptOrphanEpochs.get(envName) !== startEpoch && (sweptOrphanEpochs.set(envName, startEpoch), sweepOrphanSyncTerminals(envName, { activeHandle: handle, orcaBin, runJson, startEpoch }));
+        inFlightSyncTerminals.delete(handle), cache.set(envName, { handle, selector: wt.selector, isWindows: wt.isWindows, orcaBin, runJson, cursor: pollState.cursor }), opts.statusToken || touchSyncTerminalIdle(envName), (opts.sweepOrphans ?? !0) && sweptOrphanEpochs.get(envName) !== startEpoch && (sweptOrphanEpochs.set(envName, startEpoch), sweepOrphanSyncTerminals(envName, { activeHandle: handle, orcaBin, runJson, startEpoch }));
       },
       cleanup: (handle, reusing) => {
         (opts.reuse || reusing) && cache.delete(envName), handle && (inFlightSyncTerminals.has(handle) || reusing) && closeHandle(handle);
@@ -10427,7 +10449,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
       checkAvailable: () => !hasHostMethod(hostApi, "terminal.create") || !hasHostMethod(hostApi, "terminal.read") || !hasHostMethod(hostApi, "terminal.close") ? { error: "Host API terminal methods unavailable", fallback: !0 } : null,
       getCached: () => {
         let c = opts.reuse ? cache.get(envName) : void 0;
-        return c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null;
+        return c && !opts.statusToken && touchSyncTerminalIdle(envName), c ? { id: c.terminalId, compatible: c.hostApi === hostApi && c.workspaceId === wt.workspaceId && c.isWindows === wt.isWindows && canUseSendText() } : null;
       },
       evictCached: (tid) => {
         cache.delete(envName), closeTerm(tid);
@@ -10485,7 +10507,7 @@ function runPairedTerminalViaHostApi(hostApi, envName, wt, title, command, opts)
         }
       },
       saveReusable: (terminalId) => {
-        inFlightHostApiTerminals.delete(terminalId), cache.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi });
+        inFlightHostApiTerminals.delete(terminalId), cache.set(envName, { terminalId, workspaceId: wt.workspaceId, isWindows: wt.isWindows, hostApi }), opts.statusToken || touchSyncTerminalIdle(envName);
       },
       cleanup: (terminalId, reusing, aborted) => {
         cache.get(envName)?.terminalId === terminalId && cache.delete(envName), terminalId && (inFlightHostApiTerminals.has(terminalId) || reusing && !aborted) && closeTerm(terminalId);
@@ -10947,7 +10969,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
 // src/apps/plugin/orca-env/install-jump.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
 import { join as join5 } from "node:path";
 import { gzipSync } from "node:zlib";
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3, REMOTE_BUNDLED_INSTALLER_JS = [
@@ -10995,7 +11017,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   for (let [list, req] of [[BUNDLED_CLI_REQUIRED_FILES, !0], [BUNDLED_CLI_OPTIONAL_FILES, !1]])
     for (let rel of list) {
       let abs = join5(pluginRoot, ...rel.split("/"));
-      if (!existsSync5(abs)) {
+      if (!existsSync6(abs)) {
         if (req) return { ok: !1, error: `Bundled CLI file not found in plugin: ${rel}` };
         continue;
       }
@@ -11047,7 +11069,7 @@ async function installCliOnPairedEnv(envName, opts = {}) {
     try {
       let createBudget = deadline - Date.now();
       if (createBudget <= 0) return { ok: !1, message: m.worker_remote_cli_install_timeout({ envName }, o) };
-      handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: "[owlgate \xB7 install]", command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12e3, createBudget), runJson: runOrcaJsonAsync });
+      handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title: INSTALL_TITLE, command: buildCliInstallCommand(wt.isWindows, payload.sha256), timeoutMs: Math.min(12e3, createBudget), runJson: runOrcaJsonAsync });
     } catch (err) {
       return envWorktreeCache.delete(envName), { ok: !1, message: m.worker_remote_cli_open_term_failed({ envName, detail: extractExecErrorDetail(err) }, o) };
     }
@@ -11257,7 +11279,7 @@ import { join as join19 } from "node:path";
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
 import { createHash as createHash5 } from "node:crypto";
-import { existsSync as existsSync9, readFileSync as readFileSync9, statSync as statSync5 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync9, statSync as statSync5 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { join as join9, posix, win32 } from "node:path";
 
@@ -11829,13 +11851,13 @@ function decide(policy, input, glob) {
 // src/adapters/git/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync as execFileSync2, spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync7, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync6, statSync as statSync3 } from "node:fs";
 import { basename as basename2, dirname as dirname3, join as join7, resolve as resolve3 } from "node:path";
 
 // src/adapters/git/worktree.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFileSync } from "node:child_process";
-import { chmodSync as chmodSync2, existsSync as existsSync6, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync7, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync5, realpathSync as realpathSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { basename, dirname as dirname2, join as join6, resolve as resolve2 } from "node:path";
 var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
@@ -11858,35 +11880,35 @@ var isSameFsPath = (a, b) => normalizeFsPath(a) === normalizeFsPath(b);
 function readLinkedGitDirs(repoRoot) {
   try {
     let dotGit = join6(repoRoot, ".git");
-    if (!existsSync6(dotGit) || !statSync2(dotGit).isFile()) return null;
+    if (!existsSync7(dotGit) || !statSync2(dotGit).isFile()) return null;
     let m2 = /^gitdir:\s*(.+)$/m.exec(readFileSync5(dotGit, "utf8"));
     if (!m2?.[1]) return null;
     let gitDir = resolve2(repoRoot, m2[1].trim()), commonFile = join6(gitDir, "commondir");
-    return { gitDir, commonDir: existsSync6(commonFile) ? resolve2(gitDir, readFileSync5(commonFile, "utf8").trim()) : gitDir };
+    return { gitDir, commonDir: existsSync7(commonFile) ? resolve2(gitDir, readFileSync5(commonFile, "utf8").trim()) : gitDir };
   } catch {
     return null;
   }
 }
 function resolveGitConfigPath(cwd) {
   let dotGit = join6(cwd, ".git");
-  if (existsSync6(dotGit)) {
+  if (existsSync7(dotGit)) {
     let st = statSync2(dotGit), dir = st.isDirectory() ? dotGit : st.isFile() ? readLinkedGitDirs(cwd)?.commonDir : null, cfg = dir ? join6(dir, "config") : null;
-    return cfg && existsSync6(cfg) ? cfg : null;
+    return cfg && existsSync7(cfg) ? cfg : null;
   }
-  return existsSync6(join6(cwd, "HEAD")) && existsSync6(join6(cwd, "config")) ? join6(cwd, "config") : null;
+  return existsSync7(join6(cwd, "HEAD")) && existsSync7(join6(cwd, "config")) ? join6(cwd, "config") : null;
 }
 function readRegisteredLinkedWorktreePaths(primaryRoot) {
   try {
     let wtDir = join6(primaryRoot, ".git", "worktrees");
-    if (!existsSync6(wtDir) || !statSync2(wtDir).isDirectory()) return [];
+    if (!existsSync7(wtDir) || !statSync2(wtDir).isDirectory()) return [];
     let out = /* @__PURE__ */ new Set();
     for (let entry of readdirSync(wtDir)) {
       let entryDir = join6(wtDir, entry), gitdirFile = join6(entryDir, "gitdir");
-      if (!existsSync6(gitdirFile) || !statSync2(gitdirFile).isFile()) continue;
+      if (!existsSync7(gitdirFile) || !statSync2(gitdirFile).isFile()) continue;
       let raw = readFileSync5(gitdirFile, "utf8").trim();
       if (!raw) continue;
       let resolvedGit = resolve2(entryDir, raw), wtPath = basename(resolvedGit) === ".git" ? dirname2(resolvedGit) : resolvedGit;
-      out.add(wtPath), existsSync6(wtPath) && out.add(canonicalDiskPath(wtPath));
+      out.add(wtPath), existsSync7(wtPath) && out.add(canonicalDiskPath(wtPath));
     }
     return [...out];
   } catch {
@@ -11900,7 +11922,7 @@ function stripGitDirName(dirPath, fallback) {
 function resolvePrimaryRepoName(repoRoot) {
   let fallback = basename(repoRoot);
   try {
-    if (existsSync6(join6(repoRoot, ".git"))) {
+    if (existsSync7(join6(repoRoot, ".git"))) {
       let linked = readLinkedGitDirs(repoRoot);
       if (linked) return stripGitDirName(linked.commonDir, fallback);
     } else return stripGitDirName(repoRoot, fallback);
@@ -11925,7 +11947,7 @@ function collectExternalGitConfigCandidates(platform = process.platform, env = p
   let pathVal = env.PATH ?? env.Path ?? "", foundGit = !1;
   for (let rawDir of pathVal.split(";")) {
     let dir = rawDir.trim().replace(/^"|"$/g, "");
-    if (!dir || !existsSync6(join6(dir, "git.exe"))) continue;
+    if (!dir || !existsSync7(join6(dir, "git.exe"))) continue;
     foundGit = !0;
     let baseLower = basename(dir).toLowerCase(), parent = dirname2(dir), parentLower = basename(parent).toLowerCase(), prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname2(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
     candidates.add(join6(prefix, "etc", "gitconfig")), candidates.add(join6(prefix, "mingw64", "etc", "gitconfig")), candidates.add(join6(prefix, "mingw32", "etc", "gitconfig"));
@@ -11937,7 +11959,7 @@ function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = 
   let { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
   if (indeterminate) return !0;
   for (let p of paths)
-    if (existsSync6(p))
+    if (existsSync7(p))
       try {
         if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync5(p, "utf8"))) return !0;
       } catch {
@@ -11997,7 +12019,7 @@ var hasGitConfigEnv = (includeWorkTree = !1) => {
 };
 function packedRefsSha(commonDir, fullRef) {
   let packedPath = join7(commonDir, "packed-refs");
-  if (!existsSync7(packedPath)) return null;
+  if (!existsSync8(packedPath)) return null;
   try {
     let raw = readFileSync6(packedPath, "utf8");
     for (let line of raw.split(/\r?\n/)) {
@@ -12018,11 +12040,11 @@ function resolveGitDirsFast(cwd) {
     for (let cur = resolve3(cwd); ; ) {
       if (basename2(cur) === ".git") return null;
       let dotGit = join7(cur, ".git");
-      if (existsSync7(dotGit)) {
+      if (existsSync8(dotGit)) {
         let st = statSync3(dotGit);
         return st.isDirectory() ? isNonBarePrimaryGitDir(dotGit, cur) ? { gitDir: dotGit, commonDir: dotGit } : null : st.isFile() ? readLinkedGitDirs(cur) : null;
       }
-      if (existsSync7(join7(cur, "HEAD")) && existsSync7(join7(cur, "objects")))
+      if (existsSync8(join7(cur, "HEAD")) && existsSync8(join7(cur, "objects")))
         return { gitDir: cur, commonDir: cur };
       let parent = dirname3(cur);
       if (parent === cur) return null;
@@ -12038,15 +12060,15 @@ function readHeadInfoFast(cwd) {
   if (!dirs) return null;
   try {
     let headPath = join7(dirs.gitDir, "HEAD");
-    if (!existsSync7(headPath)) return null;
+    if (!existsSync8(headPath)) return null;
     let headRaw = readFileSync6(headPath, "utf8").trim();
     if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
     if (headRaw.startsWith("ref: refs/heads/")) {
       let branch = headRaw.slice(16).trim();
       if (!branch || branch.includes("..") || branch.includes("\\")) return null;
-      let refPath = join7(dirs.commonDir, "refs", "heads", ...branch.split("/")), sha = existsSync7(refPath) && statSync3(refPath).isFile() ? readFileSync6(refPath, "utf8").trim() : !existsSync7(join7(dirs.commonDir, "reftable")) && existsSync7(join7(dirs.commonDir, "refs")) ? packedRefsSha(dirs.commonDir, `refs/heads/${branch}`) : null;
+      let refPath = join7(dirs.commonDir, "refs", "heads", ...branch.split("/")), sha = existsSync8(refPath) && statSync3(refPath).isFile() ? readFileSync6(refPath, "utf8").trim() : !existsSync8(join7(dirs.commonDir, "reftable")) && existsSync8(join7(dirs.commonDir, "refs")) ? packedRefsSha(dirs.commonDir, `refs/heads/${branch}`) : null;
       if (!sha || !HEX_SHA_RE.test(sha)) return null;
-      let tagPath = join7(dirs.commonDir, "refs", "tags", ...branch.split("/")), hasTagCollision = existsSync7(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
+      let tagPath = join7(dirs.commonDir, "refs", "tags", ...branch.split("/")), hasTagCollision = existsSync8(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
       return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
     }
   } catch {
@@ -12056,10 +12078,10 @@ function readHeadInfoFast(cwd) {
 function readRefShaFast(repoRoot, fullRef) {
   if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return null;
   let dirs = resolveGitDirsFast(repoRoot);
-  if (!dirs || existsSync7(join7(dirs.commonDir, "reftable")) || !existsSync7(join7(dirs.commonDir, "refs"))) return null;
+  if (!dirs || existsSync8(join7(dirs.commonDir, "reftable")) || !existsSync8(join7(dirs.commonDir, "refs"))) return null;
   let loosePath = join7(dirs.commonDir, ...fullRef.split("/"));
   try {
-    if (existsSync7(loosePath) && statSync3(loosePath).isFile()) {
+    if (existsSync8(loosePath) && statSync3(loosePath).isFile()) {
       let raw = readFileSync6(loosePath, "utf8").trim();
       return HEX_SHA_RE.test(raw) ? raw.toLowerCase() : null;
     }
@@ -12071,7 +12093,7 @@ function readRefShaFast(repoRoot, fullRef) {
 function refDefinitelyAbsentFast(repoRoot, fullRef) {
   if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return !1;
   let dirs = resolveGitDirsFast(repoRoot);
-  return !(!dirs || existsSync7(join7(dirs.commonDir, "reftable")) || !existsSync7(join7(dirs.commonDir, "refs")) || existsSync7(join7(dirs.commonDir, ...fullRef.split("/"))) || packedRefsHas(dirs.commonDir, fullRef));
+  return !(!dirs || existsSync8(join7(dirs.commonDir, "reftable")) || !existsSync8(join7(dirs.commonDir, "refs")) || existsSync8(join7(dirs.commonDir, ...fullRef.split("/"))) || packedRefsHas(dirs.commonDir, fullRef));
 }
 function resolveHeadSha(cwd) {
   return readHeadInfoFast(cwd)?.sha ?? runGit(cwd, ["rev-parse", "HEAD"]);
@@ -12105,9 +12127,9 @@ function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = !1) {
 }
 function isNonBarePrimaryGitDir(dotGitDir, primaryDir) {
   try {
-    if (!existsSync7(dotGitDir) || !statSync3(dotGitDir).isDirectory() || !existsSync7(join7(dotGitDir, "HEAD"))) return !1;
+    if (!existsSync8(dotGitDir) || !statSync3(dotGitDir).isDirectory() || !existsSync8(join7(dotGitDir, "HEAD"))) return !1;
     let cfgPath = join7(dotGitDir, "config");
-    if (!hasGitConfigEnv(!0) && existsSync7(cfgPath)) {
+    if (!hasGitConfigEnv(!0) && existsSync8(cfgPath)) {
       let core = readGitConfigSection(cfgPath, /^\[core\]$/i);
       if (core) {
         let bareRaw = core.get("bare")?.toLowerCase(), bare = /^(?:true|yes|on|1)$/.test(bareRaw ?? "") ? !0 : /^(?:false|no|off|0)$/.test(bareRaw ?? "") ? !1 : null;
@@ -12126,7 +12148,7 @@ function resolveRepoRoot(cwd) {
   if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE)
     for (let cur = resolve3(cwd); basename2(cur) !== ".git"; ) {
       let dotGit = join7(cur, ".git");
-      if (existsSync7(dotGit)) {
+      if (existsSync8(dotGit)) {
         try {
           if (statSync3(dotGit).isDirectory() && !isNonBarePrimaryGitDir(dotGit, cur)) break;
         } catch {
@@ -12134,7 +12156,7 @@ function resolveRepoRoot(cwd) {
         }
         return cur;
       }
-      if (existsSync7(join7(cur, "HEAD")) && existsSync7(join7(cur, "objects"))) break;
+      if (existsSync8(join7(cur, "HEAD")) && existsSync8(join7(cur, "objects"))) break;
       let parent = dirname3(cur);
       if (parent === cur) break;
       cur = parent;
@@ -12223,11 +12245,11 @@ function resolveEffectivePrimaryRoot(checkoutPath) {
 function resolveOriginUrl(cwd) {
   if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig())
     try {
-      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join7(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync7(join7(dirs.gitDir, "config.worktree"))) && cfg && existsSync7(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
+      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join7(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync8(join7(dirs.gitDir, "config.worktree"))) && cfg && existsSync8(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
       if (section !== null) {
         let url = section.get("url");
         if (url !== void 0) return url;
-        if (dirs && !existsSync7(join7(dirs.commonDir, "remotes", "origin")) && !existsSync7(join7(dirs.commonDir, "branches", "origin")))
+        if (dirs && !existsSync8(join7(dirs.commonDir, "remotes", "origin")) && !existsSync8(join7(dirs.commonDir, "branches", "origin")))
           return null;
       }
     } catch {
@@ -12242,11 +12264,11 @@ function localBranchExists(repoRoot, branch) {
     if (dirs) {
       let refPath = join7(dirs.commonDir, "refs", "heads", ...branch.split("/"));
       try {
-        if (existsSync7(refPath) && statSync3(refPath).isFile() && HEX_SHA_RE.test(readFileSync6(refPath, "utf8").trim()))
+        if (existsSync8(refPath) && statSync3(refPath).isFile() && HEX_SHA_RE.test(readFileSync6(refPath, "utf8").trim()))
           return !0;
       } catch {
       }
-      if (!existsSync7(join7(dirs.commonDir, "reftable")) && existsSync7(join7(dirs.commonDir, "refs")))
+      if (!existsSync8(join7(dirs.commonDir, "reftable")) && existsSync8(join7(dirs.commonDir, "refs")))
         return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
     }
   }
@@ -12288,7 +12310,7 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
     if (mb) return mb;
     throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
   }
-  let remoteRef = `refs/remotes/origin/${targetRef}`, localSha = readRefShaFast(repoRoot, `refs/heads/${targetRef}`), remoteSha = localSha ? readRefShaFast(repoRoot, remoteRef) : null, dirs = localSha && localSha === remoteSha ? resolveGitDirsFast(repoRoot) : null, sameLocalAndRemote = !!(dirs && !existsSync7(join7(dirs.gitDir, targetRef)) && !existsSync7(join7(dirs.commonDir, targetRef)) && refDefinitelyAbsentFast(repoRoot, `refs/tags/${targetRef}`)), localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = sameLocalAndRemote || refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  let remoteRef = `refs/remotes/origin/${targetRef}`, localSha = readRefShaFast(repoRoot, `refs/heads/${targetRef}`), remoteSha = localSha ? readRefShaFast(repoRoot, remoteRef) : null, dirs = localSha && localSha === remoteSha ? resolveGitDirsFast(repoRoot) : null, sameLocalAndRemote = !!(dirs && !existsSync8(join7(dirs.gitDir, targetRef)) && !existsSync8(join7(dirs.commonDir, targetRef)) && refDefinitelyAbsentFast(repoRoot, `refs/tags/${targetRef}`)), localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = sameLocalAndRemote || refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
   if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
   if (remoteMb || localMb) return remoteMb ?? localMb;
   throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
@@ -12338,7 +12360,7 @@ function loadL2RulesFromYaml(filePath) {
 
 // src/adapters/fs/package-asset.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync8, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync9, readFileSync as readFileSync8 } from "node:fs";
 import { dirname as dirname4, join as join8, resolve as resolve4 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var CURRENT_FILE = fileURLToPath2(import.meta.url), CURRENT_DIR = dirname4(CURRENT_FILE), PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve4(CURRENT_DIR, "..", "..", "..") : resolve4(CURRENT_DIR, ".."), BUILTIN_RUBRIC_ASSET_REL_PATHS = [
@@ -12357,7 +12379,7 @@ var CURRENT_FILE = fileURLToPath2(import.meta.url), CURRENT_DIR = dirname4(CURRE
 ];
 function resolvePackagedAsset(...segments) {
   let candidate = join8(PACKAGE_ROOT, ...segments);
-  return existsSync8(candidate) ? candidate : null;
+  return existsSync9(candidate) ? candidate : null;
 }
 var cachedDiskAssets = null;
 function getEmbeddedPackagedAssets() {
@@ -12367,13 +12389,13 @@ function getEmbeddedPackagedAssets() {
   let assets = {};
   for (let rel of PACKAGED_ASSET_REL_PATHS) {
     let abs = join8(PACKAGE_ROOT, ...rel.split("/"));
-    existsSync8(abs) && (assets[rel] = readFileSync8(abs, "utf8"));
+    existsSync9(abs) && (assets[rel] = readFileSync8(abs, "utf8"));
   }
   return cachedDiskAssets = Object.freeze(assets);
 }
 
 // src/adapters/fs/policy.ts
-var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync9(join9(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join9(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
+var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync10(join9(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join9(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
 function resolveGlobalPolicyPath(env, platform = process.platform) {
   let active = env ?? process.env, override = active.OWLGATE_GLOBAL_POLICY_PATH?.trim();
   if (override) return override;
@@ -12384,7 +12406,7 @@ function resolveGlobalPolicyPath(env, platform = process.platform) {
 }
 function isOwlgateDevCheckout(repoRoot) {
   let pkgPath = join9(repoRoot, "package.json");
-  if (!existsSync9(pkgPath)) return !1;
+  if (!existsSync10(pkgPath)) return !1;
   try {
     return JSON.parse(readFileSync9(pkgPath, "utf8")).name === "owlgate";
   } catch {
@@ -12394,7 +12416,7 @@ function isOwlgateDevCheckout(repoRoot) {
 function resolveDefaultPolicyPath(repoRoot) {
   if (isOwlgateDevCheckout(repoRoot)) {
     let p = join9(repoRoot, "policy", "default.yaml");
-    if (existsSync9(p)) return p;
+    if (existsSync10(p)) return p;
   }
   return resolvePackagedAsset("policy", "default.yaml");
 }
@@ -12539,7 +12561,7 @@ function loadPolicy(repoRoot, options) {
     ...base.rubrics?.max_tokens_per_stage !== void 0 ? { "rubrics.max_tokens_per_stage": "default" } : {},
     ...Object.fromEntries(Object.keys(base.rubrics?.items ?? {}).map((k) => [`rubrics.items.${k}`, "default"]))
   }, warnings = [], globalRelaxations = [], layers = {}, globalHash = null, repoHash = null, topSource = "default", topPath = defaultPath, policyBeforeRepo = base, globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
-  if (globalPath && existsSync9(globalPath)) {
+  if (globalPath && existsSync10(globalPath)) {
     let gParsed = parsePolicyOverlayFile(globalPath, "global");
     if (!gParsed.ok) return gParsed.err;
     globalHash = gParsed.sha256, applyPolicyOverlayLayer(acc, fieldSources, gParsed.overlay, "global");
@@ -12555,7 +12577,7 @@ function loadPolicy(repoRoot, options) {
     options.repoPolicyOverride !== null && (repoPath = options.repoPolicyOverride.path, repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo"));
   else {
     let effRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
-    repoPath = join9(effRoot, POLICY_REL_PATH), inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot), existsSync9(repoPath) && (repoParsed = parsePolicyOverlayFile(repoPath, "repo"));
+    repoPath = join9(effRoot, POLICY_REL_PATH), inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot), existsSync10(repoPath) && (repoParsed = parsePolicyOverlayFile(repoPath, "repo"));
   }
   if (repoParsed) {
     if (!repoParsed.ok) return { ...repoParsed.err, ...inheritedFromPrimary ? { inheritedFromPrimary: !0 } : {} };
@@ -12657,7 +12679,7 @@ function loadBundledL2Rules(repoRoot) {
   let baseline = loadTrustedBaselineL2Rules();
   if (!repoRoot) return baseline;
   let repoRules = join9(repoRoot, "policy", "l2-rules.yaml");
-  return existsSync9(repoRules) ? mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules)) : baseline;
+  return existsSync10(repoRules) ? mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules)) : baseline;
 }
 
 // src/adapters/fs/policy-writer.ts
@@ -12665,7 +12687,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash6, randomBytes as randomBytes4 } from "node:crypto";
-import { chmodSync as chmodSync3, copyFileSync, existsSync as existsSync10, mkdirSync as mkdirSync4, readFileSync as readFileSync11, realpathSync as realpathSync3, renameSync, rmSync as rmSync2, statSync as statSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync3, copyFileSync, existsSync as existsSync11, mkdirSync as mkdirSync4, readFileSync as readFileSync11, realpathSync as realpathSync3, renameSync, rmSync as rmSync2, statSync as statSync7, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename as basename3, dirname as dirname6, join as join10, resolve as resolve6 } from "node:path";
 
 // src/kernel/rubrics.ts
@@ -12883,13 +12905,13 @@ var errMsg2 = (err) => err instanceof Error ? err.message : String(err), fail = 
 };
 function canonicalizePolicyFilePath(filePath, platform = process.platform) {
   let cur = resolve6(filePath), tail = [];
-  for (; !existsSync10(cur); ) {
+  for (; !existsSync11(cur); ) {
     let p = dirname6(cur);
     if (p === cur) break;
     tail.unshift(basename3(cur)), cur = p;
   }
   try {
-    existsSync10(cur) && (cur = realpathSync3.native(cur));
+    existsSync11(cur) && (cur = realpathSync3.native(cur));
   } catch {
   }
   let full = tail.length > 0 ? join10(cur, ...tail) : cur;
@@ -12902,7 +12924,7 @@ function ensureRepoBackupExcluded(repoRoot) {
   try {
     let excludePath = resolve6(repoRoot, execFileSync3("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
     mkdirSync4(dirname6(excludePath), { recursive: !0 });
-    let existing = existsSync10(excludePath) ? readFileSync11(excludePath, "utf8") : "", lines = new Set(existing.split(/\r?\n/).map((l) => l.trim())), missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
+    let existing = existsSync11(excludePath) ? readFileSync11(excludePath, "utf8") : "", lines = new Set(existing.split(/\r?\n/).map((l) => l.trim())), missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
     missing.length > 0 && writeFileSync3(excludePath, `${existing && !existing.endsWith(`
 `) ? `${existing}
 ` : existing}${missing.join(`
@@ -12917,7 +12939,7 @@ var excludeCallbackFor = (repoRoot) => repoRoot ? (target) => {
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
   mkdirSync4(dirname6(filePath), { recursive: !0 });
   let mode = null;
-  if (existsSync10(filePath)) {
+  if (existsSync11(filePath)) {
     if (process.platform !== "win32") try {
       mode = statSync7(filePath).mode & 511;
     } catch {
@@ -12972,7 +12994,7 @@ var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy
 function loadLayerForEdit(input, targetPath) {
   if (input.expectPath?.trim() && canonicalizePolicyFilePath(targetPath, input.platform) !== canonicalizePolicyFilePath(input.expectPath, input.platform))
     return fail("POLICY_CONFLICT", `Policy target changed (expected ${input.expectPath}, actual ${targetPath}).`);
-  if (!existsSync10(targetPath)) {
+  if (!existsSync11(targetPath)) {
     let conflict2 = checkExpectedHashValue(targetPath, null, input.expectHash);
     return conflict2 ? fail("POLICY_CONFLICT", conflict2) : { ok: !0, targetPath, hash: null, data: {} };
   }
@@ -13200,7 +13222,7 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4 } from "node:child_process";
-import { existsSync as existsSync15, realpathSync as realpathSync7 } from "node:fs";
+import { existsSync as existsSync17, realpathSync as realpathSync7 } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir as homedir9, tmpdir } from "node:os";
 import { join as join18 } from "node:path";
@@ -13241,7 +13263,7 @@ function normalizeWorktreePathKey(p) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml4 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync4 } from "node:child_process";
-import { existsSync as existsSync11, mkdirSync as mkdirSync5, readdirSync as readdirSync2, readFileSync as readFileSync12, realpathSync as realpathSync5, statSync as statSync8, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync5, readdirSync as readdirSync2, readFileSync as readFileSync12, realpathSync as realpathSync5, statSync as statSync8, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname as dirname7, join as join12, posix as posix2, sep, win32 as win322 } from "node:path";
 var REPO_RUBRICS_REL_DIR = ".owlgate/rubrics", FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/, SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 function resolveGlobalRubricsDir(env, platform = process.platform) {
@@ -13269,7 +13291,7 @@ function loadBuiltinRubrics() {
   let docs = [], warnings = [], embedded = getEmbeddedPackagedAssets();
   for (let rel of BUILTIN_RUBRIC_ASSET_REL_PATHS) {
     let raw = null, packaged = resolvePackagedAsset(...rel.split("/"));
-    if (packaged && existsSync11(packaged))
+    if (packaged && existsSync12(packaged))
       try {
         raw = readFileSync12(packaged, "utf8");
       } catch {
@@ -13289,7 +13311,7 @@ function isRealPathInsideRoot(rootReal, fileReal) {
 }
 function loadDirectoryRubrics(dirPath, expectedNamespace) {
   let docs = [], warnings = [];
-  if (!existsSync11(dirPath)) return { docs, warnings };
+  if (!existsSync12(dirPath)) return { docs, warnings };
   let dirReal;
   try {
     if (!statSync8(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
@@ -13423,7 +13445,7 @@ function loadRubricCatalog(options) {
     if (options.repoMode === "git_ref")
       options.gitRef?.trim() && append(loadRepoRubricsAtRef(options.repoRoot, options.gitRef.trim()));
     else {
-      let localDir = join12(options.repoRoot, REPO_RUBRICS_REL_DIR), effRoot = existsSync11(localDir) ? options.repoRoot : resolvePrimaryRepoRoot(options.repoRoot) ?? options.repoRoot;
+      let localDir = join12(options.repoRoot, REPO_RUBRICS_REL_DIR), effRoot = existsSync12(localDir) ? options.repoRoot : resolvePrimaryRepoRoot(options.repoRoot) ?? options.repoRoot;
       append(loadDirectoryRubrics(join12(effRoot, REPO_RUBRICS_REL_DIR), "repo"));
     }
   return { docs, warnings };
@@ -13433,7 +13455,7 @@ function createStarterRubricFile(repoRoot, rawSlug) {
   if (!SLUG_RE.test(slug))
     return { ok: !1, error: `Invalid rubric name "${rawSlug}" (expected lowercase letters, digits, and hyphens).` };
   let dir = join12(repoRoot, REPO_RUBRICS_REL_DIR), filePath = join12(dir, `${slug}.md`);
-  if (existsSync11(filePath))
+  if (existsSync12(filePath))
     return { ok: !1, error: `Rubric file already exists: ${filePath}` };
   let id = `repo/${slug}`, template = [
     "---",
@@ -13479,7 +13501,7 @@ function formatRubricCatalogViews(docs) {
 
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import fs, { existsSync as existsSync12 } from "node:fs";
+import fs, { existsSync as existsSync13 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { join as join13, resolve as resolve7 } from "node:path";
 
@@ -13745,7 +13767,7 @@ var LocalTranscriptTokenResolver = class {
     let stored = r.sessionId?.trim() || "";
     if (stored) {
       let directPath = join13(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
-      if (existsSync12(directPath)) return stored;
+      if (existsSync13(directPath)) return stored;
     }
     if (needles.length === 0) return null;
     let minMs = startMs - 12e4, maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY;
@@ -13916,7 +13938,8 @@ function settleDelegatedDecisionTx(runner, ops, input) {
 }
 
 // src/adapters/sqlite/store.ts
-var defaultV1StateDir = (env = process.env) => env.OWLGATE_STATE_DIR?.trim() || join14(homedir7(), ".local", "state", "owlgate"), defaultV1DbPath = (env = process.env) => env.OWLGATE_V1_DB_PATH?.trim() || join14(defaultV1StateDir(env), "owlgate.v1.sqlite"), SCHEMA_SQL = `
+var defaultV1StateDir = (env = process.env) => env.OWLGATE_STATE_DIR?.trim() || join14(homedir7(), ".local", "state", "owlgate"), defaultV1DbPath = (env = process.env) => env.OWLGATE_V1_DB_PATH?.trim() || join14(defaultV1StateDir(env), "owlgate.v1.sqlite");
+var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
   case_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('reviewer','oracle')), kind TEXT NOT NULL,
   repo TEXT NOT NULL, branch TEXT, worktree_path TEXT NOT NULL, status TEXT NOT NULL, round INTEGER NOT NULL DEFAULT 0,
@@ -14402,7 +14425,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
 
 // src/apps/shared/git-policy-ref.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync13, readFileSync as readFileSync14 } from "node:fs";
+import { existsSync as existsSync14, readFileSync as readFileSync14 } from "node:fs";
 import { join as join15 } from "node:path";
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   let tryBase = (ref) => {
@@ -14477,7 +14500,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   let packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync13(packaged)) return { raw: readFileSync14(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync14(packaged)) return { raw: readFileSync14(packaged, "utf8"), path: packaged };
   let embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
@@ -14558,7 +14581,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   let packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync13(packaged) ? readFileSync14(packaged, "utf8") : null;
+  return packaged && existsSync14(packaged) ? readFileSync14(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let entries = parseLsTreeEntries(repoRoot, ref, [".owlgate", "policy", POLICY_REL_PATH, "policy/default.yaml", "policy/l2-rules.yaml"]);
@@ -14586,7 +14609,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return;
   if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: !0 };
-  let workingL2Path = join15(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync13(workingL2Path) ? readFileSync14(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
+  let workingL2Path = join15(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync14(workingL2Path) ? readFileSync14(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
 `);
   return { previous: prevRes.policy, next: workingCopyPolicy, ...norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: !0 } : {} };
 }
@@ -14598,7 +14621,7 @@ import { randomUUID } from "node:crypto";
 // src/adapters/probe/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3, execFileSync as execFileSync5 } from "node:child_process";
-import { existsSync as existsSync14 } from "node:fs";
+import { existsSync as existsSync15 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
 import { dirname as dirname9, isAbsolute, join as join16, relative, resolve as resolve8 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, probeCache = /* @__PURE__ */ new Map();
@@ -14636,7 +14659,7 @@ function prepareProbe(opts) {
     let hit = probeCache.get(cacheKey);
     if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return { hit: hit.result };
   }
-  if (!existsSync14(resolved)) {
+  if (!existsSync15(resolved)) {
     let res = { ok: !1, error: `Script not found: ${resolved}`, durationMs: 0 };
     return cacheTtlMs > 0 && probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res }), { hit: res };
   }
@@ -14790,6 +14813,7 @@ function revokeBoundedDelegationLeases(store, repo, nowMs = Date.now()) {
 
 // src/apps/shared/worktree-badge-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+import { existsSync as existsSync16 } from "node:fs";
 var ACTIVE_LEASE_BUFFER_MS = 5 * 6e4, MIN_ACTIVE_LEASE_TTL_MS = 15 * 6e4, HUMAN_LEASE_TTL_MS = 1440 * 6e4, RECONCILE_GRACE_MS = 1e4;
 function toStableWorktreeSelector(worktreeId, worktreePath) {
   let id = (worktreeId ?? "").trim();
@@ -14837,7 +14861,7 @@ async function resolveWorktreeInfo(orca, primarySelector, worktreePath, cwd) {
 async function restoreWorktreeFromLease(orca, lease, cwd) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return !1;
   let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, cwd);
-  if (!info) return !1;
+  if (!info) return !existsSync16(lease.worktreePath);
   let restore = computeRestoredWorktreeDisplay(info.displayName, lease), targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   return restore.action === "noop" && !lease.markedUnread ? !0 : await orca.setWorktreeDisplay({
     worktree: targetSelector,
@@ -15451,7 +15475,7 @@ var policyHasRepoOverride = (pol) => pol ? pol.layers !== void 0 ? !!pol.layers.
     return normRepoPathKey(dirPath);
   }
 }, isNonExactLocalGitRoot = (dirPath) => {
-  if (!dirPath.trim() || !existsSync15(dirPath)) return !1;
+  if (!dirPath.trim() || !existsSync17(dirPath)) return !1;
   try {
     return canonicalLocalPathKey(resolveRepoRoot(dirPath)) !== canonicalLocalPathKey(dirPath);
   } catch {
@@ -15630,7 +15654,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       effectiveHidden.has(k) || (effectiveHidden.add(k), effectiveHiddenRaw.push(p));
     };
     activeWorkspace && isNonExactLocalGitRoot(activeWorkspace) && hidePath(activeWorkspace), repoRoot && repoRoot !== activeWorkspace && isNonExactLocalGitRoot(repoRoot) && hidePath(repoRoot), activeWorkspace && normPrimary && (effectiveHidden.has(normPrimary) || effectiveHiddenRaw.some((hp) => canonicalLocalPathKey(hp) === normPrimary)) && hidePath(activeWorkspace);
-    let linkedBase = activeWorkspace && normPrimary ? rawBaseRepos.map((r) => canonicalLocalPathKey(r.path) === normPrimary ? { ...r, aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], activeWorkspace])) } : r) : rawBaseRepos, activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null, activeHasPolicy = !!(activePolicyPath && existsSync15(activePolicyPath)), repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
+    let linkedBase = activeWorkspace && normPrimary ? rawBaseRepos.map((r) => canonicalLocalPathKey(r.path) === normPrimary ? { ...r, aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], activeWorkspace])) } : r) : rawBaseRepos, activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null, activeHasPolicy = !!(activePolicyPath && existsSync17(activePolicyPath)), repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
       activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null,
       activeRepoOverride: activeWorkspace ? activeHasPolicy : void 0,
       coveredPaths: wsScan.coveredPaths,
@@ -15649,7 +15673,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       return {
         ...r,
         ...uniqueAliases.length > 0 ? { aliasPaths: uniqueAliases } : {},
-        hasOverride: r.hasOverride ?? existsSync15(resolveEffectiveRepoPolicyPath(r.path))
+        hasOverride: r.hasOverride ?? existsSync17(resolveEffectiveRepoPolicyPath(r.path))
       };
     }), locale = options.locale ?? DEFAULT_LOCALE, hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local", reachable: !0, stale: !1 }], resolvedPolicyRepo = join18(tmpdir(), "owlgate-global-only-nonexistent");
     if (repoRoot)
@@ -15901,7 +15925,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = !1, opt
   return { changedFiles: baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"], timeoutMs)) : [], baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
-  if (!worktreePath || !existsSync15(join18(worktreePath, ".git"))) return null;
+  if (!worktreePath || !existsSync17(join18(worktreePath, ".git"))) return null;
   try {
     let stats = await collectChangedFileStatsAsync(worktreePath, !0, {
       timeoutMs: SNAPSHOT_DIFF_GIT_TIMEOUT_MS,
@@ -18172,12 +18196,12 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/shared/guidance-ops.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync19 } from "node:fs";
+import { existsSync as existsSync21 } from "node:fs";
 
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync17, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync16, realpathSync as realpathSync10, renameSync as renameSync2, statSync as statSync11, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync19, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync16, realpathSync as realpathSync10, renameSync as renameSync2, statSync as statSync11, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 import { dirname as dirname12, join as join21, resolve as resolve10 } from "node:path";
 
@@ -18185,7 +18209,7 @@ import { dirname as dirname12, join as join21, resolve as resolve10 } from "node
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync15, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync10 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync18, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync15, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync10 } from "node:fs";
 import { basename as basename5, delimiter, dirname as dirname11, isAbsolute as isAbsolute2, join as join20, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash8("sha256").update(identity).digest("hex")}`;
@@ -18228,7 +18252,7 @@ function defaultTrustedGitRoots(homeDir, extraRoots = []) {
 }
 function findUntrustedGitRoot(start, trustedRoots) {
   for (let dir = resolve9(start); ; ) {
-    if (existsSync16(join20(dir, ".git"))) {
+    if (existsSync18(join20(dir, ".git"))) {
       let realDir = dir;
       try {
         realDir = realpathSync9(dir);
@@ -18540,7 +18564,7 @@ function dedupePaths(paths) {
   for (let p of paths) {
     let key = resolve10(p);
     try {
-      existsSync17(p) && (key = realpathSync10(p));
+      existsSync19(p) && (key = realpathSync10(p));
     } catch {
     }
     seen.has(key) || (seen.add(key), out.push(p));
@@ -18549,20 +18573,20 @@ function dedupePaths(paths) {
 }
 function discoverAntigravityHookPaths(opts) {
   let dir = join21(resolveHome(opts), ".gemini", "config"), filePath = join21(dir, "hooks.json");
-  return existsSync17(filePath) || existsSync17(dir) || opts?.agentInstalled ? [filePath] : [];
+  return existsSync19(filePath) || existsSync19(dir) || opts?.agentInstalled ? [filePath] : [];
 }
 function discoverClaudeSettingsPaths(opts) {
   let env = resolveEnv(opts), candidates = [], envConfigDir = env.CLAUDE_CONFIG_DIR?.trim();
   envConfigDir && candidates.push(join21(envConfigDir, "settings.json"));
   let defaultDir = join21(resolveHome(opts), ".claude");
-  (existsSync17(defaultDir) || opts?.agentInstalled) && candidates.push(join21(defaultDir, "settings.json"));
+  (existsSync19(defaultDir) || opts?.agentInstalled) && candidates.push(join21(defaultDir, "settings.json"));
   let profilesRoot = join21(resolveOrcaUserDataDir(opts), "claude-profiles");
-  if (existsSync17(profilesRoot))
+  if (existsSync19(profilesRoot))
     try {
       for (let e of readdirSync4(profilesRoot, { withFileTypes: !0 })) {
         if (!e.isDirectory()) continue;
         let sf = join21(profilesRoot, e.name, "home", "settings.json");
-        existsSync17(sf) && candidates.push(sf);
+        existsSync19(sf) && candidates.push(sf);
       }
     } catch {
     }
@@ -18570,7 +18594,7 @@ function discoverClaudeSettingsPaths(opts) {
 }
 function discoverCodexHookLocations(opts) {
   let codexHome = resolve10(resolveEnv(opts).CODEX_HOME?.trim() || join21(resolveHome(opts), ".codex"));
-  return { hooksJsonPath: join21(codexHome, "hooks.json"), configTomlPath: join21(codexHome, "config.toml"), present: existsSync17(codexHome) || !!opts?.agentInstalled };
+  return { hooksJsonPath: join21(codexHome, "hooks.json"), configTomlPath: join21(codexHome, "config.toml"), present: existsSync19(codexHome) || !!opts?.agentInstalled };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
   let xdg = resolveEnv(opts).XDG_CONFIG_HOME?.trim();
@@ -18578,11 +18602,11 @@ var resolveOpenCodeGlobalConfigDir = (opts) => {
 };
 function discoverOpenCodePluginPaths(opts) {
   let globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join21(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
-  (existsSync17(globalPlugin) || existsSync17(globalDir) || opts?.agentInstalled) && candidates.push(globalPlugin);
+  (existsSync19(globalPlugin) || existsSync19(globalDir) || opts?.agentInstalled) && candidates.push(globalPlugin);
   let extraDir = resolveEnv(opts).OPENCODE_CONFIG_DIR?.trim();
   if (extraDir) {
     let extraPlugin = join21(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync17(extraPlugin)) try {
+    if (existsSync19(extraPlugin)) try {
       inspectOpenCodePluginSource(readFileSync16(extraPlugin, "utf8")).owned && candidates.push(extraPlugin);
     } catch {
     }
@@ -18595,10 +18619,10 @@ var resolvePiAgentDir = (opts) => {
 };
 function discoverPiExtensionPaths(opts) {
   let agentDir = resolvePiAgentDir(opts), extPath = join21(agentDir, "extensions", OWLGATE_PI_EXTENSION_FILENAME);
-  return existsSync17(extPath) || existsSync17(agentDir) || opts?.agentInstalled ? [extPath] : [];
+  return existsSync19(extPath) || existsSync19(agentDir) || opts?.agentInstalled ? [extPath] : [];
 }
 function readJsonObjectStrict(filePath) {
-  if (!existsSync17(filePath)) return {};
+  if (!existsSync19(filePath)) return {};
   let raw = readFileSync16(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed;
@@ -18614,7 +18638,7 @@ function writeTextAtomic(filePath, content) {
   let dir = dirname12(filePath);
   mkdirSync7(dir, { recursive: !0 });
   let prevMode = null;
-  if (existsSync17(filePath)) try {
+  if (existsSync19(filePath)) try {
     prevMode = statSync11(filePath).mode & 511;
   } catch {
   }
@@ -18627,7 +18651,7 @@ function writeTextAtomic(filePath, content) {
     renameSync2(tmpPath, filePath);
   } catch (err) {
     try {
-      existsSync17(tmpPath) && unlinkSync(tmpPath);
+      existsSync19(tmpPath) && unlinkSync(tmpPath);
     } catch {
     }
     throw err;
@@ -18663,7 +18687,7 @@ function pinnedLauncherPresent(hooksDoc) {
         if (Array.isArray(hs))
           for (let h of hs) {
             let cmd = h?.command, m2 = typeof cmd == "string" ? cmd.match(PINNED_LAUNCHER_RE) : null;
-            if (m2 && (!existsSync17(m2[1]) || !existsSync17(m2[2]))) return !1;
+            if (m2 && (!existsSync19(m2[1]) || !existsSync19(m2[2]))) return !1;
           }
       }
   return !0;
@@ -18679,7 +18703,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     let spec = JSON_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync17(filePath)) return { path: filePath, installed: !1 };
+      if (!existsSync19(filePath)) return { path: filePath, installed: !1 };
       try {
         return { path: filePath, installed: spec.inspect(readJsonObjectStrict(filePath)).installed };
       } catch {
@@ -18690,7 +18714,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync17(filePath)) return { path: filePath, installed: !1 };
+      if (!existsSync19(filePath)) return { path: filePath, installed: !1 };
       try {
         return { path: filePath, installed: spec.inspect(readFileSync16(filePath, "utf8")).installed };
       } catch {
@@ -18701,12 +18725,12 @@ function inspectClientGuidanceHooks(agentId, opts) {
   let codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   let notInstalled = [{ path: codex.hooksJsonPath, installed: !1, trusted: !1 }];
-  if (!existsSync17(codex.hooksJsonPath)) return notInstalled;
+  if (!existsSync19(codex.hooksJsonPath)) return notInstalled;
   try {
     let parsed = readJsonObjectStrict(codex.hooksJsonPath), inspected = inspectCodexHooks(parsed);
     if (!inspected.installed || !pinnedLauncherPresent(parsed)) return notInstalled;
     let trust = "untrusted";
-    if (existsSync17(codex.configTomlPath))
+    if (existsSync19(codex.configTomlPath))
       try {
         trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync16(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
       } catch {
@@ -18728,7 +18752,7 @@ function installClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId], targetPath = spec.targetPath(opts);
-    if (existsSync17(targetPath))
+    if (existsSync19(targetPath))
       try {
         if (!spec.inspect(readFileSync16(targetPath, "utf8")).owned)
           return warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped overwrite: ${targetPath}`), { updatedPaths, preservedInertSlots: 0, warnings };
@@ -18763,7 +18787,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     let spec = JSON_HOOK_AGENTS[agentId];
     for (let filePath of spec.discover(opts)) {
-      if (!existsSync17(filePath)) continue;
+      if (!existsSync19(filePath)) continue;
       let current = tryReadJson(filePath, warnings);
       if (!current) continue;
       let res = spec.remove(current);
@@ -18774,7 +18798,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId];
     for (let filePath of spec.discover(opts))
-      if (existsSync17(filePath))
+      if (existsSync19(filePath))
         try {
           if (!spec.inspect(readFileSync16(filePath, "utf8")).owned) {
             warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped removal: ${filePath}`);
@@ -18787,7 +18811,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots, warnings };
   }
   let codex = discoverCodexHookLocations(opts);
-  if (existsSync17(codex.hooksJsonPath)) {
+  if (existsSync19(codex.hooksJsonPath)) {
     let current = tryReadJson(codex.hooksJsonPath, warnings);
     if (current) {
       let res = removeCodexHooks(current, platform);
@@ -18799,10 +18823,10 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 
 // src/adapters/sqlite/readonly.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync18 } from "node:fs";
+import { existsSync as existsSync20 } from "node:fs";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function readRemindDbState(dbPath, query) {
-  if (!dbPath || dbPath === ":memory:" || !existsSync18(dbPath)) return null;
+  if (!dbPath || dbPath === ":memory:" || !existsSync20(dbPath)) return null;
   let db = null;
   try {
     db = new DatabaseSync2(dbPath, { readOnly: !0 });
@@ -18879,7 +18903,7 @@ function withV1Store(dbPath, fn) {
 function resolveWorkerLivenessMaxAgeMs(dirs, env, explicitTimeoutMinutes) {
   if (explicitTimeoutMinutes !== void 0) return explicitTimeoutMinutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
   for (let dir of dirs) {
-    if (!dir || !existsSync19(dir)) continue;
+    if (!dir || !existsSync21(dir)) continue;
     let policyRoot = dir;
     try {
       policyRoot = resolveRepoRoot(dir);
@@ -18986,7 +19010,7 @@ async function executeGuidanceAction(input) {
 
 // src/apps/plugin/hook.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync21 } from "node:fs";
+import { existsSync as existsSync23 } from "node:fs";
 
 // src/kernel/hook-match.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -19051,7 +19075,7 @@ function matchGatedShellCommand(command) {
 
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync20 } from "node:fs";
+import { existsSync as existsSync22 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -19278,7 +19302,7 @@ function loadL2RulesForGate(repoRoot, headSha, useTarget) {
 function evaluateLocalReviewGate(input) {
   let t0 = performance.now(), elapsed = () => Math.round((performance.now() - t0) * 100) / 100, store = null;
   try {
-    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync20(dbPath) ? null : store = new SqliteV1Store(dbPath)), policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
+    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync22(dbPath) ? null : store = new SqliteV1Store(dbPath)), policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
       if (useTarget) {
         let refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
         return refPol.ok ? (hookPol = refPol.hook, null) : {
@@ -19567,12 +19591,12 @@ function formatGateNotification(gate, locale = DEFAULT_LOCALE) {
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
   let cwd = event.input?.cwd;
-  if (typeof cwd == "string" && existsSync21(cwd)) return cwd;
+  if (typeof cwd == "string" && existsSync23(cwd)) return cwd;
   if (event.workspaceId) {
     let resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync21(resolved)) return resolved;
+    if (resolved && existsSync23(resolved)) return resolved;
     let sep2 = event.workspaceId.indexOf("::"), maybePath = sep2 !== -1 ? event.workspaceId.slice(sep2 + 2) : "";
-    if (maybePath && existsSync21(maybePath)) return maybePath;
+    if (maybePath && existsSync23(maybePath)) return maybePath;
   }
   return null;
 }
@@ -20702,7 +20726,7 @@ function createPluginWorker(deps = {}) {
       timingTracker: new HostTimingTracker(20),
       wtIdx: createWorktreeIndex(() => ctx.storage.enqueuePersist(STORAGE.wtIndex, () => ctx.wtIdx.toPayload())),
       nowFn,
-      existsSyncFn: deps.existsSync ?? existsSync22,
+      existsSyncFn: deps.existsSync ?? existsSync24,
       discoverHostsFn: deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts)),
       listModelsFn: deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
         hostApi: orca.host,

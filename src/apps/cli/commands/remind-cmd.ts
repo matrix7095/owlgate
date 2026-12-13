@@ -7,7 +7,7 @@ import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { resolveDefaultBranch, resolveHeadSha, runGit } from "../../../adapters/git/index.js";
 import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
-import { defaultV1DbPath, defaultV1StateDir } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir } from "../../../adapters/sqlite/store.js";
 import {
   buildMissingPlanReminderText, buildSessionStartPrimerText, buildUnreviewedCommitsReminderText,
   formatHookRemindOutput, isOwlgateSpecPrompt, type GuidanceClient, type GuidanceEvent,
@@ -141,7 +141,7 @@ export function handleRemind(
     ))) return empty("active_worker_terminal", suppressedPlain);
 
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
-    const debPath = join(ctx.stateDir ?? defaultV1StateDir(), "remind-state", `${debKey}.json`);
+    const debPath = join(resolveV1StateDir(ctx), "remind-state", `${debKey}.json`);
     if (event === "session_start") {
       const source = stdin.source ?? "startup";
       if (source === "startup" && isRunningCaseFresh(dbState?.latestRunningCaseUpdatedAt, nowMs, STARTUP_SUPPRESSION_WINDOW_MS)) return empty("running_case_startup_window");
