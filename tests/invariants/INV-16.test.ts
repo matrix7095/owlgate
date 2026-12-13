@@ -2,17 +2,27 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { findCleanSyncPassedCase } from "../../src/apps/shared/clean-sync.js";
 import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import { canCarryForwardCleanSync, evaluateMergeTreeCleanSync } from "../../src/kernel/roles.js";
+import {
+  cloneGitRepoTemplate,
+  createGitRepoTemplate,
+  type GitRepoTemplate,
+} from "../helpers/git-template.js";
+
+let emptyRepoTpl: GitRepoTemplate;
+beforeAll(() => {
+  emptyRepoTpl = createGitRepoTemplate({ prefix: "owlgate-inv16-tpl-" });
+});
+afterAll(() => {
+  emptyRepoTpl?.cleanup();
+});
 
 function initSyncRepo(): { dir: string; baseSha: string; featSha: string } {
-  const dir = mkdtempSync(join(tmpdir(), "owlgate-inv16-"));
-  execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  const dir = cloneGitRepoTemplate(emptyRepoTpl, { prefix: "owlgate-inv16-" });
   writeFileSync(
     join(dir, "app.py"),
     [
@@ -56,8 +66,7 @@ function initSyncRepo(): { dir: string; baseSha: string; featSha: string } {
     ].join("\n"),
     "utf8",
   );
-  execFileSync("git", ["add", "."], { cwd: dir });
-  execFileSync("git", ["commit", "-m", "feat edit"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-am", "feat edit"], { cwd: dir, stdio: "ignore" });
   const featSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
   return { dir, baseSha, featSha };
 }
@@ -109,8 +118,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         ].join("\n"),
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "upstream main edit"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-am", "upstream main edit"], { cwd: dir, stdio: "ignore" });
       const newMainSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       execFileSync("git", ["checkout", "feat/sync"], { cwd: dir, stdio: "ignore" });
@@ -191,8 +199,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         ].join("\n"),
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "whitespace edit"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-am", "whitespace edit"], { cwd: dir, stdio: "ignore" });
       const wsHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
       expect(
         findCleanSyncPassedCase({
@@ -229,8 +236,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         ].join("\n"),
         "utf8",
       );
-      execFileSync("git", ["add", "."], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "indent edit"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-am", "indent edit"], { cwd: dir, stdio: "ignore" });
       const indentHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
       expect(
         findCleanSyncPassedCase({
@@ -333,15 +339,12 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
   }, 30_000);
 
   it("carries forward via merge-tree when upstream edits adjacent context lines and generated bundles, enforces renamed-branch worktree fallback guard, and fails closed on conflicts or post-merge edits (ADR-0006)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "owlgate-inv16-mt-"));
+    const dir = cloneGitRepoTemplate(emptyRepoTpl, { prefix: "owlgate-inv16-mt-" });
     const stateDir = mkdtempSync(join(tmpdir(), "owlgate-inv16-mt-state-"));
     const dbPath = join(stateDir, "owlgate.v1.sqlite");
     const repoSlug = `local/${basename(dir)}`;
 
     try {
-      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
       writeFileSync(
         join(dir, "orca-env.ts"),
         [
@@ -372,8 +375,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         "utf8",
       );
       writeFileSync(join(dir, "app.bundle.mjs"), "console.log('feat-v1.9.1');\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "feat import"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-am", "feat import"], { cwd: dir, stdio: "ignore" });
       const featSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       const store = new SqliteV1Store(dbPath);
@@ -424,8 +426,7 @@ describe("INV-16: Clean-sync PASS carry-forward is fail-closed and whitespace-se
         "utf8",
       );
       writeFileSync(join(dir, "app.bundle.mjs"), "console.log('v1.9.2');\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: dir });
-      execFileSync("git", ["commit", "-m", "chore(release): v1.9.2"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-am", "chore(release): v1.9.2"], { cwd: dir, stdio: "ignore" });
       const newMainSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
       execFileSync("git", ["checkout", "matrix7095/placeholder-fish"], { cwd: dir, stdio: "ignore" });

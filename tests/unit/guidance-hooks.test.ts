@@ -3,7 +3,15 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
+
+const POSIX_SH_HELPERS = [
+  'STDIN_TEXT=""',
+  'while IFS= read -r _L || [ -n "$_L" ]; do STDIN_TEXT="${STDIN_TEXT}${_L}"; done',
+  'json_str() { _s="$1"; _o=""; while [ -n "$_s" ]; do case "$_s" in *\\\\*) _o="${_o}${_s%%\\\\*}\\\\\\\\"; _s="${_s#*\\\\}" ;; *) _o="${_o}${_s}"; _s="" ;; esac; done; _s="$_o"; _o=""; while [ -n "$_s" ]; do case "$_s" in *\\"*) _o="${_o}${_s%%\\"*}\\\\\\""; _s="${_s#*\\"}" ;; *) _o="${_o}${_s}"; _s="" ;; esac; done; printf \'"%s"\' "$_o"; }',
+].join("\n");
+const sq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 import {
   discoverClaudeSettingsPaths,
   discoverOpenCodePluginPaths,
@@ -688,6 +696,20 @@ describe("adapters/fs/client-hooks & CLI `owlgate guidance`", () => {
 });
 
 describe("OpenCode interim guidance plugin", () => {
+  let opencodeSmokeRepoTpl: GitRepoTemplate;
+  beforeAll(() => {
+    opencodeSmokeRepoTpl = createGitRepoTemplate({
+      prefix: "owlgate-opencode-smoke-tpl-",
+      files: { "README.md": "# hi\n" },
+      setup: (dir) => {
+        execFileSync("git", ["checkout", "-b", "feat/opencode-test"], { cwd: dir, stdio: "ignore" });
+      },
+    });
+  });
+  afterAll(() => {
+    opencodeSmokeRepoTpl?.cleanup();
+  });
+
   it("resolves global config dir, refuses non-owned files, detects stale plugin versions, and cleans OPENCODE_CONFIG_DIR duplicates on uninstall", () => {
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-opencode-fs-"));
     try {
@@ -809,7 +831,29 @@ describe("OpenCode interim guidance plugin", () => {
         );
       } else {
         const shim = join(binDir, "owlgate");
-        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, "utf8");
+        writeFileSync(
+          shim,
+          [
+            "#!/bin/sh",
+            "set -eu",
+            `MODE_FILE=${sq(modeFile)}; LOG_FILE=${sq(logFile)}`,
+            POSIX_SH_HELPERS,
+            'if [ -n "$STDIN_TEXT" ]; then PAYLOAD="$STDIN_TEXT"; else PAYLOAD="{}"; fi',
+            'IFS= read -r MODE < "$MODE_FILE" || true',
+            'env_json() { if [ "$#" -gt 0 ]; then json_str "$1"; else printf \'null\'; fi; }',
+            'extract_field() { _k="\\"$1\\":\\""; case "$PAYLOAD" in *"$_k"*) _r="${PAYLOAD#*"$_k"}"; printf \'%s\' "${_r%%\\"*}" ;; esac; }',
+            'EVENT=""; PREV=""; ARGS_JSON=""',
+            'for A in "$@"; do if [ "$PREV" = "--event" ]; then EVENT="$A"; fi; PREV="$A"; ARGS_JSON="${ARGS_JSON}${ARGS_JSON:+,}$(json_str "$A")"; done',
+            'printf \'{"args":[%s],"payload":%s,"mode":%s,"owlgateActive":%s,"termHandle":%s,"chatSessionId":%s}\\n\' "$ARGS_JSON" "$PAYLOAD" "$(json_str "$MODE")" "$(env_json ${OWLGATE_ACTIVE+"$OWLGATE_ACTIVE"})" "$(env_json ${ORCA_TERMINAL_HANDLE+"$ORCA_TERMINAL_HANDLE"})" "$(env_json ${ORCA_AGENT_SESSION_ID+"$ORCA_AGENT_SESSION_ID"})" >> "$LOG_FILE"',
+            'if [ "$MODE" = "disabled" ]; then printf \'{"disabled":true}\\n\'; exit 0; fi',
+            'if [ "$MODE" = "error" ]; then exit 1; fi',
+            'if [ "$MODE" = "empty_turn" ] && [ "$EVENT" = "turn_start" ]; then printf \'{}\\n\'; exit 0; fi',
+            'if [ "$EVENT" = "session_start" ]; then printf \'{"text":%s}\\n\' "$(json_str "PRIMER:$(extract_field source)")"; exit 0; fi',
+            'printf \'{"text":%s}\\n\' "$(json_str "TURN:$(extract_field prompt)")"',
+            "",
+          ].join("\n"),
+          "utf8",
+        );
         chmodSync(shim, 0o755);
       }
       process.env["PATH"] = `${binDir}${delimiter}${prevEnv["PATH"] ?? ""}`;
@@ -1114,7 +1158,22 @@ describe("OpenCode interim guidance plugin", () => {
         writeFileSync(trustedSpaceCmd, "echo TRUSTED\n", "utf8");
         writeFileSync(managedShimCmd, "echo MANAGED\n", "utf8");
         const fakeComspec = join(tmp, "fake-comspec.sh");
-        writeFileSync(fakeComspec, `#!/bin/sh\nexec "${process.execPath}" "${comspecLogScript}" "$@"\n`, "utf8");
+        writeFileSync(
+          fakeComspec,
+          [
+            "#!/bin/sh",
+            "set -eu",
+            `LOG_FILE=${sq(logFile)}`,
+            POSIX_SH_HELPERS,
+            'if [ -n "$STDIN_TEXT" ]; then PAYLOAD="$STDIN_TEXT"; else PAYLOAD="{}"; fi',
+            'ARGS_JSON=""; LAST_ARG=""',
+            'for A in "$@"; do LAST_ARG="$A"; ARGS_JSON="${ARGS_JSON}${ARGS_JSON:+,}$(json_str "$A")"; done',
+            'printf \'{"args":[%s],"cwd":%s,"payload":%s}\\n\' "$ARGS_JSON" "$(json_str "$PWD")" "$PAYLOAD" >> "$LOG_FILE"',
+            'case "$LAST_ARG" in *session_start*) printf \'{"text":"WIN_PRIMER"}\\n\' ;; *) printf \'{"text":"WIN_TURN"}\\n\' ;; esac',
+            "",
+          ].join("\n"),
+          "utf8",
+        );
         chmodSync(fakeComspec, 0o755);
         process.env["ComSpec"] = fakeComspec;
         Object.defineProperty(process, "platform", { value: "win32", configurable: true });
@@ -1411,22 +1470,13 @@ describe("OpenCode interim guidance plugin", () => {
     const prevEnv = Object.fromEntries(savedKeys.map((k) => [k, process.env[k]]));
     const prevArgv = [...process.argv];
     try {
-      const repoDir = join(tmp, "repo");
+      const repoDir = cloneGitRepoTemplate(opencodeSmokeRepoTpl, join(tmp, "repo"));
       const binDir = join(tmp, "bin");
       const isolatedHome = join(tmp, "home");
       const stateDir = join(tmp, "state");
-      mkdirSync(repoDir, { recursive: true });
       mkdirSync(binDir, { recursive: true });
       mkdirSync(isolatedHome, { recursive: true });
       mkdirSync(stateDir, { recursive: true });
-
-      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "ignore" });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
-      writeFileSync(join(repoDir, "README.md"), "# hi\n", "utf8");
-      execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
-      execFileSync("git", ["checkout", "-b", "feat/opencode-test"], { cwd: repoDir, stdio: "ignore" });
 
       if (process.platform === "win32") {
         writeFileSync(
@@ -1604,7 +1654,25 @@ process.stdout.write("{}\\n");
         writeFileSync(join(binDir, "owlgate.cmd"), `@echo off\r\n"${process.execPath}" "${stubScript}" %*\r\n`, "utf8");
       } else {
         const shim = join(binDir, "owlgate");
-        writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${stubScript}" "$@"\n`, "utf8");
+        writeFileSync(
+          shim,
+          [
+            "#!/bin/sh",
+            "set -eu",
+            POSIX_SH_HELPERS,
+            'if [ -n "$STDIN_TEXT" ]; then STDIN_JSON="$STDIN_TEXT"; else STDIN_JSON="null"; fi',
+            'EVENT=""; PREV=""; ARGS_JSON=""',
+            'for A in "$@"; do if [ "$PREV" = "--event" ]; then EVENT="$A"; fi; PREV="$A"; ARGS_JSON="${ARGS_JSON}${ARGS_JSON:+,}$(json_str "$A")"; done',
+            'printf \'{"args":[%s],"stdin":%s}\\n\' "$ARGS_JSON" "$STDIN_JSON" >> "$STUB_LOG"',
+            'MODE="${STUB_MODE:-both}"',
+            'case "$MODE" in disabled) printf \'{"disabled":true}\\n\'; exit 0 ;; suppressed_spec|suppressed_worker) printf \'{"suppressed":true}\\n\'; exit 0 ;; esac',
+            'if [ "$EVENT" = "session_start" ]; then printf \'{"text":"PRIMER:%s"}\\n\' "$MODE"; exit 0; fi',
+            'if [ "$EVENT" = "turn_start" ]; then if [ "$MODE" = "primer_only" ]; then printf \'{}\\n\'; else printf \'{"text":"TURN:%s"}\\n\' "$MODE"; fi; exit 0; fi',
+            "printf '{}\\n'",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
         chmodSync(shim, 0o755);
       }
 
