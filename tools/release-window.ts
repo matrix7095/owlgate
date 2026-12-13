@@ -318,6 +318,34 @@ function countActiveReleaseRuns(repo: string, currentRunId: number): number {
   return count;
 }
 
+export function mergeReleasePrWithQueueFallback(
+  input: { readonly repo: string; readonly prNumber: number; readonly headRefOid: string },
+  runGh: (args: readonly string[]) => void = (args) => {
+    try {
+      const out = execFileSync("gh", [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      if (out) process.stdout.write(out);
+    } catch (err) {
+      const stderr = typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : "";
+      if (stderr) process.stderr.write(stderr);
+      throw err;
+    }
+  },
+): "direct" | "merge_queue" {
+  const baseArgs = [
+    "pr", "merge", String(input.prNumber), "--repo", input.repo, "--squash", "--delete-branch",
+    "--match-head-commit", input.headRefOid,
+  ];
+  try {
+    runGh(baseArgs);
+    return "direct";
+  } catch (err) {
+    const msg = `${err instanceof Error ? err.message : String(err)} ${typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : ""}`;
+    if (!/merge queue|enqueue/i.test(msg)) throw err;
+    runGh(["pr", "merge", String(input.prNumber), "--repo", input.repo, "--auto", "--squash", "--delete-branch", "--match-head-commit", input.headRefOid]);
+    return "merge_queue";
+  }
+}
+
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (isMain) {
   const quietMinutes = Number.parseInt(process.env["RELEASE_QUIET_MINUTES"] ?? "20", 10) || 20;
@@ -388,22 +416,8 @@ if (isMain) {
   });
   console.log(JSON.stringify(decision));
   if (decision.shouldMerge) {
-    execFileSync(
-      "gh",
-      [
-        "pr",
-        "merge",
-        String(decision.prNumber),
-        "--repo",
-        repo,
-        "--squash",
-        "--delete-branch",
-        "--match-head-commit",
-        decision.headRefOid,
-      ],
-      { stdio: "inherit" },
-    );
-    writeGithubOutput("merged", "true");
+    const mergeMode = mergeReleasePrWithQueueFallback({ repo, prNumber: decision.prNumber, headRefOid: decision.headRefOid });
+    writeGithubOutput("merged", mergeMode === "direct" ? "true" : "false");
   } else {
     writeGithubOutput("merged", "false");
   }

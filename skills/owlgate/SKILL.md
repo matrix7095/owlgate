@@ -33,7 +33,8 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
      owlgate review
      ```
    - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (starts a fresh Reviewer with the prior blockers and the incremental diff).
-   - On `PASS` (exit `0`): writes `owlgate/review = success` on GitHub/GitLab/Gitea and closes the review tab (preserving Orca session history).
+   - On `PASS` (exit `0`): writes `owlgate/review = success` on GitHub/GitLab/Gitea and closes the review tab (preserving Orca session history). If `PASS` includes only non-blocking `major`/`minor` notes, merge as-is instead of pushing cosmetic follow-up commits that trigger another review.
+   - **Multi-worktree concurrency hygiene**: prefer adding new per-feature test files instead of appending to monolithic test suites in parallel worktrees. Configure optional `review.generated_paths` (L2-guarded) for repo-specific generated folders and `review.max_concurrent_per_agent` (default `2`, shared across worktrees/repos on the host) to prevent concurrent agent overload.
    - If you disagree with a finding:
      ```bash
      owlgate dispute <case_id> <finding_id> --reason "<technical explanation>"

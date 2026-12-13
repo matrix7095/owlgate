@@ -146,6 +146,14 @@ export function detectRubricRelaxation(previous: OwlGatePolicy, next: OwlGatePol
   return reasons;
 }
 
+export function detectReviewGeneratedPathsRelaxation(previous: OwlGatePolicy, next: OwlGatePolicy, glob?: GlobMatcher): readonly string[] {
+  const prevPaths = previous.review?.generated_paths ?? [];
+  const nextPaths = next.review?.generated_paths ?? [];
+  if (nextPaths.length === 0) return [];
+  const broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob)));
+  return broadened.length > 0 ? [`gate-relaxation: review.generated_paths added or broadened (${broadened.join(", ")})`] : [];
+}
+
 export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobMatcher): readonly string[] {
   const reasons: string[] = [];
   if (diff.l2RulesRemovedOrWeakened) reasons.push("gate-relaxation: L2 rules removed or weakened");
@@ -159,6 +167,7 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
   if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) reasons.push("gate-relaxation: skip rule added or broadened");
   reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob));
   reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob));
+  reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob));
   return reasons;
 }
 

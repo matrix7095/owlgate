@@ -30,7 +30,9 @@
         "max_rounds": { "type": "integer", "minimum": 1 },
         "rotate_after_rounds": { "type": "integer", "minimum": 1 },
         "rotate_after_tokens": { "type": "integer", "minimum": 1 },
-        "timeout_minutes": { "type": "integer", "minimum": 1 }
+        "timeout_minutes": { "type": "integer", "minimum": 1 },
+        "max_concurrent_per_agent": { "type": "integer", "minimum": 1 },
+        "generated_paths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "oracle": {

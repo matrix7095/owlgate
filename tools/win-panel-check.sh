@@ -211,6 +211,7 @@ LOCAL_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.tar.gz")"
 LOCAL_PS1="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-check-XXXXXX.ps1")"
 LOCAL_SHOTS_TAR="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-shots-XXXXXX.tar.gz")"
 LOCAL_SHOTS_EXTRACT=""
+LOCAL_OVERLAY=""
 LOCAL_REMOTE_LOG="$(mktemp "${TMPDIR:-/tmp}/owlgate-panel-remote-XXXXXX.log")"
 REMOTE_STAGE=""
 REMOTE_ARCHIVE=""
@@ -219,6 +220,9 @@ REMOTE_SCRIPT=""
 cleanup() {
   local rc=$?
   rm -f "$LOCAL_ARCHIVE" "$LOCAL_PS1" "$LOCAL_SHOTS_TAR" "$LOCAL_REMOTE_LOG" 2>/dev/null || true
+  if [[ -n "$LOCAL_OVERLAY" ]]; then
+    rm -rf "$LOCAL_OVERLAY" 2>/dev/null || true
+  fi
   if [[ -n "$LOCAL_SHOTS_EXTRACT" ]]; then
     rm -rf "$LOCAL_SHOTS_EXTRACT" 2>/dev/null || true
   fi
@@ -233,12 +237,32 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "[win-panel-check] Packaging working-tree plugin files from ${REPO_ROOT}..."
-tar -czf "$LOCAL_ARCHIVE" \
-  -C "$REPO_ROOT" \
-  --exclude='node_modules' \
-  --exclude='.git' \
-  --exclude='.orca' \
-  "${PACKAGE_PATHS[@]}"
+if [[ -f "${REPO_ROOT}/dist/owlgate-worker.mjs" ]]; then
+  LOCAL_OVERLAY="$(mktemp -d "${TMPDIR:-/tmp}/owlgate-panel-overlay-XXXXXX")"
+  mkdir -p "${LOCAL_OVERLAY}/bin"
+  cp "${REPO_ROOT}/dist/owlgate-worker.mjs" "${LOCAL_OVERLAY}/bin/owlgate-worker.bundle.mjs"
+  BASE_PACKAGE_PATHS=()
+  for p in "${PACKAGE_PATHS[@]}"; do
+    if [[ "$p" != "bin/owlgate-worker.bundle.mjs" ]]; then
+      BASE_PACKAGE_PATHS+=("$p")
+    fi
+  done
+  tar -czf "$LOCAL_ARCHIVE" \
+    -C "$REPO_ROOT" \
+    --exclude='node_modules' \
+    --exclude='.git' \
+    --exclude='.orca' \
+    "${BASE_PACKAGE_PATHS[@]}" \
+    -C "$LOCAL_OVERLAY" \
+    "bin/owlgate-worker.bundle.mjs"
+else
+  tar -czf "$LOCAL_ARCHIVE" \
+    -C "$REPO_ROOT" \
+    --exclude='node_modules' \
+    --exclude='.git' \
+    --exclude='.orca' \
+    "${PACKAGE_PATHS[@]}"
+fi
 
 echo "[win-panel-check] Probing %TEMP% on ${WIN_HOST}..."
 PROBE_ENC="$(encode_pwsh_b64 '[System.IO.Path]::GetTempPath().TrimEnd([char]92)')"

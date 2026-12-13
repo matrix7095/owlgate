@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -357,7 +357,8 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
       }
       expect(res.violations.some((v) => v.specifier === "ignored")).toBe(false);
       expect(extractLexicalJsSpecifiers(mjsSample).map((x) => x.specifier)).toEqual(findExternalImports(mjsSample));
-      const workerBundle = readFileSync(join(process.cwd(), "bin", "owlgate-worker.bundle.mjs"), "utf8");
+      const distWorkerPath = join(process.cwd(), "dist", "owlgate-worker.mjs");
+      const workerBundle = readFileSync(existsSync(distWorkerPath) ? distWorkerPath : join(process.cwd(), "bin", "owlgate-worker.bundle.mjs"), "utf8");
       expect(extractLexicalJsSpecifiers(workerBundle).map((x) => x.specifier)).toEqual(findExternalImports(workerBundle));
     } finally {
       rmSync(dir, { recursive: true, force: true });

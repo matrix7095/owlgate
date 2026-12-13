@@ -10,10 +10,10 @@ import {
   resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit,
 } from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
-import { decide, type PolicyEvent } from "../../kernel/policy.js";
+import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel/risk.js";
 import {
-  collectRangeChangedFiles, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
+  collectRangeChangedFiles, loadPolicyForRef, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
   resolveReviewBaseDetails, type ResolvedReviewBase,
 } from "./git-policy-ref.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
@@ -278,9 +278,13 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       const { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       if (relaxed) gateRelaxed = true;
       const risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob);
+      const trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null;
+      const basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null;
+      const trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       const decision = decide(effectivePolicy, {
         event: input.event, changedFiles, risk: gateRelaxed ? "L2" : risk.tier,
         authorAgent: null, authorFamily: null, available: [], reviewState: null,
+        extraGeneratedPaths: trustedGeneratedPaths,
       }, glob);
       if (decision.action === "skip") { ensurePolicyDiff(); if (!gateRelaxed) return allow("policy_skip"); }
 
@@ -290,6 +294,11 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
         const carryBase = branchBaseDetails ?? resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
         if (carryBase.baseSha) {
           let carryRiskTier = gateRelaxed ? "L2" : risk.tier;
+          let carryGeneratedPaths = trustedGeneratedPaths;
+          if (carryBase.baseSha !== baseSha) {
+            const carryBasePol = loadPolicyForRef(repoRoot, carryBase.baseSha, policyOpts);
+            carryGeneratedPaths = carryBasePol.ok ? resolveReviewConfig(carryBasePol.policy).generated_paths : [];
+          }
           if (carryRiskTier !== "L2" && carryBase.baseSha !== baseSha) {
             let bChanged: ReturnType<typeof collectRangeChangedFiles>;
             try { bChanged = collectRangeChangedFiles(repoRoot, carryBase.baseSha, headSha); }
@@ -301,6 +310,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             repoRoot, store: st1, repo, branch, worktreePath: normalizeWorktreePath(repoRoot),
             baseSha: carryBase.baseSha, headSha, riskTier: carryRiskTier,
             usedRollingParentFallback: carryBase.usedRollingParentFallback, hasExplicitBase: false,
+            policy: effectivePolicy, event: input.event, extraGeneratedPaths: carryGeneratedPaths, glob,
           });
           if (carry?.passedCase.lastReviewedSha) {
             const sha7 = carry.passedCase.lastReviewedSha.slice(0, 7);

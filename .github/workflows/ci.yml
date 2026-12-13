@@ -3,6 +3,8 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  merge_group:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -64,42 +66,57 @@ jobs:
       - name: Run full local-equivalent verification
         if: matrix.full
         env:
-          OWLGATE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha }}
+          OWLGATE_SCHEMA_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: pnpm run verify
 
       - name: Run runtime test suite
         if: ${{ !matrix.full }}
         run: pnpm run test
 
-      - name: Ensure generated contracts and bundles are clean
+      - name: Ensure generated contracts and i18n outputs are clean
         if: matrix.full
-        run: git diff --exit-code src/contracts/ bin/owlgate.bundle.mjs bin/owlgate-worker.bundle.mjs
+        run: git diff --exit-code src/contracts/ src/apps/plugin/i18n/generated/
+
+      - name: Ensure shipped release bundles are clean on release PR
+        if: matrix.full && github.head_ref == 'changeset-release/main'
+        run: |
+          pnpm run build:shipped
+          git diff --exit-code bin/owlgate.bundle.mjs bin/owlgate-worker.bundle.mjs
 
   pr-governance:
     name: PR Governance (ADR & Changeset)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Pass on merge_group (already enforced on pull_request)
+        if: github.event_name == 'merge_group'
+        run: echo "PR Governance is enforced on pull_request; passing on merge_group."
+
       - name: Checkout
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup pnpm
+        if: github.event_name == 'pull_request'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
+        if: github.event_name == 'pull_request'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: pnpm
 
       - name: Install dependencies
+        if: github.event_name == 'pull_request'
         run: pnpm install --frozen-lockfile
 
       - name: Check PR governance
+        if: github.event_name == 'pull_request'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}

@@ -14,7 +14,7 @@ import { getEmbeddedPackagedAssets, resolvePackagedAsset } from "./package-asset
 
 export const POLICY_REL_PATH = ".owlgate/policy.yaml";
 export const EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>";
-export const REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"] as const;
+export const REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"] as const;
 export const ORACLE_SCALAR_KEYS = ["plan_max_rounds"] as const;
 export const DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"] as const;
 
@@ -127,6 +127,10 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
     if (!isPlainObj(layer[section])) continue;
     const dst = isPlainObj(acc[section]) ? { ...acc[section] } : {};
     for (const k of keys) if (layer[section][k] !== undefined) { dst[k] = layer[section][k]; fieldSources[`${section}.${k}`] = source; }
+    if (section === "review" && Array.isArray(layer[section]["generated_paths"])) {
+      dst["generated_paths"] = structuredClone(layer[section]["generated_paths"]);
+      fieldSources["review.generated_paths"] = source;
+    }
     if (keepEmpty || Object.keys(dst).length > 0) acc[section] = dst;
   }
   if (isPlainObj(layer["roles"])) {
@@ -216,7 +220,9 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   }
   const baseCf = resolveCrossFamilyConfig(base);
   const pickScalars = (src: Record<string, unknown> | undefined, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => src?.[k] !== undefined).map((k) => [k, src![k]]));
-  const rev = pickScalars(base.review as Record<string, unknown> | undefined, REVIEW_SCALAR_KEYS), ora = pickScalars(base.oracle as Record<string, unknown> | undefined, ORACLE_SCALAR_KEYS);
+  const rev: Record<string, unknown> = pickScalars(base.review as Record<string, unknown> | undefined, REVIEW_SCALAR_KEYS);
+  if (Array.isArray(base.review?.generated_paths)) rev["generated_paths"] = structuredClone(base.review.generated_paths);
+  const ora = pickScalars(base.oracle as Record<string, unknown> | undefined, ORACLE_SCALAR_KEYS);
   const baseDelegation = base.delegation
     ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script"))
     : undefined;
@@ -231,7 +237,9 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   };
   const fieldSources: Record<string, PolicyLayerSource> = {
     "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.oracle": "default", "roles.reviewer": "default", rules: "default",
-    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])), ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
+    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
+    ...(Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" as const } : {}),
+    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
     ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
     ...(base.rubrics?.max_tokens_per_stage !== undefined ? { "rubrics.max_tokens_per_stage": "default" } : {}),

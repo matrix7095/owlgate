@@ -96,7 +96,7 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
   }
 
   if (!options.skipBuild) {
-    execFileSync(process.execPath, ["--import", "tsx", join(root, "tools/build.ts")], {
+    execFileSync(process.execPath, ["--import", "tsx", join(root, "tools/build.ts"), "--shipped"], {
       cwd: root,
       stdio: "inherit",
     });

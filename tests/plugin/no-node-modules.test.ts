@@ -38,6 +38,16 @@ function copyPluginRuntimeFilesWithoutNodeModules(repoRoot: string, destDir: str
     mkdirSync(dirname(dst), { recursive: true });
     cpSync(src, dst);
   }
+  const distWorker = join(repoRoot, "dist", "owlgate-worker.mjs");
+  if (existsSync(distWorker)) {
+    mkdirSync(join(destDir, "bin"), { recursive: true });
+    cpSync(distWorker, join(destDir, "bin", "owlgate-worker.bundle.mjs"));
+  }
+  const distCli = join(repoRoot, "dist", "owlgate.mjs");
+  if (existsSync(distCli)) {
+    mkdirSync(join(destDir, "bin"), { recursive: true });
+    cpSync(distCli, join(destDir, "bin", "owlgate.bundle.mjs"));
+  }
 }
 
 describe("Orca plugin zero-node_modules install guard", () => {
@@ -51,7 +61,8 @@ describe("Orca plugin zero-node_modules install guard", () => {
   });
 
   it("ships bin/owlgate-worker.bundle.mjs as a readable unminified zero-dep bundle", () => {
-    const bundlePath = join(process.cwd(), "bin", "owlgate-worker.bundle.mjs");
+    const distWorker = join(process.cwd(), "dist", "owlgate-worker.mjs");
+    const bundlePath = existsSync(distWorker) ? distWorker : join(process.cwd(), "bin", "owlgate-worker.bundle.mjs");
     const content = readFileSync(bundlePath, "utf8");
     const lines = content.split("\n");
     expect(lines.length).toBeGreaterThan(500);

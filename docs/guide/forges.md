@@ -31,6 +31,12 @@ If your forge setup prefers a CI job checking the `owlgate/review` status, see:
 - `templates/ci/Jenkinsfile.groovy`
 - `templates/hooks/pre-push`
 
+## Multi-Worktree & Merge Queue Tips
+
+- **GitHub Merge Queue**: Add `merge_group` to your CI workflow trigger and require CI verification checks on the merge queue while keeping `owlgate/review` as a PR-level requirement (since local `owlgate review` posts statuses on PR head SHAs, not temporary `merge_group` SHAs).
+- **Syntax-Aware Local Merging (`mergiraf`)**: Installing [Mergiraf](https://mergiraf.org/) as a Git merge driver reduces line-adjacent conflicts locally; OwlGate independently verifies pure-additive test/doc merge resolutions via `git -c merge.conflictStyle=diff3 merge-tree` before carrying forward `PASS`.
+- **Custom Generated Directories**: Repositories with generated directories (e.g. codegen, compiled i18n) can opt in via `review.generated_paths` in `.owlgate/policy.yaml` (gated once by L2 human approval under `INV-18`).
+
 ## Security Trade-Off
 
 Any credential with repository write/status permissions can post a commit status. OwlGate v1 accepts this trade-off (see [ADR-0003](../adr/0003-oracle-reviewer-policy-layer.md)) instead of managing local HMAC keys on the developer workstation, and keeps audit transparency by labeling `[same-family]` and `User skipped:` in status descriptions, `owlgate why`, the plugin panel, and `owlgate report`.

@@ -58,6 +58,7 @@ export interface EvaluateRubricPrechecksInput {
   readonly unifiedDiff?: string;
   readonly companionPaths?: readonly string[];
   readonly addedLines?: number;
+  readonly extraGeneratedPaths?: readonly string[];
 }
 
 export interface EvaluateRubricPrechecksResult {
@@ -65,13 +66,13 @@ export interface EvaluateRubricPrechecksResult {
   readonly sections: ReadonlyMap<string, string>;
 }
 
-export function countUnifiedDiffAddedLines(unifiedDiff: string): number {
+export function countUnifiedDiffAddedLines(unifiedDiff: string, extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): number {
   const sections = splitUnifiedDiffSections(unifiedDiff);
   if (sections.length === 0) return 0;
   let total = 0;
   for (const section of sections) {
     const file = extractDiffPath(section);
-    if (!file || isGeneratedArtifactPath(file)) continue;
+    if (!file || isGeneratedArtifactPath(file, extraGeneratedPaths, glob)) continue;
     let inHunk = false;
     for (const raw of section.split("\n")) {
       const line = raw.replace(/\r$/, "");
@@ -88,10 +89,12 @@ export function countUnifiedDiffAddedLines(unifiedDiff: string): number {
 
 export function countNonGeneratedAddedLines(
   files: readonly { readonly path: string; readonly added: number }[],
+  extraGeneratedPaths?: readonly string[],
+  glob?: GlobMatcher,
 ): number {
   let total = 0;
   for (const file of files) {
-    if (!isGeneratedArtifactPath(file.path) && Number.isFinite(file.added) && file.added > 0) {
+    if (!isGeneratedArtifactPath(file.path, extraGeneratedPaths, glob) && Number.isFinite(file.added) && file.added > 0) {
       total += file.added;
     }
   }
@@ -132,7 +135,7 @@ export function evaluateRubricPrechecks(
       case "min_added_lines": {
         let effectiveAdded: number | undefined = input.addedLines;
         if (input.unifiedDiff !== undefined) {
-          if (diffAddedLines === null) diffAddedLines = countUnifiedDiffAddedLines(input.unifiedDiff);
+          if (diffAddedLines === null) diffAddedLines = countUnifiedDiffAddedLines(input.unifiedDiff, input.extraGeneratedPaths, glob);
           effectiveAdded = diffAddedLines;
         }
         if (effectiveAdded !== undefined && effectiveAdded < precheck.threshold) {

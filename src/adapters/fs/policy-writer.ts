@@ -32,6 +32,7 @@ export function findRedundantRepoOverrides(repoOverlay: OwlGatePolicyOverlay, lo
   for (const k of REVIEW_SCALAR_KEYS) if (repoOverlay.review?.[k] !== undefined && repoOverlay.review[k] === lRev[k]) out.push(`review.${k}`);
   for (const k of ORACLE_SCALAR_KEYS) if (repoOverlay.oracle?.[k] !== undefined && repoOverlay.oracle[k] === lOra[k]) out.push(`oracle.${k}`);
   const sameJson = (a: unknown, b: unknown) => a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+  if (sameJson(repoOverlay.review?.generated_paths, lRev.generated_paths)) out.push("review.generated_paths");
   if (sameJson(repoOverlay.roles?.oracle, lowerPolicy.roles.oracle)) out.push("roles.oracle");
   if (sameJson(repoOverlay.roles?.reviewer, lowerPolicy.roles.reviewer)) out.push("roles.reviewer");
   if (repoOverlay.quota?.agents) {
@@ -314,7 +315,7 @@ export function unsetPolicyKeys(input: BaseWriteInput & { readonly keys: readonl
   });
 }
 
-const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = { review: [...REVIEW_SCALAR_KEYS], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"], delegation: ["enabled", "allowed_paths"] };
+const PROMOTABLE_CONTAINER_CHILDREN: Readonly<Record<string, readonly string[]>> = { review: [...REVIEW_SCALAR_KEYS, "generated_paths"], oracle: [...ORACLE_SCALAR_KEYS], cross_family: ["reviewer", "oracle"], roles: ["oracle", "reviewer"], delegation: ["enabled", "allowed_paths"] };
 
 export function promotePolicyKeys(input: {
   readonly repoRoot: string; readonly keys: readonly string[]; readonly expectRepoHash?: string; readonly expectGlobalHash?: string;

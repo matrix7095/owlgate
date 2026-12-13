@@ -7,6 +7,7 @@ import {
   runConvergenceFreezeCore, validateBlockerVerdictConsistency,
 } from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
+import type { GlobMatcher } from "./risk.js";
 import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
 export interface ReviewerConclusionValidation { readonly ok: true; readonly conclusion: ReviewerConclusion; }
@@ -28,18 +29,23 @@ export interface ReviewerSpecInput {
   readonly planAdvisoryWatchpoints?: readonly PlanAdvisoryWatchpoint[]; readonly priorFindings?: readonly PriorFindingContext[];
   readonly reservedFindingIds?: readonly string[]; readonly overruledFindings?: readonly OverruledFindingContext[];
   readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[];
+  readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
 }
 export interface FilterOverruledResult { readonly conclusion: ReviewerConclusion; readonly ignoredOverruledIds: readonly string[]; }
 export interface RawDiffEntry { readonly path: string; readonly oldMode: string; readonly newMode: string; readonly oldBlob: string; readonly newBlob: string; readonly status: string; }
 export interface CleanSyncCheckInput {
   readonly prevRaw: readonly RawDiffEntry[]; readonly currRaw: readonly RawDiffEntry[]; readonly upstreamRaw: readonly RawDiffEntry[];
   readonly prevUnifiedDiff: string; readonly currUnifiedDiff: string; readonly binaryPaths: ReadonlySet<string>;
+  readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
 }
 export interface CleanSyncCheckResult { readonly ok: boolean; readonly reason: string; readonly sourceFileCount: number; }
 export interface MergeTreeCleanSyncInput {
   readonly prevRaw: readonly RawDiffEntry[]; readonly currRaw: readonly RawDiffEntry[]; readonly upstreamRaw: readonly RawDiffEntry[];
   readonly conflictedPaths: readonly string[]; readonly postMergeDiffRaw: readonly RawDiffEntry[];
+  readonly verifiedAdditiveConflicts?: ReadonlySet<string>;
+  readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
 }
+export { isAdditiveConflictEligiblePath, isPureAdditiveDiff3Resolution, type PureAdditiveDiff3Result } from "./clean-sync-diff3.js";
 export interface LineRange { readonly start: number; readonly end: number; }
 export interface ConvergenceFreezeInput {
   readonly round: number; readonly lastReviewedSha: string | null; readonly incrementalScope?: boolean; readonly sameReviewedSha: boolean;
@@ -92,11 +98,11 @@ export function validateReviewerConclusionSemantics(raw: unknown, expectedHeadSh
   return errors.length > 0 ? { ok: false, errors } : { ok: true, conclusion };
 }
 
-export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string, string> {
+export function normalizeSourceDiffSections(rawDiff: string, extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   for (const section of splitUnifiedDiffSections(rawDiff)) {
     const p = normPath(extractUnifiedDiffPath(section));
-    if (!p || isGeneratedArtifactPath(p)) continue;
+    if (!p || isGeneratedArtifactPath(p, extraGeneratedPaths, glob)) continue;
     const kept: string[] = [];
     for (const line of section.split("\n")) {
       const noCr = line.replace(/\r$/, "");
@@ -108,9 +114,9 @@ export function normalizeSourceDiffSections(rawDiff: string): ReadonlyMap<string
   return out;
 }
 
-function partitionRawEntries(entries: readonly RawDiffEntry[]) {
+function partitionRawEntries(entries: readonly RawDiffEntry[], extraGeneratedPaths?: readonly string[], glob?: GlobMatcher) {
   const source = new Map<string, RawDiffEntry>(), gen = new Map<string, RawDiffEntry>();
-  for (const e of entries) { const p = normPath(e.path); (isGeneratedArtifactPath(p) ? gen : source).set(p, e); }
+  for (const e of entries) { const p = normPath(e.path); (isGeneratedArtifactPath(p, extraGeneratedPaths, glob) ? gen : source).set(p, e); }
   return { source, gen };
 }
 
@@ -128,7 +134,8 @@ function checkUnexpectedGenerated(
 
 export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncCheckResult {
   if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw);
+  const prev = partitionRawEntries(input.prevRaw, input.extraGeneratedPaths, input.glob);
+  const curr = partitionRawEntries(input.currRaw, input.extraGeneratedPaths, input.glob);
   const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), binaryNorm = new Set(Array.from(input.binaryPaths, normPath));
   const sc = curr.source.size;
   if (prev.source.size !== sc) return { ok: false, reason: "source_file_set_changed", sourceFileCount: sc };
@@ -137,7 +144,8 @@ export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncC
     for (const [p, c] of curr.gen) { const pe = prev.gen.get(p); if (!pe || rawBlobKey(pe) !== rawBlobKey(c)) return { ok: false, reason: "generated_only_blob_changed", sourceFileCount: 0 }; }
     return { ok: true, reason: "clean_sync_identical_generated_blobs", sourceFileCount: 0 };
   }
-  const prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff), currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff);
+  const prevSecMap = normalizeSourceDiffSections(input.prevUnifiedDiff, input.extraGeneratedPaths, input.glob);
+  const currSecMap = normalizeSourceDiffSections(input.currUnifiedDiff, input.extraGeneratedPaths, input.glob);
   for (const [p, currEntry] of curr.source) {
     const prevEntry = prev.source.get(p);
     if (!prevEntry || rawMetaKey(prevEntry) !== rawMetaKey(currEntry)) return { ok: false, reason: `source_mode_or_status_changed:${p}`, sourceFileCount: sc };
@@ -152,13 +160,27 @@ export function canCarryForwardCleanSync(input: CleanSyncCheckInput): CleanSyncC
 
 export function evaluateMergeTreeCleanSync(input: MergeTreeCleanSyncInput): CleanSyncCheckResult {
   if (input.currRaw.length === 0) return { ok: false, reason: "empty_current_diff", sourceFileCount: 0 };
-  const prev = partitionRawEntries(input.prevRaw), curr = partitionRawEntries(input.currRaw), post = partitionRawEntries(input.postMergeDiffRaw);
+  const prev = partitionRawEntries(input.prevRaw, input.extraGeneratedPaths, input.glob);
+  const curr = partitionRawEntries(input.currRaw, input.extraGeneratedPaths, input.glob);
+  const post = partitionRawEntries(input.postMergeDiffRaw, input.extraGeneratedPaths, input.glob);
   const upstreamPaths = new Set(input.upstreamRaw.map((e) => normPath(e.path))), sc = curr.source.size;
+  const verifiedAdditive = new Set(Array.from(input.verifiedAdditiveConflicts ?? [], normPath));
   if (sc === 0 || prev.source.size === 0) return { ok: false, reason: "generated_only_requires_blob_check", sourceFileCount: sc };
-  for (const rawPath of input.conflictedPaths) { const p = normPath(rawPath); if (p && !isGeneratedArtifactPath(p)) return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc }; }
-  for (const [p] of post.source) return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  for (const rawPath of input.conflictedPaths) {
+    const p = normPath(rawPath);
+    if (p && !isGeneratedArtifactPath(p, input.extraGeneratedPaths, input.glob) && !verifiedAdditive.has(p)) {
+      return { ok: false, reason: `merge_tree_source_conflict:${p}`, sourceFileCount: sc };
+    }
+  }
+  for (const [p] of post.source) {
+    if (!verifiedAdditive.has(p)) return { ok: false, reason: `post_merge_source_changed:${p}`, sourceFileCount: sc };
+  }
   for (const [p] of post.gen) if (!upstreamPaths.has(p)) return { ok: false, reason: `unexpected_generated_change:${p}`, sourceFileCount: sc };
-  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? { ok: true, reason: "clean_sync_merge_tree_identical", sourceFileCount: sc };
+  return checkUnexpectedGenerated(curr.gen, prev.gen, upstreamPaths, sc) ?? {
+    ok: true,
+    reason: verifiedAdditive.size > 0 ? "clean_sync_pure_additive_conflict" : "clean_sync_merge_tree_identical",
+    sourceFileCount: sc,
+  };
 }
 
 export function filterAlreadyOverruledFindings(
@@ -270,14 +292,14 @@ export function enforceRoundConvergenceFreeze(conclusion: ReviewerConclusion, in
   return { conclusion: { ...conclusion, verdict: effective.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS", findings: effective, summary: `${conclusion.summary}${suffix}` }, downgraded, rekeyedIds };
 }
 
-export function filterGeneratedUnifiedDiff(rawDiff: string): string {
+export function filterGeneratedUnifiedDiff(rawDiff: string, extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): string {
   const trimmed = rawDiff.trim();
   if (!trimmed) return "";
   if (!trimmed.startsWith("diff --git ")) return rawDiff;
   const kept: string[] = [], omitted: string[] = [];
   for (const section of splitUnifiedDiffSections(rawDiff)) {
     const path = extractUnifiedDiffPath(section);
-    if (path && isGeneratedArtifactPath(path)) omitted.push(path); else kept.push(section);
+    if (path && isGeneratedArtifactPath(path, extraGeneratedPaths, glob)) omitted.push(path); else kept.push(section);
   }
   return omitted.length === 0 || kept.length === 0 ? rawDiff : `${kept.join("").trimEnd()}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
 }
@@ -335,12 +357,12 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       ...input.overruledFindings.map((f) => `- [${f.id}] (${f.severity}) \`${formatFindingLoc(f.file, f.line)}\`: ${f.claim}${f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : ""}`));
   }
   if (!useInc && input.initialDiff?.trim()) {
-    const filtered = filterGeneratedUnifiedDiff(input.initialDiff), title = `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`;
+    const filtered = filterGeneratedUnifiedDiff(input.initialDiff, input.extraGeneratedPaths, input.glob), title = `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`;
     if (filtered.length <= 16_000) appendUntrustedBlock(lines, title, "DIFF", filtered, "diff");
     else lines.push("", title, `Filtered source diff exceeds 16,000 characters (${filtered.length} chars); inspect changed source files directly via \`git diff ${input.baseSha}..${input.headSha}\`.`);
   }
   if (input.incrementalDiff?.trim()) {
-    const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff);
+    const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff, input.extraGeneratedPaths, input.glob);
     const trimmed = filtered.length > 16_000 ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`git diff ${input.lastReviewedSha ?? input.baseSha}..${input.headSha}\` for full changes)` : filtered;
     appendUntrustedBlock(lines, "## Incremental Diff Since Last Reviewed Commit", "DIFF", trimmed, "diff");
   }

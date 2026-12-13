@@ -1,16 +1,23 @@
 import {
-  isCommitAncestor, localBranchExists, runGitRaw, runMergeTreeWriteTree, tryGetCommitMergeBase,
+  isCommitAncestor, localBranchExists, readGitBlobTextAtRef, runGitRaw, runMergeTreeWriteTree, tryGetCommitMergeBase,
 } from "../../adapters/git/index.js";
 import type { SqliteV1Store } from "../../adapters/sqlite/store.js";
-import { isGeneratedArtifactPath } from "../../kernel/policy.js";
-import type { RiskTier } from "../../kernel/risk.js";
-import { canCarryForwardCleanSync, evaluateMergeTreeCleanSync, type RawDiffEntry } from "../../kernel/roles.js";
+import type { OwlGatePolicy } from "../../contracts/index.js";
+import { isGeneratedArtifactPath, matchesPathOnlySkipRule, type PolicyEvent } from "../../kernel/policy.js";
+import type { GlobMatcher, RiskTier } from "../../kernel/risk.js";
+import {
+  canCarryForwardCleanSync, evaluateMergeTreeCleanSync, isAdditiveConflictEligiblePath,
+  isPureAdditiveDiff3Resolution, type RawDiffEntry,
+} from "../../kernel/roles.js";
+import { normalizeRepoPath } from "../../kernel/utils.js";
 import type { CaseRecord } from "../../ports/store.js";
 
 export interface CleanSyncCandidateInput {
   readonly repoRoot: string; readonly store: SqliteV1Store; readonly repo: string; readonly branch: string;
   readonly worktreePath?: string; readonly baseSha: string; readonly headSha: string; readonly riskTier: RiskTier;
   readonly usedRollingParentFallback: boolean; readonly hasExplicitBase: boolean;
+  readonly policy?: OwlGatePolicy; readonly event?: PolicyEvent;
+  readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
 }
 export interface CleanSyncMatch { readonly passedCase: CaseRecord; readonly sourceFileCount: number; readonly reason: string; }
 export interface IncrementalDeltaResult {
@@ -93,19 +100,21 @@ const rawAndNumstatDiffZ = (repoRoot: string, a: string, b: string) =>
 
 export function computeIncrementalDeltaSinceReviewed(
   repoRoot: string, oldBaseSha: string, oldHeadSha: string, newBaseSha: string, newHeadSha: string,
+  extraGeneratedPaths?: readonly string[], glob?: GlobMatcher,
 ): IncrementalDeltaResult {
+  const isGen = (p: string) => isGeneratedArtifactPath(p, extraGeneratedPaths, glob);
   try {
     if (oldBaseSha === newBaseSha) {
-      const files = rawDiffZ(repoRoot, oldHeadSha, newHeadSha).map((e) => e.path).filter((p) => !isGeneratedArtifactPath(p));
+      const files = rawDiffZ(repoRoot, oldHeadSha, newHeadSha).map((e) => e.path).filter((p) => !isGen(p));
       return { ok: true, mode: "same_base", nonGeneratedFiles: files, diff: files.length ? runPinnedDiff(repoRoot, oldHeadSha, newHeadSha, files) : "" };
     }
     if (isCommitAncestor(repoRoot, oldHeadSha, newHeadSha) && isCommitAncestor(repoRoot, newBaseSha, newHeadSha) &&
       tryGetCommitMergeBase(repoRoot, oldHeadSha, newBaseSha) === oldBaseSha) {
       const mt = runMergeTreeWriteTree(repoRoot, oldHeadSha, newBaseSha);
       if (mt.ok) {
-        const conflicted = [...new Set(mt.conflictedPaths.filter((p) => !isGeneratedArtifactPath(p)))];
+        const conflicted = [...new Set(mt.conflictedPaths.filter((p) => !isGen(p)))];
         const cSet = new Set(conflicted);
-        const clean = [...new Set(rawDiffZ(repoRoot, mt.treeOid, newHeadSha).map((e) => e.path).filter((p) => !isGeneratedArtifactPath(p) && !cSet.has(p)))];
+        const clean = [...new Set(rawDiffZ(repoRoot, mt.treeOid, newHeadSha).map((e) => e.path).filter((p) => !isGen(p) && !cSet.has(p)))];
         const parts = [
           ...(clean.length ? [runPinnedDiff(repoRoot, mt.treeOid, newHeadSha, clean)] : []),
           ...(conflicted.length ? [runPinnedDiff(repoRoot, newBaseSha, newHeadSha, conflicted)] : []),
@@ -115,6 +124,41 @@ export function computeIncrementalDeltaSinceReviewed(
     }
   } catch {}
   return { ok: false, mode: "fallback_full_diff", nonGeneratedFiles: [], diff: "" };
+}
+
+function verifyPureAdditiveConflicts(input: {
+  readonly repoRoot: string; readonly mergedTreeOid: string; readonly headSha: string;
+  readonly conflictedPaths: readonly string[]; readonly prevRaw: readonly RawDiffEntry[]; readonly currRaw: readonly RawDiffEntry[];
+  readonly binaryPaths: ReadonlySet<string>; readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
+}): ReadonlySet<string> {
+  const verified = new Set<string>();
+  const prevByPath = new Map(input.prevRaw.map((e) => [normalizeRepoPath(e.path), e]));
+  const currByPath = new Map(input.currRaw.map((e) => [normalizeRepoPath(e.path), e]));
+  for (const rawPath of input.conflictedPaths) {
+    const p = normalizeRepoPath(rawPath);
+    if (!p || isGeneratedArtifactPath(p, input.extraGeneratedPaths, input.glob)) continue;
+    if (!isAdditiveConflictEligiblePath(p) || input.binaryPaths.has(p)) continue;
+    const prevEntry = prevByPath.get(p), currEntry = currByPath.get(p);
+    if (prevEntry && currEntry && prevEntry.newMode !== currEntry.newMode) continue;
+    const diff3Blob = readGitBlobTextAtRef(input.repoRoot, input.mergedTreeOid, p);
+    const resolvedBlob = readGitBlobTextAtRef(input.repoRoot, input.headSha, p);
+    if (diff3Blob === null || resolvedBlob === null) continue;
+    if (isPureAdditiveDiff3Resolution(diff3Blob, resolvedBlob).ok) verified.add(p);
+  }
+  return verified;
+}
+
+function tryIncrementalPolicySkipCarryForward(input: CleanSyncCandidateInput, latest: CaseRecord): CleanSyncMatch | null {
+  if (!input.policy || !input.glob || !latest.baseSha || !latest.lastReviewedSha) return null;
+  if (!isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha)) return null;
+  const delta = computeIncrementalDeltaSinceReviewed(
+    input.repoRoot, latest.baseSha, latest.lastReviewedSha, input.baseSha, input.headSha,
+    input.extraGeneratedPaths, input.glob,
+  );
+  if (!delta.ok || delta.nonGeneratedFiles.length === 0) return null;
+  const deltaFiles = delta.nonGeneratedFiles.map((path) => ({ path, added: 1, deleted: 0 }));
+  const matched = matchesPathOnlySkipRule(input.policy, { event: input.event ?? "manual", changedFiles: deltaFiles, risk: input.riskTier }, input.glob);
+  return matched.matched ? { passedCase: latest, sourceFileCount: delta.nonGeneratedFiles.length, reason: "clean_sync_incremental_policy_skip" } : null;
 }
 
 export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSyncMatch | null {
@@ -132,25 +176,46 @@ export function findCleanSyncPassedCase(input: CleanSyncCandidateInput): CleanSy
     const prev = rawAndNumstatDiffZ(input.repoRoot, latest.baseSha, latest.lastReviewedSha);
     const curr = rawAndNumstatDiffZ(input.repoRoot, input.baseSha, input.headSha);
     const prevRaw = prev.raw, currRaw = curr.raw;
+    if (currRaw.length === 0) {
+      return isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha)
+        ? { passedCase: latest, sourceFileCount: 0, reason: "clean_sync_empty_diff_landed" }
+        : null;
+    }
     const upstreamRaw = latest.baseSha === input.baseSha ? [] : rawDiffZ(input.repoRoot, latest.baseSha, input.baseSha);
+    const binaryPaths = new Set([...prev.binaryPaths, ...curr.binaryPaths].map(normalizeRepoPath));
+    const genOpts = {
+      ...(input.extraGeneratedPaths?.length ? { extraGeneratedPaths: input.extraGeneratedPaths } : {}),
+      ...(input.glob ? { glob: input.glob } : {}),
+    };
 
     if (latest.baseSha !== input.baseSha && isCommitAncestor(input.repoRoot, latest.lastReviewedSha, input.headSha) &&
       tryGetCommitMergeBase(input.repoRoot, latest.lastReviewedSha, input.baseSha) === latest.baseSha) {
-      const mt = runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha);
+      const mt = runMergeTreeWriteTree(input.repoRoot, latest.lastReviewedSha, input.baseSha, { conflictStyle: "diff3" });
       if (mt.ok) {
+        const verifiedAdditiveConflicts = mt.conflictedPaths.length > 0
+          ? verifyPureAdditiveConflicts({
+              repoRoot: input.repoRoot, mergedTreeOid: mt.treeOid, headSha: input.headSha,
+              conflictedPaths: mt.conflictedPaths, prevRaw, currRaw, binaryPaths, ...genOpts,
+            })
+          : undefined;
         const mc = evaluateMergeTreeCleanSync({
-          prevRaw, currRaw, upstreamRaw, conflictedPaths: mt.conflictedPaths, postMergeDiffRaw: rawDiffZ(input.repoRoot, mt.treeOid, input.headSha),
+          prevRaw, currRaw, upstreamRaw, conflictedPaths: mt.conflictedPaths,
+          postMergeDiffRaw: rawDiffZ(input.repoRoot, mt.treeOid, input.headSha),
+          ...(verifiedAdditiveConflicts?.size ? { verifiedAdditiveConflicts } : {}),
+          ...genOpts,
         });
         if (mc.ok) return { passedCase: latest, sourceFileCount: mc.sourceFileCount, reason: mc.reason };
-        if (mc.reason !== "generated_only_requires_blob_check") return null;
+        if (mc.reason !== "generated_only_requires_blob_check") return tryIncrementalPolicySkipCarryForward(input, latest);
       }
     }
     const check = canCarryForwardCleanSync({
       prevRaw, currRaw, upstreamRaw,
       prevUnifiedDiff: gitDiff(["-U3"], latest.baseSha, latest.lastReviewedSha),
       currUnifiedDiff: gitDiff(["-U3"], input.baseSha, input.headSha),
-      binaryPaths: new Set([...prev.binaryPaths, ...curr.binaryPaths]),
+      binaryPaths,
+      ...genOpts,
     });
-    return check.ok ? { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason } : null;
+    if (check.ok) return { passedCase: latest, sourceFileCount: check.sourceFileCount, reason: check.reason };
+    return tryIncrementalPolicySkipCarryForward(input, latest);
   } catch { return null; }
 }

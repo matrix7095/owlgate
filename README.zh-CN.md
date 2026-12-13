@@ -74,7 +74,7 @@ owlgate why HEAD
 
 运行 `owlgate policy test --explain`，查看比较范围、风险、命中规则、候选模型、可用额度和准则预计消耗。指定 `--json` 时查看 `data.explanation`、`quota` 和 `oracleQuota`。决策摘要与 `owlgate why` 共用同一套说明。只给出路径时，实际改动行数未知。试跑不会派发审查，也不会预判会话复用。
 
-审查结果中的 `data.scope` 说明实际范围和依据。复审检查原有阻塞项和新增改动。上轮通过后，增量审查只看后续改动。同一提交或经核对内容一致的同步提交可以沿用通过结果。`reusedSession` 单独表示是否复用审查终端。
+审查结果中的 `data.scope` 说明实际范围和依据。复审检查原有阻塞项和新增改动。上轮通过后，增量审查只看后续改动。同一提交、经核对内容一致的同步提交、测试或文档纯追加冲突、仅命中路径跳过规则的增量以及已并入主干的空差异都可以沿用通过结果，并折叠到原审查单中。通过 `review.max_concurrent_per_agent`（默认 `2`）可以限制跨工作树单代理并发，通过受 L2 保护的 `review.generated_paths` 可以声明仓库级生成目录。`reusedSession` 单独表示是否复用审查终端。
 
 ## v1 全部 CLI 命令
 

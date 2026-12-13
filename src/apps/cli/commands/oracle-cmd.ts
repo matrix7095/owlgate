@@ -105,7 +105,7 @@ async function dispatchOracleSession(input: {
   const stage = input.caseRecord.kind === "arbitrate" ? "arbitrate" : input.caseRecord.kind === "decide" ? "decide" : "plan";
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
-  input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt });
+  input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
     stage, round, timeoutMinutes: input.timeoutMinutes,
@@ -248,7 +248,10 @@ export async function runOracleArbitration(input: {
 
   let diffExcerpt: string | null = null;
   if (reviewCase.baseSha && reviewCase.lastReviewedSha) {
-    try { diffExcerpt = filterGeneratedUnifiedDiff(runGitRaw(input.repoRoot, ["diff", reviewCase.baseSha, reviewCase.lastReviewedSha])); } catch {}
+    const basePol = loadPolicyForRef(input.repoRoot, reviewCase.baseSha, input.env ? { env: input.env } : undefined);
+    const trustedGeneratedPaths = basePol.ok ? resolveReviewConfig(basePol.policy).generated_paths : [];
+    const glob = trustedGeneratedPaths.length > 0 ? new PicomatchGlobMatcher() : undefined;
+    try { diffExcerpt = filterGeneratedUnifiedDiff(runGitRaw(input.repoRoot, ["diff", reviewCase.baseSha, reviewCase.lastReviewedSha]), trustedGeneratedPaths, glob); } catch {}
   }
   const template = loadOracleTemplate(input.repoRoot, "oracle-arbitrate.md"), reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFam = sameFamilySuffix(resolveCrossFamilyConfig(loadedPolicy.policy).oracle, pick, "arbitrate");

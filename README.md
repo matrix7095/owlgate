@@ -74,7 +74,7 @@ For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the mat
 
 Run `owlgate policy test --explain` for the comparison range, risk, matching rule, candidate models, available quota and estimated rubric tokens. With `--json`, see `data.explanation`, `quota` and `oracleQuota`. The decision summary follows `owlgate why`. Explicit paths supply no real line counts. The preview starts no review and cannot predict session reuse.
 
-During review, `data.scope` explains the actual range and prior commit when applicable. A re-review checks prior blockers and the incremental diff. A follow-up after a pass checks new changes. An unchanged commit or a verified clean sync can reuse a pass without dispatching. `reusedSession` describes the reviewer terminal separately.
+During review, `data.scope` explains the actual range and prior commit when applicable. A re-review checks prior blockers and the incremental diff. A follow-up after a pass checks new changes. An unchanged commit, a verified clean sync (including pure-additive test/doc conflicts, path-only skippable post-pass deltas, and empty landed diffs), can reuse a pass without dispatching and folds into the existing case. Configure `review.max_concurrent_per_agent` (default `2`) to bound cross-worktree agent concurrency and `review.generated_paths` (L2-guarded) for repo-specific generated directories. `reusedSession` describes the reviewer terminal separately.
 
 ## CLI Reference (v1)
 
