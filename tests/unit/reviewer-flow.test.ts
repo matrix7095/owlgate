@@ -2806,7 +2806,8 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
   it("releases prior dispatches on PASS across terminals and policy-skip after BLOCK, and derives stateDir from v1DbPath", async () => {
     const dir = cloneGitRepoTemplate(retryBaseTpl, { prefix: "owlgate-multi-release-" });
     const dbDir = mkdtempSync(join(tmpdir(), "owlgate-multi-release-db-"));
-    const dbPath = join(dbDir, "owlgate.v1.sqlite");
+    const dbSubDir = join(dbDir, "custom-db");
+    const dbPath = join(dbSubDir, "owlgate.v1.sqlite");
     try {
       execFileSync("git", ["checkout", "-b", "feat/multi-release"], { cwd: dir, stdio: "pipe" });
       writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
@@ -2818,11 +2819,15 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       const released: string[] = [];
 
       const fakeOrca: Partial<OrcaPort> = {
-        listAgents: async () => [{ agent: "claude", state: "idle" }],
-        listModels: async () => [
-          { agent: "codex", model: "gpt-6.2-astra", family: "openai" },
-          { agent: "claude", model: "claude-opus-5-5", family: "claude" },
+        listInstalledAgents: async () => [
+          { id: "codex", name: "Codex" },
+          { id: "claude", name: "Claude" },
         ],
+        listAgents: async () => [{ agent: "claude", state: "idle" }],
+        listModels: async (agent) =>
+          agent === "codex"
+            ? [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }]
+            : [{ agent: "claude", model: "claude-opus-5-5", family: "claude" }],
         showTerminal: async (handle) => ({ handle, status: "closed" }),
         closeTerminal: async (handle) => ({ ok: true, handle }),
         workerRelease: async (req) => {
@@ -2843,13 +2848,15 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         }),
       };
 
-      // Omit stateDir to verify resolveV1StateDir derives cases/ under dirname(v1DbPath)
-      const ctx = { cwd: dir, v1DbPath: dbPath, pollIntervalMs: 1, orca: fakeOrca as OrcaPort };
+      const ctx = {
+        cwd: dir, v1DbPath: dbPath, pollIntervalMs: 1, orca: fakeOrca as OrcaPort,
+        env: { ...process.env, HOME: dbDir, XDG_CONFIG_HOME: dbDir, XDG_STATE_HOME: dbDir, OWLGATE_STATE_DIR: undefined, OWLGATE_V1_DB_PATH: undefined },
+      };
       const r1 = await runCli(["review", "--json"], ctx);
       expect(r1.exitCode).toBe(1);
-      expect(existsSync(join(dbDir, "cases"))).toBe(true);
+      expect(existsSync(join(dbSubDir, "cases"))).toBe(true);
+      expect(existsSync(join(dbDir, "owlgate", "cases"))).toBe(false);
 
-      // R2 PASS on a new terminal must release both R1 (ctx_1) and R2 (ctx_2)
       writeFileSync(join(dir, "app.ts"), "export const v = 3;\n", "utf8");
       commitTracked(dir, "fix r2");
       verdict = "PASS";
@@ -2859,7 +2866,6 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
       expect(r2.exitCode).toBe(0);
       expect(released).toEqual(["ctx_1", "ctx_2"]);
 
-      // Policy skip after a new BLOCK (restore app.ts to main and change only README.md) must release ctx_3
       execFileSync("git", ["checkout", "-b", "feat/docs-after-block", "main"], { cwd: dir, stdio: "pipe" });
       writeFileSync(join(dir, "app.ts"), "export const v = 9;\n", "utf8");
       commitTracked(dir, "code block");
