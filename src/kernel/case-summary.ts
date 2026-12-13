@@ -1,10 +1,11 @@
 import type { FindingRecord, RoundRecord } from "../ports/store.js";
+import { isPlainObject } from "./utils.js";
 
 export function parseRoundResultJson(raw: string | null | undefined): Record<string, unknown> | null {
   if (!raw) return null;
   try {
-    const v = JSON.parse(raw);
-    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const v: unknown = JSON.parse(raw);
+    return isPlainObject(v) ? v : null;
   } catch { return null; }
 }
 
@@ -26,9 +27,10 @@ export function extractOracleSummary(lastRound: RoundRecord | null, findings: re
     }
   }
   for (const [arrKey, field] of [["findings", "claim"], ["rulings", "reason"]] as const) {
-    const first = parsed && Array.isArray(parsed[arrKey]) ? parsed[arrKey][0] : null;
-    if (first && typeof first === "object" && !Array.isArray(first)) {
-      const val = nonEmptyString((first as Record<string, unknown>)[field]);
+    const rawArr = parsed ? parsed[arrKey] : null;
+    const first: unknown = Array.isArray(rawArr) ? rawArr[0] : null;
+    if (isPlainObject(first)) {
+      const val = nonEmptyString(first[field]);
       if (val) return val;
     }
   }

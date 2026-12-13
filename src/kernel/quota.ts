@@ -149,20 +149,19 @@ export function resolveModelQuotaFromSnapshots(
   const snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok");
   const source = snap ? selectQuotaPool(normAgent, model, family, snap) : null;
   if (!source) return undefined;
-  const out: Record<string, unknown> = {};
-  const assign = (kind: ModelQuotaWindowKind, win: OrcaQuotaWindow | null | undefined) => {
-    if (!isWindowActive(win, nowMs)) return;
-    const r = computeRemainingPctFromUsed(win.usedPercent);
-    out[`${kind}RemainingPct`] = r.remainingPct;
-    out[`${kind}Exhausted`] = r.exhausted;
-    out[`${kind}ResetsAt`] = win.resetsAt ?? null;
+  const sessionWin = isWindowActive(source.session, nowMs) ? source.session : null;
+  const weeklyWin = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs);
+  const monthlyWin = isWindowActive(source.monthly, nowMs) ? source.monthly : null;
+  if (!sessionWin && !weeklyWin && !monthlyWin) return undefined;
+  const sessionRem = sessionWin ? computeRemainingPctFromUsed(sessionWin.usedPercent) : null;
+  const weeklyRem = weeklyWin ? computeRemainingPctFromUsed(weeklyWin.usedPercent) : null;
+  const monthlyRem = monthlyWin ? computeRemainingPctFromUsed(monthlyWin.usedPercent) : null;
+  return {
+    ...(sessionWin && sessionRem ? { sessionRemainingPct: sessionRem.remainingPct, sessionExhausted: sessionRem.exhausted, sessionResetsAt: sessionWin.resetsAt ?? null } : {}),
+    ...(weeklyWin && weeklyRem ? { weeklyRemainingPct: weeklyRem.remainingPct, weeklyExhausted: weeklyRem.exhausted, weeklyResetsAt: weeklyWin.resetsAt ?? null } : {}),
+    ...(monthlyWin && monthlyRem ? { monthlyRemainingPct: monthlyRem.remainingPct, monthlyExhausted: monthlyRem.exhausted, monthlyResetsAt: monthlyWin.resetsAt ?? null } : {}),
+    ...(source.poolLabel ? { poolLabel: source.poolLabel } : {}),
   };
-  assign("session", source.session);
-  assign("weekly", pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs));
-  assign("monthly", source.monthly);
-  if (Object.keys(out).length === 0) return undefined;
-  if (source.poolLabel) out["poolLabel"] = source.poolLabel;
-  return out as ModelQuotaInfo;
 }
 
 export function classifyModelQuota(

@@ -1,4 +1,6 @@
 import { validateReviewerConclusion, type ReviewerConclusion, type ReviewerFinding } from "../contracts/index.js";
+import type { FindingSeverity } from "../ports/store.js";
+import { assertNever } from "./assert-never.js";
 import {
   appendJsonFormatSection, appendRetryErrorsSection, appendSpecMetaHeader, appendUntrustedBlock,
   formatFindingLoc, hydrateBlockerAcceptanceCriteria, restoreUnresolvedBlockers,
@@ -11,11 +13,11 @@ export interface ReviewerConclusionValidation { readonly ok: true; readonly conc
 export interface ReviewerConclusionInvalid { readonly ok: false; readonly errors: readonly string[]; }
 export type ReviewerConclusionCheckResult = ReviewerConclusionValidation | ReviewerConclusionInvalid;
 export interface PriorFindingContext {
-  readonly id: string; readonly severity: "blocker" | "major" | "minor"; readonly file: string | null; readonly line: number | null;
+  readonly id: string; readonly severity: FindingSeverity; readonly file: string | null; readonly line: number | null;
   readonly claim: string; readonly acceptanceCriteria?: string | null; readonly status?: "open" | "upheld"; readonly rulingReason?: string | null;
 }
 export interface OverruledFindingContext {
-  readonly id: string; readonly severity: "blocker" | "major" | "minor"; readonly file: string | null; readonly line: number | null;
+  readonly id: string; readonly severity: FindingSeverity; readonly file: string | null; readonly line: number | null;
   readonly claim: string; readonly rulingReason?: string | null;
 }
 export interface PlanAdvisoryWatchpoint { readonly id: string; readonly section: string | null; readonly claim: string; readonly acceptanceCriteria?: string | null; }
@@ -242,10 +244,18 @@ export function enforceRoundConvergenceFreeze(conclusion: ReviewerConclusion, in
   const checkLoc = (file: string | null, line: number | null): "untouched_file" | "outside_incremental_hunk" | null => {
     if (skipLoc || !touchedRanges || file === null) return null;
     const res = resolveFindingPathForDiff(file, input.repoRoot);
-    if (res.status !== "relative") return null;
-    const ranges = touchedRanges.get(res.path);
-    if (!ranges) return "untouched_file";
-    return line !== null && !ranges.some((r) => line >= r.start && line <= r.end) ? "outside_incremental_hunk" : null;
+    switch (res.status) {
+      case "empty":
+      case "unresolvable_absolute":
+        return null;
+      case "relative": {
+        const ranges = touchedRanges.get(res.path);
+        if (!ranges) return "untouched_file";
+        return line !== null && !ranges.some((r) => line >= r.start && line <= r.end) ? "outside_incremental_hunk" : null;
+      }
+      default:
+        return assertNever(res, "unexpected FindingPathResolution");
+    }
   };
   const { nextFindings, downgraded, rekeyedIds } = runConvergenceFreezeCore<ReviewerFinding, PriorFindingContext, ConvergenceDowngradeReason>({
     round: input.round, findings: conclusion.findings, activePriorBlockerIds, priorNonBlockers: input.priorNonBlockers, reservedIds,

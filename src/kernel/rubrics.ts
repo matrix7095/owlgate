@@ -1,4 +1,5 @@
 import type { OracleConclusion, OraclePlanFinding, OwlGatePolicy, ReviewerConclusion, ReviewerFinding } from "../contracts/index.js";
+import { assertNever } from "./assert-never.js";
 import type { GlobMatcher } from "./risk.js";
 import { parseRubricPrecheck } from "./rubric-precheck.js";
 
@@ -88,9 +89,10 @@ export const DEFAULT_MAX_TOKENS_PER_STAGE = 800;
 const RUBRIC_ID_RE = /^(owlgate|user|repo)\/([a-z0-9][a-z0-9-]*)$/;
 const NAMESPACE_ORDER: Readonly<Record<RubricNamespace, number>> = { owlgate: 0, user: 1, repo: 2 };
 const ADVISORY_BUDGET_PRIORITY: Readonly<Record<RubricNamespace, number>> = { repo: 0, user: 1, owlgate: 2 };
-const VALID_ROLES = new Set<string>(["reviewer", "oracle"]);
-const VALID_STAGES = new Set<string>(["review", "plan", "decide", "arbitrate"]);
-const VALID_ENFORCEMENTS = new Set<string>(["off", "advisory", "blocking"]);
+const isRubricRole = (v: unknown): v is RubricRole => v === "reviewer" || v === "oracle";
+const isRubricStage = (v: unknown): v is RubricStage => v === "review" || v === "plan" || v === "decide" || v === "arbitrate";
+const isRubricEnforcement = (v: unknown): v is RubricEnforcement => v === "off" || v === "advisory" || v === "blocking";
+const isNonEmptyString = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
 export function estimateRubricTokens(text: string): number {
   const trimmed = text.trim();
@@ -98,7 +100,11 @@ export function estimateRubricTokens(text: string): number {
 }
 
 export function isStageCompatibleWithRole(role: RubricRole, stage: RubricStage): boolean {
-  return role === "reviewer" ? stage === "review" : stage === "plan" || stage === "decide" || stage === "arbitrate";
+  switch (role) {
+    case "reviewer": return stage === "review";
+    case "oracle": return stage === "plan" || stage === "decide" || stage === "arbitrate";
+    default: return assertNever(role, "unexpected RubricRole");
+  }
 }
 
 export function validateRubricDocument(
@@ -121,16 +127,16 @@ export function validateRubricDocument(
   if (!description) return { ok: false, error: `${sourcePath}: rubric "${rawId}" must provide a non-empty description.` };
 
   const rawRoles = frontmatter["roles"];
-  if (!Array.isArray(rawRoles) || rawRoles.length === 0 || !rawRoles.every((r) => typeof r === "string" && VALID_ROLES.has(r))) {
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0 || !rawRoles.every(isRubricRole)) {
     return { ok: false, error: `${sourcePath}: rubric "${rawId}" roles must be a non-empty subset of ["reviewer", "oracle"].` };
   }
-  const roles = [...new Set(rawRoles as RubricRole[])];
+  const roles = [...new Set(rawRoles)];
 
   const rawStages = frontmatter["stages"];
-  if (!Array.isArray(rawStages) || rawStages.length === 0 || !rawStages.every((s) => typeof s === "string" && VALID_STAGES.has(s))) {
+  if (!Array.isArray(rawStages) || rawStages.length === 0 || !rawStages.every(isRubricStage)) {
     return { ok: false, error: `${sourcePath}: rubric "${rawId}" stages must be a non-empty subset of ["review", "plan", "decide", "arbitrate"].` };
   }
-  const stages = [...new Set(rawStages as RubricStage[])];
+  const stages = [...new Set(rawStages)];
   for (const s of stages) {
     if (!roles.some((r) => isStageCompatibleWithRole(r, s))) {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" stage "${s}" is incompatible with roles [${roles.join(", ")}].` };
@@ -140,19 +146,19 @@ export function validateRubricDocument(
   let paths: readonly string[] = ["**/*"];
   if (frontmatter["paths"] !== undefined) {
     const rawPaths = frontmatter["paths"];
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || !rawPaths.every((p) => typeof p === "string" && p.trim().length > 0)) {
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || !rawPaths.every(isNonEmptyString)) {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" paths must be a non-empty array of glob strings.` };
     }
-    paths = rawPaths.map((p) => (p as string).trim());
+    paths = rawPaths.map((p) => p.trim());
   }
 
   let defaultEnforcement: RubricEnforcement = "advisory";
   if (frontmatter["default_enforcement"] !== undefined) {
     const rawEnf = frontmatter["default_enforcement"];
-    if (typeof rawEnf !== "string" || !VALID_ENFORCEMENTS.has(rawEnf)) {
+    if (!isRubricEnforcement(rawEnf)) {
       return { ok: false, error: `${sourcePath}: rubric "${rawId}" default_enforcement must be "off", "advisory", or "blocking".` };
     }
-    defaultEnforcement = rawEnf as RubricEnforcement;
+    defaultEnforcement = rawEnf;
   }
 
   let precheck: RubricPrecheck | null = null;

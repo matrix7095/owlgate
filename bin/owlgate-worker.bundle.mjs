@@ -6985,6 +6985,12 @@ function validateOwlGatePolicy2(input) {
 // src/kernel/delegation.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
+// src/kernel/assert-never.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function assertNever(value, context = "unexpected value") {
+  throw new Error(`${context}: ${JSON.stringify(value)}`);
+}
+
 // src/kernel/delegation-time.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
@@ -7099,14 +7105,6 @@ function parseAvailabilityScriptOutput(stdout) {
 
 // src/kernel/risk.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/assert-never.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function assertNever(value, context = "unexpected value") {
-  throw new Error(`${context}: ${JSON.stringify(value)}`);
-}
-
-// src/kernel/risk.ts
 var TIER_RANK = { L0: 0, L1: 1, L2: 2 }, FAMILY_STRICTNESS = { any: 0, prefer_cross: 1, require_cross: 2 }, INF = Number.POSITIVE_INFINITY, hasL2HumanGuardRule = (policy) => policy.rules.some((r) => "when" in r && r.when.risk === "L2" && r.then.action === "human" && r.when.event === void 0 && r.when.paths === void 0 && r.when.lines_changed === void 0 && r.when.only === void 0);
 function parseLinesInterval(expr) {
   if (expr === void 0) return [0, INF];
@@ -7254,6 +7252,8 @@ function isValidDelegationRouteState(presence, route, hasActiveLease) {
     case "paused":
     case "pep_blocked":
       return presence === "online" || hasActiveLease;
+    default:
+      return assertNever(route, "unexpected DelegationRouteKind");
   }
 }
 var DEFAULT_DELEGATION_TTL = "8h", DEFAULT_MAX_DECISIONS_PER_LEASE = 5, GLOBAL_ONLY_DELEGATION_KEYS = [
@@ -7274,11 +7274,11 @@ function resolveDelegationConfig(policy) {
   };
 }
 function findForbiddenRepoDelegationKeys(overlay) {
-  let raw = overlay.delegation;
-  if (!raw || typeof raw != "object" || Array.isArray(raw)) return [];
-  let d = raw, found = [];
+  let raw = "delegation" in overlay ? overlay.delegation : void 0;
+  if (!isPlainObject(raw)) return [];
+  let found = [];
   for (let key of GLOBAL_ONLY_DELEGATION_KEYS)
-    d[key] !== void 0 && found.push(`delegation.${key}`);
+    raw[key] !== void 0 && found.push(`delegation.${key}`);
   return found;
 }
 function isLeaseLive(lease, nowMs) {
@@ -7454,13 +7454,15 @@ function pickMostRestrictiveActiveWindow(windows, nowMs) {
 function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) {
   let normAgent = normalizeQuotaAgentKey(agent), snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok"), source = snap ? selectQuotaPool(normAgent, model, family, snap) : null;
   if (!source) return;
-  let out = {}, assign = (kind, win) => {
-    if (!isWindowActive(win, nowMs)) return;
-    let r = computeRemainingPctFromUsed(win.usedPercent);
-    out[`${kind}RemainingPct`] = r.remainingPct, out[`${kind}Exhausted`] = r.exhausted, out[`${kind}ResetsAt`] = win.resetsAt ?? null;
+  let sessionWin = isWindowActive(source.session, nowMs) ? source.session : null, weeklyWin = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs), monthlyWin = isWindowActive(source.monthly, nowMs) ? source.monthly : null;
+  if (!sessionWin && !weeklyWin && !monthlyWin) return;
+  let sessionRem = sessionWin ? computeRemainingPctFromUsed(sessionWin.usedPercent) : null, weeklyRem = weeklyWin ? computeRemainingPctFromUsed(weeklyWin.usedPercent) : null, monthlyRem = monthlyWin ? computeRemainingPctFromUsed(monthlyWin.usedPercent) : null;
+  return {
+    ...sessionWin && sessionRem ? { sessionRemainingPct: sessionRem.remainingPct, sessionExhausted: sessionRem.exhausted, sessionResetsAt: sessionWin.resetsAt ?? null } : {},
+    ...weeklyWin && weeklyRem ? { weeklyRemainingPct: weeklyRem.remainingPct, weeklyExhausted: weeklyRem.exhausted, weeklyResetsAt: weeklyWin.resetsAt ?? null } : {},
+    ...monthlyWin && monthlyRem ? { monthlyRemainingPct: monthlyRem.remainingPct, monthlyExhausted: monthlyRem.exhausted, monthlyResetsAt: monthlyWin.resetsAt ?? null } : {},
+    ...source.poolLabel ? { poolLabel: source.poolLabel } : {}
   };
-  if (assign("session", source.session), assign("weekly", pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs)), assign("monthly", source.monthly), Object.keys(out).length !== 0)
-    return source.poolLabel && (out.poolLabel = source.poolLabel), out;
 }
 function classifyModelQuota(quota, threshold) {
   if (!quota) return { state: "healthy" };
@@ -8585,21 +8587,22 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/rubric-precheck.ts
-var MAX_PRECHECK_GLOBS = 20, MAX_MIN_ADDED_LINES = 1e5;
+var MAX_PRECHECK_GLOBS = 20, MAX_MIN_ADDED_LINES = 1e5, isNonEmptyString = (v) => typeof v == "string" && v.trim().length > 0;
 function parseRubricPrecheck(rawPre, expectedNamespace, stages, rawId, sourcePath) {
   if (!stages.includes("review"))
     return { ok: !1, error: `${sourcePath}: rubric "${rawId}" declares precheck, which requires stages to include "review".` };
-  if (!rawPre || typeof rawPre != "object" || Array.isArray(rawPre) || typeof rawPre.kind != "string")
+  let rawKind = isPlainObject(rawPre) ? rawPre.kind : null;
+  if (!isPlainObject(rawPre) || typeof rawKind != "string")
     return { ok: !1, error: `${sourcePath}: rubric "${rawId}" precheck must be a mapping with a string kind.` };
-  let obj = rawPre, kind = obj.kind.trim();
+  let kind = rawKind.trim();
   if (kind === "diff_new_comments")
     return expectedNamespace !== "owlgate" ? { ok: !1, error: `${sourcePath}: rubric "${rawId}" cannot declare diff_new_comments precheck outside built-in owlgate/* rubrics.` } : { ok: !0, precheck: { kind: "diff_new_comments" } };
   if (kind === "missing_companion_path") {
-    let rawGlobs = obj.globs;
-    return !Array.isArray(rawGlobs) || rawGlobs.length === 0 || rawGlobs.length > MAX_PRECHECK_GLOBS || !rawGlobs.every((g) => typeof g == "string" && g.trim().length > 0) ? { ok: !1, error: `${sourcePath}: rubric "${rawId}" missing_companion_path precheck requires globs (1-${MAX_PRECHECK_GLOBS} non-empty glob strings).` } : { ok: !0, precheck: { kind: "missing_companion_path", globs: rawGlobs.map((g) => g.trim()) } };
+    let rawGlobs = rawPre.globs;
+    return !Array.isArray(rawGlobs) || rawGlobs.length === 0 || rawGlobs.length > MAX_PRECHECK_GLOBS || !rawGlobs.every(isNonEmptyString) ? { ok: !1, error: `${sourcePath}: rubric "${rawId}" missing_companion_path precheck requires globs (1-${MAX_PRECHECK_GLOBS} non-empty glob strings).` } : { ok: !0, precheck: { kind: "missing_companion_path", globs: rawGlobs.map((g) => g.trim()) } };
   }
   if (kind === "min_added_lines") {
-    let rawThreshold = obj.threshold;
+    let rawThreshold = rawPre.threshold;
     return typeof rawThreshold != "number" || !Number.isInteger(rawThreshold) || rawThreshold < 1 || rawThreshold > MAX_MIN_ADDED_LINES ? { ok: !1, error: `${sourcePath}: rubric "${rawId}" min_added_lines precheck requires an integer threshold in 1..${MAX_MIN_ADDED_LINES}.` } : { ok: !0, precheck: { kind: "min_added_lines", threshold: rawThreshold } };
   }
   return { ok: !1, error: `${sourcePath}: rubric "${rawId}" has unsupported precheck kind "${kind}".` };
@@ -8607,13 +8610,20 @@ function parseRubricPrecheck(rawPre, expectedNamespace, stages, rawId, sourcePat
 
 // src/kernel/rubrics.ts
 var DEFAULT_MAX_TOKENS_PER_STAGE = 800, RUBRIC_ID_RE = /^(owlgate|user|repo)\/([a-z0-9][a-z0-9-]*)$/;
-var VALID_ROLES = /* @__PURE__ */ new Set(["reviewer", "oracle"]), VALID_STAGES = /* @__PURE__ */ new Set(["review", "plan", "decide", "arbitrate"]), VALID_ENFORCEMENTS = /* @__PURE__ */ new Set(["off", "advisory", "blocking"]);
+var isRubricRole = (v) => v === "reviewer" || v === "oracle", isRubricStage = (v) => v === "review" || v === "plan" || v === "decide" || v === "arbitrate", isRubricEnforcement = (v) => v === "off" || v === "advisory" || v === "blocking", isNonEmptyString2 = (v) => typeof v == "string" && v.trim().length > 0;
 function estimateRubricTokens(text) {
   let trimmed = text.trim();
   return trimmed.length === 0 ? 0 : Math.ceil(trimmed.length / 4);
 }
 function isStageCompatibleWithRole(role, stage) {
-  return role === "reviewer" ? stage === "review" : stage === "plan" || stage === "decide" || stage === "arbitrate";
+  switch (role) {
+    case "reviewer":
+      return stage === "review";
+    case "oracle":
+      return stage === "plan" || stage === "decide" || stage === "arbitrate";
+    default:
+      return assertNever(role, "unexpected RubricRole");
+  }
 }
 function validateRubricDocument(frontmatter, body, expectedNamespace, sourcePath) {
   if (!isPlainObject(frontmatter)) return { ok: !1, error: `${sourcePath}: rubric frontmatter must be a YAML mapping.` };
@@ -8625,10 +8635,10 @@ function validateRubricDocument(frontmatter, body, expectedNamespace, sourcePath
   let description = typeof frontmatter.description == "string" ? frontmatter.description.trim() : "";
   if (!description) return { ok: !1, error: `${sourcePath}: rubric "${rawId}" must provide a non-empty description.` };
   let rawRoles = frontmatter.roles;
-  if (!Array.isArray(rawRoles) || rawRoles.length === 0 || !rawRoles.every((r) => typeof r == "string" && VALID_ROLES.has(r)))
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0 || !rawRoles.every(isRubricRole))
     return { ok: !1, error: `${sourcePath}: rubric "${rawId}" roles must be a non-empty subset of ["reviewer", "oracle"].` };
   let roles = [...new Set(rawRoles)], rawStages = frontmatter.stages;
-  if (!Array.isArray(rawStages) || rawStages.length === 0 || !rawStages.every((s) => typeof s == "string" && VALID_STAGES.has(s)))
+  if (!Array.isArray(rawStages) || rawStages.length === 0 || !rawStages.every(isRubricStage))
     return { ok: !1, error: `${sourcePath}: rubric "${rawId}" stages must be a non-empty subset of ["review", "plan", "decide", "arbitrate"].` };
   let stages = [...new Set(rawStages)];
   for (let s of stages)
@@ -8637,14 +8647,14 @@ function validateRubricDocument(frontmatter, body, expectedNamespace, sourcePath
   let paths = ["**/*"];
   if (frontmatter.paths !== void 0) {
     let rawPaths = frontmatter.paths;
-    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || !rawPaths.every((p) => typeof p == "string" && p.trim().length > 0))
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || !rawPaths.every(isNonEmptyString2))
       return { ok: !1, error: `${sourcePath}: rubric "${rawId}" paths must be a non-empty array of glob strings.` };
     paths = rawPaths.map((p) => p.trim());
   }
   let defaultEnforcement = "advisory";
   if (frontmatter.default_enforcement !== void 0) {
     let rawEnf = frontmatter.default_enforcement;
-    if (typeof rawEnf != "string" || !VALID_ENFORCEMENTS.has(rawEnf))
+    if (!isRubricEnforcement(rawEnf))
       return { ok: !1, error: `${sourcePath}: rubric "${rawId}" default_enforcement must be "off", "advisory", or "blocking".` };
     defaultEnforcement = rawEnf;
   }
@@ -10537,7 +10547,10 @@ function buildGuidanceHookCommand(client, event, platform, launcher) {
   let baseCmd = `owlgate remind --client ${client} --event ${event}`;
   return platform === "win32" ? client === "agy" ? `if "%OWLGATE_ACTIVE%"=="1" (echo {}) else (where owlgate >nul 2>nul && ${baseCmd} || echo {})` : baseCmd : `[ "\${OWLGATE_ACTIVE:-}" = "1" ] && printf '{}\\n' || { command -v owlgate >/dev/null 2>&1 && ${baseCmd} || printf '{}\\n'; }`;
 }
-var isActiveOwlgateHookCommand = (cmd2) => typeof cmd2 == "string" && OWLGATE_REMIND_MARKER_RE.test(cmd2), isRemovedOwlgateHookCommand = (cmd2) => typeof cmd2 == "string" && cmd2.includes(OWLGATE_REMOVED_MARKER), isAnyOwlgateHookCommand = (cmd2) => isActiveOwlgateHookCommand(cmd2) || isRemovedOwlgateHookCommand(cmd2), cloneJson = (v) => JSON.parse(JSON.stringify(v)), isOwlgateHandler = (h, pred) => isPlainObject(h) && pred(h.command), groupHas = (g, pred) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.some((h) => isOwlgateHandler(h, pred)), makeCommandHandler = (client, event, platform, extra) => ({
+var isActiveOwlgateHookCommand = (cmd2) => typeof cmd2 == "string" && OWLGATE_REMIND_MARKER_RE.test(cmd2), isRemovedOwlgateHookCommand = (cmd2) => typeof cmd2 == "string" && cmd2.includes(OWLGATE_REMOVED_MARKER), isAnyOwlgateHookCommand = (cmd2) => isActiveOwlgateHookCommand(cmd2) || isRemovedOwlgateHookCommand(cmd2), isString = (x) => typeof x == "string", clonePlainObject = (v) => {
+  let p = JSON.parse(JSON.stringify(v));
+  return isPlainObject(p) ? p : {};
+}, isOwlgateHandler = (h, pred) => isPlainObject(h) && pred(h.command), groupHas = (g, pred) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.some((h) => isOwlgateHandler(h, pred)), makeCommandHandler = (client, event, platform, extra) => ({
   type: "command",
   command: buildGuidanceHookCommand(client, event, platform, extra?.launcher),
   timeout: OWLGATE_GUIDANCE_TIMEOUT_SEC,
@@ -10550,47 +10563,53 @@ function inspectAntigravityHooks(raw) {
   return { installed: has(entry.SessionStart) && has(entry.PreInvocation) };
 }
 function mergeAntigravityHooks(raw, platform) {
-  let next = isPlainObject(raw) ? cloneJson(raw) : {};
+  let next = isPlainObject(raw) ? clonePlainObject(raw) : {};
   return next[OWLGATE_GUIDANCE_HOOK_KEY] = { SessionStart: [makeCommandHandler("agy", "session_start", platform)], PreInvocation: [makeCommandHandler("agy", "turn_start", platform)] }, next;
 }
 function removeAntigravityHooks(raw) {
   if (!isPlainObject(raw)) return { next: {}, changed: !1 };
-  let next = cloneJson(raw);
+  let next = clonePlainObject(raw);
   return OWLGATE_GUIDANCE_HOOK_KEY in next ? (delete next[OWLGATE_GUIDANCE_HOOK_KEY], { next, changed: !0 }) : { next, changed: !1 };
 }
 function inspectClaudeSettingsHooks(raw) {
   if (!isPlainObject(raw) || !isPlainObject(raw.hooks)) return { installed: !1 };
   let hooksObj = raw.hooks;
-  return { installed: HOOK_EVENT_SPECS.every((s) => Array.isArray(hooksObj[s.eventKey]) && hooksObj[s.eventKey].some((g) => groupHas(g, isActiveOwlgateHookCommand))) };
+  return { installed: HOOK_EVENT_SPECS.every((s) => {
+    let g = hooksObj[s.eventKey];
+    return Array.isArray(g) && g.some((item) => groupHas(item, isActiveOwlgateHookCommand));
+  }) };
 }
 function mergeClaudeSettingsHooks(raw, platform) {
-  let next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next.hooks) ? { ...next.hooks } : {};
+  let next = isPlainObject(raw) ? clonePlainObject(raw) : {}, hooksObj = isPlainObject(next.hooks) ? { ...next.hooks } : {};
   for (let spec of HOOK_EVENT_SPECS) {
-    let existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [], newHandler = makeCommandHandler("claude", spec.event, platform), idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand));
-    if (idx >= 0) {
-      let group = existing[idx], updated = [], replaced = !1;
-      for (let h of Array.isArray(group.hooks) ? group.hooks : [])
+    let rawGroups = hooksObj[spec.eventKey], existing = Array.isArray(rawGroups) ? [...rawGroups] : [], newHandler = makeCommandHandler("claude", spec.event, platform), idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand)), matched = idx >= 0 ? existing[idx] : void 0;
+    if (isPlainObject(matched)) {
+      let rawHooks = matched.hooks, updated = [], replaced = !1;
+      for (let h of Array.isArray(rawHooks) ? rawHooks : [])
         isOwlgateHandler(h, isAnyOwlgateHookCommand) ? replaced || (updated.push(newHandler), replaced = !0) : updated.push(h);
-      replaced || updated.push(newHandler), existing[idx] = { ...group, hooks: updated };
+      replaced || updated.push(newHandler), existing[idx] = { ...matched, hooks: updated };
     } else existing.push({ hooks: [newHandler] });
     hooksObj[spec.eventKey] = existing;
   }
   return next.hooks = hooksObj, next;
 }
 function removeClaudeSettingsHooks(raw) {
-  if (!isPlainObject(raw) || !isPlainObject(raw.hooks)) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: !1 };
-  let next = cloneJson(raw), hooksObj = next.hooks, changed = !1;
+  if (!isPlainObject(raw) || !isPlainObject(raw.hooks)) return { next: isPlainObject(raw) ? clonePlainObject(raw) : {}, changed: !1 };
+  let next = clonePlainObject(raw), hooksObj = next.hooks;
+  if (!isPlainObject(hooksObj)) return { next, changed: !1 };
+  let changed = !1;
   for (let spec of HOOK_EVENT_SPECS) {
     let groups = hooksObj[spec.eventKey];
     if (!Array.isArray(groups)) continue;
     let filtered = [];
     for (let group of groups) {
-      if (!isPlainObject(group) || !Array.isArray(group.hooks)) {
+      let rawHooks = isPlainObject(group) ? group.hooks : null;
+      if (!isPlainObject(group) || !Array.isArray(rawHooks)) {
         filtered.push(group);
         continue;
       }
-      let orig = group.hooks, kept = orig.filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
-      kept.length !== orig.length ? (changed = !0, kept.length > 0 && filtered.push({ ...group, hooks: kept })) : filtered.push(group);
+      let kept = rawHooks.filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
+      kept.length !== rawHooks.length ? (changed = !0, kept.length > 0 && filtered.push({ ...group, hooks: kept })) : filtered.push(group);
     }
     filtered.length === 0 ? delete hooksObj[spec.eventKey] : hooksObj[spec.eventKey] = filtered;
   }
@@ -10624,7 +10643,8 @@ function inspectCodexHooks(raw) {
     if (!Array.isArray(groups)) continue;
     let found = !1;
     groups.forEach((g, groupIdx) => {
-      !isPlainObject(g) || !Array.isArray(g.hooks) || g.hooks.forEach((h, hookIdx) => {
+      let groupHooks = isPlainObject(g) ? g.hooks : null;
+      !isPlainObject(g) || !Array.isArray(groupHooks) || groupHooks.forEach((h, hookIdx) => {
         isOwlgateHandler(h, isActiveOwlgateHookCommand) && (slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, g, h) }), found = !0);
       });
     }), found && (matchedEvents += 1);
@@ -10632,29 +10652,31 @@ function inspectCodexHooks(raw) {
   return { installed: matchedEvents === HOOK_EVENT_SPECS.length, slots };
 }
 function mergeCodexHooksWithSlots(raw, platform, launcher) {
-  let slots = [], next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next.hooks) ? { ...next.hooks } : {};
+  let slots = [], next = isPlainObject(raw) ? clonePlainObject(raw) : {}, hooksObj = isPlainObject(next.hooks) ? { ...next.hooks } : {};
   for (let spec of HOOK_EVENT_SPECS) {
-    let existing = Array.isArray(hooksObj[spec.eventKey]) ? [...hooksObj[spec.eventKey]] : [], newHandler = makeCommandHandler("codex", spec.event, platform, { launcher, statusMessage: "OwlGate guidance" }), idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand)), groupIdx, hookIdx;
-    if (idx >= 0) {
-      let group = existing[idx], orig = Array.isArray(group.hooks) ? [...group.hooks] : [], activeIdx = orig.findIndex((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand)), targetIdx = activeIdx >= 0 ? activeIdx : orig.findIndex((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
-      targetIdx >= 0 ? (orig[targetIdx] = newHandler, hookIdx = targetIdx) : (orig.push(newHandler), hookIdx = orig.length - 1), existing[idx] = { ...group, hooks: orig }, groupIdx = idx;
+    let rawGroups = hooksObj[spec.eventKey], existing = Array.isArray(rawGroups) ? [...rawGroups] : [], newHandler = makeCommandHandler("codex", spec.event, platform, { launcher, statusMessage: "OwlGate guidance" }), idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand)), matched = idx >= 0 ? existing[idx] : void 0, groupIdx, hookIdx, targetGroup;
+    if (isPlainObject(matched)) {
+      let rawHooks = matched.hooks, orig = Array.isArray(rawHooks) ? [...rawHooks] : [], activeIdx = orig.findIndex((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand)), targetIdx = activeIdx >= 0 ? activeIdx : orig.findIndex((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
+      targetIdx >= 0 ? (orig[targetIdx] = newHandler, hookIdx = targetIdx) : (orig.push(newHandler), hookIdx = orig.length - 1), targetGroup = { ...matched, hooks: orig }, existing[idx] = targetGroup, groupIdx = idx;
     } else
-      existing.push({ hooks: [newHandler] }), groupIdx = existing.length - 1, hookIdx = 0;
-    hooksObj[spec.eventKey] = existing, slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, existing[groupIdx], newHandler) });
+      targetGroup = { hooks: [newHandler] }, existing.push(targetGroup), groupIdx = existing.length - 1, hookIdx = 0;
+    hooksObj[spec.eventKey] = existing, slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, targetGroup, newHandler) });
   }
   return next.hooks = hooksObj, { next, slots };
 }
 function removeCodexHooks(raw, platform) {
-  if (!isPlainObject(raw) || !isPlainObject(raw.hooks)) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: !1, preservedInertSlots: 0 };
-  let next = cloneJson(raw), hooksObj = next.hooks, changed = !1, preservedInertSlots = 0, inertHandler = { type: "command", command: platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX, timeout: 1, statusMessage: "OwlGate guidance (removed)" };
+  if (!isPlainObject(raw) || !isPlainObject(raw.hooks)) return { next: isPlainObject(raw) ? clonePlainObject(raw) : {}, changed: !1, preservedInertSlots: 0 };
+  let next = clonePlainObject(raw), hooksObj = next.hooks;
+  if (!isPlainObject(hooksObj)) return { next, changed: !1, preservedInertSlots: 0 };
+  let changed = !1, preservedInertSlots = 0, inertHandler = { type: "command", command: platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX, timeout: 1, statusMessage: "OwlGate guidance (removed)" };
   for (let spec of HOOK_EVENT_SPECS) {
     let groups = hooksObj[spec.eventKey];
     if (!Array.isArray(groups)) continue;
     let arr = [...groups];
     for (let i = 0; i < arr.length; i++) {
-      let group = arr[i];
-      if (!isPlainObject(group) || !Array.isArray(group.hooks)) continue;
-      let mutated = !1, updated = group.hooks.map((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand) ? (changed = mutated = !0, { ...inertHandler }) : h);
+      let group = arr[i], rawHooks = isPlainObject(group) ? group.hooks : null;
+      if (!isPlainObject(group) || !Array.isArray(rawHooks)) continue;
+      let mutated = !1, updated = rawHooks.map((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand) ? (changed = mutated = !0, { ...inertHandler }) : h);
       if (updated.some((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand)))
         for (; updated.length > 0 && isOwlgateHandler(updated[updated.length - 1], isRemovedOwlgateHookCommand); )
           updated.pop(), changed = mutated = !0;
@@ -10663,7 +10685,10 @@ function removeCodexHooks(raw, platform) {
     let isInertOnly = (g) => isPlainObject(g) && Array.isArray(g.hooks) && g.hooks.length > 0 && g.hooks.every((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
     for (; arr.length > 0 && isInertOnly(arr[arr.length - 1]); )
       arr.pop(), changed = !0;
-    for (let g of arr) if (isPlainObject(g) && Array.isArray(g.hooks)) for (let h of g.hooks) isOwlgateHandler(h, isRemovedOwlgateHookCommand) && (preservedInertSlots += 1);
+    for (let g of arr) {
+      let gh = isPlainObject(g) ? g.hooks : null;
+      if (Array.isArray(gh)) for (let h of gh) isOwlgateHandler(h, isRemovedOwlgateHookCommand) && (preservedInertSlots += 1);
+    }
     arr.length === 0 ? delete hooksObj[spec.eventKey] : hooksObj[spec.eventKey] = arr;
   }
   return { next, changed, preservedInertSlots };
@@ -10704,7 +10729,22 @@ function parseCodexHookTrustState(tomlText) {
 }
 function formatCodexTrustReceipt(r) {
   let lines = [], allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
-  r.state === "granted" ? lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`) : r.state === "unchanged" && !allDisabled ? lines.push("Codex hooks already trusted") : r.state === "skipped" ? lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`) : r.state === "unconfirmed" && lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`));
+  switch (r.state) {
+    case "granted":
+      lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`);
+      break;
+    case "unchanged":
+      allDisabled || lines.push("Codex hooks already trusted");
+      break;
+    case "skipped":
+      lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`);
+      break;
+    case "unconfirmed":
+      lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`));
+      break;
+    default:
+      assertNever(r.state, "unexpected CodexTrustReceipt.state");
+  }
   for (let k of r.disabled) lines.push(`Codex hook explicitly disabled (not auto-enabled): ${k}`);
   return lines;
 }
@@ -10712,7 +10752,7 @@ function parseCodexTrustReceipt(raw) {
   if (!isPlainObject(raw)) return null;
   let state = raw.state;
   if (state !== "skipped" && state !== "unchanged" && state !== "granted" && state !== "unconfirmed") return null;
-  let strs = (v) => Array.isArray(v) && v.every((x) => typeof x == "string") ? v : null, confirmed = strs(raw.confirmed), disabled = strs(raw.disabled), unresolved = strs(raw.unresolved), persistedOnly = strs(raw.persistedOnly);
+  let strs = (v) => Array.isArray(v) && v.every(isString) ? v : null, confirmed = strs(raw.confirmed), disabled = strs(raw.disabled), unresolved = strs(raw.unresolved), persistedOnly = strs(raw.persistedOnly);
   return !confirmed || !disabled || !unresolved || !persistedOnly ? null : { state, ...typeof raw.reason == "string" ? { reason: raw.reason } : {}, ...typeof raw.configPath == "string" ? { configPath: raw.configPath } : {}, confirmed, disabled, unresolved, persistedOnly };
 }
 function codexSlotsTrust(hooksJsonPath, slots, state, hashOf) {
@@ -10744,7 +10784,7 @@ function summarizeAgentGuidanceStatus(input) {
   };
   if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "Auto-guidance is not supported for this agent yet (use the global owlgate skill and push guard)", null, { supported: !1, actionHintCode: null });
   let installed = paths.filter((p) => p.installed).length;
-  return paths.length === 0 || installed === 0 ? mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`, { actionHintCode: "install", actionHintParams: { id } }) : installed < paths.length ? mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Click "Repair" or run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } }) : id === "codex" && paths.some((p) => p.disabled === !0) ? mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook", { actionHintCode: "disabled_by_user" }) : id === "codex" && paths.some((p) => p.trusted === !1) ? mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook", { actionHintCode: "needs_trust" }) : input.guidanceEnabled ? mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null, { actionHintCode: null }) : mk("paused_by_switch", "Hook installed, but global guidance switch is off", 'Enable "Auto guidance" or run owlgate guidance on', { actionHintCode: "paused_by_switch" });
+  return paths.length === 0 || installed === 0 ? mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`, { actionHintCode: "install", actionHintParams: { id } }) : installed < paths.length ? mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } }) : id === "codex" && paths.some((p) => p.disabled === !0) ? mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook", { actionHintCode: "disabled_by_user" }) : id === "codex" && paths.some((p) => p.trusted === !1) ? mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook", { actionHintCode: "needs_trust" }) : input.guidanceEnabled ? mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null, { actionHintCode: null }) : mk("paused_by_switch", "Hook installed, but global guidance switch is off", "Run owlgate guidance on", { actionHintCode: "paused_by_switch" });
 }
 
 // src/kernel/worktree-badge.ts
@@ -10752,7 +10792,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 var WORKTREE_BADGE_SETTING_KEY = "worktree_badge", WORKTREE_BADGE_LEASE_PREFIX = "worktree_badge_lease:", DEFAULT_WORKTREE_BADGE_CONFIG = {
   enabled: !0,
   style: "emoji"
-}, VALID_STYLES = /* @__PURE__ */ new Set(["emoji", "minimal", "text"]), VALID_STAGES2 = /* @__PURE__ */ new Set(["plan", "review", "decide", "arbitrate", "human"]), EMOJI_PREFIXES = {
+}, EMOJI_PREFIXES = {
   plan: "\u{1F4A1}",
   review: "\u{1F526}",
   decide: "\u{1F9ED}",
@@ -10766,13 +10806,14 @@ var WORKTREE_BADGE_SETTING_KEY = "worktree_badge", WORKTREE_BADGE_LEASE_PREFIX =
   human: "\u2757"
 }, MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:Plan(?:\s*R\d+)?|Rev(?:\s*R\d+)?|Decide|Arb|Human|方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
 function isWorktreeBadgeStyle(value) {
-  return typeof value == "string" && VALID_STYLES.has(value);
+  return value === "emoji" || value === "minimal" || value === "text";
 }
+var isWorktreeBadgeStage = (value) => value === "plan" || value === "review" || value === "decide" || value === "arbitrate" || value === "human";
 function parseWorktreeBadgeConfig(raw) {
   if (!raw || !raw.trim()) return DEFAULT_WORKTREE_BADGE_CONFIG;
   try {
     let parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed != "object" || Array.isArray(parsed)) return DEFAULT_WORKTREE_BADGE_CONFIG;
+    if (!isPlainObject(parsed)) return DEFAULT_WORKTREE_BADGE_CONFIG;
     let enabled = typeof parsed.enabled == "boolean" ? parsed.enabled : DEFAULT_WORKTREE_BADGE_CONFIG.enabled, style = isWorktreeBadgeStyle(parsed.style) ? parsed.style : DEFAULT_WORKTREE_BADGE_CONFIG.style;
     return { enabled, style };
   } catch {
@@ -10783,9 +10824,12 @@ function parseWorktreeBadgeLease(raw) {
   if (!raw || !raw.trim()) return null;
   try {
     let o = JSON.parse(raw);
-    if (!o || typeof o != "object" || Array.isArray(o)) return null;
-    let str2 = (k) => typeof o[k] == "string" ? o[k] : null, worktreePath = str2("worktreePath"), worktreeId = str2("worktreeId"), caseId = str2("caseId"), stage = str2("stage"), originalDisplayName = str2("originalDisplayName"), originalDisplayNameMode = str2("originalDisplayNameMode"), decoratedDisplayName = str2("decoratedDisplayName"), updatedAt = str2("updatedAt"), expiresAt = str2("expiresAt"), round = typeof o.round == "number" && Number.isFinite(o.round) ? Math.max(1, Math.floor(o.round)) : 1;
-    if (!worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES2.has(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt)
+    if (!isPlainObject(o)) return null;
+    let str2 = (k) => {
+      let v = o[k];
+      return typeof v == "string" ? v : null;
+    }, worktreePath = str2("worktreePath"), worktreeId = str2("worktreeId"), caseId = str2("caseId"), stage = str2("stage"), originalDisplayName = str2("originalDisplayName"), originalDisplayNameMode = str2("originalDisplayNameMode"), decoratedDisplayName = str2("decoratedDisplayName"), updatedAt = str2("updatedAt"), expiresAt = str2("expiresAt"), round = typeof o.round == "number" && Number.isFinite(o.round) ? Math.max(1, Math.floor(o.round)) : 1;
+    if (!worktreePath || !worktreeId || !caseId || !isWorktreeBadgeStage(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt)
       return null;
     let appliedPrefix = str2("appliedPrefix"), validWhileCaseStatus = str2("validWhileCaseStatus"), validWhileCaseUpdatedAt = str2("validWhileCaseUpdatedAt");
     return {
@@ -10809,10 +10853,31 @@ function parseWorktreeBadgeLease(raw) {
   }
 }
 function formatWorktreeBadgePrefix(stage, style, round) {
-  if (style === "emoji") return EMOJI_PREFIXES[stage];
-  if (style === "minimal") return MINIMAL_PREFIXES[stage];
-  let r = typeof round == "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
-  return stage === "plan" ? r && r > 1 ? `[Plan R${r}]` : "[Plan]" : stage === "review" ? r ? `[Rev R${r}]` : "[Rev]" : stage === "decide" ? "[Decide]" : stage === "arbitrate" ? "[Arb]" : "[Human]";
+  switch (style) {
+    case "emoji":
+      return EMOJI_PREFIXES[stage];
+    case "minimal":
+      return MINIMAL_PREFIXES[stage];
+    case "text": {
+      let r = typeof round == "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
+      switch (stage) {
+        case "plan":
+          return r && r > 1 ? `[Plan R${r}]` : "[Plan]";
+        case "review":
+          return r ? `[Rev R${r}]` : "[Rev]";
+        case "decide":
+          return "[Decide]";
+        case "arbitrate":
+          return "[Arb]";
+        case "human":
+          return "[Human]";
+        default:
+          return assertNever(stage, "unexpected WorktreeBadgeStage");
+      }
+    }
+    default:
+      return assertNever(style, "unexpected WorktreeBadgeStyle");
+  }
 }
 function stripManagedWorktreeBadgePrefix(displayName) {
   let out = displayName;
@@ -17136,7 +17201,7 @@ function parseRoundResultJson(raw) {
   if (!raw) return null;
   try {
     let v = JSON.parse(raw);
-    return v && typeof v == "object" && !Array.isArray(v) ? v : null;
+    return isPlainObject(v) ? v : null;
   } catch {
     return null;
   }
@@ -17154,8 +17219,8 @@ function extractOracleSummary(lastRound, findings) {
       if (claim) return claim;
     }
   for (let [arrKey, field] of [["findings", "claim"], ["rulings", "reason"]]) {
-    let first = parsed && Array.isArray(parsed[arrKey]) ? parsed[arrKey][0] : null;
-    if (first && typeof first == "object" && !Array.isArray(first)) {
+    let rawArr = parsed ? parsed[arrKey] : null, first = Array.isArray(rawArr) ? rawArr[0] : null;
+    if (isPlainObject(first)) {
       let val = nonEmptyString(first[field]);
       if (val) return val;
     }
