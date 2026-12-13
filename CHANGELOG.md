@@ -1,5 +1,39 @@
 # Changelog
 
+## 4.2.0
+
+### Minor Changes
+
+- 77d23a4: Reduce multi-worktree re-reviews and add host-wide cross-worktree concurrency control:
+  
+  - Extend `INV-16` clean-sync carry-forward (ADR-0014) with fail-closed diff3 pure-additive test/doc merge-conflict verification, empty-diff already-landed short-circuit, and path-only incremental policy-skip carry-forward (shared across `owlgate review` and `owlgate check-push`).
+  - Add precise codegen filename suffixes to `isGeneratedArtifactPath` and opt-in L2-guarded `review.generated_paths` loaded from the trusted base-ref policy across all callers.
+  - Run fast-path sync checks before model/author probes and fold carry-forward rounds onto the existing `PASS` case.
+  - Add `review.max_concurrent_per_agent` (default `2`) with atomic SQLite slot reservation across worktrees and repositories, preferring idle cross-family candidates before waiting.
+  - Decouple feature PRs from tracked `bin/*.bundle.mjs` via `pnpm run build` (`dist/`) vs `pnpm run build:shipped` (`bin/`) and add `merge_group` CI + release-window Merge Queue fallback.
+
+### Patch Changes
+
+- c5e4947: Add Forge HTTP/probe timeouts and unread body cancellation, harden Orca CLI stdin/buffer/SIGKILL handling with cached binary resolution, extract policy file locking, and decouple shared pipeline/report path normalization from plugin code.
+- e22e469: Cache compiled L2 globs, transcript token/directory metadata, and built-in rubrics/policies, and batch repository ref rubric reads into a single `git cat-file --batch` call.
+- d45351d: Add 0-spawn review-gate fast paths, git timeout/lock hygiene, combined clean-sync diffs, `git/worktree.ts` split, and shared `git-policy-ref.ts` (removing CLI leak from the worker bundle).
+- f8ee20e: Deduplicate worktree badge reconciliation into a single-pass case-cached scan with shared worktree info resolution, validate `badge` subcommands/flags before opening SQLite, and switch `showcase-sync` docs validation to `CLI_COMMAND_SPECS` with documented flag checks across `README.md`, `README.zh-CN.md`, and `skills/owlgate/SKILL.md`.
+- 058eba1: Fail fast on CLI preconditions before opening SQLite or probing Orca models, add live Oracle progress feedback, and unify recovery hints:
+  
+  - Validate `--timeout` (`INVALID_TIMEOUT`, exit `2`), `--skip` arguments, missing files, and Orca session context (`NO_ORCA_TERMINAL`, exit `2`) in `review` and `oracle` before creating/mutating the SQLite ledger or probing Forge/Orca models, while still allowing `already_passed` and `carried_forward` `review` status syncs outside an Orca terminal.
+  - Return `NOT_A_GIT_REPO` (exit `2`) with `--repo-root <dir>` guidance for `oracle`, `dispute`, `init`, `doctor`, and `check-push` outside a Git checkout (and include `--repo-root <dir>` guidance on `review`'s `COMMAND_ERROR` envelope).
+  - Stream `[owlgate] ...` stage lines and 30-second `Waiting for Oracle` heartbeats to `stderr` during interactive `oracle plan`, `oracle decide`, and `oracle arbitrate` runs (suppressed for `--json` and non-TTY callers), attach `next_command` and `details.recovery` to Oracle/dispute errors, and probe `listAvailableModels` across installed agents in parallel.
+- df930a2: Split `status-report-cmd.ts` compute from plain-text rendering (`status-report-format.ts`, `< 380` LOC), replace untyped status rows and `as` casts with `StatusReviewerRow`/`StatusOracleRow`, open `SqliteV1Store` once in `handleV1StatusAsync`, dedupe `readRegisteredLinkedWorktreePaths`, reuse `runGitRaw`, and fix `report` plain-text section grouping and 120-char line wrapping.
+- b645d9a: Close reviewer tabs when a review round settles. `BLOCK` and arbitration results now release the reviewer like `PASS`; the next round starts a fresh reviewer with re-review context. `--skip`, policy skip/human, and later rounds release every earlier dispatch of the case, so no tab stays retained after the user closes one by hand. An interrupted run stops and releases its worker. The coordinator consumes its own completion mail before Orca wakes the author terminal. Badge leases of deleted worktrees are cleared. Case artifacts follow `OWLGATE_STATE_DIR` or the database directory passed in-process. The plugin closes idle `[owlgate · sync]`/`[owlgate · models]` tabs after 5 minutes and sweeps finished `[owlgate · install]` tabs.
+- ff11796: Extract shared delegation, guidance, and worktree badge operations into `src/apps/shared/` so `bin/owlgate-worker.bundle.mjs` ships with zero leaked `src/apps/cli/` code.
+- 4afcaf3: Optimize generated contract validators with zero-allocation Unicode code-point length checks and type-only re-exports, harden schema/exception/architecture/rule guards, and speed up local verification checks.
+- 4aeb41a: Harden `L2-CMD-FORCE-PUSH-DEFAULT` and `L2-CMD-RM-ROOT` command patterns in `policy/l2-rules.yaml` to catch flag-after-branch, refspec/`+` force pushes, and alternative recursive/force `rm` flag orderings (`-fr`, `-r -f`, `--recursive --force`, `--no-preserve-root`) without false-positiving on feature branches or safe subdirectory removals.
+- 25a94f2: Finish bilingual panel copy unification (delegated header countdown, status bar resting/review wording, discard/host labels, blocker fixed counts, stale/sync timestamps, L2 hint cleanup, and actionable quota guidance) and harden catalog terminology lint.
+- b8bf7bf: Make `owlgate guidance status` action hints CLI-neutral for `partial` and `paused_by_switch` states (keeping panel i18n keys independent), eliminate `src/kernel/` non-const type casts (`40 -> 1`), add `R-04` `assertNever` exhaustiveness on kernel union switches, and backward-compatibly narrow port/kernel literal fields (`RoundRecord.effort`, `DelegationDecisionRecord.confidence`, `OrcaWorkerReadResult.outcome`, `WorktreeBadgeLease.validWhileCaseStatus`, `ArbitrationFindingContext.severity`).
+- 2240f69: Split the Orca panel shell into cohesive sub-modules (`panel.tsx` < 500 LOC, `Panel()` < 380 lines), separate persistent status callouts from transient one-line action receipts, deduplicate offline and CLI-missing alerts with retry actions and single accent CTAs, dock the Settings Save/Discard bar with inline `Field.error` validation, and expand `panel.check.ts` scenario coverage to 30 bilingual states.
+- 214d3e5: Speed up local Orca plugin snapshot refreshes by caching completed session transcript token counts, deduplicating layered policy reads, overlapping host and git diff I/O, coalescing persistence and workspace/agent refresh events, fixing `syncRemoteHosts` active-host clobbering, and disposing worker event subscriptions on deactivation.
+- b0392b6: Batch paired-host workspace fallback root probes into a single remote round-trip, coalesce identical in-flight read-only remote commands with a per-environment write barrier, back off remote terminal read polling (`80 -> 150 -> 300 -> 600 -> 1000 ms`), abort pre-deactivation CLI subprocesses cleanly, and introduce typed `callHost<M>` Orca Host RPC helpers.
+
 ## 4.1.2
 
 ### Patch Changes
