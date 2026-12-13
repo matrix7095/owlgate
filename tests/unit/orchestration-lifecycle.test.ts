@@ -896,7 +896,7 @@ describe("orchestration lifecycle & prompt loading", () => {
       };
 
       const res = await dispatchCli(
-        ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.0005", "--json"],
+        ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.005", "--json"],
         {
           cwd: repo,
           v1DbPath: dbPath,

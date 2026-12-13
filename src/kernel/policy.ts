@@ -107,7 +107,9 @@ export function sourceLinesChanged(files: readonly ChangedFileStat[], extraGener
 }
 
 export function matchesPathOnlySkipRule(
-  policy: OwlGatePolicy, input: Pick<PolicyInput, "event" | "changedFiles" | "risk">, glob: GlobMatcher,
+  policy: OwlGatePolicy,
+  input: Pick<PolicyInput, "event" | "changedFiles" | "risk"> & { readonly hasBinary?: boolean },
+  glob: GlobMatcher,
 ): { readonly matched: true; readonly reason: string; readonly ruleIndex: number } | { readonly matched: false } {
   if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: false };
   const probe: PolicyInput = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null };
@@ -115,6 +117,7 @@ export function matchesPathOnlySkipRule(
   for (let i = 0; i < policy.rules.length; i += 1) {
     const rule = policy.rules[i]!;
     if ("default" in rule) return { matched: false };
+    if (input.hasBinary && rule.when.lines_changed !== undefined) return { matched: false };
     if (!matchesCondition(rule.when, probe, lines, glob)) continue;
     if (rule.then.action === "skip" && rule.when.paths !== undefined && rule.when.only === true && rule.when.lines_changed === undefined) {
       return { matched: true, reason: describeRule(rule, i), ruleIndex: i };

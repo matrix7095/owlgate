@@ -1,13 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
 import { summarizeActivity } from "../../src/apps/cli/commands/report-activity.js";
+import { findCleanSyncPassedCase } from "../../src/apps/shared/clean-sync.js";
 import { computeReviewerQualitySummary } from "../../src/apps/shared/project-report.js";
+import { evaluateLocalReviewGate } from "../../src/apps/shared/review-gate.js";
 import type { OwlGatePolicy } from "../../src/contracts/index.js";
 import { decide, isGeneratedArtifactPath, matchesPathOnlySkipRule, resolveReviewConfig } from "../../src/kernel/policy.js";
 import { detectPolicyRelaxation } from "../../src/kernel/risk.js";
@@ -73,8 +75,14 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
     expect(isAdditiveConflictEligiblePath("src/foo.spec.tsx")).toBe(true);
     expect(isAdditiveConflictEligiblePath("pkg/handler_test.go")).toBe(true);
     expect(isAdditiveConflictEligiblePath("scripts/test_sync.py")).toBe(true);
+    expect(isAdditiveConflictEligiblePath("FooTest.java")).toBe(true);
+    expect(isAdditiveConflictEligiblePath("src/test/java/FooTest.java")).toBe(true);
     expect(isAdditiveConflictEligiblePath("README.md")).toBe(true);
     expect(isAdditiveConflictEligiblePath("docs/guide/forges.md")).toBe(true);
+    expect(isAdditiveConflictEligiblePath("src/app/docs/page.tsx")).toBe(false);
+    expect(isAdditiveConflictEligiblePath("docs/demo/app.tsx")).toBe(false);
+    expect(isAdditiveConflictEligiblePath("src/main/java/Contest.java")).toBe(false);
+    expect(isAdditiveConflictEligiblePath("src/main/kotlin/Latest.kt")).toBe(false);
     expect(isAdditiveConflictEligiblePath("src/apps/cli/commands/review-cmd.ts")).toBe(false);
     expect(isAdditiveConflictEligiblePath("policy/default.yaml")).toBe(false);
 
@@ -332,6 +340,313 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       clearTimeout(timer);
       expect(res.exitCode).toBe(0);
       expect(dispatchedAfterRelease).toBe(true);
+    } finally {
+      holder.close();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("rejects additive merge conflicts in production classes like Contest.java and enforces real delta line guards across findCleanSyncPassedCase and evaluateLocalReviewGate", () => {
+    const dir = cloneGitRepoTemplate(tpl, { prefix: "owlgate-mw-f1f2-" });
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-mw-f1f2-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const repoSlug = `local/${basename(dir)}`;
+    const glob = new PicomatchGlobMatcher();
+    const guardedPolicy: OwlGatePolicy = {
+      version: 1,
+      roles: { oracle: [{ agent: "claude", model: "opus" }], reviewer: [{ agent: "codex", model: "gpt-6.3-astra" }] },
+      rules: [
+        { when: { risk: "L2" }, then: { action: "human" } },
+        { when: { lines_changed: "> 100" }, then: { action: "review" } },
+        { when: { paths: ["README.md"], only: true }, then: { action: "skip" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const linesOnlySkipPolicy: OwlGatePolicy = {
+      version: 1,
+      roles: { oracle: [{ agent: "claude", model: "opus" }], reviewer: [{ agent: "codex", model: "gpt-6.3-astra" }] },
+      rules: [
+        { when: { risk: "L2" }, then: { action: "human" } },
+        { when: { lines_changed: "<= 10" }, then: { action: "skip" } },
+        { default: null, then: { action: "review" } },
+      ],
+    };
+    const guardedPolicyYaml = [
+      "version: 1",
+      "roles:",
+      "  oracle: [{ agent: claude, model: opus }]",
+      "  reviewer: [{ agent: codex, model: gpt-6.3-astra }]",
+      "rules:",
+      '  - when: { risk: L2 }',
+      '    then: { action: human }',
+      '  - when: { lines_changed: "> 100" }',
+      '    then: { action: review }',
+      '  - when: { paths: ["README.md"], only: true }',
+      '    then: { action: skip }',
+      "  - default: null",
+      '    then: { action: review }',
+      "",
+    ].join("\n");
+
+    const store = new SqliteV1Store(dbPath);
+    try {
+      mkdirSync(join(dir, ".owlgate"), { recursive: true });
+      mkdirSync(join(dir, "src", "main", "java"), { recursive: true });
+      writeFileSync(join(dir, ".owlgate", "policy.yaml"), guardedPolicyYaml, "utf8");
+      writeFileSync(join(dir, "src", "main", "java", "Contest.java"), "class Contest {\n  void run() {\n    init();\n  }\n}\n", "utf8");
+      writeFileSync(join(dir, "src", "app.ts"), "export const a = 1;\n", "utf8");
+      writeFileSync(join(dir, "README.md"), "# Demo\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "-b", "feat/contest"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "src", "main", "java", "Contest.java"), "class Contest {\n  void run() {\n    init();\n    stepA();\n  }\n}\n", "utf8");
+      writeFileSync(join(dir, "src", "app.ts"), "export const a = 2;\n", "utf8");
+      execFileSync("git", ["commit", "-am", "feat code"], { cwd: dir, stdio: "ignore" });
+      const passedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      store.upsertCase({
+        caseId: "rev-pass-contest", role: "reviewer", kind: "review", repo: repoSlug, branch: "feat/contest",
+        worktreePath: dir, status: "pass", round: 1, baseSha, lastReviewedSha: passedSha,
+        planPath: null, planHash: null, createdAt: "2026-12-13T00:00:00Z", updatedAt: "2026-12-13T00:01:00Z",
+      });
+
+      // F2 (same-base): 150-line README.md edit after code PASS MUST be blocked by earlier lines_changed > 100 rule.
+      const bigReadme = "# Demo\n" + Array.from({ length: 150 }, (_, i) => `Line ${i + 1}`).join("\n") + "\n";
+      writeFileSync(join(dir, "README.md"), bigReadme, "utf8");
+      execFileSync("git", ["commit", "-am", "150-line readme"], { cwd: dir, stdio: "ignore" });
+      const bigSameBaseHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha, headSha: bigSameBaseHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: guardedPolicy, event: "push", glob,
+      })).toBeNull();
+      expect(evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath }).decision).toBe("deny");
+
+      // F2 (same-base): small 3-line README.md edit after code PASS carries forward cleanly.
+      execFileSync("git", ["reset", "--hard", passedSha], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "README.md"), "# Demo\nNote 1\nNote 2\nNote 3\n", "utf8");
+      execFileSync("git", ["commit", "-am", "small readme"], { cwd: dir, stdio: "ignore" });
+      const smallSameBaseHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha, headSha: smallSameBaseHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: guardedPolicy, event: "push", glob,
+      })?.reason).toBe("clean_sync_incremental_policy_skip");
+      const smallGate = evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath });
+      expect(smallGate.decision).toBe("allow");
+      expect(smallGate.reason).toBe("clean_sync_carry_forward");
+
+      // F2 (lines-only skip): lines_changed <= 10 without paths+only MUST NOT grant carry-forward even for 3-line README.md.
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha, headSha: smallSameBaseHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: linesOnlySkipPolicy, event: "push", glob,
+      })).toBeNull();
+
+      // Advance main on unrelated file -> test F2 merge-tree delta (150-line blocked, 3-line allowed).
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "other.ts"), "export const o = 1;\n", "utf8");
+      execFileSync("git", ["add", "other.ts"], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "main unrelated"], { cwd: dir, stdio: "ignore" });
+      const mainUnrelated = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "feat/contest"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["reset", "--hard", passedSha], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" });
+      const cleanMergedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      writeFileSync(join(dir, "README.md"), bigReadme, "utf8");
+      execFileSync("git", ["commit", "-am", "post-merge 150-line readme"], { cwd: dir, stdio: "ignore" });
+      const bigMergedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha: mainUnrelated, headSha: bigMergedHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: guardedPolicy, event: "push", glob,
+      })).toBeNull();
+      expect(evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath }).decision).toBe("deny");
+
+      execFileSync("git", ["reset", "--hard", cleanMergedSha], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "README.md"), "# Demo\nMerged note\n", "utf8");
+      execFileSync("git", ["commit", "-am", "post-merge small readme"], { cwd: dir, stdio: "ignore" });
+      const smallMergedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha: mainUnrelated, headSha: smallMergedHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: guardedPolicy, event: "push", glob,
+      })?.reason).toBe("clean_sync_incremental_policy_skip");
+      expect(evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath }).decision).toBe("allow");
+
+      // F1: pure-additive merge conflict in production class src/main/java/Contest.java MUST require review.
+      execFileSync("git", ["checkout", "main"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "src", "main", "java", "Contest.java"), "class Contest {\n  void run() {\n    init();\n    stepB();\n  }\n}\n", "utf8");
+      execFileSync("git", ["commit", "-am", "main contest stepB"], { cwd: dir, stdio: "ignore" });
+      const mainContest = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      execFileSync("git", ["checkout", "feat/contest"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["reset", "--hard", passedSha], { cwd: dir, stdio: "ignore" });
+      let contestConflicted = false;
+      try { execFileSync("git", ["merge", "--no-edit", "main"], { cwd: dir, stdio: "ignore" }); } catch { contestConflicted = true; }
+      expect(contestConflicted).toBe(true);
+      writeFileSync(join(dir, "src", "main", "java", "Contest.java"), "class Contest {\n  void run() {\n    init();\n    stepB();\n    stepA();\n  }\n}\n", "utf8");
+      execFileSync("git", ["add", "src/main/java/Contest.java"], { cwd: dir });
+      execFileSync("git", ["commit", "--no-edit"], { cwd: dir, stdio: "ignore" });
+      const contestMergedHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      expect(findCleanSyncPassedCase({
+        repoRoot: dir, store, repo: repoSlug, branch: "feat/contest", worktreePath: dir,
+        baseSha: mainContest, headSha: contestMergedHead, riskTier: "L0",
+        usedRollingParentFallback: false, hasExplicitBase: false, policy: guardedPolicy, event: "push", glob,
+      })).toBeNull();
+      expect(evaluateLocalReviewGate({ repoRoot: dir, event: "push", v1DbPath: dbPath }).decision).toBe("deny");
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("enforces one shared timeout across slot wait and worker session (new and reused), avoids post-expiry dispatch, and releases slots on timeout", async () => {
+    const dir = cloneGitRepoTemplate(tpl, { prefix: "owlgate-mw-budget-" });
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-mw-budget-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const holder = new SqliteV1Store(dbPath);
+    try {
+      writeFileSync(join(dir, "app.ts"), "export const v = 1;\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "base"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["checkout", "-b", "feat/budget"], { cwd: dir, stdio: "ignore" });
+      writeFileSync(join(dir, "app.ts"), "export const v = 2;\n", "utf8");
+      execFileSync("git", ["commit", "-am", "feat"], { cwd: dir, stdio: "ignore" });
+      const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+
+      const seedTwoBusy = (prefix: string) => {
+        const seededAt = new Date().toISOString();
+        for (const idx of [1, 2]) {
+          holder.beginRunningCase({
+            caseId: `${prefix}-${idx}`, role: "reviewer", kind: "review", repo: `org/${prefix}-${idx}`, branch: `b-${idx}`,
+            worktreePath: `/wt/${prefix}-${idx}`, status: "running", round: 1, baseSha: "a", lastReviewedSha: null,
+            planPath: null, planHash: null, createdAt: seededAt, updatedAt: seededAt,
+          }, { agent: "codex" });
+        }
+        return seededAt;
+      };
+      const settleBusy = (caseId: string, createdAt: string) => {
+        holder.upsertCase({
+          caseId, role: "reviewer", kind: "review", repo: `org/${caseId}`, branch: "b",
+          worktreePath: `/wt/${caseId}`, status: "pass", round: 1, baseSha: "a", lastReviewedSha: "b",
+          planPath: null, planHash: null, createdAt, updatedAt: new Date().toISOString(),
+        });
+      };
+      const forge = {
+        kind: "github" as const,
+        setCommitStatus: async () => ({ ok: true }),
+        requireStatus: async () => ({ configured: true, manualSteps: [] }),
+        getPullRequest: async () => null,
+      };
+      const cutoff = () => new Date(Date.now() - 60_000).toISOString();
+
+      // Case 1: expiry during slot wait MUST NOT dispatch any worker or leak a slot.
+      const s1At = seedTwoBusy("expire");
+      let startCalls1 = 0;
+      const neverStartOrca: Partial<OrcaPort> = {
+        listInstalledAgents: async () => [{ id: "codex", name: "Codex" }],
+        listModels: async () => [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }],
+        listAgents: async () => [{ agent: "claude", model: "claude-opus-5-5", state: "working", paneKey: "p1" }],
+        showTerminal: async () => ({ handle: "term_1", status: "open", paneKey: "p1" }),
+        closeTerminal: async (handle) => ({ ok: true, handle }),
+        workerRead: async (req) => ({ ok: true, dispatchId: req.dispatchId, outcome: null, workerState: "working", attention: [] }),
+        workerStart: async () => {
+          startCalls1 += 1;
+          return { status: "ready", dispatchId: "ctx_never", terminal: "term_never", runId: "run_never", taskId: "task_never", notes: [], recoverableStartUnknown: false };
+        },
+      };
+      const rExpire = await runCli(["review", "--timeout", "0.002"], {
+        cwd: dir, v1DbPath: dbPath, orca: neverStartOrca, forge,
+        env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_1" }, pollIntervalMs: 10,
+      });
+      expect(rExpire.exitCode).toBe(10);
+      expect(startCalls1).toBe(0);
+      expect(holder.countActiveRunningAgents(cutoff()).get("codex")).toBe(2);
+      settleBusy("expire-1", s1At);
+      settleBusy("expire-2", s1At);
+
+      // Case 2: slot wait consumes ~550ms of a 900ms budget -> worker times out within remaining ~350ms budget & releases its acquired slot.
+      const s2At = seedTwoBusy("shared");
+      let releaseTimer2: ReturnType<typeof setTimeout> | undefined;
+      let startCalls2 = 0, waitStart2 = 0, workerStartedAt2 = 0;
+      const slowWorkerOrca: Partial<OrcaPort> = {
+        ...neverStartOrca,
+        listModels: async () => {
+          waitStart2 = Date.now();
+          releaseTimer2 = setTimeout(() => settleBusy("shared-1", s2At), 550);
+          return [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }];
+        },
+        workerStart: async () => {
+          startCalls2 += 1;
+          workerStartedAt2 = Date.now();
+          return { status: "ready", dispatchId: "ctx_slow", terminal: "term_slow", runId: "run_slow", taskId: "task_slow", notes: [], recoverableStartUnknown: false };
+        },
+      };
+      const rShared = await runCli(["review", "--timeout", "0.015"], {
+        cwd: dir, v1DbPath: dbPath, orca: slowWorkerOrca, forge,
+        env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_1" }, pollIntervalMs: 10,
+      });
+      const t2Finished = Date.now();
+      if (releaseTimer2) clearTimeout(releaseTimer2);
+      expect(rShared.exitCode).toBe(10);
+      expect(startCalls2).toBe(1);
+      expect(workerStartedAt2 - waitStart2).toBeGreaterThanOrEqual(450);
+      expect(t2Finished - workerStartedAt2).toBeLessThan(650);
+      expect(holder.countActiveRunningAgents(cutoff()).get("codex")).toBe(1);
+      settleBusy("shared-2", s2At);
+
+      // Case 3: reused reviewer session shares remaining budget across slot wait + polling and restores prior block case on timeout.
+      const baseSha = execFileSync("git", ["rev-parse", "main"], { cwd: dir, encoding: "utf8" }).trim();
+      const repoSlug = `local/${basename(dir)}`;
+      holder.upsertCase({
+        caseId: "rev-reuse-1", role: "reviewer", kind: "review", repo: repoSlug, branch: "feat/budget",
+        worktreePath: dir, status: "block", round: 1, baseSha, lastReviewedSha: headSha,
+        planPath: null, planHash: null, createdAt: s2At, updatedAt: s2At,
+      });
+      holder.upsertRound({
+        caseId: "rev-reuse-1", round: 1, headSha, trigger: "manual", ruleIndex: 0, reason: "prior block",
+        agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", cliVersion: null, promptHash: null,
+        orcaRunId: "run_prev", orcaTaskId: "task_prev", orcaDispatchId: "ctx_prev", terminalHandle: "term_prev",
+        sessionId: null, result: null, startedAt: s2At, endedAt: s2At,
+      });
+      const s3At = seedTwoBusy("reuse");
+      let releaseTimer3: ReturnType<typeof setTimeout> | undefined;
+      let reusedTerminalArg: string | undefined;
+      let waitStart3 = 0, workerStartedAt3 = 0;
+      const reuseSlowOrca: Partial<OrcaPort> = {
+        ...neverStartOrca,
+        listModels: async () => {
+          waitStart3 = Date.now();
+          releaseTimer3 = setTimeout(() => settleBusy("reuse-1", s3At), 550);
+          return [{ agent: "codex", model: "gpt-6.2-astra", family: "openai" }];
+        },
+        showTerminal: async (handle) => ({ handle, status: "open", paneKey: "p1" }),
+        workerStart: async (req) => {
+          reusedTerminalArg = req.terminal;
+          workerStartedAt3 = Date.now();
+          return { status: "ready", dispatchId: "ctx_reuse_2", terminal: "term_prev", runId: "run_prev", taskId: "task_reuse_2", notes: [], recoverableStartUnknown: false };
+        },
+      };
+      const rReuse = await runCli(["review", "--timeout", "0.015"], {
+        cwd: dir, v1DbPath: dbPath, orca: reuseSlowOrca, forge,
+        env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_1" }, pollIntervalMs: 10,
+      });
+      const t3Finished = Date.now();
+      if (releaseTimer3) clearTimeout(releaseTimer3);
+      expect(rReuse.exitCode).toBe(10);
+      expect(reusedTerminalArg).toBe("term_prev");
+      expect(workerStartedAt3 - waitStart3).toBeGreaterThanOrEqual(450);
+      expect(t3Finished - workerStartedAt3).toBeLessThan(650);
+      expect(holder.countActiveRunningAgents(cutoff()).get("codex")).toBe(1);
+      expect(holder.getCase("rev-reuse-1")?.status).toBe("block");
+      settleBusy("reuse-2", s3At);
     } finally {
       holder.close();
       rmSync(dir, { recursive: true, force: true });

@@ -139,6 +139,15 @@ async function dispatchOracleSession(input: {
         badgeHandled = true;
         return { ok: false, exitCode: 10, code: "ORCA_DISPATCH_FAILED", message: session.errorMessage ?? `Failed to start Oracle worker (${session.notes.join("; ")})` };
       }
+      if (session.kind === "budget_exhausted") {
+        persistFail("error", endIso);
+        await settleWorktreeBadge(input.store, input.orca, {
+          repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
+          outcome: "clear", round,
+        }).catch(() => {});
+        badgeHandled = true;
+        return { ok: false, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` };
+      }
       const fail = {
         tampered: { status: "tampered" as const, exitCode: 5, code: "WORKTREE_TAMPERED", message: "Worktree changed during Oracle run." },
         timeout: { status: "error" as const, exitCode: 10, code: "ORACLE_TIMEOUT", message: `Oracle timed out after ${input.timeoutMinutes}m.` },

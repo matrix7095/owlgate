@@ -7,19 +7,26 @@ export interface PureAdditiveDiff3Result {
 }
 
 export function isAdditiveConflictEligiblePath(filePath: string): boolean {
-  const lower = normalizeRepoPath(filePath).toLowerCase();
-  if (!lower) return false;
-  const base = lower.slice(lower.lastIndexOf("/") + 1);
-  if (lower.endsWith(".md") || lower.endsWith(".mdx") || lower.startsWith("docs/") || lower.includes("/docs/")) return true;
+  const norm = normalizeRepoPath(filePath);
+  if (!norm) return false;
+  const lower = norm.toLowerCase();
+  const origBase = norm.slice(norm.lastIndexOf("/") + 1);
+  const base = origBase.toLowerCase();
+  if (lower.endsWith(".md") || lower.endsWith(".mdx")) return true;
+  if (/^docs\/.+\.(?:rst|adoc|txt)$/.test(lower)) return true;
   if (
-    lower.startsWith("tests/") || lower.includes("/tests/")
-    || lower.startsWith("test/") || lower.includes("/test/")
-    || lower.startsWith("__tests__/") || lower.includes("/__tests__/")
+    lower.startsWith("tests/")
+    || lower.startsWith("test/")
+    || lower.startsWith("__tests__/")
+    || lower.startsWith("src/test/")
+    || lower.includes("/__tests__/")
+    || lower.includes("/src/test/")
   ) return true;
   return /\.(?:test|spec)\.[a-z0-9]+$/.test(base)
     || /^test_.*\.py$/.test(base)
     || /_test\.(?:py|go|rs|ts|tsx|js|jsx|mjs|cjs)$/.test(base)
-    || /(?:test|tests|spec)\.(?:java|kt|cs)$/.test(base);
+    || /^[A-Za-z0-9_]+(?:Test|Tests|Spec)\.(?:java|kt|cs)$/.test(origBase)
+    || /^Test[A-Z][A-Za-z0-9_]*\.(?:java|kt|cs)$/.test(origBase);
 }
 
 export function isPureAdditiveDiff3Resolution(diff3Text: string, resolvedText: string): PureAdditiveDiff3Result {
