@@ -1204,13 +1204,9 @@ if (args[0] === "worktree" && args[1] === "list") {
       /\bPEP\b/,
       /\bUpheld\b/,
       /\bRubric slug\b/i,
+      /policy\/l2-rules\.yaml/,
     ];
     const BANNED_BARE_STATE_COPY = /^(?:暂无记录|No logs yet|读取中…|Loading…)[。.…]?$/;
-    const DEFERRED_EXTERNAL_TEST_KEYS = new Set([
-      "delegation_repo_hint",
-      "statusbar_stage_review",
-      "timeline_list_worktree_aria",
-    ]);
     const WORKTREE_REFERENT_ZH_KEYS = [
       "scope_worktree",
       "statusbar_tip_human",
@@ -1240,9 +1236,19 @@ if (args[0] === "worktree" && args[1] === "list") {
       if (/\bPaired env\b/.test(enVal) || /配对环境/.test(zhVal)) violations.push(`${k}: use Paired host / 配对主机`);
       if (/保存或撤销/.test(zhVal)) violations.push(`${k} (zh-CN): use 保存或放弃修改`);
       if (/\bReviewing plan\b/.test(enVal) || /方案评审中|审查运行中/.test(zhVal)) violations.push(`${k}: use Planning / 方案中 and Reviewing / 审查中`);
-      if (!DEFERRED_EXTERNAL_TEST_KEYS.has(k)) {
-        if (/代决|代理决策/.test(zhVal)) violations.push(`${k} (zh-CN): use 托管 / 决策 instead of 代决 / 代理决策`);
-        if (/审核/.test(zhVal)) violations.push(`${k} (zh-CN): use 审查 instead of 审核`);
+      if (/代决|代理决策/.test(zhVal)) violations.push(`${k} (zh-CN): use 托管 / 决策 instead of 代决 / 代理决策`);
+      if (/审核/.test(zhVal)) violations.push(`${k} (zh-CN): use 审查 instead of 审核`);
+      if (/休息托管|当前托管/.test(zhVal)) violations.push(`${k} (zh-CN): unify delegation state on 托管中`);
+      if (/服务器主机/.test(zhVal)) violations.push(`${k} (zh-CN): use 主机 instead of 服务器主机`);
+      if (/阻断全修/.test(zhVal)) violations.push(`${k} (zh-CN): use §6.6 修 {count} instead of 阻断全修`);
+      if (/最后成功|最近通信/.test(zhVal) || /\blast OK\b/i.test(enProse)) {
+        violations.push(`${k}: unify stale/sync copy on last synced / 最后同步 and Last sync / 上次同步`);
+      }
+      if (/默认放行/.test(zhVal) || /\bpass by default\b/i.test(enProse)) {
+        violations.push(`${k}: avoid ambiguous pass-by-default wording in quota copy`);
+      }
+      if (/运行一次后恢复/.test(zhVal) || /\brun once to refresh\b/i.test(enProse)) {
+        violations.push(`${k}: stale-token hint must name what to run before refreshing`);
       }
     }
     for (const k of ["statusbar_running_many", "statusbar_running_more"] as const) {
@@ -1254,6 +1260,23 @@ if (args[0] === "worktree" && args[1] === "list") {
         violations.push(`${k} (zh-CN): git worktree copy must use "worktree", not "工作区"`);
       }
     }
+    // Normative §6.6 / §6.9 copy and cross-key terminology parity
+    expect(en["header_status_delegated_rem"]).toBe("Delegated · {rem}");
+    expect(zh["header_status_delegated_rem"]).toBe("托管中 · 剩 {rem}");
+    expect(zh["timeline_inline_all_fixed"]).toBe("修 {count}");
+    expect(zh["timeline_brief_pass_fixed"]).toBe("放行 · 修 {count}");
+    expect(zh["common_undo"]).toBe(zh["settings_discard_btn"]);
+    expect(en["common_undo"]).toBe(en["settings_discard_btn"]);
+    expect(zh["statusbar_resting_pill"]).toBe(zh["statusbar_resting_suffix"]);
+    expect(en["statusbar_resting_pill"]).toBe(en["statusbar_resting_suffix"]);
+    expect(zh["delegation_script_state_resting"]).toBe(zh["header_status_delegated"]);
+    expect(en["delegation_script_state_resting"]).toBe(en["header_status_delegated"]);
+    expect(en["notice_stale_title_prior"]).toBe(en["system_conn_stale_last"]);
+    expect(zh["notice_stale_title_prior"]).toBe(zh["system_conn_stale_last"]);
+    expect(en["timeline_stale_prior"]).toBe(en["system_conn_stale_last"]);
+    expect(zh["timeline_stale_prior"]).toBe(zh["system_conn_stale_last"]);
+    expect(en["system_conn_last_contact"]).toBe(en["timeline_last_sync"]);
+    expect(zh["system_conn_last_contact"]).toBe(zh["timeline_last_sync"]);
     expect(violations).toEqual([]);
 
     const SINGLE_LINE_KEY_RE =
