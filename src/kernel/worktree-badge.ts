@@ -1,3 +1,7 @@
+import type { CaseStatus } from "../ports/store.js";
+import { assertNever } from "./assert-never.js";
+import { isPlainObject } from "./utils.js";
+
 export type WorktreeBadgeStage = "plan" | "review" | "decide" | "arbitrate" | "human";
 
 export type WorktreeBadgeStyle = "emoji" | "minimal" | "text";
@@ -18,7 +22,7 @@ export interface WorktreeBadgeLease {
   readonly decoratedDisplayName: string;
   readonly appliedPrefix?: string;
   readonly markedUnread: boolean;
-  readonly validWhileCaseStatus?: string;
+  readonly validWhileCaseStatus?: CaseStatus | (string & {});
   readonly validWhileCaseUpdatedAt?: string;
   readonly updatedAt: string;
   readonly expiresAt: string;
@@ -35,9 +39,6 @@ export const DEFAULT_WORKTREE_BADGE_CONFIG: WorktreeBadgeConfig = {
   enabled: true,
   style: "emoji",
 };
-
-const VALID_STYLES = new Set<WorktreeBadgeStyle>(["emoji", "minimal", "text"]);
-const VALID_STAGES = new Set<WorktreeBadgeStage>(["plan", "review", "decide", "arbitrate", "human"]);
 
 const EMOJI_PREFIXES: Readonly<Record<WorktreeBadgeStage, string>> = {
   plan: "💡",
@@ -58,14 +59,17 @@ const MINIMAL_PREFIXES: Readonly<Record<WorktreeBadgeStage, string>> = {
 const MANAGED_PREFIX_RE = /^(?:(?:💡|🔦|🧭|❗\uFE0F?|◇|◎|◈|\[(?:Plan(?:\s*R\d+)?|Rev(?:\s*R\d+)?|Decide|Arb|Human|方案(?:R\d+)?|审(?:R\d+)?|决策|仲裁|人工)\])\s+)/u;
 
 export function isWorktreeBadgeStyle(value: unknown): value is WorktreeBadgeStyle {
-  return typeof value === "string" && VALID_STYLES.has(value as WorktreeBadgeStyle);
+  return value === "emoji" || value === "minimal" || value === "text";
 }
+
+const isWorktreeBadgeStage = (value: unknown): value is WorktreeBadgeStage =>
+  value === "plan" || value === "review" || value === "decide" || value === "arbitrate" || value === "human";
 
 export function parseWorktreeBadgeConfig(raw: string | null | undefined): WorktreeBadgeConfig {
   if (!raw || !raw.trim()) return DEFAULT_WORKTREE_BADGE_CONFIG;
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return DEFAULT_WORKTREE_BADGE_CONFIG;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return DEFAULT_WORKTREE_BADGE_CONFIG;
     const enabled = typeof parsed["enabled"] === "boolean" ? parsed["enabled"] : DEFAULT_WORKTREE_BADGE_CONFIG.enabled;
     const style = isWorktreeBadgeStyle(parsed["style"]) ? parsed["style"] : DEFAULT_WORKTREE_BADGE_CONFIG.style;
     return { enabled, style };
@@ -77,9 +81,12 @@ export function parseWorktreeBadgeConfig(raw: string | null | undefined): Worktr
 export function parseWorktreeBadgeLease(raw: string | null | undefined): WorktreeBadgeLease | null {
   if (!raw || !raw.trim()) return null;
   try {
-    const o = JSON.parse(raw) as Record<string, unknown>;
-    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
-    const str = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : null);
+    const o: unknown = JSON.parse(raw);
+    if (!isPlainObject(o)) return null;
+    const str = (k: string): string | null => {
+      const v = o[k];
+      return typeof v === "string" ? v : null;
+    };
     const worktreePath = str("worktreePath");
     const worktreeId = str("worktreeId");
     const caseId = str("caseId");
@@ -91,7 +98,7 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
     const expiresAt = str("expiresAt");
     const round = typeof o["round"] === "number" && Number.isFinite(o["round"]) ? Math.max(1, Math.floor(o["round"])) : 1;
     if (
-      !worktreePath || !worktreeId || !caseId || !stage || !VALID_STAGES.has(stage as WorktreeBadgeStage) ||
+      !worktreePath || !worktreeId || !caseId || !isWorktreeBadgeStage(stage) ||
       originalDisplayName === null || (originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed") ||
       !decoratedDisplayName || !updatedAt || !expiresAt
     ) {
@@ -104,7 +111,7 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
       worktreePath,
       worktreeId,
       caseId,
-      stage: stage as WorktreeBadgeStage,
+      stage,
       round,
       originalDisplayName,
       originalDisplayNameMode,
@@ -126,14 +133,22 @@ export function formatWorktreeBadgePrefix(
   style: WorktreeBadgeStyle,
   round?: number,
 ): string {
-  if (style === "emoji") return EMOJI_PREFIXES[stage];
-  if (style === "minimal") return MINIMAL_PREFIXES[stage];
-  const r = typeof round === "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
-  if (stage === "plan") return r && r > 1 ? `[Plan R${r}]` : "[Plan]";
-  if (stage === "review") return r ? `[Rev R${r}]` : "[Rev]";
-  if (stage === "decide") return "[Decide]";
-  if (stage === "arbitrate") return "[Arb]";
-  return "[Human]";
+  switch (style) {
+    case "emoji": return EMOJI_PREFIXES[stage];
+    case "minimal": return MINIMAL_PREFIXES[stage];
+    case "text": {
+      const r = typeof round === "number" && Number.isFinite(round) && round > 0 ? Math.floor(round) : null;
+      switch (stage) {
+        case "plan": return r && r > 1 ? `[Plan R${r}]` : "[Plan]";
+        case "review": return r ? `[Rev R${r}]` : "[Rev]";
+        case "decide": return "[Decide]";
+        case "arbitrate": return "[Arb]";
+        case "human": return "[Human]";
+        default: return assertNever(stage, "unexpected WorktreeBadgeStage");
+      }
+    }
+    default: return assertNever(style, "unexpected WorktreeBadgeStyle");
+  }
 }
 
 export function stripManagedWorktreeBadgePrefix(displayName: string): string {
@@ -211,11 +226,19 @@ export function formatWorkerTerminalTitle(
   settled?: "block" | "revise" | "human",
 ): string {
   const r = Math.max(1, Math.floor(round || 1));
-  if (settled === "human") return "OwlGate · Human";
-  if (settled === "block") return `OwlGate · Review blocked R${r}`;
-  if (settled === "revise") return r > 1 ? `OwlGate · Plan revise R${r}` : "OwlGate · Plan revise";
-  if (kind === "plan") return r > 1 ? `OwlGate · Plan R${r}` : "OwlGate · Plan";
-  if (kind === "review") return `OwlGate · Reviewing R${r}`;
-  if (kind === "decide") return "OwlGate · Deciding";
-  return "OwlGate · Arbitrating";
+  if (settled !== undefined) {
+    switch (settled) {
+      case "human": return "OwlGate · Human";
+      case "block": return `OwlGate · Review blocked R${r}`;
+      case "revise": return r > 1 ? `OwlGate · Plan revise R${r}` : "OwlGate · Plan revise";
+      default: return assertNever(settled, "unexpected settled terminal status");
+    }
+  }
+  switch (kind) {
+    case "plan": return r > 1 ? `OwlGate · Plan R${r}` : "OwlGate · Plan";
+    case "review": return `OwlGate · Reviewing R${r}`;
+    case "decide": return "OwlGate · Deciding";
+    case "arbitrate": return "OwlGate · Arbitrating";
+    default: return assertNever(kind, "unexpected worker terminal kind");
+  }
 }

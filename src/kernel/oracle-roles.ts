@@ -1,8 +1,11 @@
 import { validateOracleConclusion, type OracleConclusion, type OraclePlanFinding } from "../contracts/index.js";
+import type { FindingSeverity } from "../ports/store.js";
+import { assertNever } from "./assert-never.js";
+import { isPlainObject } from "./utils.js";
 
 export type OracleValidationContext = { readonly kind: "plan" } | { readonly kind: "decide"; readonly validOptionIds: readonly string[] } | { readonly kind: "arbitrate"; readonly openFindingIds: readonly string[] };
 export type OracleConclusionCheckResult = { readonly ok: true; readonly conclusion: OracleConclusion } | { readonly ok: false; readonly errors: readonly string[] };
-export interface PriorPlanFindingContext { readonly id: string; readonly severity: "blocker" | "major" | "minor"; readonly section: string | null; readonly claim: string; readonly acceptanceCriteria?: string | null; }
+export interface PriorPlanFindingContext { readonly id: string; readonly severity: FindingSeverity; readonly section: string | null; readonly claim: string; readonly acceptanceCriteria?: string | null; }
 export interface PlanSection { readonly heading: string; readonly normalizedHeading: string; readonly pathKey: string; readonly body: string; }
 export interface PlanSectionDiff { readonly changedHeadingKeys: ReadonlySet<string>; readonly unchangedHeadingKeys: ReadonlySet<string>; readonly changedSectionNames: readonly string[]; readonly hasChanges: boolean; readonly hasStructuredHeadings: boolean; readonly diffMarkdown: string; }
 export type PlanConvergenceDowngradeReason = "promoted_non_blocker" | "no_plan_diff" | "untouched_section";
@@ -17,7 +20,7 @@ export interface OraclePlanSpecInput {
 }
 export interface DecisionOptionInput { readonly id: string; readonly label?: string; readonly description?: string; }
 export interface OracleDecideSpecInput { readonly template: string; readonly caseId: string; readonly question: string; readonly context?: string; readonly baseSha?: string | null; readonly options: readonly DecisionOptionInput[]; readonly conclusionPath: string; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[]; }
-export interface ArbitrationFindingContext { readonly id: string; readonly severity: string; readonly file: string | null; readonly line: number | null; readonly claim: string; readonly dispute: string | null; }
+export interface ArbitrationFindingContext { readonly id: string; readonly severity: FindingSeverity; readonly file: string | null; readonly line: number | null; readonly claim: string; readonly dispute: string | null; }
 export interface OracleArbitrateSpecInput { readonly template: string; readonly oracleCaseId: string; readonly reviewCaseId: string; readonly baseSha: string | null; readonly headSha: string | null; readonly findings: readonly ArbitrationFindingContext[]; readonly diffExcerpt: string | null; readonly conclusionPath: string; readonly retryErrors?: readonly string[]; }
 
 const PLAN_DOWNGRADE_REASON_TEXT: Readonly<Record<PlanConvergenceDowngradeReason, string>> = {
@@ -29,21 +32,20 @@ const PLAN_DOWNGRADE_REASON_TEXT: Readonly<Record<PlanConvergenceDowngradeReason
 export const formatFindingLoc = (file: string | null, line: number | null): string => file ? (line ? `${file}:${line}` : file) : "general";
 
 export function hydrateBlockerAcceptanceCriteria(raw: unknown, priorOpenBlockers: readonly { readonly id: string; readonly acceptanceCriteria?: string | null }[]): unknown {
-  if (!raw || typeof raw !== "object" || priorOpenBlockers.length === 0) return raw;
-  const obj = raw as Record<string, unknown>;
-  if (!Array.isArray(obj["findings"])) return raw;
+  if (!isPlainObject(raw) || priorOpenBlockers.length === 0) return raw;
+  const rawFindings = raw["findings"];
+  if (!Array.isArray(rawFindings)) return raw;
   const priorById = new Map(priorOpenBlockers.map((b) => [b.id, b]));
   let changed = false;
-  const nextFindings = obj["findings"].map((item: unknown) => {
-    if (!item || typeof item !== "object") return item;
-    const f = item as Record<string, unknown>;
-    if (f["severity"] !== "blocker" || (typeof f["acceptance_criteria"] === "string" && f["acceptance_criteria"].trim())) return item;
-    const matched = (typeof f["prior_id"] === "string" ? priorById.get(f["prior_id"]) : undefined) ?? (typeof f["id"] === "string" ? priorById.get(f["id"]) : undefined);
+  const nextFindings = rawFindings.map((item: unknown) => {
+    if (!isPlainObject(item)) return item;
+    if (item["severity"] !== "blocker" || (typeof item["acceptance_criteria"] === "string" && item["acceptance_criteria"].trim())) return item;
+    const matched = (typeof item["prior_id"] === "string" ? priorById.get(item["prior_id"]) : undefined) ?? (typeof item["id"] === "string" ? priorById.get(item["id"]) : undefined);
     if (!matched?.acceptanceCriteria?.trim()) return item;
     changed = true;
-    return { ...f, acceptance_criteria: matched.acceptanceCriteria };
+    return { ...item, acceptance_criteria: matched.acceptanceCriteria };
   });
-  return changed ? { ...obj, findings: nextFindings } : raw;
+  return changed ? { ...raw, findings: nextFindings } : raw;
 }
 
 export function validateBlockerVerdictConsistency(
@@ -129,38 +131,44 @@ export function validateOracleConclusionSemantics(raw: unknown, context: OracleV
   if (!checked.ok) return { ok: false, errors: checked.issues.map((i) => `${i.path}: ${i.message}`) };
   const c = checked.value, errors: string[] = [];
   if (c.kind !== context.kind) errors.push(`kind mismatch: expected "${context.kind}", got "${c.kind}"`);
-  if (context.kind === "plan") {
-    if (c.result !== "APPROVE" && c.result !== "REVISE") errors.push(`plan oracle must return "APPROVE" or "REVISE", got "${c.result}"`);
-    else if (c.findings !== undefined) validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings, { checkDuplicateIds: true });
-    else if (c.result === "REVISE") errors.push('plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"');
-  } else if (context.kind === "decide") {
-    if (c.result !== "DECIDE" && c.result !== "ESCALATE_HUMAN") errors.push(`decide oracle must return "DECIDE" or "ESCALATE_HUMAN", got "${c.result}"`);
-    if (c.result === "DECIDE") {
-      const optId = typeof c.option_id === "string" ? c.option_id.trim() : "";
-      if (!optId) errors.push('DECIDE result requires non-empty "option_id"');
-      else if (!context.validOptionIds.includes(optId)) errors.push(`option_id "${optId}" is not in allowed options [${context.validOptionIds.join(", ")}]`);
-      const hasRollback = typeof c.rollback_plan === "string" && c.rollback_plan.trim().length > 0;
-      const compSummary = typeof c.compensation?.summary === "string" ? c.compensation.summary.trim() : "";
-      if (!hasRollback && !compSummary) errors.push('DECIDE result requires non-empty "rollback_plan" or structured "compensation.summary"');
-      if (c.compensation && c.compensation.kind === "command" && (!c.compensation.command || !c.compensation.command.trim())) {
-        errors.push('compensation with kind "command" requires non-empty "command"');
+  switch (context.kind) {
+    case "plan":
+      if (c.result !== "APPROVE" && c.result !== "REVISE") errors.push(`plan oracle must return "APPROVE" or "REVISE", got "${c.result}"`);
+      else if (c.findings !== undefined) validateBlockerVerdictConsistency(errors, c.result, "result", "REVISE", "APPROVE", c.findings, { checkDuplicateIds: true });
+      else if (c.result === "REVISE") errors.push('plan "REVISE" must include structured "findings" array with at least one severity "blocker" and non-empty "acceptance_criteria"');
+      break;
+    case "decide":
+      if (c.result !== "DECIDE" && c.result !== "ESCALATE_HUMAN") errors.push(`decide oracle must return "DECIDE" or "ESCALATE_HUMAN", got "${c.result}"`);
+      if (c.result === "DECIDE") {
+        const optId = typeof c.option_id === "string" ? c.option_id.trim() : "";
+        if (!optId) errors.push('DECIDE result requires non-empty "option_id"');
+        else if (!context.validOptionIds.includes(optId)) errors.push(`option_id "${optId}" is not in allowed options [${context.validOptionIds.join(", ")}]`);
+        const hasRollback = typeof c.rollback_plan === "string" && c.rollback_plan.trim().length > 0;
+        const compSummary = typeof c.compensation?.summary === "string" ? c.compensation.summary.trim() : "";
+        if (!hasRollback && !compSummary) errors.push('DECIDE result requires non-empty "rollback_plan" or structured "compensation.summary"');
+        if (c.compensation && c.compensation.kind === "command" && (!c.compensation.command || !c.compensation.command.trim())) {
+          errors.push('compensation with kind "command" requires non-empty "command"');
+        }
+        if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,40}$/i.test(c.compensation.base_sha.trim())) {
+          errors.push('compensation "base_sha" must be a valid git commit SHA (7-40 hex chars)');
+        }
       }
-      if (c.compensation && c.compensation.kind === "git_revert" && c.compensation.base_sha !== undefined && c.compensation.base_sha !== null && !/^[0-9a-f]{7,40}$/i.test(c.compensation.base_sha.trim())) {
-        errors.push('compensation "base_sha" must be a valid git commit SHA (7-40 hex chars)');
+      break;
+    case "arbitrate": {
+      if (c.result !== "RULED") errors.push(`arbitrate oracle must return "RULED", got "${c.result}"`);
+      const rulings = c.rulings ?? [];
+      if (rulings.length === 0) errors.push('arbitrate oracle must include non-empty "rulings" array');
+      else {
+        const seenIds = new Set<string>();
+        for (const r of rulings) {
+          if (seenIds.has(r.finding_id)) errors.push(`duplicate ruling for finding_id "${r.finding_id}" in arbitrate conclusion; each open finding must be ruled on once`);
+          else seenIds.add(r.finding_id);
+        }
+        for (const id of context.openFindingIds) if (!seenIds.has(id)) errors.push(`missing ruling for open finding "${id}"`);
       }
+      break;
     }
-  } else {
-    if (c.result !== "RULED") errors.push(`arbitrate oracle must return "RULED", got "${c.result}"`);
-    const rulings = c.rulings ?? [];
-    if (rulings.length === 0) errors.push('arbitrate oracle must include non-empty "rulings" array');
-    else {
-      const seenIds = new Set<string>();
-      for (const r of rulings) {
-        if (seenIds.has(r.finding_id)) errors.push(`duplicate ruling for finding_id "${r.finding_id}" in arbitrate conclusion; each open finding must be ruled on once`);
-        else seenIds.add(r.finding_id);
-      }
-      for (const id of context.openFindingIds) if (!seenIds.has(id)) errors.push(`missing ruling for open finding "${id}"`);
-    }
+    default: assertNever(context, "unexpected OracleValidationContext");
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, conclusion: c };
 }
@@ -177,7 +185,7 @@ function isClosingMarkdownFence(trimmedLine: string, ch: "`" | "~", minLen: numb
 export function parsePlanMarkdownSections(markdown: string): readonly PlanSection[] {
   const sections: PlanSection[] = [], stack: { level: number; norm: string }[] = [], counts = new Map<string, number>();
   let fence: { char: "`" | "~"; len: number } | null = null;
-  let cur = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] as string[] };
+  let cur: { heading: string; norm: string; pathKey: string; lines: string[] } = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] };
   const flush = (): void => {
     if (cur.heading !== "(preamble)" || cur.lines.some((l) => l.trim())) sections.push({ heading: cur.heading, normalizedHeading: cur.norm, pathKey: cur.pathKey, body: cur.lines.join("\n").trim() });
   };
@@ -185,7 +193,7 @@ export function parsePlanMarkdownSections(markdown: string): readonly PlanSectio
     const trimmed = line.trimStart();
     if (!fence) {
       const open = /^(`{3,}|~{3,})/.exec(trimmed);
-      if (open) { fence = { char: open[1]![0] as "`" | "~", len: open[1]!.length }; cur.lines.push(line); continue; }
+      if (open) { fence = { char: open[1]!.startsWith("~") ? "~" : "`", len: open[1]!.length }; cur.lines.push(line); continue; }
     } else {
       if (isClosingMarkdownFence(trimmed, fence.char, fence.len)) fence = null;
       cur.lines.push(line); continue;

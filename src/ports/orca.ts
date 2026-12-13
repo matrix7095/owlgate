@@ -100,7 +100,7 @@ export interface OrcaWorkerReadResult {
   readonly workerState?: string;
   readonly dispatchState?: string;
   readonly activity?: string;
-  readonly outcome?: "succeeded" | "failed" | string | null;
+  readonly outcome?: "succeeded" | "failed" | (string & {}) | null;
   readonly liveness?: string;
   readonly terminalState?: string;
   readonly attention: readonly string[];
