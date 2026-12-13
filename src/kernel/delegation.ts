@@ -1,10 +1,12 @@
 import type {
   DelegationPolicy, DelegationQuietWindow, OwlGatePolicy, OwlGatePolicyOverlay,
 } from "../contracts/index.js";
+import { assertNever } from "./assert-never.js";
 import { isWithinQuietWindow, type AvailabilityScriptState } from "./delegation-time.js";
 import {
   assessRisk, detectDelegationRelaxation, type GlobMatcher, type L2RuleSet, type RiskAssessment, type RiskChangeType,
 } from "./risk.js";
+import { isPlainObject } from "./utils.js";
 
 export * from "./delegation-time.js";
 export { detectDelegationRelaxation };
@@ -47,6 +49,8 @@ export function isValidDelegationRouteState(
     case "paused":
     case "pep_blocked":
       return presence === "online" || hasActiveLease;
+    default:
+      return assertNever(route, "unexpected DelegationRouteKind");
   }
 }
 
@@ -154,12 +158,11 @@ export function resolveDelegationConfig(policy: OwlGatePolicy | null | undefined
 }
 
 export function findForbiddenRepoDelegationKeys(overlay: OwlGatePolicyOverlay | Record<string, unknown>): readonly string[] {
-  const raw = (overlay as { delegation?: unknown }).delegation;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-  const d = raw as Record<string, unknown>;
+  const raw: unknown = "delegation" in overlay ? overlay.delegation : undefined;
+  if (!isPlainObject(raw)) return [];
   const found: string[] = [];
   for (const key of GLOBAL_ONLY_DELEGATION_KEYS) {
-    if (d[key] !== undefined) found.push(`delegation.${key}`);
+    if (raw[key] !== undefined) found.push(`delegation.${key}`);
   }
   return found;
 }

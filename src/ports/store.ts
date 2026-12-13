@@ -1,3 +1,5 @@
+import type { OrcaEffort } from "./orca.js";
+
 export type CaseRole = "reviewer" | "oracle";
 
 export type CaseKind = "review" | "plan" | "decide" | "arbitrate";
@@ -22,6 +24,7 @@ export type FindingStatus = "open" | "resolved" | "overruled" | "upheld";
 
 export type DelegationLeaseScope = "repo" | "global";
 export type DelegationReviewStatus = "pending" | "accepted" | "rolled_back";
+export type DelegationConfidence = "high" | "medium" | "low";
 
 export interface DelegationLeaseRecord {
   readonly leaseId: string;
@@ -39,7 +42,7 @@ export interface DelegationDecisionRecord {
   readonly leaseId: string | null;
   readonly route: string;
   readonly optionId: string | null;
-  readonly confidence: string | null;
+  readonly confidence: DelegationConfidence | (string & {}) | null;
   readonly rationale: string | null;
   readonly compensationJson: string | null;
   readonly reviewStatus: DelegationReviewStatus;
@@ -73,7 +76,7 @@ export interface RoundRecord {
   readonly reason: string;
   readonly agent: string | null;
   readonly model: string | null;
-  readonly effort: string | null;
+  readonly effort: OrcaEffort | (string & {}) | null;
   readonly family: string | null;
   readonly cliVersion?: string | null;
   readonly promptHash?: string | null;

@@ -2,6 +2,7 @@ export { buildOpenCodeGuidancePluginSource, inspectOpenCodePluginSource, OWLGATE
 export { buildPiGuidanceExtensionSource, inspectPiExtensionSource, OWLGATE_PI_EXTENSION_FILENAME, OWLGATE_PI_EXTENSION_MARKER } from "./pi-guidance-extension.js";
 
 export type GuidanceAgentId = "claude" | "antigravity" | "codex" | "opencode" | "pi";
+import { assertNever } from "./assert-never.js";
 import { isPlainObject } from "./utils.js";
 export type GuidanceClient = "claude" | "codex" | "agy" | "opencode" | "pi";
 export type GuidanceEvent = "session_start" | "turn_start";
@@ -66,7 +67,8 @@ export const isActiveOwlgateHookCommand = (cmd: unknown): boolean => typeof cmd 
 export const isRemovedOwlgateHookCommand = (cmd: unknown): boolean => typeof cmd === "string" && cmd.includes(OWLGATE_REMOVED_MARKER);
 export const isAnyOwlgateHookCommand = (cmd: unknown): boolean => isActiveOwlgateHookCommand(cmd) || isRemovedOwlgateHookCommand(cmd);
 
-const cloneJson = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+const isString = (x: unknown): x is string => typeof x === "string";
+const clonePlainObject = (v: Record<string, unknown>): Record<string, unknown> => { const p: unknown = JSON.parse(JSON.stringify(v)); return isPlainObject(p) ? p : {}; };
 const isOwlgateHandler = (h: unknown, pred: (cmd: unknown) => boolean): h is Record<string, unknown> => isPlainObject(h) && pred(h["command"]);
 const groupHas = (g: unknown, pred: (cmd: unknown) => boolean): boolean => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].some((h) => isOwlgateHandler(h, pred));
 const makeCommandHandler = (client: GuidanceClient, event: GuidanceEvent, platform: string, extra?: { readonly launcher?: GuidanceHookLauncher | undefined; readonly statusMessage?: string }): Record<string, unknown> => ({
@@ -82,14 +84,14 @@ export function inspectAntigravityHooks(raw: unknown): { readonly installed: boo
 }
 
 export function mergeAntigravityHooks(raw: unknown, platform: string): Record<string, unknown> {
-  const next = isPlainObject(raw) ? cloneJson(raw) : {};
+  const next = isPlainObject(raw) ? clonePlainObject(raw) : {};
   next[OWLGATE_GUIDANCE_HOOK_KEY] = { SessionStart: [makeCommandHandler("agy", "session_start", platform)], PreInvocation: [makeCommandHandler("agy", "turn_start", platform)] };
   return next;
 }
 
 export function removeAntigravityHooks(raw: unknown): { readonly next: Record<string, unknown>; readonly changed: boolean } {
   if (!isPlainObject(raw)) return { next: {}, changed: false };
-  const next = cloneJson(raw);
+  const next = clonePlainObject(raw);
   if (!(OWLGATE_GUIDANCE_HOOK_KEY in next)) return { next, changed: false };
   delete next[OWLGATE_GUIDANCE_HOOK_KEY];
   return { next, changed: true };
@@ -98,24 +100,24 @@ export function removeAntigravityHooks(raw: unknown): { readonly next: Record<st
 export function inspectClaudeSettingsHooks(raw: unknown): { readonly installed: boolean } {
   if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { installed: false };
   const hooksObj = raw["hooks"];
-  return { installed: HOOK_EVENT_SPECS.every((s) => Array.isArray(hooksObj[s.eventKey]) && (hooksObj[s.eventKey] as unknown[]).some((g) => groupHas(g, isActiveOwlgateHookCommand))) };
+  return { installed: HOOK_EVENT_SPECS.every((s) => { const g = hooksObj[s.eventKey]; return Array.isArray(g) && g.some((item) => groupHas(item, isActiveOwlgateHookCommand)); }) };
 }
 
 export function mergeClaudeSettingsHooks(raw: unknown, platform: string): Record<string, unknown> {
-  const next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  const next = isPlainObject(raw) ? clonePlainObject(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of HOOK_EVENT_SPECS) {
-    const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...(hooksObj[spec.eventKey] as unknown[])] : [];
+    const rawGroups = hooksObj[spec.eventKey], existing: unknown[] = Array.isArray(rawGroups) ? [...rawGroups] : [];
     const newHandler = makeCommandHandler("claude", spec.event, platform);
-    const idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand));
-    if (idx >= 0) {
-      const group = existing[idx] as Record<string, unknown>, updated: unknown[] = [];
+    const idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand)), matched = idx >= 0 ? existing[idx] : undefined;
+    if (isPlainObject(matched)) {
+      const rawHooks = matched["hooks"], updated: unknown[] = [];
       let replaced = false;
-      for (const h of Array.isArray(group["hooks"]) ? (group["hooks"] as unknown[]) : []) {
+      for (const h of Array.isArray(rawHooks) ? rawHooks : []) {
         if (isOwlgateHandler(h, isAnyOwlgateHookCommand)) { if (!replaced) { updated.push(newHandler); replaced = true; } }
         else updated.push(h);
       }
       if (!replaced) updated.push(newHandler);
-      existing[idx] = { ...group, hooks: updated };
+      existing[idx] = { ...matched, hooks: updated };
     } else existing.push({ hooks: [newHandler] });
     hooksObj[spec.eventKey] = existing;
   }
@@ -124,17 +126,19 @@ export function mergeClaudeSettingsHooks(raw: unknown, platform: string): Record
 }
 
 export function removeClaudeSettingsHooks(raw: unknown): { readonly next: Record<string, unknown>; readonly changed: boolean } {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false };
-  const next = cloneJson(raw), hooksObj = next["hooks"] as Record<string, unknown>;
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? clonePlainObject(raw) : {}, changed: false };
+  const next = clonePlainObject(raw), hooksObj = next["hooks"];
+  if (!isPlainObject(hooksObj)) return { next, changed: false };
   let changed = false;
   for (const spec of HOOK_EVENT_SPECS) {
     const groups = hooksObj[spec.eventKey];
     if (!Array.isArray(groups)) continue;
     const filtered: unknown[] = [];
     for (const group of groups) {
-      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) { filtered.push(group); continue; }
-      const orig = group["hooks"] as unknown[], kept = orig.filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
-      if (kept.length !== orig.length) { changed = true; if (kept.length > 0) filtered.push({ ...group, hooks: kept }); }
+      const rawHooks = isPlainObject(group) ? group["hooks"] : null;
+      if (!isPlainObject(group) || !Array.isArray(rawHooks)) { filtered.push(group); continue; }
+      const kept = rawHooks.filter((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand));
+      if (kept.length !== rawHooks.length) { changed = true; if (kept.length > 0) filtered.push({ ...group, hooks: kept }); }
       else filtered.push(group);
     }
     if (filtered.length === 0) delete hooksObj[spec.eventKey]; else hooksObj[spec.eventKey] = filtered;
@@ -171,8 +175,9 @@ export function inspectCodexHooks(raw: unknown): { readonly installed: boolean; 
     if (!Array.isArray(groups)) continue;
     let found = false;
     groups.forEach((g, groupIdx) => {
-      if (!isPlainObject(g) || !Array.isArray(g["hooks"])) return;
-      (g["hooks"] as unknown[]).forEach((h, hookIdx) => {
+      const groupHooks = isPlainObject(g) ? g["hooks"] : null;
+      if (!isPlainObject(g) || !Array.isArray(groupHooks)) return;
+      groupHooks.forEach((h, hookIdx) => {
         if (isOwlgateHandler(h, isActiveOwlgateHookCommand)) {
           slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, g, h) });
           found = true;
@@ -185,29 +190,30 @@ export function inspectCodexHooks(raw: unknown): { readonly installed: boolean; 
 }
 
 export function mergeCodexHooksWithSlots(raw: unknown, platform: string, launcher?: GuidanceHookLauncher): { readonly next: Record<string, unknown>; readonly slots: readonly CodexHookSlot[] } {
-  const slots: CodexHookSlot[] = [], next = isPlainObject(raw) ? cloneJson(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
+  const slots: CodexHookSlot[] = [], next = isPlainObject(raw) ? clonePlainObject(raw) : {}, hooksObj = isPlainObject(next["hooks"]) ? { ...next["hooks"] } : {};
   for (const spec of HOOK_EVENT_SPECS) {
-    const existing = Array.isArray(hooksObj[spec.eventKey]) ? [...(hooksObj[spec.eventKey] as unknown[])] : [];
+    const rawGroups = hooksObj[spec.eventKey], existing: unknown[] = Array.isArray(rawGroups) ? [...rawGroups] : [];
     const newHandler = makeCommandHandler("codex", spec.event, platform, { launcher, statusMessage: "OwlGate guidance" });
-    const idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand));
-    let groupIdx: number, hookIdx: number;
-    if (idx >= 0) {
-      const group = existing[idx] as Record<string, unknown>, orig = Array.isArray(group["hooks"]) ? [...(group["hooks"] as unknown[])] : [];
+    const idx = existing.findIndex((g) => groupHas(g, isAnyOwlgateHookCommand)), matched = idx >= 0 ? existing[idx] : undefined;
+    let groupIdx: number, hookIdx: number, targetGroup: Record<string, unknown>;
+    if (isPlainObject(matched)) {
+      const rawHooks = matched["hooks"], orig: unknown[] = Array.isArray(rawHooks) ? [...rawHooks] : [];
       const activeIdx = orig.findIndex((h) => isOwlgateHandler(h, isActiveOwlgateHookCommand));
       const targetIdx = activeIdx >= 0 ? activeIdx : orig.findIndex((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
       if (targetIdx >= 0) { orig[targetIdx] = newHandler; hookIdx = targetIdx; } else { orig.push(newHandler); hookIdx = orig.length - 1; }
-      existing[idx] = { ...group, hooks: orig }; groupIdx = idx;
-    } else { existing.push({ hooks: [newHandler] }); groupIdx = existing.length - 1; hookIdx = 0; }
+      targetGroup = { ...matched, hooks: orig }; existing[idx] = targetGroup; groupIdx = idx;
+    } else { targetGroup = { hooks: [newHandler] }; existing.push(targetGroup); groupIdx = existing.length - 1; hookIdx = 0; }
     hooksObj[spec.eventKey] = existing;
-    slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, existing[groupIdx] as Record<string, unknown>, newHandler) });
+    slots.push({ eventKey: spec.eventKey, trustEvent: spec.trustEvent, groupIdx, hookIdx, identity: codexHookIdentity(spec.trustEvent, targetGroup, newHandler) });
   }
   next["hooks"] = hooksObj;
   return { next, slots };
 }
 
 export function removeCodexHooks(raw: unknown, platform: string): { readonly next: Record<string, unknown>; readonly changed: boolean; readonly preservedInertSlots: number } {
-  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? cloneJson(raw) : {}, changed: false, preservedInertSlots: 0 };
-  const next = cloneJson(raw), hooksObj = next["hooks"] as Record<string, unknown>;
+  if (!isPlainObject(raw) || !isPlainObject(raw["hooks"])) return { next: isPlainObject(raw) ? clonePlainObject(raw) : {}, changed: false, preservedInertSlots: 0 };
+  const next = clonePlainObject(raw), hooksObj = next["hooks"];
+  if (!isPlainObject(hooksObj)) return { next, changed: false, preservedInertSlots: 0 };
   let changed = false, preservedInertSlots = 0;
   const inertHandler = { type: "command", command: platform === "win32" ? CODEX_INERT_CMD_WIN32 : CODEX_INERT_CMD_POSIX, timeout: 1, statusMessage: "OwlGate guidance (removed)" };
   for (const spec of HOOK_EVENT_SPECS) {
@@ -215,10 +221,10 @@ export function removeCodexHooks(raw: unknown, platform: string): { readonly nex
     if (!Array.isArray(groups)) continue;
     const arr = [...groups];
     for (let i = 0; i < arr.length; i++) {
-      const group = arr[i];
-      if (!isPlainObject(group) || !Array.isArray(group["hooks"])) continue;
+      const group = arr[i], rawHooks = isPlainObject(group) ? group["hooks"] : null;
+      if (!isPlainObject(group) || !Array.isArray(rawHooks)) continue;
       let mutated = false;
-      const updated = (group["hooks"] as unknown[]).map((h) => (isOwlgateHandler(h, isActiveOwlgateHookCommand) ? ((changed = mutated = true), { ...inertHandler }) : h));
+      const updated = rawHooks.map((h) => (isOwlgateHandler(h, isActiveOwlgateHookCommand) ? ((changed = mutated = true), { ...inertHandler }) : h));
       if (updated.some((h) => !isOwlgateHandler(h, isAnyOwlgateHookCommand))) {
         while (updated.length > 0 && isOwlgateHandler(updated[updated.length - 1], isRemovedOwlgateHookCommand)) { updated.pop(); changed = mutated = true; }
       }
@@ -226,7 +232,7 @@ export function removeCodexHooks(raw: unknown, platform: string): { readonly nex
     }
     const isInertOnly = (g: unknown) => isPlainObject(g) && Array.isArray(g["hooks"]) && g["hooks"].length > 0 && g["hooks"].every((h) => isOwlgateHandler(h, isRemovedOwlgateHookCommand));
     while (arr.length > 0 && isInertOnly(arr[arr.length - 1])) { arr.pop(); changed = true; }
-    for (const g of arr) if (isPlainObject(g) && Array.isArray(g["hooks"])) for (const h of g["hooks"] as unknown[]) if (isOwlgateHandler(h, isRemovedOwlgateHookCommand)) preservedInertSlots += 1;
+    for (const g of arr) { const gh = isPlainObject(g) ? g["hooks"] : null; if (Array.isArray(gh)) for (const h of gh) if (isOwlgateHandler(h, isRemovedOwlgateHookCommand)) preservedInertSlots += 1; }
     if (arr.length === 0) delete hooksObj[spec.eventKey]; else hooksObj[spec.eventKey] = arr;
   }
   return { next, changed, preservedInertSlots };
@@ -272,11 +278,12 @@ export function parseCodexHookTrustState(tomlText: string): ReadonlyMap<string, 
 
 export function formatCodexTrustReceipt(r: CodexTrustReceipt): string[] {
   const lines: string[] = [], allDisabled = r.disabled.length > 0 && r.confirmed.length === 0 && r.unresolved.length === 0 && r.persistedOnly.length === 0;
-  if (r.state === "granted") lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`);
-  else if (r.state === "unchanged" && !allDisabled) lines.push("Codex hooks already trusted");
-  else if (r.state === "skipped") lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`);
-  else if (r.state === "unconfirmed") {
-    lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`));
+  switch (r.state) {
+    case "granted": lines.push(`Codex hooks auto-trusted${r.configPath ? `: ${r.configPath}` : ""}`); break;
+    case "unchanged": if (!allDisabled) lines.push("Codex hooks already trusted"); break;
+    case "skipped": lines.push(`Codex auto-trust skipped (${r.reason ?? "unknown reason"}); run /hooks in Codex to confirm trust`); break;
+    case "unconfirmed": lines.push(`Codex auto-trust unconfirmed (${r.reason ?? "re-check failed"}); run /hooks in Codex to inspect`, ...r.persistedOnly.map((k) => `  written but unconfirmed: ${k}`), ...r.unresolved.map((k) => `  unconfirmed: ${k}`)); break;
+    default: assertNever(r.state, "unexpected CodexTrustReceipt.state");
   }
   for (const k of r.disabled) lines.push(`Codex hook explicitly disabled (not auto-enabled): ${k}`);
   return lines;
@@ -286,7 +293,7 @@ export function parseCodexTrustReceipt(raw: unknown): CodexTrustReceipt | null {
   if (!isPlainObject(raw)) return null;
   const state = raw["state"];
   if (state !== "skipped" && state !== "unchanged" && state !== "granted" && state !== "unconfirmed") return null;
-  const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
+  const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(isString) ? v : null);
   const confirmed = strs(raw["confirmed"]), disabled = strs(raw["disabled"]), unresolved = strs(raw["unresolved"]), persistedOnly = strs(raw["persistedOnly"]);
   if (!confirmed || !disabled || !unresolved || !persistedOnly) return null;
   return { state, ...(typeof raw["reason"] === "string" ? { reason: raw["reason"] } : {}), ...(typeof raw["configPath"] === "string" ? { configPath: raw["configPath"] } : {}), confirmed, disabled, unresolved, persistedOnly };
@@ -334,10 +341,10 @@ export function summarizeAgentGuidanceStatus(input: { readonly id: string; reado
   if (!isSupportedGuidanceAgent(id)) return mk("unsupported", "Auto-guidance is not supported for this agent yet (use the global owlgate skill and push guard)", null, { supported: false, actionHintCode: null });
   const installed = paths.filter((p) => p.installed).length;
   if (paths.length === 0 || installed === 0) return mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`, { actionHintCode: "install", actionHintParams: { id } });
-  if (installed < paths.length) return mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Click "Repair" or run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } });
+  if (installed < paths.length) return mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } });
   if (id === "codex" && paths.some((p) => p.disabled === true)) return mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook", { actionHintCode: "disabled_by_user" });
   if (id === "codex" && paths.some((p) => p.trusted === false)) return mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook", { actionHintCode: "needs_trust" });
-  if (!input.guidanceEnabled) return mk("paused_by_switch", "Hook installed, but global guidance switch is off", 'Enable "Auto guidance" or run owlgate guidance on', { actionHintCode: "paused_by_switch" });
+  if (!input.guidanceEnabled) return mk("paused_by_switch", "Hook installed, but global guidance switch is off", "Run owlgate guidance on", { actionHintCode: "paused_by_switch" });
   return mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null, { actionHintCode: null });
 }
 
@@ -358,7 +365,13 @@ export const buildUnreviewedCommitsReminderText = (branch: string | null, headSh
 
 export function formatHookRemindOutput(client: GuidanceClient, event: GuidanceEvent, text: string | null): string {
   if (!text?.trim()) return "{}\n";
-  if (client === "opencode" || client === "pi") return `${JSON.stringify({ text })}\n`;
-  if (client === "agy") return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }], ...(event === "session_start" ? {} : { terminationBehavior: "" }) })}\n`;
-  return `${JSON.stringify({ hookSpecificOutput: { hookEventName: event === "session_start" ? "SessionStart" : "UserPromptSubmit", additionalContext: text } })}\n`;
+  switch (client) {
+    case "opencode": case "pi": return `${JSON.stringify({ text })}\n`;
+    case "agy": return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }], ...(event === "session_start" ? {} : { terminationBehavior: "" }) })}\n`;
+    case "claude": case "codex": {
+      const hookEventName = event === "session_start" ? "SessionStart" : event === "turn_start" ? "UserPromptSubmit" : assertNever(event, "unexpected GuidanceEvent");
+      return `${JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: text } })}\n`;
+    }
+    default: return assertNever(client, "unexpected GuidanceClient");
+  }
 }
