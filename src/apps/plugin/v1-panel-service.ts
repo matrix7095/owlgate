@@ -24,7 +24,7 @@ import type { OrcaAgentQuotaSnapshot, OrcaWorktreeAgent } from "../../ports/orca
 import type { DelegationDecisionRecord } from "../../ports/store.js";
 import { resolvePolicyDiffForRange } from "../shared/git-policy-ref.js";
 import { syncAndResolveDelegationSync } from "../shared/delegation-state.js";
-import { loadWorktreeBadgeConfig } from "../cli/worktree-badge-service.js";
+import { loadWorktreeBadgeConfig } from "../shared/worktree-badge-service.js";
 import { collapseWorktreesToProjects, enrichProjectsWithWorktrees, listModelsViaOrca, listWorktreeAgentsAsync, normRepoPathKey, PLUGIN_VERSION, reconcileActiveRepoIntoProjects, resolveLocalCliPath, type ModelOptionView, type RepoOptionView } from "./orca-env.js";
 import type { DiagnosticLogEntry, HostTimingSnapshot } from "./diagnostics.js";
 import { callHost } from "./host-rpc.js";

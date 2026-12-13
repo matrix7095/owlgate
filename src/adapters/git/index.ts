@@ -278,10 +278,7 @@ export function resolvePrimaryRepoRoot(repoRoot: string): string | null {
   } catch { return null; }
 }
 
-export interface CheckoutRootInspection {
-  readonly linkedPrimary: string | null;
-  readonly effectivePrimary: string | null;
-}
+export interface CheckoutRootInspection { readonly linkedPrimary: string | null; readonly effectivePrimary: string | null }
 
 export function inspectCheckoutRoots(checkoutPath: string): CheckoutRootInspection {
   try {
