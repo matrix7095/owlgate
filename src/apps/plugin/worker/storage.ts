@@ -4,7 +4,7 @@ import { deriveStatusBarUpdate } from "../host-capabilities.js";
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import { m } from "../i18n/index.js";
-import { compareSemver, normRepoPathKey, PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView } from "../orca-env.js";
+import { compareSemver, normRepoPathKey, normalizeVersion, PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView } from "../orca-env.js";
 import type { PolicyScope } from "../policy-scope-store.js";
 import { AGENT_LABELS as LOCAL_AGENT_NAMES, isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
 import {
@@ -127,9 +127,21 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
   const ensureCacheHydrated = (): Promise<void> =>
     (ctx.state.cacheHydratePromise ??= (async () => {
       try {
-        const [storedSnaps, storedModels, storedWtIndex, storedScoped, storedGuidance] = await Promise.all(
-          [STORAGE.snapshot, STORAGE.model, STORAGE.wtIndex, STORAGE.scopedPolicy, STORAGE.guidance].map((k) => ctx.orca.storage.get(k).catch(() => null)),
+        const [storedSnaps, storedModels, storedWtIndex, storedScoped, storedGuidance, storedAutoUpdate, storedLatestRelease] = await Promise.all(
+          [
+            STORAGE.snapshot, STORAGE.model, STORAGE.wtIndex, STORAGE.scopedPolicy, STORAGE.guidance,
+            STORAGE.cliAutoUpdate, STORAGE.latestReleaseCache,
+          ].map((k) => ctx.orca.storage.get(k).catch(() => null)),
         );
+        if (!ctx.state.cliAutoUpdateExplicitlySet && typeof storedAutoUpdate === "boolean") {
+          ctx.state.cliAutoUpdateEnabled = storedAutoUpdate;
+        }
+        if (isObj(storedLatestRelease)) {
+          const ver = typeof storedLatestRelease["version"] === "string" ? normalizeVersion(storedLatestRelease["version"]) : null;
+          const checkedAt = typeof storedLatestRelease["checkedAtMs"] === "number" && Number.isFinite(storedLatestRelease["checkedAtMs"]) ? storedLatestRelease["checkedAtMs"] : null;
+          if (ver && !ctx.state.latestRemoteVersion) ctx.state.latestRemoteVersion = ver;
+          if (checkedAt !== null && ctx.state.latestRemoteCheckedAtMs === null) ctx.state.latestRemoteCheckedAtMs = checkedAt;
+        }
         ctx.wtIdx.hydrate(storedWtIndex);
         eachObj(storedSnaps, (hostId, raw) => {
           const s = raw as Partial<V1PanelSnapshot>;

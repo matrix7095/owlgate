@@ -14,7 +14,7 @@ import {
   changePanelLocale, checkHostCliUpdate, copyTextWithNotice, grantDelegationLease,
   handleJump, handleOpenFindingFile, installHostCli, makeConfigSaveCtx, pingActiveHost,
   reviewDelegationDecision, revokeDelegationLease, saveScriptDemo, testDelegationScript,
-  toggleHostPaused, toggleWorktreeBadge,
+  toggleCliAutoUpdate, toggleHostPaused, toggleWorktreeBadge, updateOwlGatePlugin,
 } from "./panel/panel-actions.js";
 import { applyPassiveWorktree, initPanel, switchHost, syncFollowWorkspaceNow } from "./panel/panel-host-sync.js";
 import {
@@ -395,6 +395,8 @@ export default function Panel() {
                 onChangeLocale={changePanelLocale}
                 onInstallCli={(opts) => installHostCli(repoPath, locale, opts)}
                 onCheckUpdate={() => checkHostCliUpdate(repoPath, locale)}
+                onToggleCliAutoUpdate={(checked) => toggleCliAutoUpdate(checked, repoPath, locale)}
+                onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
                 onReloadDiagnostics={loadDiagnostics}
                 onCopyText={(t, ok) => copyTextWithNotice(t, ok, locale)}
                 setNotice={(n) => set(noticeAtom, n)}
@@ -439,6 +441,7 @@ export default function Panel() {
         onSaveConfig={() => { if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(saveCtx, draftCheck.patch, activePol, m.notice_saved({}, lo)); }}
         onDiscardConfig={() => { const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}
         onInstallCli={() => installHostCli(repoPath, locale)}
+        onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}
         onToggleLeaseDrawer={() => { const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}

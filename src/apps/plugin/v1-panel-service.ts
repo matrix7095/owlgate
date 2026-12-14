@@ -162,11 +162,33 @@ export interface PolicyTestView {
   readonly ok: boolean; readonly action?: string; readonly ruleIndex?: number | null; readonly reason?: string;
   readonly agent?: string; readonly model?: string; readonly effort?: string; readonly family?: string; readonly crossFamily?: boolean | null; readonly error?: string;
 }
+export interface CliAutoUpdateView {
+  readonly enabled: boolean;
+  readonly envDisabled?: boolean;
+  readonly status?: "idle" | "syncing" | "deferred_busy" | "skipped_unmanaged" | "tripped";
+  readonly detail?: string;
+}
+export interface PluginUpdateView {
+  readonly latestVersion: string;
+  readonly updateAvailable: boolean;
+  readonly pluginKey?: string | null;
+  readonly isDevInstall?: boolean;
+  readonly command: string;
+  readonly approvalCommand?: string;
+}
+export interface V1UpdatePluginResult extends V1ActionResult {
+  readonly status?: "updated" | "up_to_date" | "approval_required" | "dev_install" | "unsupported" | "error";
+  readonly pluginKey?: string;
+  readonly command?: string;
+  readonly approvalCommand?: string;
+}
 export interface V1PanelSnapshot {
   readonly timelineSyncedAt?: string;
   readonly hostId: string; readonly hosts: readonly HostOptionView[]; readonly repos: readonly RepoOptionView[];
   readonly hiddenRepoPaths?: readonly string[]; readonly repoRoot: string | null; readonly pluginVersion: string;
   readonly cliVersion: string | null; readonly cliMissing: boolean; readonly cliUpdateAvailable: boolean;
+  readonly cliAutoUpdate?: CliAutoUpdateView;
+  readonly pluginUpdate?: PluginUpdateView;
   readonly localCliPath?: string | null; readonly connection?: string | null; readonly presence: "online" | "resting";
   readonly delegation?: DelegationSnapshotView;
   readonly paused: boolean; readonly worktreeBadge?: WorktreeBadgeConfig; readonly hostError?: string | null; readonly pipelines: readonly WorktreePipelineView[];

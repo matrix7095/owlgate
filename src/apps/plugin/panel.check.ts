@@ -245,6 +245,8 @@ const baseRequests = (snap: V1PanelSnapshot, en = false, extra: Record<string, u
     "v1.pause.set": act(en ? "Dispatch state updated" : "已更新派发状态"),
     "v1.worktreeBadge.set": act(en ? "Worktree badge updated" : "已更新工作区状态图标"),
     "v1.installCli": act(en ? "CLI updated" : "CLI 已更新"),
+    "v1.cliAutoUpdate.set": act(en ? "CLI auto-update updated" : "已更新自动更新 CLI 开关"),
+    "v1.updatePlugin": { ok: true, status: "updated", pluginKey: "owlgate", command: "orca plugin update owlgate", message: en ? "Plugin update finished; reloading OwlGate…" : "插件更新完成，正在重载 OwlGate…" },
     "v1.checkUpdate": { ...act(en ? "Already up to date" : "当前已是最新版本"), latestVersion: snap.pluginVersion, currentVersion: snap.cliVersion, updateAvailable: snap.cliUpdateAvailable },
     "diagnostics.list": {
       entries: [

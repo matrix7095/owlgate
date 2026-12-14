@@ -19,8 +19,9 @@ export {
   invalidatePairedEnvRepos,
 } from "./orca-env/state.js";
 export {
-  copyToSystemClipboard, ensureLocalCliAutoInstalled, fetchLatestReleaseTag, listInstalledOrcaAgentsAsync,
-  repairStaleManagedLocalCliShim, resolveLocalCliPath, resolveOrcaExecSpec, withHappyEyeballsEnv,
+  copyToSystemClipboard, ensureLocalCliAutoInstalled, fetchLatestReleaseTag, inspectLocalOwlGatePluginAsync,
+  listInstalledOrcaAgentsAsync, repairStaleManagedLocalCliShim, resolveLocalCliPath, resolveOrcaExecSpec,
+  updateLocalOwlGatePluginAsync, withHappyEyeballsEnv,
 } from "./orca-env/local-cli.js";
 export {
   discoverOrcaCliHostsAsync, environmentsConfigFingerprint, mergeOrcaEnvironmentsIntoHosts,

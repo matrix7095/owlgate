@@ -1,9 +1,13 @@
 import { execFile, spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveOrcaCliBin } from "../../../adapters/orca-cli/index.js";
 import { compareSemver, isPlainObject } from "../../../kernel/utils.js";
+import {
+  parseInstalledOwlGatePlugin, parsePluginUpdateOutcome,
+  type InstalledOwlGatePlugin, type PluginUpdateOutcome,
+} from "../worker/cli-auto-update.js";
 import { activeExecControllers, envState, normalizeWinPath, resolvePluginRoot } from "./state.js";
 import {
   DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, ORCA_PLUGINS_DIR_RE, RELEASE_TAG_RE,
@@ -118,8 +122,15 @@ export function ensureLocalCliAutoInstalled(
       ? `@echo off\r\n${WIN_SHIM_MARKER}\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${nodeExec}" "${entry}" %*\r\n`
       : `#!/bin/sh\n${UNIX_SHIM_MARKER}\nELECTRON_RUN_AS_NODE=1 exec ${q(nodeExec)} ${q(entry)} "$@"\n`;
     if (existing.exists && existing.content === desired) return { installedPath: shimPath, created: false };
-    if (isWin) writeFileSync(shimPath, desired, "utf8");
-    else { writeFileSync(shimPath, desired, { encoding: "utf8", mode: 0o755 }); chmodSync(shimPath, 0o755); }
+    const tmpPath = join(localShimDir(homeDir, platform), `.owlgate-shim-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
+    try {
+      if (isWin) writeFileSync(tmpPath, desired, "utf8");
+      else { writeFileSync(tmpPath, desired, { encoding: "utf8", mode: 0o755 }); chmodSync(tmpPath, 0o755); }
+      renameSync(tmpPath, shimPath);
+    } catch (writeErr) {
+      try { rmSync(tmpPath, { force: true }); } catch {}
+      throw writeErr;
+    }
     return { installedPath: shimPath, created: true };
   } catch (err) {
     return { installedPath: null, created: false, error: err instanceof Error ? err.message : String(err) };
@@ -269,3 +280,41 @@ export function extractExecErrorDetail(err: unknown): string {
 
 export const runOrcaJsonAsync = async (orcaBin: string, args: readonly string[], timeoutMs: number): Promise<Record<string, unknown>> =>
   JSON.parse((await execFileAsync(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout) as Record<string, unknown>;
+
+function execOrcaUnboundAsync(
+  file: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  const spec = resolveOrcaExecSpec(file, args);
+  return new Promise((res) => {
+    const child = execFile(spec.file, [...spec.args], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: spec.env, timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      const code = err && typeof (err as { code?: unknown }).code === "number"
+        ? ((err as { code: number }).code)
+        : err ? 1 : 0;
+      res({ exitCode: code, stdout: String(stdout ?? ""), stderr: String(stderr ?? (err && !stdout ? err.message : "")) });
+    });
+    child.stdin?.end();
+  });
+}
+
+export async function inspectLocalOwlGatePluginAsync(orcaBin = resolveOrcaCliBin()): Promise<InstalledOwlGatePlugin | null> {
+  try {
+    const res = await execOrcaUnboundAsync(orcaBin, ["plugin", "list", "--environment", "local", "--json"], 8_000);
+    if (res.exitCode !== 0 || !res.stdout.trim().startsWith("{")) return null;
+    const parsed: unknown = JSON.parse(res.stdout);
+    if (!isPlainObject(parsed) || parsed["ok"] === false) return null;
+    return parseInstalledOwlGatePlugin(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export async function updateLocalOwlGatePluginAsync(
+  pluginKey: string,
+  orcaBin = resolveOrcaCliBin(),
+): Promise<PluginUpdateOutcome> {
+  const cleanKey = pluginKey.trim();
+  const res = await execOrcaUnboundAsync(orcaBin, ["plugin", "update", cleanKey, "--environment", "local", "--json"], 60_000);
+  return parsePluginUpdateOutcome(res.exitCode, res.stdout, res.stderr, cleanKey);
+}

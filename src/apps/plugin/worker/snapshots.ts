@@ -1,11 +1,12 @@
 import { parseHostKey } from "../host-key.js";
 import { m } from "../i18n/index.js";
-import { invalidatePairedEnvRepos, normRepoPathKey, PLUGIN_VERSION, resolveLocalCliPath } from "../orca-env.js";
+import { compareSemver, invalidatePairedEnvRepos, normRepoPathKey, PLUGIN_VERSION, resolveLocalCliPath } from "../orca-env.js";
 import { loadLocalScopedPolicy, type PolicyScope } from "../policy-scope-store.js";
 import { buildPairedEnvSnapshot, loadRemoteScopedPolicy } from "../remote-host-service.js";
 import {
-  buildV1PanelSnapshot, emptyPolicySummary, type V1PanelSnapshot, type V1WorkspaceHostResponse,
+  buildV1PanelSnapshot, emptyPolicySummary, type PluginUpdateView, type V1PanelSnapshot, type V1WorkspaceHostResponse,
 } from "../v1-panel-service.js";
+import { deriveCliAutoUpdateHostState } from "./cli-auto-update.js";
 import {
   FAIL_COOLDOWN_MS, MAX_FAIL_BACKOFF_MS, MODEL_TTL_MS, REMOTE_BG_STATUS_COOLDOWN_MS,
   type GoodSnapEntry, type WorkerContext, type WorkerSnapshotHelpers,
@@ -16,12 +17,45 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   const decorateSnapshot = (snap: V1PanelSnapshot, persist = true, updateStatusBar = persist): V1PanelSnapshot => {
     ctx.storage.recordRepoOverride(snap.hostId, snap.repoRoot, snap.policy);
     const ovMap = ctx.repoOverrideByHost.get(snap.hostId), cm = ctx.modelCacheByHost.get(snap.hostId);
+    const autoHostState = deriveCliAutoUpdateHostState(
+      ctx.cliAutoUpdateBreakerByHost.get(snap.hostId),
+      PLUGIN_VERSION,
+      ctx.inFlightCliInstall.has(snap.hostId),
+      ctx.cliAutoUpdateDeferredHosts.has(snap.hostId),
+    );
+    const cliAutoUpdate = {
+      enabled: !ctx.state.cliAutoUpdateEnvDisabled && ctx.state.cliAutoUpdateEnabled,
+      ...(ctx.state.cliAutoUpdateEnvDisabled ? { envDisabled: true } : {}),
+      status: autoHostState.status,
+      ...(autoHostState.detail ? { detail: autoHostState.detail } : {}),
+    };
+    const newerCliVer = !snap.cliMissing && snap.cliVersion && compareSemver(snap.cliVersion, PLUGIN_VERSION) > 0 ? snap.cliVersion : null;
+    const remoteLatestVer = ctx.state.latestRemoteVersion && compareSemver(ctx.state.latestRemoteVersion, PLUGIN_VERSION) > 0 ? ctx.state.latestRemoteVersion : null;
+    const pluginTargetVer =
+      newerCliVer && remoteLatestVer
+        ? (compareSemver(remoteLatestVer, newerCliVer) >= 0 ? remoteLatestVer : newerCliVer)
+        : (remoteLatestVer ?? newerCliVer);
+    const pluginUpdate: PluginUpdateView | undefined = pluginTargetVer
+      ? (() => {
+          const pluginKey = ctx.state.installedPluginInfo?.key ?? "owlgate";
+          return {
+            latestVersion: pluginTargetVer,
+            updateAvailable: true,
+            pluginKey,
+            ...(ctx.state.installedPluginInfo?.isDev ? { isDevInstall: true } : {}),
+            command: `orca plugin update ${pluginKey}`,
+            ...(ctx.state.pluginApprovalCommand ? { approvalCommand: ctx.state.pluginApprovalCommand } : {}),
+          };
+        })()
+      : undefined;
     const decorated: V1PanelSnapshot = {
       ...snap,
       pluginVersion: PLUGIN_VERSION,
       repos: ovMap ? snap.repos.map((r) => (r.hasOverride === undefined && ovMap.has(r.path) ? { ...r, hasOverride: ovMap.get(r.path)! } : r)) : snap.repos,
       cliUpdateAvailable: isCliOutdated(snap.cliVersion, snap.cliMissing)
         || Boolean(!snap.cliMissing && !snap.dataStale && snap.hostError && snap.cliUpdateAvailable),
+      cliAutoUpdate,
+      ...(pluginUpdate ? { pluginUpdate } : {}),
       localCliPath: snap.localCliPath ?? (snap.hostId === "local" ? resolveLocalCliPath() : null),
       connection: snap.connection ?? ctx.storage.describeHostConnection(snap.hostId),
       connectionStats: ctx.storage.buildConnectionStats(snap.hostId, snap.hosts, snap),
@@ -128,7 +162,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   const fetchSnapshotForHost = async (
     targetHost: string,
     parsed: ReturnType<typeof parseHostKey>,
-    req: { readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number },
+    req: { readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number; readonly skipAutoSync?: boolean },
     fetchSeq: number,
   ): Promise<V1PanelSnapshot> => {
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
@@ -187,10 +221,14 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       snap = decorateSnapshot(rawSnap, latestNow);
     }
     ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: snap.hostError ?? `pipelines=${snap.pipelines.length} cli=${snap.cliVersion ?? "missing"}` });
+    if (latestNow && !req.skipAutoSync) {
+      const reachable = Boolean(!failed || (rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale));
+      ctx.maybeTriggerCliAutoUpdate(targetHost, snap, { reachable });
+    }
     return snap;
   };
 
-  const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number }): Promise<V1PanelSnapshot> => {
+  const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
     if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     const entryLocalWsSeq = ctx.state.localWorkspaceSeq;
     const targetHost = req.updateActiveHost ? ctx.storage.setActiveHost(req.hostId, req.repoRoot) : ctx.resolveTargetHost(req.hostId);
@@ -297,8 +335,13 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     return runFetch(dedupeKey, Boolean(req.force));
   };
 
-  const refreshAndPost = async (hostId: string, repoRoot?: string | null): Promise<V1PanelSnapshot> => {
-    const snapshot = await buildSnapshotForHost({ hostId, ...(repoRoot !== undefined ? { repoRoot } : {}), force: true });
+  const refreshAndPost = async (hostId: string, repoRoot?: string | null, opts?: { readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
+    const snapshot = await buildSnapshotForHost({
+      hostId,
+      ...(repoRoot !== undefined ? { repoRoot } : {}),
+      ...(opts?.skipAutoSync ? { skipAutoSync: true } : {}),
+      force: true,
+    });
     ctx.orca.panels.post("v1.snapshot.updated", snapshot);
     return snapshot;
   };

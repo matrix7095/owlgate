@@ -9,12 +9,12 @@ import { detectRuntimeLocale, isLocalePreference, m, resolveLocale, type LocaleP
 import { compareSemver, normalizeVersion, PLUGIN_VERSION } from "../orca-env.js";
 import { flipGuidanceStatusEnabled } from "../policy-utils.js";
 import {
-  defaultRunRemote, installRemoteCli, loadRemoteGuidanceStatus, loadRemoteQuotas, runRemoteGuidanceAction,
+  defaultRunRemote, loadRemoteGuidanceStatus, loadRemoteQuotas, runRemoteGuidanceAction,
 } from "../remote-host-service.js";
 import type {
   V1ActionResult, V1CheckUpdateResponse, V1DiagnosticsExportResponse, V1DiagnosticsListResponse,
   V1GuidanceActionResponse, V1GuidanceStatusResponse, V1ModelsListResponse, V1PanelSnapshot,
-  V1PingResult, V1QuotasListResponse, V1WorkspaceHostResponse,
+  V1PingResult, V1QuotasListResponse, V1UpdatePluginResult, V1WorkspaceHostResponse,
 } from "../v1-panel-service.js";
 import { DIAG_COPY_MAX_CHARS, GUIDANCE_TTL_MS, QUOTA_TTL_MS, STORAGE, type WorkerContext } from "./types.js";
 import { errText, formatLocalizedGuidanceActionMessage, withLocalStore } from "./utils.js";
@@ -202,26 +202,142 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
 
   ctx.on<{ readonly hostId?: string; readonly reinstall?: boolean; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.installCli", async (req) => {
     const locale = ctx.reqLocale(req);
-    const targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost), startedAt = Date.now();
-    if (parsed.kind === "local") {
-      const inst = ctx.installLocalCliFn();
-      ctx.storage.logDiag({ level: inst.installedPath ? "info" : "error", event: "v1.installCli", hostId: "local", durationMs: Date.now() - startedAt, detail: inst.installedPath ? `local cli ready at ${inst.installedPath}` : (inst.error ?? "install failed") });
-      if (!inst.installedPath) return { ok: false, error: inst.error ?? m.worker_cli_install_failed({}, ctx.lo(locale)) };
-      const snapshot = await ctx.snapshots.buildSnapshotForHost({ hostId: "local", ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
-      return { ok: true, message: inst.preserved ? m.worker_cli_preserved({ path: inst.installedPath }, ctx.lo(locale)) : m.worker_cli_ready({ path: inst.installedPath }, ctx.lo(locale)), snapshot };
+    const targetHost = ctx.resolveTargetHost(req?.hostId);
+    ctx.cliAutoUpdateBreakerByHost.delete(targetHost);
+    ctx.cliAutoUpdateDeferredHosts.delete(targetHost);
+    return ctx.runInstallCliSingleflight(targetHost, {
+      ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}),
+      locale,
+      trigger: "manual",
+    });
+  });
+
+  ctx.on<{ readonly enabled?: boolean; readonly hostId?: string; readonly locale?: SupportedLocale }, V1ActionResult>("v1.cliAutoUpdate.set", async (req) => {
+    const locale = ctx.reqLocale(req);
+    const targetHost = ctx.resolveTargetHost(req?.hostId);
+    if (ctx.state.cliAutoUpdateEnvDisabled) {
+      return { ok: false, error: m.worker_cli_auto_update_env_disabled({}, ctx.lo(locale)) };
     }
-    const res = await installRemoteCli(parsed.envName, ctx.hosts.remoteOpsFor(locale));
-    ctx.storage.logDiag({ level: res.ok ? "info" : "error", event: "v1.installCli", hostId: targetHost, durationMs: Date.now() - startedAt, detail: `v${PLUGIN_VERSION}: ${res.message}` });
-    if (!res.ok) return { ok: false, error: res.message };
-    if (Date.now() - startedAt >= 85_000) { void ctx.snapshots.refreshAndPost(targetHost, req?.repoRoot).catch(() => {}); return { ok: true, message: res.message }; }
-    return { ok: true, message: res.message, snapshot: await ctx.snapshots.refreshAndPost(targetHost, req?.repoRoot) };
+    const enabled = Boolean(req?.enabled);
+    ctx.state.cliAutoUpdateExplicitlySet = true;
+    ctx.state.cliAutoUpdateEnabled = enabled;
+    await ctx.orca.storage.set(STORAGE.cliAutoUpdate, enabled).catch(() => {});
+    if (enabled) {
+      for (const [h, b] of ctx.cliAutoUpdateBreakerByHost) {
+        if (b.targetVersion === PLUGIN_VERSION) ctx.cliAutoUpdateBreakerByHost.delete(h);
+      }
+      if (ctx.repairLocalCliShimFn) {
+        try {
+          const res = ctx.repairLocalCliShimFn();
+          if (res.repaired) ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: `repaired stale managed shim at ${res.installedPath ?? "default"}` });
+        } catch (err) {
+          ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) });
+        }
+      }
+    } else {
+      ctx.cliAutoUpdateDeferredHosts.clear();
+    }
+    ctx.storage.logDiag({ level: "info", event: "v1.cliAutoUpdate.set", hostId: targetHost, detail: `enabled=${String(enabled)}` });
+    const prevSnap = ctx.lastSnapshotByHost.get(targetHost) ?? ctx.goodHostSnap.get(targetHost)?.snap ?? null;
+    const snapshot = prevSnap ? ctx.snapshots.decorateSnapshot(prevSnap, false, false) : undefined;
+    if (snapshot) {
+      if (ctx.state.activeHostId === targetHost) ctx.orca.panels.post("v1.snapshot.updated", snapshot);
+      if (enabled && targetHost !== "local") ctx.maybeTriggerCliAutoUpdate(targetHost, snapshot);
+    }
+    return {
+      ok: true,
+      message: enabled ? m.worker_cli_auto_update_on({}, ctx.lo(locale)) : m.worker_cli_auto_update_off({}, ctx.lo(locale)),
+      ...(snapshot ? { snapshot } : {}),
+    };
+  });
+
+  ctx.on<{ readonly hostId?: string; readonly locale?: SupportedLocale }, V1UpdatePluginResult>("v1.updatePlugin", async (req) => {
+    const existing = ctx.inFlightPluginUpdate.get("local");
+    if (existing) return existing;
+    const locale = ctx.reqLocale(req);
+    const targetHost = ctx.resolveTargetHost(req?.hostId);
+    const startedAt = ctx.nowFn();
+    const task = (async (): Promise<V1UpdatePluginResult> => {
+      const installed = ctx.state.installedPluginInfo ?? (await ctx.inspectLocalPluginFn().catch(() => null));
+      if (installed) ctx.state.installedPluginInfo = installed;
+      const pluginKey = installed?.key ?? "owlgate";
+      const command = `orca plugin update ${pluginKey}`;
+      if (installed?.isDev) {
+        const msg = m.worker_plugin_update_dev_install({}, ctx.lo(locale));
+        ctx.storage.logDiag({ level: "info", event: "v1.updatePlugin", hostId: "local", durationMs: ctx.nowFn() - startedAt, detail: `dev_install key=${pluginKey}` });
+        return { ok: false, status: "dev_install", pluginKey, command, error: msg };
+      }
+      const outcome = await ctx.updateLocalPluginFn(pluginKey).catch((err) => ({
+        status: "error" as const,
+        pluginKey,
+        command,
+        detail: errText(err),
+      }));
+      ctx.storage.logDiag({
+        level: outcome.status === "updated" || outcome.status === "up_to_date" ? "info" : "warn",
+        event: "v1.updatePlugin",
+        hostId: "local",
+        durationMs: ctx.nowFn() - startedAt,
+        detail: `status=${outcome.status} key=${outcome.pluginKey}${outcome.detail ? ` detail=${outcome.detail}` : ""}`,
+      });
+      if (outcome.status === "updated" || outcome.status === "up_to_date") {
+        ctx.state.pluginApprovalCommand = null;
+        return {
+          ok: true,
+          status: outcome.status,
+          pluginKey: outcome.pluginKey,
+          command: outcome.command,
+          message: outcome.status === "updated"
+            ? m.worker_plugin_updated({}, ctx.lo(locale))
+            : m.worker_plugin_up_to_date({}, ctx.lo(locale)),
+        };
+      }
+      if (outcome.status === "approval_required") {
+        ctx.state.pluginApprovalCommand = outcome.approvalCommand ?? `${outcome.command} --approve <fingerprint>`;
+        const baseSnap = ctx.lastSnapshotByHost.get(targetHost) ?? ctx.goodHostSnap.get(targetHost)?.snap;
+        const snapshot = baseSnap ? ctx.snapshots.decorateSnapshot(baseSnap, false, false) : undefined;
+        if (snapshot && ctx.state.activeHostId === targetHost) ctx.orca.panels.post("v1.snapshot.updated", snapshot);
+        return {
+          ok: false,
+          status: "approval_required",
+          pluginKey: outcome.pluginKey,
+          command: outcome.command,
+          ...(outcome.approvalCommand ? { approvalCommand: outcome.approvalCommand } : {}),
+          error: m.worker_plugin_update_approval_required({}, ctx.lo(locale)),
+          ...(snapshot ? { snapshot } : {}),
+        };
+      }
+      const errMsg = outcome.status === "unsupported"
+        ? m.worker_plugin_update_unsupported({ cmd: outcome.command }, ctx.lo(locale))
+        : m.worker_plugin_update_failed({ detail: outcome.detail ?? "unknown error" }, ctx.lo(locale));
+      return {
+        ok: false,
+        status: outcome.status,
+        pluginKey: outcome.pluginKey,
+        command: outcome.command,
+        error: errMsg,
+      };
+    })();
+    ctx.inFlightPluginUpdate.set("local", task);
+    void task.finally(() => {
+      if (ctx.inFlightPluginUpdate.get("local") === task) ctx.inFlightPluginUpdate.delete("local");
+    });
+    return task;
   });
 
   ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1CheckUpdateResponse>("v1.checkUpdate", async (req) => {
     const locale = ctx.reqLocale(req);
     const targetHost = ctx.resolveTargetHost(req?.hostId), startedAt = ctx.nowFn(), latestRes = await ctx.fetchLatestTagFn();
     const parsedLatest = latestRes.ok && latestRes.tag ? normalizeVersion(latestRes.tag) : null;
-    if (parsedLatest) ctx.state.latestRemoteVersion = parsedLatest;
+    if (parsedLatest) {
+      ctx.state.latestRemoteVersion = parsedLatest;
+      ctx.state.latestRemoteCheckedAtMs = ctx.nowFn();
+      void ctx.orca.storage.set(STORAGE.latestReleaseCache, { version: parsedLatest, checkedAtMs: ctx.state.latestRemoteCheckedAtMs }).catch(() => {});
+      if (compareSemver(parsedLatest, PLUGIN_VERSION) > 0 && !ctx.state.installedPluginInfo) {
+        const info = await ctx.inspectLocalPluginFn().catch(() => null);
+        if (info) ctx.state.installedPluginInfo = info;
+      }
+    }
     const snapshot = await ctx.snapshots.buildSnapshotForHost({ hostId: targetHost, ...(req?.repoRoot !== undefined ? { repoRoot: req.repoRoot } : {}), force: true });
     const latestVersion = ctx.latestCliVer(), currentVersion = snapshot.cliVersion;
     const updateAvailable = Boolean(currentVersion && compareSemver(latestVersion, currentVersion) > 0);

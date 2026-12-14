@@ -2,7 +2,7 @@ import { env, files, plugin, read, set, type Atom } from "orca";
 import { isLocalePreference, m, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
 import type {
   V1ActionResult, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse,
-  V1JumpResult, V1OpenFileResponse, V1PanelSnapshot, V1PingResult,
+  V1JumpResult, V1OpenFileResponse, V1PanelSnapshot, V1PingResult, V1UpdatePluginResult,
   WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "../v1-panel-service.js";
 import { scopedCacheKey, type ConfigSaveContext } from "./config-save.js";
@@ -11,7 +11,7 @@ import { DEFAULT_BADGE_CFG } from "./guidance-card.js";
 import { loadDiagnostics, loadScopedPolicy, refreshSnapshot } from "./panel-loaders.js";
 import { applySnapshot } from "./panel-snapshot.js";
 import {
-  checkingUpdateAtom, configSaveInFlightAtom, conflictRetryAtom, curHost,
+  checkingUpdateAtom, cliAutoUpdateTrack, configSaveInFlightAtom, conflictRetryAtom, curHost,
   curLocale, curScopeRaw, deleteRecordKey, displayOverlaySnapshotAtom, draftAtom, errMsg,
   hostCache, INSTALL_TIMEOUT_MS, invalidateHostRepoScopedCache, isHostSnap,
   isSettingsTabActive, jumpingStepKeyAtom, lastFetchErrorAtom, leaseDrawerOpenAtom,
@@ -96,7 +96,7 @@ export async function runHostAction<T extends V1ActionResult = V1ActionResult>(
 }
 
 export function runOptimisticHostSwitch<T extends boolean | WorktreeBadgeConfig>(opts: {
-  readonly method: "v1.pause.set" | "v1.worktreeBadge.set"; readonly payload: Record<string, unknown>;
+  readonly method: "v1.pause.set" | "v1.worktreeBadge.set" | "v1.cliAutoUpdate.set"; readonly payload: Record<string, unknown>;
   readonly value: T; readonly track: SwitchTrack<T>; readonly readField: (s: V1PanelSnapshot) => T;
   readonly patchField: (s: V1PanelSnapshot, v: T) => V1PanelSnapshot; readonly okText: string; readonly failText: string;
   readonly repoPath: string; readonly locale: SupportedLocale;
@@ -205,6 +205,55 @@ export function checkHostCliUpdate(repoPath: string, locale: SupportedLocale): v
     "check-update", "v1.checkUpdate", repoPath ? { repoRoot: repoPath } : {}, m.notice_update_check_done({}, lo),
     { busyAtom: checkingUpdateAtom, failText: m.notice_update_check_failed({}, lo), reloadDiagOnHost: true },
   );
+}
+
+export function toggleCliAutoUpdate(enabled: boolean, repoPath: string, locale: SupportedLocale): void {
+  const lo = { locale };
+  runOptimisticHostSwitch({
+    method: "v1.cliAutoUpdate.set",
+    payload: { enabled },
+    value: enabled,
+    track: cliAutoUpdateTrack,
+    readField: (s) => s.cliAutoUpdate?.enabled ?? true,
+    patchField: (s, v) => ({ ...s, cliAutoUpdate: { ...(s.cliAutoUpdate ?? { enabled: v }), enabled: v } }),
+    okText: enabled ? m.notice_cli_auto_update_on({}, lo) : m.notice_cli_auto_update_off({}, lo),
+    failText: m.notice_cli_auto_update_failed({}, lo),
+    repoPath,
+    locale,
+  });
+}
+
+export async function updateOwlGatePlugin(locale: SupportedLocale): Promise<void> {
+  const lo = { locale }, actionHost = curHost();
+  set(pendingActionAtom, "update-plugin");
+  set(noticeAtom, null);
+  try {
+    const res = await plugin.request<V1UpdatePluginResult>("v1.updatePlugin", { hostId: actionHost, locale }, { timeoutMs: 70_000 });
+    if (curHost() !== actionHost) {
+      if (res?.snapshot) applySnapshot(res.snapshot, true);
+      return;
+    }
+    if (res?.snapshot) applySnapshot(res.snapshot, false);
+    if (res?.ok) {
+      set(noticeAtom, { tone: "success", text: res.message ?? m.notice_plugin_updating_reloading({}, lo) });
+      return;
+    }
+    const tone: Tone = res?.status === "approval_required" || res?.status === "dev_install" ? "warning" : "danger";
+    set(noticeAtom, { tone, text: res?.error ?? res?.message ?? m.notice_plugin_update_failed({}, lo) });
+  } catch (err) {
+    if (curHost() !== actionHost) return;
+    const raw = err instanceof Error ? err.message : String(err);
+    if (/disconnect|closed|abort|unloaded|disposed|restart/i.test(raw)) {
+      set(noticeAtom, { tone: "neutral", text: m.notice_plugin_updating_reloading({}, lo) });
+    } else {
+      set(noticeAtom, { tone: "danger", text: errMsg(err, m.notice_plugin_update_failed({}, lo)) });
+    }
+  } finally {
+    if (read(pendingActionAtom) === "update-plugin") set(pendingActionAtom, null);
+    if (isSettingsTabActive() && normalizeSettingsTab(read(settingsTabAtom)) === "system" && curHost() === actionHost) {
+      void loadDiagnostics();
+    }
+  }
 }
 
 export function changePanelLocale(raw: string): void {

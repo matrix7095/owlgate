@@ -7,13 +7,18 @@ import { toHostKey } from "./host-key.js";
 import { detectRuntimeLocale, isLocalePreference, isSupportedLocale, resolveLocale, type SupportedLocale } from "./i18n/index.js";
 import {
   activateSyncTerminals, clearSyncTerminals, compareSemver, copyToSystemClipboard, discoverOrcaCliHostsAsync,
-  ensureLocalCliAutoInstalled, fetchLatestReleaseTag, listInstalledOrcaAgentsAsync, listModelsViaOrca,
-  PLUGIN_VERSION, repairStaleManagedLocalCliShim, type OrcaCliHostEntry,
+  ensureLocalCliAutoInstalled, fetchLatestReleaseTag, inspectLocalOwlGatePluginAsync, listInstalledOrcaAgentsAsync,
+  listModelsViaOrca, normalizeVersion, PLUGIN_VERSION, repairStaleManagedLocalCliShim, updateLocalOwlGatePluginAsync,
+  type OrcaCliHostEntry,
 } from "./orca-env.js";
 import type {
-  PolicyTestView, V1GuidanceStatusResponse, V1ModelsListResponse, V1PanelSnapshot, V1QuotasListResponse,
+  PolicyTestView, V1ActionResult, V1GuidanceStatusResponse, V1ModelsListResponse, V1PanelSnapshot,
+  V1QuotasListResponse, V1UpdatePluginResult,
 } from "./v1-panel-service.js";
 import { createWorktreeIndex } from "./worktree-index.js";
+import {
+  createCliAutoUpdateController, isEnvCliAutoUpdateDisabled, LATEST_RELEASE_TTL_MS, type CliAutoUpdateBreakerEntry,
+} from "./worker/cli-auto-update.js";
 import { registerConfigHandlers } from "./worker/handlers-config.js";
 import { registerDelegationHandlers } from "./worker/handlers-delegation.js";
 import { registerNavigationAndEventHandlers, registerToolBeforeHook } from "./worker/handlers-events.js";
@@ -54,6 +59,12 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       localAgentsCache: null,
       cacheHydratePromise: null,
       latestRemoteVersion: null,
+      latestRemoteCheckedAtMs: null,
+      installedPluginInfo: null,
+      pluginApprovalCommand: null,
+      cliAutoUpdateEnabled: true,
+      cliAutoUpdateExplicitlySet: false,
+      cliAutoUpdateEnvDisabled: isEnvCliAutoUpdateDisabled(deps.env ?? process.env),
       activeHostId: "local",
       lastStatusBarKey: "",
       lastFocusedWorkspaceId: null,
@@ -66,6 +77,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     let hosts!: WorkerHostHelpers;
     let snapshots!: WorkerSnapshotHelpers;
     let fetchHostQuotas!: WorkerContext["fetchHostQuotas"];
+    let cliAutoUpdateCtrl!: Pick<WorkerContext, "runInstallCliSingleflight" | "maybeTriggerCliAutoUpdate">;
 
     const ctx: WorkerContext = {
       orca,
@@ -99,6 +111,10 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       inFlightModels: new Map<string, Promise<V1ModelsListResponse>>(),
       inFlightGuidance: new Map<string, Promise<V1GuidanceStatusResponse>>(),
       inFlightPolicyTest: new Map<string, Promise<PolicyTestView>>(),
+      inFlightCliInstall: new Map<string, Promise<V1ActionResult>>(),
+      inFlightPluginUpdate: new Map<string, Promise<V1UpdatePluginResult>>(),
+      cliAutoUpdateBreakerByHost: new Map<string, CliAutoUpdateBreakerEntry>(),
+      cliAutoUpdateDeferredHosts: new Set<string>(),
       policyTestCache: new Map<string, { readonly atMs: number; readonly result: PolicyTestView }>(),
       policyTestCacheGenByHost: new Map<string, number>(),
       hostFetchSeq,
@@ -123,6 +139,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       repairLocalCliShimFn: deps.repairLocalCliShim ?? (deps.autoRepairLocalCliShim ? () => repairStaleManagedLocalCliShim() : null),
       listInstalledAgentsFn: deps.listInstalledAgents ?? (() => listInstalledOrcaAgentsAsync()),
       fetchLatestTagFn: deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag()),
+      inspectLocalPluginFn: deps.inspectLocalPlugin ?? (() => inspectLocalOwlGatePluginAsync()),
+      updateLocalPluginFn: deps.updateLocalPlugin ?? ((pluginKey) => updateLocalOwlGatePluginAsync(pluginKey)),
       copyClipboardFn: deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text)),
       trackDisposable: (d: unknown): void => {
         if (d && typeof d === "object" && typeof (d as { dispose?: unknown }).dispose === "function") workerDisposables.push(d as { dispose(): void });
@@ -139,6 +157,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       get hosts() { return hosts; },
       get snapshots() { return snapshots; },
       get fetchHostQuotas() { return fetchHostQuotas; },
+      get runInstallCliSingleflight() { return cliAutoUpdateCtrl.runInstallCliSingleflight; },
+      get maybeTriggerCliAutoUpdate() { return cliAutoUpdateCtrl.maybeTriggerCliAutoUpdate; },
     };
 
     // Attach all helpers synchronously before registering cleanups, boot tasks, hooks, handlers, or events.
@@ -146,6 +166,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     hosts = createHostHelpers(ctx);
     snapshots = createSnapshotHelpers(ctx);
     fetchHostQuotas = createQuotaFetcher(ctx);
+    cliAutoUpdateCtrl = createCliAutoUpdateController(ctx);
 
     activeWorkerCleanups.add(async () => {
       if (state.agentStatusTimer !== null) { clearTimeout(state.agentStatusTimer); state.agentStatusTimer = null; }
@@ -162,12 +183,51 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
 
     void ctx.hosts.refreshWorkspaceIndex();
     void ctx.storage.ensureCacheHydrated().then(async () => ctx.hosts.warmUnindexedPairedHosts(await ctx.hosts.discoverHostEntries(false)));
+    const cliAutoUpdateReady = orca.storage.get(STORAGE.cliAutoUpdate).then((saved) => {
+      if (!state.cliAutoUpdateExplicitlySet && typeof saved === "boolean") state.cliAutoUpdateEnabled = saved;
+    }).catch(() => {});
+    const latestReleaseReady = orca.storage.get(STORAGE.latestReleaseCache).then((saved) => {
+      if (isObj(saved)) {
+        const ver = typeof saved["version"] === "string" ? normalizeVersion(saved["version"]) : null;
+        const checkedAt = typeof saved["checkedAtMs"] === "number" && Number.isFinite(saved["checkedAtMs"]) ? saved["checkedAtMs"] : null;
+        if (ver && !state.latestRemoteVersion) state.latestRemoteVersion = ver;
+        if (checkedAt !== null && state.latestRemoteCheckedAtMs === null) state.latestRemoteCheckedAtMs = checkedAt;
+      }
+    }).catch(() => {});
     if (ctx.repairLocalCliShimFn) {
-      void Promise.resolve().then(() => {
+      void cliAutoUpdateReady.then(() => {
+        if (state.workerDisposed || state.cliAutoUpdateEnvDisabled || !state.cliAutoUpdateEnabled) return;
         const res = ctx.repairLocalCliShimFn!();
         if (res.repaired) ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: `repaired stale managed shim at ${res.installedPath ?? "default"}` });
         else if (res.reason === "error" && res.error) ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: res.error });
       }).catch((err) => ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) }));
+    }
+    if (deps.autoCheckLatestRelease) {
+      void latestReleaseReady.then(async () => {
+        if (state.workerDisposed) return;
+        const fresh = state.latestRemoteCheckedAtMs !== null && ctx.isFresh(state.latestRemoteCheckedAtMs, LATEST_RELEASE_TTL_MS);
+        let latestVer = state.latestRemoteVersion;
+        if (!fresh) {
+          const latestRes = await ctx.fetchLatestTagFn().catch(() => ({ ok: false as const }));
+          const parsed = latestRes.ok && latestRes.tag ? normalizeVersion(latestRes.tag) : null;
+          if (parsed && !state.workerDisposed) {
+            latestVer = parsed;
+            state.latestRemoteVersion = parsed;
+            state.latestRemoteCheckedAtMs = nowFn();
+            void orca.storage.set(STORAGE.latestReleaseCache, { version: parsed, checkedAtMs: state.latestRemoteCheckedAtMs }).catch(() => {});
+          }
+        }
+        if (latestVer && compareSemver(latestVer, PLUGIN_VERSION) > 0 && !state.workerDisposed) {
+          if (!state.installedPluginInfo) {
+            const info = await ctx.inspectLocalPluginFn().catch(() => null);
+            if (info) state.installedPluginInfo = info;
+          }
+          const activeSnap = ctx.lastSnapshotByHost.get(state.activeHostId) ?? ctx.goodHostSnap.get(state.activeHostId)?.snap;
+          if (activeSnap && !state.workerDisposed) {
+            ctx.orca.panels.post("v1.snapshot.updated", ctx.snapshots.decorateSnapshot(activeSnap, false, false));
+          }
+        }
+      }).catch(() => {});
     }
     const activeHostReady = orca.storage.get(STORAGE.activeHost).then((saved) => {
       if (!state.activeHostExplicitlySet && typeof saved === "string" && saved.trim()) state.activeHostId = toHostKey(saved);
@@ -205,4 +265,4 @@ export async function deactivate(): Promise<void> {
   await clearSyncTerminals({ deactivate: true });
 }
 
-export default createPluginWorker({ autoRepairLocalCliShim: true });
+export default createPluginWorker({ autoRepairLocalCliShim: true, autoSyncCli: true, autoCheckLatestRelease: true });
