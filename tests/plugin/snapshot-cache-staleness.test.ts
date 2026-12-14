@@ -185,23 +185,169 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     expect(rawBytes).toBeGreaterThan(150_000);
 
     const pruned = pruneSnapshotForPersistence(heavySnap);
+    expect(pruned).not.toBeNull();
     const prunedBytes = utf8ByteLength(JSON.stringify(pruned));
     expect(prunedBytes).toBeLessThanOrEqual(MAX_PERSISTED_SNAPSHOT_BYTES);
-    expect(pruned.persistPruned).toBe(true);
-    expect(pruned.projectReports).toBeUndefined();
-    expect(pruned.rubricsCatalog).toBeUndefined();
-    expect(pruned.pipelines.length).toBeLessThanOrEqual(MAX_PERSISTED_PIPELINES);
-    expect(pruned.pipelines[0]!.findings).toEqual([]);
-    expect(pruned.pipelines[0]!.steps.length).toBeLessThanOrEqual(MAX_PERSISTED_STEPS_PER_PIPELINE);
-    expect(pruned.pipelines[0]!.steps[0]!.rulings).toBeUndefined();
-    expect((pruned.pipelines[0]!.steps[0]!.summary ?? "").length).toBeLessThanOrEqual(MAX_PERSISTED_TEXT_CHARS);
-    expect(pruned.pipelines[0]!.steps[0]!.trigger.reason.length).toBeLessThanOrEqual(MAX_PERSISTED_TEXT_CHARS);
-    expect(pruned.pipelines[0]!.totals).toMatchObject({
+    expect(pruned!.persistPruned).toBe(true);
+    expect(pruned!.projectReports).toBeUndefined();
+    expect(pruned!.rubricsCatalog).toBeUndefined();
+    expect(pruned!.pipelines.length).toBeLessThanOrEqual(MAX_PERSISTED_PIPELINES);
+    expect(pruned!.pipelines[0]!.findings).toEqual([]);
+    expect(pruned!.pipelines[0]!.steps.length).toBeLessThanOrEqual(MAX_PERSISTED_STEPS_PER_PIPELINE);
+    expect(pruned!.pipelines[0]!.steps[0]!.rulings).toBeUndefined();
+    expect((pruned!.pipelines[0]!.steps[0]!.summary ?? "").length).toBeLessThanOrEqual(MAX_PERSISTED_TEXT_CHARS);
+    expect(pruned!.pipelines[0]!.steps[0]!.trigger.reason.length).toBeLessThanOrEqual(MAX_PERSISTED_TEXT_CHARS);
+    expect(pruned!.pipelines[0]!.totals).toMatchObject({
       blockers: 2,
       blockersResolved: 1,
       blockersOpen: 1,
       advisories: 1,
     });
+  });
+
+  it("enforces hard 16-pipeline, 2-step, and 48 KB byte caps for active-repo worktrees, urgent steps, and >48 KB repo/alias metadata without mutating live snapshots (F1)", async () => {
+    const pinnedWorktrees = Array.from({ length: 17 }, (_, i) =>
+      makeHeavyPipeline(i, {
+        repo: "/srv/owlgate",
+        worktreePath: `/srv/owlgate/wt-${i}`,
+        state: i === 16 ? "human" : "blocked",
+      }),
+    );
+    const snap17 = makeSnap({ pipelines: pinnedWorktrees });
+    const pruned17 = pruneSnapshotForPersistence(snap17);
+    expect(pruned17).not.toBeNull();
+    expect(pruned17!.pipelines.length).toBe(MAX_PERSISTED_PIPELINES);
+    expect(pruned17!.pipelines[0]!.state).toBe("human");
+    expect(utf8ByteLength(JSON.stringify(pruned17))).toBeLessThanOrEqual(MAX_PERSISTED_SNAPSHOT_BYTES);
+    expect(snap17.pipelines.length).toBe(17);
+
+    const threeUrgentPipeline = makeHeavyPipeline(1, {
+      steps: [
+        makeStep(1, { verdict: "human" }),
+        makeStep(2, { verdict: "running" }),
+        makeStep(3, { verdict: "human" }),
+      ],
+    });
+    const snapUrgent = makeSnap({ pipelines: [threeUrgentPipeline] });
+    const prunedUrgent = pruneSnapshotForPersistence(snapUrgent);
+    expect(prunedUrgent).not.toBeNull();
+    expect(prunedUrgent!.pipelines[0]!.steps.length).toBe(MAX_PERSISTED_STEPS_PER_PIPELINE);
+    expect(prunedUrgent!.pipelines[0]!.totals).toMatchObject({ blockers: 2, blockersResolved: 1, blockersOpen: 1, advisories: 1 });
+    expect(snapUrgent.pipelines[0]!.steps.length).toBe(3);
+
+    const heavyRepos = Array.from({ length: 180 }, (_, i) => ({
+      path: `/home/dev/workspace/project-${i}`,
+      name: `project-${i}`,
+      aliasPaths: Array.from({ length: 4 }, (_, j) => `/home/dev/orca/workspaces/project-${i}/feature-refactor-${j}`),
+    }));
+    const snapHeavyMeta = makeSnap({ repos: heavyRepos, repoRoot: heavyRepos[0]!.path, pipelines: [] });
+    expect(utf8ByteLength(JSON.stringify(snapHeavyMeta))).toBeGreaterThan(MAX_PERSISTED_SNAPSHOT_BYTES);
+    const prunedMeta = pruneSnapshotForPersistence(snapHeavyMeta);
+    expect(prunedMeta).not.toBeNull();
+    expect(utf8ByteLength(JSON.stringify(prunedMeta))).toBeLessThanOrEqual(MAX_PERSISTED_SNAPSHOT_BYTES);
+    expect(snapHeavyMeta.repos[0]!.aliasPaths).toHaveLength(4);
+
+    const unshrinkablePolicy: PolicySummaryView = {
+      ...BASE_POLICY,
+      path: `/huge/${"p".repeat(52_000)}/policy.yaml`,
+    };
+    const snapUnshrinkable = makeSnap({ policy: unshrinkablePolicy });
+    expect(pruneSnapshotForPersistence(snapUnshrinkable)).toBeNull();
+
+    // Panel applySnapshot, patchHostSnapshotsInPlace (pause toggle), and config save keep live data intact and never persist >48 KB
+    const h = mountPanel({
+      initialStorage: { activeHost: "env:Gcp", followWorkspace: false, panelTab: "settings", settingsTab: "review", settingsScope: "__global__" },
+      requests: {
+        "v1.workspaceHost": () => ({ hostId: "local", workspaceId: null, repoRoot: null }),
+        "v1.activeHost.set": () => ({ ok: true }),
+        "v1.models.list": () => ({ ok: true, hostId: "env:Gcp", models: [] }),
+        "v1.quotas.list": () => ({ ok: true, hostId: "env:Gcp", agents: [] }),
+        "v1.snapshot": (p: unknown) => ((p as { cachedOnly?: boolean })?.cachedOnly ? null : snapHeavyMeta),
+        "v1.pause.set": () => ({ ok: true, snapshot: { ...snapUnshrinkable, paused: true } }),
+        "v1.config.save": () => ({ ok: true, policy: unshrinkablePolicy, snapshot: snapUnshrinkable }),
+      },
+    });
+    cleanups.push(() => h.dispose());
+    h.setup();
+    await h.flush(12);
+    const persistedHeavy = h.pluginStore.get("panel.snapshot") as V1PanelSnapshot | null;
+    expect(persistedHeavy).not.toBeNull();
+    expect(utf8ByteLength(JSON.stringify(persistedHeavy))).toBeLessThanOrEqual(MAX_PERSISTED_SNAPSHOT_BYTES);
+
+    const revFamSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
+    h.change(revFamSel, "require_cross");
+    await h.flush(4);
+    const saveBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "保存")[0]!;
+    h.press(saveBtn);
+    await h.flush(12);
+    expect(h.pluginStore.get("panel.snapshot")).toBeNull();
+
+    const pauseBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+    h.press(pauseBtn);
+    await h.flush(12);
+    expect(h.pluginStore.get("panel.snapshot")).toBeNull();
+    expect(collectText(h.Panel())).toContain("已暂停");
+
+    // Worker live write & legacy migration never persist >48 KB payloads
+    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f1-budget-"));
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }));
+    const workerStorage = new Map<string, unknown>([
+      ["snapshotCache:v1", { "env:Gcp": snapHeavyMeta, "env:Oversized": snapUnshrinkable }],
+    ]);
+    const workerHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
+    const writtenBytesByKey = new Map<string, number>();
+    createPluginWorker({
+      v1DbPath: join(tmpDir, "v1.sqlite"),
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "本地", kind: "local" },
+          { hostId: "env:Gcp", label: "Gcp", kind: "environment", envName: "Gcp" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => heavyRepos,
+        runRemote: async (_env, args) => args[0] === "status"
+          ? {
+              ok: true,
+              output: {
+                schema_version: 1, ok: true, command: "status", protocol_version: 1,
+                data: {
+                  cliVersion: PLUGIN_VERSION,
+                  presence: "online",
+                  paused: false,
+                  delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+                  pipelines: pinnedWorktrees,
+                },
+              },
+            }
+          : { ok: false, output: null, error: "unexpected" },
+      },
+    })({
+      log: () => {},
+      host: { call: async () => null },
+      panels: { handle: (name, fn) => { workerHandlers.set(name, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
+      hooks: { on: () => {} },
+      storage: {
+        get: async (k) => workerStorage.get(k) ?? null,
+        set: async (k, v) => {
+          workerStorage.set(k, v);
+          if (k.startsWith("snapshotCache:v1:") && v !== null) {
+            writtenBytesByKey.set(k, utf8ByteLength(JSON.stringify(v)));
+          }
+        },
+        delete: async (k) => { workerStorage.delete(k); },
+      },
+    });
+    const liveGcp = (await workerHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/srv/owlgate", force: true })) as V1PanelSnapshot;
+    expect(liveGcp.repos.find((r) => r.path === heavyRepos[0]!.path)?.aliasPaths).toHaveLength(4);
+    await deactivate();
+    expect(writtenBytesByKey.get("snapshotCache:v1:env:Gcp")).toBeLessThanOrEqual(MAX_PERSISTED_SNAPSHOT_BYTES);
+    expect(workerStorage.has("snapshotCache:v1:env:Oversized")).toBe(false);
+    const persistedWorkerGcp = workerStorage.get("snapshotCache:v1:env:Gcp") as V1PanelSnapshot;
+    expect(persistedWorkerGcp.pipelines.length).toBeLessThanOrEqual(MAX_PERSISTED_PIPELINES);
+    for (const p of persistedWorkerGcp.pipelines) {
+      expect(p.steps.length).toBeLessThanOrEqual(MAX_PERSISTED_STEPS_PER_PIPELINE);
+    }
   });
 
   it("calibrates outdated cached pluginVersion to PLUGIN_VERSION, recomputes cliUpdateAvailable, and strips obsolete pluginUpdate", () => {
@@ -402,7 +548,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
         refreshedAt: tenSecAgo,
         lastSuccessAt: tenSecAgo,
       }),
-    );
+    )!;
     const liveFullSnap = makeSnap({
       hostId: "env:Gcp",
       pipelines: [makeHeavyPipeline(0)],

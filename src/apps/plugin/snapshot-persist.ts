@@ -40,10 +40,14 @@ const truncateStr = (value: string | null | undefined, maxChars: number): string
 
 function prunePipelineForPersistence(
   pipeline: WorktreePipelineView,
+  maxStepsPerPipeline: number,
   stripStepText: boolean,
 ): WorktreePipelineView {
   const bc = resolveBlockerCounts(pipeline.totals, pipeline.findings, pipeline.steps);
-  const steps: PipelineStepView[] = pipeline.steps.map((step) => {
+  const urgentSteps = pipeline.steps.filter((s) => s.verdict === "running" || s.verdict === "human");
+  const otherSteps = pipeline.steps.filter((s) => s.verdict !== "running" && s.verdict !== "human");
+  const cappedSteps = [...urgentSteps, ...otherSteps].slice(0, maxStepsPerPipeline);
+  const steps: PipelineStepView[] = cappedSteps.map((step) => {
     const { rulings: _dropRulings, ...rest } = step;
     return {
       ...rest,
@@ -76,13 +80,30 @@ function buildPrunedPipelines(
   stripStepText: boolean,
 ): readonly WorktreePipelineView[] {
   if (maxPipelines <= 0 || pipelines.length === 0) return [];
-  const compacted = compactWorktreePipelines(pipelines, {
+  const withMaterializedTotals = pipelines.map((p) => {
+    if (typeof p.totals.blockers === "number") return p;
+    const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);
+    return {
+      ...p,
+      totals: {
+        ...p.totals,
+        blockers: bc.blockers,
+        blockersResolved: bc.resolved,
+        blockersOpen: bc.open,
+        advisories: bc.advisories,
+      },
+    };
+  });
+  const compacted = compactWorktreePipelines(withMaterializedTotals, {
     activeRepoRoot,
     maxPipelines,
     maxStepsPerPipeline,
     maxTextChars: stripStepText ? 1 : MAX_PERSISTED_TEXT_CHARS,
   });
-  return compacted.map((p) => prunePipelineForPersistence(p, stripStepText));
+  const urgent = compacted.filter((p) => p.state === "running" || p.state === "human");
+  const rest = compacted.filter((p) => p.state !== "running" && p.state !== "human");
+  const hardCapped = [...urgent, ...rest].slice(0, maxPipelines);
+  return hardCapped.map((p) => prunePipelineForPersistence(p, maxStepsPerPipeline, stripStepText));
 }
 
 function pruneDelegationForPersistence(
@@ -101,10 +122,29 @@ function pruneDelegationForPersistence(
   return { ...delegation, pendingDecisions: trimmed };
 }
 
+function pruneReposForPersistence(
+  repos: V1PanelSnapshot["repos"],
+  activeRepoRoot: string | null,
+  opts: { readonly stripAliases: boolean; readonly maxRepos?: number },
+): V1PanelSnapshot["repos"] {
+  const mapped = opts.stripAliases
+    ? repos.map(({ aliasPaths: _dropAliases, ...rest }) => rest)
+    : repos;
+  if (opts.maxRepos === undefined || mapped.length <= opts.maxRepos) return mapped;
+  if (opts.maxRepos <= 0) return [];
+  const active = activeRepoRoot ? mapped.find((r) => r.path === activeRepoRoot) : undefined;
+  const others = active ? mapped.filter((r) => r !== active) : mapped;
+  return active ? [active, ...others.slice(0, opts.maxRepos - 1)] : others.slice(0, opts.maxRepos);
+}
+
+function slimPolicyForPersistence(policy: V1PanelSnapshot["policy"]): V1PanelSnapshot["policy"] {
+  return { ...policy, rules: [] };
+}
+
 export function pruneSnapshotForPersistence(
   snap: V1PanelSnapshot,
   maxBytes = MAX_PERSISTED_SNAPSHOT_BYTES,
-): V1PanelSnapshot {
+): V1PanelSnapshot | null {
   const { projectReports: _dropReports, rubricsCatalog: _dropCatalog, ...base } = snap;
   const assemble = (
     maxPipelines: number,
@@ -122,18 +162,67 @@ export function pruneSnapshotForPersistence(
     };
   };
 
+  const assembleMetadataBounded = (level: "strip_aliases" | "cap_repos" | "minimal"): V1PanelSnapshot => {
+    const {
+      hiddenRepoPaths: _dropHidden,
+      rubricsWarnings: _dropRubricsWarn,
+      worktreeDiff: _dropDiff,
+      delegation: baseDelegation,
+      globalPolicy: baseGlobalPolicy,
+      connectionStats: baseConnStats,
+      ...core
+    } = base;
+    const repos = pruneReposForPersistence(snap.repos ?? [], snap.repoRoot, {
+      stripAliases: true,
+      ...(level === "cap_repos" ? { maxRepos: 32 } : level === "minimal" ? { maxRepos: 1 } : {}),
+    });
+    if (level === "strip_aliases") {
+      const delegation = pruneDelegationForPersistence(baseDelegation, 0, 0);
+      return {
+        ...core,
+        repos,
+        ...(baseGlobalPolicy ? { globalPolicy: baseGlobalPolicy } : {}),
+        ...(baseConnStats ? { connectionStats: baseConnStats } : {}),
+        ...(delegation !== undefined ? { delegation } : {}),
+        pipelines: [],
+        persistPruned: true,
+      };
+    }
+    if (level === "cap_repos") {
+      return {
+        ...core,
+        repos,
+        policy: slimPolicyForPersistence(snap.policy),
+        ...(baseGlobalPolicy ? { globalPolicy: slimPolicyForPersistence(baseGlobalPolicy) } : {}),
+        pipelines: [],
+        persistPruned: true,
+      };
+    }
+    const hosts = (snap.hosts ?? []).filter((h) => h.hostId === snap.hostId || h.hostId === "local");
+    return {
+      ...core,
+      hosts: hosts.length > 0 ? hosts : (snap.hosts ?? []).slice(0, 1),
+      repos,
+      policy: slimPolicyForPersistence(snap.policy),
+      pipelines: [],
+      persistPruned: true,
+    };
+  };
+
   const candidates: Array<() => V1PanelSnapshot> = [
     () => assemble(MAX_PERSISTED_PIPELINES, MAX_PERSISTED_STEPS_PER_PIPELINE, false),
     () => assemble(8, 1, false, 5, 80),
     () => assemble(4, 1, true, 3, 60),
     () => assemble(0, 0, true, 0, 0),
+    () => assembleMetadataBounded("strip_aliases"),
+    () => assembleMetadataBounded("cap_repos"),
+    () => assembleMetadataBounded("minimal"),
   ];
-  let pruned = candidates[0]!();
-  for (let i = 0; i < candidates.length; i += 1) {
-    if (i > 0) pruned = candidates[i]!();
+  for (const build of candidates) {
+    const pruned = build();
     if (utf8ByteLength(JSON.stringify(pruned)) <= maxBytes) return pruned;
   }
-  return pruned;
+  return null;
 }
 
 export function isPluginVersionMismatched(

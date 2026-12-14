@@ -132,7 +132,13 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
   const enqueueHostSnapshotPersist = (targetHostId: string): void => {
     enqueuePersist(snapshotHostStorageKey(targetHostId), () => {
       const entry = ctx.goodHostSnap.get(targetHostId);
-      return entry ? pruneSnapshotForPersistence(entry.snap) : SKIP_PERSIST;
+      if (!entry) return SKIP_PERSIST;
+      const pruned = pruneSnapshotForPersistence(entry.snap);
+      if (pruned === null) {
+        logDiag({ level: "warn", event: "storage.persist.skipped", hostId: targetHostId, detail: `key=${snapshotHostStorageKey(targetHostId)} reason=exceeds_byte_budget` });
+        return CLEAR_PERSIST;
+      }
+      return pruned;
     });
   };
 
