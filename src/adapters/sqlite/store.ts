@@ -408,10 +408,12 @@ export class SqliteV1Store implements StorePort {
   getActiveDelegationLease(nowIso: string, repo?: string | null): DelegationLeaseRecord | null {
     const rows = this.allRows("SELECT * FROM delegation_leases WHERE revoked_at IS NULL AND expires_at > ? ORDER BY granted_at DESC, rowid DESC", nowIso).map(mapLeaseRow);
     if (repo) { const repoMatch = rows.find((l) => l.scopeType === "repo" && l.repo === repo); if (repoMatch) return repoMatch; }
-    return rows.find((l) => l.scopeType === "global") ?? (!repo ? (rows[0] ?? null) : null);
+    return rows.find((l) => l.scopeType === "global") ?? null;
   }
   revokeActiveDelegationLeases(nowIso: string, repo?: string | null): number {
-    const res = repo ? this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND (scope_type = 'global' OR repo = ?)", nowIso, nowIso, repo) : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
+    const res = repo
+      ? this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND scope_type = 'repo' AND repo = ?", nowIso, nowIso, repo)
+      : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
     return Number(res.changes ?? 0);
   }
   incrementDelegationLeaseUsed(leaseId: string): DelegationLeaseRecord | null {

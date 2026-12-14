@@ -2,26 +2,38 @@ import type { CliOutput, OwlGatePolicy } from "../../../contracts/index.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
 import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { resolveDelegationConfig } from "../../../kernel/delegation.js";
+import { DEFAULT_DELEGATION_TIMEZONE, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { executeDecideReview } from "../../shared/delegation-ops.js";
 import {
-  DEFAULT_EMPTY_POLICY, grantBoundedDelegationLease, revokeBoundedDelegationLeases, syncAndResolveDelegation,
+  DEFAULT_EMPTY_POLICY, grantBoundedDelegationLease, returnOnlineDelegation,
+  revokeBoundedDelegationLeases, syncAndResolveDelegation,
 } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { intFlag } from "../text-format.js";
 import { resolveRepoContext } from "./review-helpers.js";
 
-function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): { readonly policy: OwlGatePolicy; readonly repo: string | null; readonly repoRoot: string | null } {
+function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): {
+  readonly policy: OwlGatePolicy;
+  readonly globalPolicy: OwlGatePolicy;
+  readonly repo: string | null;
+  readonly repoRoot: string | null;
+} {
   let repoRoot: string | null = null, repo: string | null = null;
   try {
     const r = resolveRepoContext(cwd);
     repoRoot = r.repoRoot; repo = r.repo;
   } catch {}
+  const loadedGlobal = loadPolicy(cwd, { ...(env ? { env } : {}), repoPolicyOverride: null });
   const loaded = repoRoot
     ? loadPolicy(repoRoot, env ? { env } : undefined)
-    : loadPolicy(cwd, { ...(env ? { env } : {}), repoPolicyOverride: null });
-  return { policy: loaded.ok ? loaded.policy : DEFAULT_EMPTY_POLICY, repo, repoRoot };
+    : loadedGlobal;
+  return {
+    policy: loaded.ok ? loaded.policy : DEFAULT_EMPTY_POLICY,
+    globalPolicy: loadedGlobal.ok ? loadedGlobal.policy : DEFAULT_EMPTY_POLICY,
+    repo,
+    repoRoot,
+  };
 }
 
 export async function handleV1Presence(
@@ -30,7 +42,7 @@ export async function handleV1Presence(
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const sub = args.positionals[1]?.trim().toLowerCase() || "status";
   const repoRootFlag = stringFlag(args.flags, "repo-root");
-  const { policy, repo } = loadPolicySafe(repoRootFlag ?? ctx.cwd, ctx.env);
+  const { policy, globalPolicy, repo } = loadPolicySafe(repoRootFlag ?? ctx.cwd, ctx.env);
 
   if (sub === "test-script") {
     const cfg = resolveDelegationConfig(policy);
@@ -38,9 +50,10 @@ export async function handleV1Presence(
     if (!scriptPath) {
       return errorOutput("presence", "NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", 2, "owlgate config show");
     }
+    const timezoneFlag = stringFlag(args.flags, "timezone")?.trim();
     const probe = await runDelegationScriptProbe({
       script: scriptPath,
-      timezone: cfg.quiet_window?.timezone ?? "Asia/Shanghai",
+      timezone: timezoneFlag || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE,
       repo,
       bypassCache: true,
       ...(ctx.env ? { env: ctx.env } : {}),
@@ -70,12 +83,46 @@ export async function handleV1Presence(
       };
     }
 
-    if (sub === "online" || sub === "revoke") {
+    if (sub === "online") {
       const repoOnly = boolFlag(args.flags, "repo");
-      const { revoked } = revokeBoundedDelegationLeases(store, repoOnly ? repo : null);
+      const forDuration = stringFlag(args.flags, "for");
+      const untilClock = stringFlag(args.flags, "until");
+      const res = await returnOnlineDelegation({
+        store,
+        policy: repoOnly ? policy : globalPolicy,
+        repo,
+        repoOnly,
+        ...(forDuration ? { forDuration } : {}),
+        ...(untilClock ? { untilClock } : {}),
+        ...(ctx.env ? { env: ctx.env } : {}),
+      });
+      if (!res.ok) return errorOutput("presence", "INVALID_LEASE_ARGS", res.error, 2, "owlgate presence --help");
+      const overrideNote = res.overrideExpiresAt ? `; online override until ${res.overrideExpiresAt}` : "";
       return {
-        ...okOutput("presence", { presence: "online", revoked }),
-        plainText: `presence=online (revoked ${revoked} lease(s))\n`,
+        ...okOutput("presence", {
+          ...res.state,
+          revoked: res.revoked,
+          ...(res.overrideExpiresAt ? { overrideExpiresAt: res.overrideExpiresAt } : {}),
+        }),
+        plainText: `presence=${res.state.presence} | route=${res.state.route} (revoked ${res.revoked} lease(s)${overrideNote})\n`,
+      };
+    }
+
+    if (sub === "revoke") {
+      const repoOnly = boolFlag(args.flags, "repo");
+      if (repoOnly && !repo) {
+        return errorOutput("presence", "INVALID_LEASE_ARGS", "Repo scope requires an active repository.", 2, "owlgate presence --help");
+      }
+      const { revoked } = revokeBoundedDelegationLeases(store, repoOnly ? repo : null);
+      const state = await syncAndResolveDelegation({
+        store, policy, repo, ...(ctx.env ? { env: ctx.env } : {}),
+      });
+      const hint = state.presence === "resting" && (state.route === "quiet_window" || state.route === "script_resting")
+        ? "; run `owlgate presence online` to override"
+        : "";
+      return {
+        ...okOutput("presence", { ...state, revoked }),
+        plainText: `presence=${state.presence} | route=${state.route} (revoked ${revoked} lease(s)${hint})\n`,
       };
     }
 
@@ -92,7 +139,7 @@ export async function handleV1Presence(
       const maxDecisions = parsedMax.value;
       const granted = grantBoundedDelegationLease({
         store,
-        policy,
+        policy: scopeType === "repo" ? policy : globalPolicy,
         scopeType,
         repo,
         ...(forDuration ? { forDuration } : {}),

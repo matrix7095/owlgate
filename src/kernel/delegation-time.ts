@@ -1,6 +1,45 @@
 import type { DelegationQuietWindow } from "../contracts/index.js";
 import { isPlainObject } from "./utils.js";
 
+export const DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai";
+
+export const ONLINE_OVERRIDE_SETTING_KEY = "delegation:online_override";
+export const ONLINE_OVERRIDE_REPO_PREFIX = "delegation:online_override:repo:";
+
+export interface OnlineOverrideView {
+  readonly scopeType: "repo" | "global";
+  readonly repo: string | null;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+export function onlineOverrideSettingKey(repo?: string | null): string {
+  const norm = typeof repo === "string" ? repo.trim().toLowerCase() : "";
+  return norm ? `${ONLINE_OVERRIDE_REPO_PREFIX}${norm}` : ONLINE_OVERRIDE_SETTING_KEY;
+}
+
+export function parseOnlineOverrideSetting(raw: string | null | undefined): OnlineOverrideView | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    const expiresAt = typeof parsed["expiresAt"] === "string" ? parsed["expiresAt"].trim() : "";
+    const createdAt = typeof parsed["createdAt"] === "string" ? parsed["createdAt"].trim() : "";
+    if (!expiresAt || !Number.isFinite(Date.parse(expiresAt))) return null;
+    const scopeType = parsed["scopeType"] === "repo" ? "repo" : "global";
+    const repo = typeof parsed["repo"] === "string" && parsed["repo"].trim() ? parsed["repo"].trim() : null;
+    return { scopeType, repo: scopeType === "repo" ? repo : null, createdAt, expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+export function isOnlineOverrideLive(override: OnlineOverrideView | null | undefined, nowMs: number): boolean {
+  if (!override || !Number.isFinite(nowMs)) return false;
+  const expMs = Date.parse(override.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+
 export type AvailabilityScriptState = "online" | "resting" | "default";
 export interface ParsedScriptAvailability { readonly state: AvailabilityScriptState; readonly reason: string | null; }
 

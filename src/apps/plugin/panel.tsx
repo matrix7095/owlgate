@@ -24,8 +24,8 @@ import {
 import { applySnapshot } from "./panel/panel-snapshot.js";
 import {
   activeTab, activeWorktreeAtom, checkingUpdateAtom, clearAllTimers,
-  clearTransientReceipt, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
-  curScopeRaw, customTzModeAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
+  clearTransientReceipt, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
+  curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, followWorkspaceAtom, guidanceBusyAtom,
   guidanceCache, guidanceStateAtom, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
@@ -87,6 +87,7 @@ export function setup(ctx: PanelContext): void {
 
 export default function Panel() {
   void read(staleClockTickAtom);
+  void read(delegationClockTickAtom);
   if (timerRuntime.panelVisibleAtom) syncKeepAliveTimer(Boolean(read(timerRuntime.panelVisibleAtom)));
   const rawSnap = readDisplayedSnapshot(), hostId = curHost();
   const snap = isHostSnap(rawSnap, hostId) ? rawSnap : null;
@@ -130,7 +131,9 @@ export default function Panel() {
 
   const effectivePresence: "online" | "resting" = snap?.delegation?.presence ?? snap?.presence ?? "online";
   const activeLease = snap?.delegation?.activeLease ?? null;
-  const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
+  const repoDelegationDisabled = Boolean(snap?.delegation && (snap.delegation.enabled === false || snap.delegation.reasonCode === "disabled_in_repo"));
+  const globalDelegationDisabled = snap?.globalPolicy?.delegation?.enabled === false;
+  const remainingLeaseText = formatRemainingLeaseMs(computeDelegationHeaderRemainingMs(snap, Date.now(), timerRuntime.snapshotReceivedAtMs));
   const headerStatus: { readonly tone: Tone; readonly text: string; readonly countdown?: boolean } = !snap
     ? (isLoading
       ? { tone: "neutral", text: m.header_status_connecting({}, lo) }
@@ -435,6 +438,7 @@ export default function Panel() {
         snap={snap} hostReady={hostReady} locale={locale} isBusy={isBusy} pendingAction={pending}
         cliIsOutdated={cliIsOutdated} cliActionLocked={cliActionLocked} targetCliVersion={targetCliVersion}
         effectivePresence={effectivePresence} activeLease={activeLease} repoPath={repoPath}
+        repoDelegationDisabled={repoDelegationDisabled} globalDelegationDisabled={globalDelegationDisabled}
         leaseDrawerOpen={leaseDrawerOpen} leasePreset={read(leaseTtlPresetAtom)} leasePresets={leasePresets}
         leaseScope={read(leaseScopeAtom)}
         showSaveBar={showSaveBar} canSave={canSave} draftOk={draftCheck.ok} draftReason={draftCheck.ok ? null : draftCheck.reason}
@@ -444,11 +448,11 @@ export default function Panel() {
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}
-        onToggleLeaseDrawer={() => { const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
+        onToggleLeaseDrawer={() => { const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}
         onSelectLeasePreset={(id) => set(leaseTtlPresetAtom, id)}
         onSelectLeaseScope={(sc) => set(leaseScopeAtom, sc)}
-        onGrantLease={() => grantDelegationLease(leasePresets, repoPath, locale)}
+        onGrantLease={() => grantDelegationLease(leasePresets, repoPath, locale, repoDelegationDisabled)}
         onRevokeLease={() => revokeDelegationLease(repoPath, locale)}
       />
     </Box>

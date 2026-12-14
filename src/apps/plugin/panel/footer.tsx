@@ -17,6 +17,8 @@ export function PanelFooter(p: {
   readonly effectivePresence: "online" | "resting";
   readonly activeLease: NonNullable<V1PanelSnapshot["delegation"]>["activeLease"];
   readonly repoPath: string;
+  readonly repoDelegationDisabled?: boolean;
+  readonly globalDelegationDisabled?: boolean;
   readonly leaseDrawerOpen: boolean;
   readonly leasePreset: LeaseTtlPresetId;
   readonly leasePresets: readonly LeaseTtlPreset[];
@@ -40,13 +42,15 @@ export function PanelFooter(p: {
 }) {
   const {
     snap, hostReady, locale, isBusy, pendingAction, cliIsOutdated, cliActionLocked, targetCliVersion,
-    effectivePresence, activeLease, repoPath, leaseDrawerOpen, leasePreset, leasePresets,
+    effectivePresence, activeLease, repoPath, repoDelegationDisabled = false, globalDelegationDisabled = false,
+    leaseDrawerOpen, leasePreset, leasePresets,
     leaseScope, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
     onSaveConfig, onDiscardConfig, onInstallCli, onUpdatePlugin, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
     onSelectLeasePreset, onSelectLeaseScope, onGrantLease, onRevokeLease,
   } = p;
   const lo = { locale };
-  const drawerActive = hostReady && leaseDrawerOpen;
+  const allDelegationDisabled = Boolean(globalDelegationDisabled && (repoDelegationDisabled || !repoPath));
+  const drawerActive = hostReady && leaseDrawerOpen && !allDelegationDisabled;
   const restingOwnsAccent = hostReady && effectivePresence === "resting" && !showSaveBar && !drawerActive;
   const upgradeOwnsAccent = !showSaveBar && !drawerActive && !restingOwnsAccent && !hasTopAccentPrimary;
 
@@ -86,25 +90,25 @@ export function PanelFooter(p: {
               {
                 id: "repo",
                 label: m.delegation_scope_repo({}, lo),
-                active: leaseScope === "repo" && Boolean(repoPath),
-                disabled: isBusy || !repoPath,
+                active: leaseScope === "repo" && Boolean(repoPath) && !repoDelegationDisabled,
+                disabled: isBusy || !repoPath || repoDelegationDisabled,
                 onPress: () => onSelectLeaseScope("repo"),
               },
               {
                 id: "global",
                 label: m.delegation_scope_global({}, lo),
-                active: leaseScope === "global" || !repoPath,
-                disabled: isBusy,
+                active: leaseScope === "global" || !repoPath || repoDelegationDisabled,
+                disabled: isBusy || globalDelegationDisabled,
                 onPress: () => onSelectLeaseScope("global"),
               },
             ]}
           />
-          <Muted>{m.delegation_drawer_hint({}, lo)}</Muted>
+          <Muted>{repoDelegationDisabled && !globalDelegationDisabled ? m.delegation_drawer_repo_disabled_hint({}, lo) : m.delegation_drawer_hint({}, lo)}</Muted>
           <HRow>
             <Btn
               v={showSaveBar ? "outline" : "solid"}
               {...(showSaveBar ? {} : { tone: "accent" as const })}
-              disabled={isBusy}
+              disabled={isBusy || allDelegationDisabled}
               onPress={onGrantLease}
             >
               {pendingAction === "grant-lease" ? m.delegation_granting({}, lo) : m.delegation_grant_btn({}, lo)}
@@ -178,8 +182,8 @@ export function PanelFooter(p: {
                 <Btn
                   v={leaseDrawerOpen ? "ghost" : "outline"}
                   tone="neutral"
-                  tip={m.delegation_footer_btn_tip({}, lo)}
-                  disabled={isBusy}
+                  tip={allDelegationDisabled ? m.delegation_footer_disabled_tip({}, lo) : m.delegation_footer_btn_tip({}, lo)}
+                  disabled={isBusy || allDelegationDisabled}
                   onPress={onToggleLeaseDrawer}
                 >
                   {m.delegation_footer_btn({}, lo)}

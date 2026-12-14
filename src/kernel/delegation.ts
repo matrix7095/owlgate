@@ -2,7 +2,7 @@ import type {
   DelegationPolicy, DelegationQuietWindow, OwlGatePolicy, OwlGatePolicyOverlay,
 } from "../contracts/index.js";
 import { assertNever } from "./assert-never.js";
-import { isWithinQuietWindow, type AvailabilityScriptState } from "./delegation-time.js";
+import { isOnlineOverrideLive, isWithinQuietWindow, type AvailabilityScriptState, type OnlineOverrideView } from "./delegation-time.js";
 import {
   assessRisk, detectDelegationRelaxation, type GlobMatcher, type L2RuleSet, type RiskAssessment, type RiskChangeType,
 } from "./risk.js";
@@ -102,6 +102,7 @@ export type DelegationReasonCode =
   | "script_resting"
   | "script_online"
   | "quiet_window"
+  | "online_override"
   | "online_default";
 
 export interface DelegationPepResult {
@@ -119,6 +120,7 @@ export interface DelegationRouteInput {
   readonly nowMs: number;
   readonly paused?: boolean;
   readonly activeLease?: ActiveDelegationLeaseView | null;
+  readonly onlineOverride?: OnlineOverrideView | null;
   readonly scriptProbe?: DelegationScriptProbeResult | null;
   readonly pep?: DelegationPepResult | null;
 }
@@ -133,6 +135,7 @@ export interface DelegationRouteResult {
   readonly activeLease: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs: number | null;
   readonly remainingBudget: number | null;
+  readonly onlineOverrideUntil?: string | null;
 }
 
 export const DEFAULT_DELEGATION_TTL = "8h";
@@ -254,31 +257,21 @@ export function evaluateDelegationPep(
     });
   }
   if (!cfg.enabled) {
-    return deny(
-      "disabled",
-      risk,
-      "Delegation is disabled in this repository (delegation.enabled = false); escalating to human.",
-      "disabled_in_repo",
-    );
+    return deny("disabled", risk, "Delegation is disabled in this repository (delegation.enabled = false); escalating to human.", "disabled_in_repo");
   }
-  if (cfg.allowed_paths && cfg.allowed_paths.length > 0 && canonicalPaths.length > 0) {
+  if (cfg.allowed_paths && cfg.allowed_paths.length > 0) {
+    if (canonicalPaths.length === 0) {
+      return deny("allowed_paths", risk, "PEP blocked: delegation.allowed_paths is configured, so affected_paths must be non-empty.", "pep_outside_allowed_paths", { reasonParams: { paths: "(empty)" } });
+    }
     const outside = canonicalPaths.filter((norm) => !cfg.allowed_paths!.some((pat) => glob.match(pat, norm)));
     if (outside.length > 0) {
       const paths = outside.slice(0, 3).join(", ");
-      return deny("allowed_paths", risk, `PEP blocked: paths outside delegation.allowed_paths (${paths}).`, "pep_outside_allowed_paths", {
-        reasonParams: { paths },
-      });
+      return deny("allowed_paths", risk, `PEP blocked: paths outside delegation.allowed_paths (${paths}).`, "pep_outside_allowed_paths", { reasonParams: { paths } });
     }
   }
   const lease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null;
   if (lease && lease.usedDecisions >= lease.maxDecisions) {
-    return deny(
-      "lease_budget",
-      risk,
-      `Active delegation lease quota exhausted (${lease.usedDecisions}/${lease.maxDecisions}); escalating to human.`,
-      "lease_budget_exhausted",
-      { reasonParams: { used: lease.usedDecisions, max: lease.maxDecisions } },
-    );
+    return deny("lease_budget", risk, `Active delegation lease quota exhausted (${lease.usedDecisions}/${lease.maxDecisions}); escalating to human.`, "lease_budget_exhausted", { reasonParams: { used: lease.usedDecisions, max: lease.maxDecisions } });
   }
   return { allowed: true, blockedBy: null, risk, matchedRuleIds: [], reason: null };
 }
@@ -297,79 +290,58 @@ export function resolveDelegationRoute(input: DelegationRouteInput): DelegationR
     opts?: {
       readonly includeLease?: boolean;
       readonly reasonParams?: Readonly<Record<string, string | number>>;
+      readonly onlineOverrideUntil?: string | null;
     },
   ): DelegationRouteResult => ({
-    presence,
-    route,
-    reason,
-    reasonCode,
+    presence, route, reason, reasonCode,
     ...(opts?.reasonParams ? { reasonParams: opts.reasonParams } : {}),
     allowOracleDecide,
     activeLease: opts?.includeLease ? liveLease : null,
     remainingLeaseMs: opts?.includeLease ? remainingLeaseMs : null,
     remainingBudget: opts?.includeLease ? remainingBudget : null,
+    ...(opts?.onlineOverrideUntil !== undefined ? { onlineOverrideUntil: opts.onlineOverrideUntil } : {}),
   });
 
   if (input.paused) {
-    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", false, {
-      includeLease: true,
-    });
+    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", false, { includeLease: true });
   }
   if (input.pep && !input.pep.allowed) {
-    return mk(
-      liveLease ? "resting" : "online",
-      "pep_blocked",
-      input.pep.reason ?? "PEP rejected automatic delegation.",
-      input.pep.reasonCode ?? "pep_blocked",
-      false,
-      { includeLease: true, ...(input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}) },
-    );
+    return mk(liveLease ? "resting" : "online", "pep_blocked", input.pep.reason ?? "PEP rejected automatic delegation.", input.pep.reasonCode ?? "pep_blocked", false, {
+      includeLease: true,
+      ...(input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}),
+    });
   }
   if (!cfg.enabled) {
-    return mk(
-      "online",
-      "pep_blocked",
-      "Delegation is disabled in this repository (delegation.enabled = false).",
-      "disabled_in_repo",
-      false,
-      { includeLease: true },
-    );
+    return mk("online", "pep_blocked", "Delegation is disabled in this repository (delegation.enabled = false).", "disabled_in_repo", false, { includeLease: true });
   }
   if (liveLease) {
-    return mk(
-      "resting",
-      "lease",
-      `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`,
-      "lease_active",
-      (remainingBudget ?? 0) > 0,
-      {
-        includeLease: true,
-        reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions },
-      },
-    );
+    return mk("resting", "lease", `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`, "lease_active", (remainingBudget ?? 0) > 0, {
+      includeLease: true,
+      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions },
+    });
+  }
+  const liveOverride = isOnlineOverrideLive(input.onlineOverride, input.nowMs) ? input.onlineOverride! : null;
+  if (liveOverride) {
+    return mk("online", "default_online", `Online override active until ${liveOverride.expiresAt}.`, "online_override", false, {
+      reasonParams: { expiresAt: liveOverride.expiresAt },
+      onlineOverrideUntil: liveOverride.expiresAt,
+    });
   }
   const probe = input.scriptProbe;
   if (probe?.ok && (probe.state === "resting" || probe.state === "online")) {
     const resting = probe.state === "resting";
     return mk(
-      probe.state,
-      resting ? "script_resting" : "script_online",
+      probe.state, resting ? "script_resting" : "script_online",
       probe.reason ? `Custom script selected ${probe.state}: ${probe.reason}` : `Custom script selected ${probe.state} mode.`,
-      resting ? "script_resting" : "script_online",
-      resting,
+      resting ? "script_resting" : "script_online", resting,
       probe.reason ? { reasonParams: { detail: probe.reason } } : undefined,
     );
   }
   if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
     const qw = cfg.quiet_window!;
-    return mk(
-      "resting",
-      "quiet_window",
-      `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`,
-      "quiet_window",
-      true,
-      { reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone } },
-    );
+    return mk("resting", "quiet_window", `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`, "quiet_window", true, {
+      reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone },
+    });
   }
   return mk("online", "default_online", "Online; L1 decisions require human confirmation.", "online_default", false);
 }

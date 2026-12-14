@@ -187,6 +187,12 @@ export function createConfigMutationHelpers(ctx: WorkerContext) {
     error: res.error ?? m.notice_conflict_reloaded({}, ctx.lo()), ...(policy ? { policy } : {}), snapshot,
   });
 
+  const mutationTouchesDelegation = (mutation: ConfigMutation | undefined): boolean => {
+    if (!mutation) return false;
+    const keys = mutation.kind === "save" ? patchedPolicyKeys(mutation.patch) : mutation.keys;
+    return keys.some((k) => k === "delegation" || k.startsWith("delegation."));
+  };
+
   const finishConfigMutation = async (
     cCtx: ResolvedConfigCtx, res: RemoteConfigMutationResult, okMsg: string, failMsg: string, mutation?: ConfigMutation,
   ): Promise<V1ActionResult> => {
@@ -198,7 +204,7 @@ export function createConfigMutationHelpers(ctx: WorkerContext) {
     const cachedBase = ctx.lastSnapshotByHost.get(cCtx.targetHost) ?? ctx.goodHostSnap.get(cCtx.targetHost)?.snap;
     const hasLiveBase = Boolean(cachedBase && !cachedBase.cliMissing);
 
-    if (cCtx.parsed.kind === "paired" && res.ok && mutation && hasLiveBase) {
+    if (cCtx.parsed.kind === "paired" && res.ok && mutation && hasLiveBase && !mutationTouchesDelegation(mutation)) {
       const baseSnap = cachedBase!, inPlace = buildInPlaceUpdatedPolicy(cCtx, res, mutation, baseSnap);
       if (inPlace) return emitOk(inPlace.policy, inPlace.snapshot);
       const reloadTargetRepo = res.policy ? (cCtx.scope === "repo" ? cCtx.repoRoot : baseSnap.repoRoot) : null;

@@ -61,6 +61,7 @@ export declare const m: {
   readonly delegation_demo_weekend_summary: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_close: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_drawer_repo_disabled_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_drawer_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_err_invalid_tz: (params: { readonly tz: string | number }, opts?: I18nOptions) => string;
   readonly delegation_err_window_format: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -69,6 +70,7 @@ export declare const m: {
   readonly delegation_fill_path: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_btn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_btn_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_footer_disabled_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_go_online: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_go_online_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_footer_revoke: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -85,6 +87,7 @@ export declare const m: {
   readonly delegation_reason_lease_active: (params: { readonly leaseId: string | number; readonly max: string | number; readonly remaining: string | number }, opts?: I18nOptions) => string;
   readonly delegation_reason_lease_budget_exhausted: (params: { readonly leaseId: string | number; readonly max: string | number; readonly used: string | number }, opts?: I18nOptions) => string;
   readonly delegation_reason_online_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_reason_online_override: (params: { readonly expiresAt: string | number }, opts?: I18nOptions) => string;
   readonly delegation_reason_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_pep_blocked: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_pep_invalid_path: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
@@ -119,6 +122,7 @@ export declare const m: {
   readonly delegation_script_unconfigured: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_script_untested: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_section_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_still_resting: (params: { readonly route: string | number }, opts?: I18nOptions) => string;
   readonly delegation_summary_custom_script: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_summary_no_window: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_summary_repo_allowed_inherit: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -486,6 +490,7 @@ export declare const m: {
   readonly statusbar_tip_inline_toggle: (params: { readonly head: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_offline: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_online: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
+  readonly statusbar_tip_online_override: (params: { readonly host: string | number; readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_online_script: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_online_window: (params: { readonly end: string | number; readonly host: string | number; readonly start: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_paused: (params: { readonly host: string | number }, opts?: I18nOptions) => string;

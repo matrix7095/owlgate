@@ -23,6 +23,7 @@ export const IDLE_SCRIPT_TEST: ScriptTestState = { testing: false, script: "", o
 export function DelegationSection(p: {
   readonly delegationDraft: DelegationDraftState;
   readonly snapDelegation: DelegationSnapshotView | null | undefined;
+  readonly savedScript?: string | null;
   readonly isGlobalScope: boolean;
   readonly locked: boolean;
   readonly fieldErrors: Readonly<Record<string, string>>;
@@ -44,7 +45,7 @@ export function DelegationSection(p: {
   readonly onCopyText: (text: string, okText: string) => void;
 }) {
   const {
-    delegationDraft, snapDelegation, isGlobalScope, locked, fieldErrors, scriptTest,
+    delegationDraft, snapDelegation, savedScript, isGlobalScope, locked, fieldErrors, scriptTest,
     customTzMode, demoOpen, demoId, locale, renderSourceBadgeOrReset,
     readLatestDelegation, readScriptTest, patchDraft, onSetCustomTzMode,
     onSetScriptTest, onSetDemoOpen, onSetDemoId, onTestDelegationScript,
@@ -58,12 +59,14 @@ export function DelegationSection(p: {
   const curScript = delegationDraft.script.trim();
   const testMatches = curScript.length > 0 && scriptTest.script === curScript;
   const snapProbe = snapDelegation?.scriptProbe;
+  const savedScriptRaw = savedScript !== undefined ? savedScript : snapDelegation?.script;
+  const probeMatchesSaved = curScript.length > 0 && (savedScriptRaw === undefined || curScript === (savedScriptRaw ?? "").trim());
   const stateLabel = (st: "online" | "resting" | "default" | undefined): string =>
     st === "resting" ? m.delegation_script_state_resting({}, lo) : st === "online" ? m.delegation_script_state_online({}, lo) : m.delegation_script_state_default({}, lo);
   let scriptStatusText = m.delegation_script_unconfigured({}, lo);
   let scriptStatusTone: Tone = "neutral";
   if (curScript) {
-    const activeProbe = testMatches && scriptTest.ok !== null ? scriptTest : snapProbe;
+    const activeProbe = testMatches && scriptTest.ok !== null ? scriptTest : (probeMatchesSaved ? snapProbe : null);
     if (testMatches && scriptTest.testing) {
       scriptStatusText = m.delegation_script_testing({}, lo);
     } else if (activeProbe?.ok === true && (testMatches || activeProbe.state)) {

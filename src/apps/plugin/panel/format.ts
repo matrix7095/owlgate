@@ -131,6 +131,10 @@ export function formatDelegationReason(
     const [start, end, timezone] = [str("start"), str("end"), str("timezone")];
     return start && end && timezone ? m.delegation_reason_quiet_window({ start, end, timezone }, o) : fallback;
   }
+  if (code === "online_override") {
+    const expiresAt = str("expiresAt");
+    return expiresAt ? m.delegation_reason_online_override({ expiresAt }, o) : fallback;
+  }
   if (code === "pep_invalid_path") return str("detail") ? m.delegation_reason_pep_invalid_path({ detail: str("detail") }, o) : fallback;
   if (code === "pep_l2_risk") return str("rules") ? m.delegation_reason_pep_l2_risk({ rules: str("rules") }, o) : fallback;
   if (code === "pep_outside_allowed_paths") return str("paths") ? m.delegation_reason_pep_outside_allowed_paths({ paths: str("paths") }, o) : fallback;

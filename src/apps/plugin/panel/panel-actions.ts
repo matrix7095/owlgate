@@ -286,10 +286,15 @@ export function toggleWorktreeBadge(checked: boolean, snap: V1PanelSnapshot | nu
   });
 }
 
-export function grantDelegationLease(leasePresets: readonly LeaseTtlPreset[], repoPath: string, locale: SupportedLocale): void {
+export function grantDelegationLease(
+  leasePresets: readonly LeaseTtlPreset[],
+  repoPath: string,
+  locale: SupportedLocale,
+  repoDelegationDisabled = false,
+): void {
   const lo = { locale };
   const preset = leasePresets.find((pr) => pr.id === read(leaseTtlPresetAtom)) ?? leasePresets[1]!;
-  const chosenScope: "repo" | "global" = read(leaseScopeAtom) === "repo" && repoPath ? "repo" : "global";
+  const chosenScope: "repo" | "global" = read(leaseScopeAtom) === "repo" && repoPath && !repoDelegationDisabled ? "repo" : "global";
   void runHostAction<V1DelegationLeaseActionResult>(
     "grant-lease", "v1.delegation.grantLease",
     {

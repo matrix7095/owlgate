@@ -3,10 +3,10 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolve
 import { OrcaCliPort } from "../../../adapters/orca-cli/index.js";
 import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { isValidDelegationRouteState, resolveDelegationConfig } from "../../../kernel/delegation.js";
+import { DEFAULT_DELEGATION_TIMEZONE, isValidDelegationRouteState, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { isWorktreeBadgeStyle, type WorktreeBadgeConfig, type WorktreeBadgeStyle } from "../../../kernel/worktree-badge.js";
 import { executeDecideReview } from "../../shared/delegation-ops.js";
-import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../../shared/delegation-state.js";
+import { grantBoundedDelegationLease, returnOnlineDelegation } from "../../shared/delegation-state.js";
 import {
   loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig,
 } from "../../shared/worktree-badge-service.js";
@@ -132,7 +132,9 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
     const parsed = parseHostKey(targetHost);
 
     if (parsed.kind === "local") {
-      const loadedPol = req?.repoRoot ? loadPolicy(req.repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+      const loadedPol = scopeType === "repo" && req?.repoRoot
+        ? loadPolicy(req.repoRoot)
+        : loadPolicy(req?.repoRoot || process.cwd(), { repoPolicyOverride: null });
       if (!loadedPol.ok) return { ok: false, error: loadedPol.error };
       const repoSlug = scopeType === "repo" ? resolveLocalRepoSlug(req?.repoRoot) : null;
       const res = withLocalStore(ctx.deps.v1DbPath, (store) => grantBoundedDelegationLease({
@@ -164,16 +166,45 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
     const locale = ctx.reqLocale(req);
     const targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (parsed.kind === "local") {
-      const repoSlug = req?.repoOnly ? resolveLocalRepoSlug(req?.repoRoot) : null;
-      withLocalStore(ctx.deps.v1DbPath, (store) => revokeBoundedDelegationLeases(store, repoSlug, ctx.nowFn()));
+      const repoOnly = req?.repoOnly === true;
+      const repoSlug = resolveLocalRepoSlug(req?.repoRoot);
+      if (repoOnly && !repoSlug) {
+        return { ok: false, error: "Repo scope requires an active repository." };
+      }
+      const loadedPol = repoOnly && req?.repoRoot
+        ? loadPolicy(req.repoRoot)
+        : loadPolicy(req?.repoRoot || process.cwd(), { repoPolicyOverride: null });
+      const store = new SqliteV1Store(ctx.deps.v1DbPath ?? defaultV1DbPath());
+      let res: Awaited<ReturnType<typeof returnOnlineDelegation>>;
+      try {
+        res = await returnOnlineDelegation({
+          store,
+          policy: loadedPol.ok ? loadedPol.policy : null,
+          repo: repoSlug,
+          repoOnly,
+          nowMs: ctx.nowFn(),
+        });
+      } finally {
+        store.close();
+      }
+      if (!res.ok) return { ok: false, error: res.error };
       const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }));
+      if (snapshot?.delegation?.presence === "resting") {
+        return { ok: false, error: m.delegation_still_resting({ route: snapshot.delegation.route }, ctx.lo(locale)), snapshot };
+      }
       return { ok: true, message: m.delegation_revoked({}, ctx.lo(locale)), snapshot: snapshot! };
     }
     if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
     await ctx.hosts.ensurePairedHostIdentity(parsed);
+    if (req?.repoOnly && !req?.repoRoot) {
+      return { ok: false, error: "Repo scope requires an active repository." };
+    }
     const res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? (req?.repoRoot ?? null) : null, ctx.hosts.remoteOpsFor(locale));
     if (!res.ok) return { ok: false, error: res.error ?? m.delegation_revoke_failed({}, ctx.lo(locale)) };
     const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }), true);
+    if (snapshot?.delegation?.presence === "resting") {
+      return { ok: false, error: m.delegation_still_resting({ route: snapshot.delegation.route }, ctx.lo(locale)), snapshot };
+    }
     return { ok: true, message: m.delegation_revoked({}, ctx.lo(locale)), ...(snapshot ? { snapshot } : {}) };
   };
 
@@ -187,12 +218,12 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
       const cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null;
       const scriptPath = req?.script?.trim() || cfg?.script;
       if (!scriptPath) return { ok: false, error: m.worker_script_missing({}, ctx.lo(locale)) };
-      const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || "Asia/Shanghai", bypassCache: true });
+      const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, bypassCache: true });
       return { script: scriptPath, ...res };
     }
     if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
     await ctx.hosts.ensurePairedHostIdentity(parsed);
-    return testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale));
+    return testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone);
   });
   ctx.on<{ readonly hostId?: string; readonly caseId: string; readonly action: "accept" | "rollback"; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.delegation.reviewDecision", async (req) => {
     const locale = ctx.reqLocale(req);

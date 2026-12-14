@@ -18,6 +18,10 @@ export const extractReviewerSummary = (lastRound: RoundRecord | null): string | 
 
 export function extractOracleSummary(lastRound: RoundRecord | null, findings: readonly FindingRecord[]): string | null {
   const parsed = parseRoundResultJson(lastRound?.result);
+  if (parsed?.["effective_result"] === "ESCALATE_HUMAN") {
+    const escalatedReason = nonEmptyString(parsed["escalated_reason"]);
+    if (escalatedReason) return escalatedReason;
+  }
   const summary = parsed ? nonEmptyString(parsed["summary"]) : null;
   if (summary) return summary;
   for (const f of findings) {
@@ -34,5 +38,5 @@ export function extractOracleSummary(lastRound: RoundRecord | null, findings: re
       if (val) return val;
     }
   }
-  return null;
+  return parsed ? nonEmptyString(parsed["rationale"]) : null;
 }

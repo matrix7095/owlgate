@@ -1,3 +1,4 @@
+import { isOnlineOverrideLive, onlineOverrideSettingKey, parseOnlineOverrideSetting } from "../../kernel/delegation.js";
 import type { CaseRecord, DelegationDecisionRecord, DelegationLeaseRecord, FindingRecord, RoundRecord, RubricStatsRecord } from "../../ports/store.js";
 import { mapCaseRow, mapFindingRow, mapLeaseRow, mapRoundRow, optStr, type RowObj } from "./store.js";
 
@@ -95,6 +96,17 @@ export function settleDelegatedDecisionTx(
       }
       const row = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
       lease = row ? mapLeaseRow(row) : null;
+    } else {
+      const nowMs = Date.parse(input.nowIso);
+      const repoOverride = input.caseRecord.repo
+        ? parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(input.caseRecord.repo)))
+        : null;
+      const globalOverride = parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(null)));
+      if (isOnlineOverrideLive(repoOverride, nowMs) || isOnlineOverrideLive(globalOverride, nowMs)) {
+        ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso });
+        runner.exec("COMMIT");
+        return { settled: false, reason: "Online override became active before Oracle returned." };
+      }
     }
     ops.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso });
     ops.upsertDelegationDecision(input.decisionRecord);
