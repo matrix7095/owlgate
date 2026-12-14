@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.4.0
+
+### Minor Changes
+
+- 65b4c6e: Support opt-in, mutually authenticated read-only status snapshots over Orca's loopback port forwarding. Keep existing paired terminals for writes and as a fallback.
+
+### Patch Changes
+
+- c2fa012: Preserve per-agent CLI model catalog cache across retryable and renewal-due discovery failures (such as `Claude login renewal is due`), surface unavailable model catalog skip reasons alongside quota skip notes in selection output and ledger reasons, and classify direct renewal-due catalog warnings as `stale_token` in the settings panel.
+- adcf8d5: Remove the redundant "Sync to remote hosts" toggle and `syncRemoteHosts` fan-out from the delegation lease drawer and plugin worker so granting a lease consistently targets only the host selected in the panel header.
+
 ## 4.3.3
 
 ### Patch Changes
