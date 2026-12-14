@@ -9,7 +9,7 @@ import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
-import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canonicalizeRepoRelativePath, evaluateDelegationPep } from "../../../kernel/delegation.js";
 import {
@@ -39,7 +39,7 @@ import { failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
-  teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
+  stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
 const PLAN_REUSE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -473,12 +473,18 @@ export async function handleOracle(
   const { repoRoot, worktreePath, repo, branch } = repoCtx;
   const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   let lazyStore = null as SqliteV1Store | null, storeRecovered = false;
+  const recoveredOrphans: RecoveredInterruptedRound[] = [];
   const getStore = (recover = true): SqliteV1Store => {
     lazyStore ??= new SqliteV1Store(dbPath);
-    if (recover && !storeRecovered) { lazyStore.recoverInterruptedCases(); storeRecovered = true; }
+    if (recover && !storeRecovered) {
+      recoveredOrphans.push(...lazyStore.recoverInterruptedCases());
+      storeRecovered = true;
+    }
     return lazyStore;
   };
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = resolveV1StateDir(ctx);
+  const flushRecoveredOrphans = (): Promise<void> =>
+    recoveredOrphans.length > 0 ? stopRecoveredInterruptedWorkers(orca, recoveredOrphans.splice(0)) : Promise.resolve();
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   const timeoutOverride = parsedTimeout.minutes;
   const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({
@@ -530,6 +536,7 @@ export async function handleOracle(
       const prep = await prepareOracleDispatch("oracle plan", roStore, repoRoot, ctx, orca, isFake, explicitFrom, fromTerminal, progress);
       if (!prep.ok) return prep.result;
       const store = getStore(true), { policy, pick, oracleMode } = prep, planMaxRounds = resolveOracleConfig(policy).plan_max_rounds;
+      await flushRecoveredOrphans();
       const caseId = reusableCase?.caseId ?? `plan-${randomUUID().slice(0, 8)}`, round = reusableCase ? reusableCase.round + 1 : 1;
       const allPrior = reusableCase ? store.listFindings(caseId) : [];
       const priorOpenBlockers = allPrior.filter((f) => f.status === "open" && f.severity === "blocker").map(toPriorPlan);
@@ -553,7 +560,7 @@ export async function handleOracle(
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
         ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
-        trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? `（${planPickNotes}）` : ""}`,
+        trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? ` (${planPickNotes})` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress,
@@ -622,10 +629,11 @@ export async function handleOracle(
       } catch (err) {
         return failOracle("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
       }
-      const store = getStore(true), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
-      if (store.getSetting("paused") === "1") {
+      if (existsSync(dbPath) && getStore(false).getSetting("paused") === "1") {
         return failOracle("oracle decide", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
       }
+      const store = getStore(true), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
+      await flushRecoveredOrphans();
       const preRoute = await syncAndResolveDelegation({ store, policy: loadedPol.policy, repo, nowMs, ...(ctx.env ? { env: ctx.env } : {}) });
       const pep = evaluateDelegationPep({
         policy: loadedPol.policy,
@@ -674,7 +682,7 @@ export async function handleOracle(
       const decidePickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",
-        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${decidePickNotes ? `（${decidePickNotes}）` : ""}`,
+        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${decidePickNotes ? ` (${decidePickNotes})` : ""}`,
         pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: decidePromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress,
@@ -759,10 +767,15 @@ export async function handleOracle(
     }
 
     if (!existsSync(dbPath)) return failOracle("oracle arbitrate", "ARBITRATION_ERROR", `Review case "${target!}" not found.`, 2);
-    const arb = await runManualArbitration(target!, repoRoot, getStore(true), orca, isFake, ctx, explicitFrom, fromTerminal, timeoutOverride, progress);
+    const arbStore = getStore(true);
+    await flushRecoveredOrphans();
+    const arb = await runManualArbitration(target!, repoRoot, arbStore, orca, isFake, ctx, explicitFrom, fromTerminal, timeoutOverride, progress);
     if (arb.outcome === "error") return failOracle("oracle arbitrate", "ARBITRATION_ERROR", arb.message, arb.exitCode);
     return { exitCode: arb.exitCode, output: okOutput("oracle arbitrate", { ...arb }).output, plainText: `owlgate oracle arbitrate: ${arb.outcome} — ${arb.message}\n` };
-  } finally { lazyStore?.close(); }
+  } finally {
+    await flushRecoveredOrphans().catch(() => {});
+    lazyStore?.close();
+  }
 }
 
 export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext): Promise<{ readonly exitCode: number; readonly output: CliOutput }> {
@@ -776,7 +789,8 @@ export async function handleV1Dispute(args: ParsedArgs, ctx: CliRuntimeContext):
   const store = new SqliteV1Store(dbPath), { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   try {
-    store.recoverInterruptedCases();
+    const recovered = store.recoverInterruptedCases();
+    if (recovered.length > 0) await stopRecoveredInterruptedWorkers(orca, recovered);
     const reviewCase = store.getCase(caseId), finding = store.getFinding(caseId, findingId);
     if (!reviewCase || !finding) return failOracle("dispute", "FINDING_NOT_FOUND", `Finding ${findingId} not found on case ${caseId}.`, 2);
     store.upsertFinding({ ...finding, dispute: reason });

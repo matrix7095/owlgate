@@ -74,14 +74,16 @@ export function buildStatusRows(
   history: readonly { readonly c: CaseRecord; readonly rounds: readonly RoundRecord[]; readonly findings: readonly FindingRecord[] }[],
   tokenResolver: LocalTranscriptTokenResolver,
   resolveLinkedPrimary: (worktreePath: string) => string | null,
+  options?: { readonly skipTokens?: boolean },
 ): { readonly pipelineInputs: PipelineCaseInput[]; readonly reviewers: StatusReviewerRow[]; readonly oracles: StatusOracleRow[] } {
+  const skipTokens = options?.skipTokens === true;
   const arbReviewIds = new Set(history.filter(({ c }) => c.role === "oracle" && c.kind === "arbitrate" && c.planPath).map(({ c }) => c.planPath!));
   const pipelineInputs: PipelineCaseInput[] = [], reviewers: StatusReviewerRow[] = [], oracles: StatusOracleRow[] = [];
   for (const { c, rounds, findings } of history) {
     const last = rounds.at(-1) ?? null;
     const isSkippedRev = c.role === "reviewer" && c.status === "skipped";
     const durationMs = isSkippedRev ? null : computeRoundsDurationMs(rounds, { running: c.status === "running" });
-    const tok = isSkippedRev
+    const tok = isSkippedRev || skipTokens
       ? { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) }
       : tokenResolver.resolveCaseRoundTranscripts(c.worktreePath, rounds);
     const resolvedLastSessionId = tok.roundSessionIds.at(-1) ?? last?.sessionId ?? null;
