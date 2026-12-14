@@ -7864,6 +7864,10 @@ function hostKeyLabel(raw, locale = DEFAULT_LOCALE) {
 // src/apps/plugin/orca-env.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
+// src/apps/plugin/plugin-version.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_RELEASE_TAG = "v4.3.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync, readFileSync } from "node:fs";
@@ -13681,6 +13685,56 @@ function estimateLegacyBlockerCountsFromFindings(findings, steps) {
 function resolveBlockerCounts(totals, findings, steps) {
   return typeof totals.blockers == "number" ? { blockers: totals.blockers, resolved: totals.blockersResolved ?? 0, open: totals.blockersOpen ?? 0, advisories: totals.advisories ?? 0 } : findings && findings.length > 0 ? estimateLegacyBlockerCountsFromFindings(findings, steps) : { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
+var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text, maxChars = COMPACT_MAX_TEXT_CHARS) => text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}\u2026`;
+function compactWorktreePipelines(pipelines, options = {}) {
+  let maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES, maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS, maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS, activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey2(options.activeRepoRoot) : "", isPinned = (p) => {
+    if (p.state === "running" || p.state === "human") return !0;
+    if (!activeNorm) return !1;
+    let wtNorm = normalizeWorktreePathKey2(p.worktreePath), repoNorm = normalizeWorktreePathKey2(p.repo);
+    return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
+  }, keptPipelines;
+  if (pipelines.length <= maxPipelines) keptPipelines = [...pipelines];
+  else {
+    let pinned = [], rest = [];
+    for (let p of pipelines) (isPinned(p) ? pinned : rest).push(p);
+    let selectedSet = /* @__PURE__ */ new Set([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
+    keptPipelines = pipelines.filter((p) => selectedSet.has(p));
+  }
+  return keptPipelines.map((p) => {
+    let keptSteps;
+    if (p.steps.length <= maxSteps) keptSteps = p.steps;
+    else {
+      let urgent = p.steps.filter((s) => s.verdict === "running" || s.verdict === "human"), urgentSet = new Set(urgent), nonUrgent = p.steps.filter((s) => !urgentSet.has(s)), selected = /* @__PURE__ */ new Set([...urgent, ...nonUrgent.slice(0, Math.max(0, maxSteps - urgent.length))]);
+      keptSteps = p.steps.filter((s) => selected.has(s));
+    }
+    let referencedFindingIds = /* @__PURE__ */ new Set(), compactSteps = keptSteps.map((s) => {
+      for (let id of s.raised) referencedFindingIds.add(`${s.caseId}:${id}`);
+      for (let id of s.resolved) referencedFindingIds.add(`${s.caseId}:${id}`);
+      for (let id of s.remaining ?? []) referencedFindingIds.add(`${s.caseId}:${id}`);
+      if (s.ruledFindingIds) {
+        let targetCase = s.targetCaseId ?? s.caseId;
+        for (let id of s.ruledFindingIds)
+          referencedFindingIds.add(`${targetCase}:${id}`), referencedFindingIds.add(`${s.caseId}:${id}`);
+      }
+      let trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "";
+      return {
+        ...s,
+        summary: truncateCompactText(s.summary, maxText),
+        trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
+        ...s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {}
+      };
+    }), compactFindings = p.findings.filter((f) => f.status === "open" || f.status === "upheld" || !!(f.caseId && referencedFindingIds.has(`${f.caseId}:${f.id}`)) || referencedFindingIds.has(`:${f.id}`)).map((f) => ({
+      ...f,
+      claim: truncateCompactText(f.claim, maxText) ?? f.claim,
+      acceptanceCriteria: truncateCompactText(f.acceptanceCriteria, maxText),
+      ...f.evidence !== void 0 ? { evidence: truncateCompactText(f.evidence ?? null, maxText) } : {},
+      ...f.repro !== void 0 ? { repro: truncateCompactText(f.repro ?? null, maxText) } : {},
+      dispute: truncateCompactText(f.dispute, maxText),
+      rulingReason: truncateCompactText(f.rulingReason, maxText)
+    }));
+    return { ...p, steps: compactSteps, findings: compactFindings };
+  });
+}
 
 // src/apps/shared/pipeline-view.ts
 var parseMs = (iso) => {
@@ -15324,13 +15378,16 @@ var STORAGE = {
   locale: "locale:v1",
   diagLogs: "diagnosticLogs",
   snapshot: "snapshotCache:v1",
+  snapshotIndex: "snapshotCache:index:v1",
+  snapshotHostPrefix: "snapshotCache:v1:",
   model: "modelCache:v1",
   scopedPolicy: "scopedPolicyCache:v1",
   guidance: "guidanceCache:v1",
   wtIndex: "worktreeHostIndex:v1",
   cliAutoUpdate: "cliAutoUpdate:v1",
   latestReleaseCache: "latestReleaseCache:v1"
-}, GLOBAL_SCOPE_KEY = "__global__", MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10, MAX_PERSISTED_PIPELINES = 50, DIAG_COPY_MAX_CHARS = 256e3, MODEL_TTL_MS = 6e5, GUIDANCE_TTL_MS = 6e5, QUOTA_TTL_MS = 12e4, POLICY_TEST_TTL_MS = 3e4, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1e3, REMOTE_BG_STATUS_COOLDOWN_MS = 5e3, MAX_LIVE_TERMINAL_ENTRIES = 200, FAIL_COOLDOWN_MS = 1e4, MAX_FAIL_BACKOFF_MS = 3e5, REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"], activeWorkerCleanups = /* @__PURE__ */ new Set();
+}, GLOBAL_SCOPE_KEY = "__global__", MAX_PERSISTED_HOSTS = 12, MAX_SCOPED_REPOS = 10;
+var DIAG_COPY_MAX_CHARS = 256e3, MODEL_TTL_MS = 6e5, GUIDANCE_TTL_MS = 6e5, QUOTA_TTL_MS = 12e4, POLICY_TEST_TTL_MS = 3e4, AGENT_DEBOUNCE_MS = 500, WORKSPACE_INDEX_REFRESH_DEBOUNCE_MS = 200, DIAG_FLUSH_MS = 1e3, REMOTE_BG_STATUS_COOLDOWN_MS = 5e3, MAX_LIVE_TERMINAL_ENTRIES = 200, FAIL_COOLDOWN_MS = 1e4, MAX_FAIL_BACKOFF_MS = 3e5, REVIEW_FIELDS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes"], activeWorkerCleanups = /* @__PURE__ */ new Set();
 
 // src/apps/plugin/worker/utils.ts
 var eachObj = (v, fn) => {
@@ -17802,7 +17859,6 @@ async function jumpPairedEnvViaCli(envName, req, opts = {}) {
 }
 
 // src/apps/plugin/orca-env.ts
-var DEFAULT_RELEASE_TAG = "v4.3.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 setRuntimePluginVersion(PLUGIN_VERSION);
 
 // src/apps/plugin/worktree-index.ts
@@ -20860,7 +20916,7 @@ function createSnapshotHelpers(ctx) {
       let hostEntry = decorated.hosts.find((h) => h.hostId === decorated.hostId);
       if (!decorated.dataStale && !hostEntry?.stale && !decorated.cliMissing) {
         let okAt = ctx.nowFn();
-        if (ctx.goodHostSnap.set(decorated.hostId, { snap: decorated, liveAt: okAt }), decorated.hostError)
+        if (ctx.goodHostSnap.delete(decorated.hostId), ctx.goodHostSnap.set(decorated.hostId, { snap: decorated, liveAt: okAt }), decorated.hostError)
           for (let k of ctx.goodRepoSnap.keys()) k.startsWith(`${decorated.hostId}\0`) && ctx.goodRepoSnap.delete(k);
         else decorated.repoRoot && ctx.goodRepoSnap.set(`${decorated.hostId}\0${decorated.repoRoot}`, { snap: decorated, liveAt: okAt });
         let scopedUpdated = !1;
@@ -20875,7 +20931,7 @@ function createSnapshotHelpers(ctx) {
           }
           scopedUpdated = !0;
         }
-        scopedUpdated && ctx.storage.persistScopedPolicyCache(), ctx.storage.persistSnapshotCache();
+        scopedUpdated && ctx.storage.persistScopedPolicyCache(), ctx.storage.persistSnapshotCache(decorated.hostId);
       }
     }
     return updateStatusBar && decorated.hostId === ctx.state.activeHostId && ctx.storage.syncStatusBar(decorated), decorated;
@@ -21102,8 +21158,180 @@ function createSnapshotHelpers(ctx) {
 
 // src/apps/plugin/worker/storage.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/snapshot-persist.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var MAX_PERSISTED_PIPELINES = 16, MAX_PERSISTED_STEPS_PER_PIPELINE = 2, MAX_PERSISTED_TEXT_CHARS = 120, MAX_PERSISTED_SNAPSHOT_BYTES = 48e3;
+function utf8ByteLength(text) {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    let code = text.charCodeAt(i);
+    if (code <= 127)
+      bytes += 1;
+    else if (code <= 2047)
+      bytes += 2;
+    else if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
+      let next = text.charCodeAt(i + 1);
+      next >= 56320 && next <= 57343 ? (bytes += 4, i += 1) : bytes += 3;
+    } else
+      bytes += 3;
+  }
+  return bytes;
+}
+var truncateStr = (value, maxChars) => value == null ? null : maxChars <= 0 ? "" : value.length <= maxChars ? value : `${value.slice(0, Math.max(1, maxChars - 1))}\u2026`;
+function prunePipelineForPersistence(pipeline, maxStepsPerPipeline, stripStepText) {
+  let bc = resolveBlockerCounts(pipeline.totals, pipeline.findings, pipeline.steps), urgentSteps = pipeline.steps.filter((s) => s.verdict === "running" || s.verdict === "human"), otherSteps = pipeline.steps.filter((s) => s.verdict !== "running" && s.verdict !== "human"), steps = [...urgentSteps, ...otherSteps].slice(0, maxStepsPerPipeline).map((step) => {
+    let { rulings: _dropRulings, ...rest } = step;
+    return {
+      ...rest,
+      summary: stripStepText ? null : truncateStr(step.summary, MAX_PERSISTED_TEXT_CHARS),
+      trigger: {
+        ...step.trigger,
+        reason: stripStepText ? "" : truncateStr(step.trigger.reason, MAX_PERSISTED_TEXT_CHARS) ?? ""
+      }
+    };
+  });
+  return {
+    ...pipeline,
+    totals: {
+      ...pipeline.totals,
+      blockers: bc.blockers,
+      blockersResolved: bc.resolved,
+      blockersOpen: bc.open,
+      advisories: bc.advisories
+    },
+    steps,
+    findings: []
+  };
+}
+function buildPrunedPipelines(pipelines, activeRepoRoot, maxPipelines, maxStepsPerPipeline, stripStepText) {
+  if (maxPipelines <= 0 || pipelines.length === 0) return [];
+  let withMaterializedTotals = pipelines.map((p) => {
+    if (typeof p.totals.blockers == "number") return p;
+    let bc = resolveBlockerCounts(p.totals, p.findings, p.steps);
+    return {
+      ...p,
+      totals: {
+        ...p.totals,
+        blockers: bc.blockers,
+        blockersResolved: bc.resolved,
+        blockersOpen: bc.open,
+        advisories: bc.advisories
+      }
+    };
+  }), compacted = compactWorktreePipelines(withMaterializedTotals, {
+    activeRepoRoot,
+    maxPipelines,
+    maxStepsPerPipeline,
+    maxTextChars: stripStepText ? 1 : MAX_PERSISTED_TEXT_CHARS
+  }), urgent = compacted.filter((p) => p.state === "running" || p.state === "human"), rest = compacted.filter((p) => p.state !== "running" && p.state !== "human");
+  return [...urgent, ...rest].slice(0, maxPipelines).map((p) => prunePipelineForPersistence(p, maxStepsPerPipeline, stripStepText));
+}
+function pruneDelegationForPersistence(delegation, maxDecisions, maxRationaleChars) {
+  if (!delegation) return;
+  let pending = delegation.pendingDecisions;
+  if (!pending || pending.length === 0) return delegation;
+  let trimmed = pending.slice(0, maxDecisions).map((d) => ({
+    ...d,
+    rationale: truncateStr(d.rationale, maxRationaleChars) ?? "",
+    compensationJson: truncateStr(d.compensationJson, maxRationaleChars) ?? d.compensationJson
+  }));
+  return { ...delegation, pendingDecisions: trimmed };
+}
+function pruneReposForPersistence(repos, activeRepoRoot, opts) {
+  let mapped = opts.stripAliases ? repos.map(({ aliasPaths: _dropAliases, ...rest }) => rest) : repos;
+  if (opts.maxRepos === void 0 || mapped.length <= opts.maxRepos) return mapped;
+  if (opts.maxRepos <= 0) return [];
+  let active = activeRepoRoot ? mapped.find((r) => r.path === activeRepoRoot) : void 0, others = active ? mapped.filter((r) => r !== active) : mapped;
+  return active ? [active, ...others.slice(0, opts.maxRepos - 1)] : others.slice(0, opts.maxRepos);
+}
+function slimPolicyForPersistence(policy) {
+  return { ...policy, rules: [] };
+}
+function pruneSnapshotForPersistence(snap, maxBytes = MAX_PERSISTED_SNAPSHOT_BYTES) {
+  let { projectReports: _dropReports, rubricsCatalog: _dropCatalog, ...base } = snap, assemble = (maxPipelines, maxSteps, stripStepText, maxDecisions = 10, maxRationaleChars = MAX_PERSISTED_TEXT_CHARS) => {
+    let delegation = pruneDelegationForPersistence(base.delegation, maxDecisions, maxRationaleChars);
+    return {
+      ...base,
+      ...delegation !== void 0 ? { delegation } : {},
+      pipelines: buildPrunedPipelines(snap.pipelines ?? [], snap.repoRoot, maxPipelines, maxSteps, stripStepText),
+      persistPruned: !0
+    };
+  }, assembleMetadataBounded = (level) => {
+    let {
+      hiddenRepoPaths: _dropHidden,
+      rubricsWarnings: _dropRubricsWarn,
+      worktreeDiff: _dropDiff,
+      delegation: baseDelegation,
+      globalPolicy: baseGlobalPolicy,
+      connectionStats: baseConnStats,
+      ...core
+    } = base, repos = pruneReposForPersistence(snap.repos ?? [], snap.repoRoot, {
+      stripAliases: !0,
+      ...level === "cap_repos" ? { maxRepos: 32 } : level === "minimal" ? { maxRepos: 1 } : {}
+    });
+    if (level === "strip_aliases") {
+      let delegation = pruneDelegationForPersistence(baseDelegation, 0, 0);
+      return {
+        ...core,
+        repos,
+        ...baseGlobalPolicy ? { globalPolicy: baseGlobalPolicy } : {},
+        ...baseConnStats ? { connectionStats: baseConnStats } : {},
+        ...delegation !== void 0 ? { delegation } : {},
+        pipelines: [],
+        persistPruned: !0
+      };
+    }
+    if (level === "cap_repos")
+      return {
+        ...core,
+        repos,
+        policy: slimPolicyForPersistence(snap.policy),
+        ...baseGlobalPolicy ? { globalPolicy: slimPolicyForPersistence(baseGlobalPolicy) } : {},
+        pipelines: [],
+        persistPruned: !0
+      };
+    let hosts = (snap.hosts ?? []).filter((h) => h.hostId === snap.hostId || h.hostId === "local");
+    return {
+      ...core,
+      hosts: hosts.length > 0 ? hosts : (snap.hosts ?? []).slice(0, 1),
+      repos,
+      policy: slimPolicyForPersistence(snap.policy),
+      pipelines: [],
+      persistPruned: !0
+    };
+  }, candidates = [
+    () => assemble(MAX_PERSISTED_PIPELINES, MAX_PERSISTED_STEPS_PER_PIPELINE, !1),
+    () => assemble(8, 1, !1, 5, 80),
+    () => assemble(4, 1, !0, 3, 60),
+    () => assemble(0, 0, !0, 0, 0),
+    () => assembleMetadataBounded("strip_aliases"),
+    () => assembleMetadataBounded("cap_repos"),
+    () => assembleMetadataBounded("minimal")
+  ];
+  for (let build of candidates) {
+    let pruned = build();
+    if (utf8ByteLength(JSON.stringify(pruned)) <= maxBytes) return pruned;
+  }
+  return null;
+}
+function calibrateCachedSnapshot(snap, currentPluginVersion = PLUGIN_VERSION) {
+  let cliUpdateAvailable = !!(!snap.cliMissing && snap.cliVersion && compareSemver(currentPluginVersion, snap.cliVersion) > 0), stalePluginUpdate = !!(snap.pluginUpdate && compareSemver(snap.pluginUpdate.latestVersion, currentPluginVersion) <= 0);
+  if (snap.pluginVersion === currentPluginVersion && snap.cliUpdateAvailable === cliUpdateAvailable && !stalePluginUpdate)
+    return snap;
+  let { pluginUpdate, ...rest } = snap;
+  return {
+    ...rest,
+    ...pluginUpdate && !stalePluginUpdate ? { pluginUpdate } : {},
+    pluginVersion: currentPluginVersion,
+    cliUpdateAvailable
+  };
+}
+
+// src/apps/plugin/worker/storage.ts
+var SKIP_PERSIST = /* @__PURE__ */ Symbol("SKIP_PERSIST"), CLEAR_PERSIST = /* @__PURE__ */ Symbol("CLEAR_PERSIST"), snapshotHostStorageKey = (hostId) => `${STORAGE.snapshotHostPrefix}${hostId}`;
 function createStorageHelpers(ctx) {
-  let syncStatusBar = (snap) => {
+  let legacySnapshotBlobPresent = !1, migratedLegacyHosts = /* @__PURE__ */ new Set(), persistedHostIndex = [], syncStatusBar = (snap) => {
     if (!ctx.orca.host.has?.("statusBar.update")) return;
     let activeWtPath = snap ? ctx.activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null, payload = deriveStatusBarUpdate(snap, activeWtPath, ctx.state.currentLocale), key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
     key !== ctx.state.lastStatusBarKey && (ctx.state.lastStatusBarKey = key, callHost(ctx.orca.host, "statusBar.update", payload).catch(() => {
@@ -21118,11 +21346,29 @@ function createStorageHelpers(ctx) {
       });
     }
     return repoRoot && ctx.selectedRepoByHost.set(targetHost, repoRoot), syncStatusBar(ctx.lastSnapshotByHost.get(targetHost) ?? ctx.goodHostSnap.get(targetHost)?.snap ?? null), targetHost;
+  }, clearStorageKey = async (key) => {
+    typeof ctx.orca.storage.delete == "function" ? await ctx.orca.storage.delete(key) : await ctx.orca.storage.set(key, null);
   }, drainPersistSlot = (key, slot) => {
     if (slot.inFlight || !slot.pendingBuilder) return;
     let builder = slot.pendingBuilder;
     slot.pendingBuilder = null;
-    let task = ensureCacheHydrated().then(() => ctx.orca.storage.set(key, builder())).catch(() => {
+    let task = ensureCacheHydrated().then(async () => {
+      let payload = builder();
+      if (payload !== SKIP_PERSIST)
+        try {
+          payload === CLEAR_PERSIST ? await clearStorageKey(key) : await ctx.orca.storage.set(key, payload);
+        } catch (err) {
+          let bytes = -1;
+          try {
+            bytes = payload === CLEAR_PERSIST ? 0 : utf8ByteLength(JSON.stringify(payload) ?? "");
+          } catch {
+          }
+          let msg = err instanceof Error ? err.message : String(err);
+          logDiag({ level: "warn", event: "storage.persist.error", detail: `key=${key} bytes=${bytes} err=${msg}` }), ctx.orca.log(`[owlgate] storage.set failed key=${key} bytes=${bytes}: ${msg}`);
+        }
+    }).catch((err) => {
+      let msg = err instanceof Error ? err.message : String(err);
+      logDiag({ level: "warn", event: "storage.persist.error", detail: `key=${key} err=${msg}` }), ctx.orca.log(`[owlgate] storage persist failed key=${key}: ${msg}`);
     }).finally(() => {
       slot.inFlight = null, slot.pendingBuilder && !ctx.state.workerDisposed && drainPersistSlot(key, slot);
     });
@@ -21146,7 +21392,34 @@ function createStorageHelpers(ctx) {
       mapped !== null && (out[k] = mapped, n += 1);
     }
     return out;
-  }, persistSnapshotCache = () => enqueuePersist(STORAGE.snapshot, () => boundedRecord(ctx.goodHostSnap, ({ snap }) => ({ ...snap, pipelines: snap.pipelines.slice(0, MAX_PERSISTED_PIPELINES) }))), persistModelCache = () => enqueuePersist(STORAGE.model, () => boundedRecord(ctx.modelCacheByHost, (e) => e.models.length === 0 && (e.error || e.warnings?.length) ? null : e)), persistGuidanceCache = () => enqueuePersist(STORAGE.guidance, () => boundedRecord(ctx.guidanceCacheByHost, (e) => e)), persistScopedPolicyCache = () => enqueuePersist(STORAGE.scopedPolicy, () => {
+  }, enqueueHostSnapshotPersist = (targetHostId) => {
+    enqueuePersist(snapshotHostStorageKey(targetHostId), () => {
+      let entry = ctx.goodHostSnap.get(targetHostId);
+      if (!entry) return SKIP_PERSIST;
+      let pruned = pruneSnapshotForPersistence(entry.snap);
+      return pruned === null ? (logDiag({ level: "warn", event: "storage.persist.skipped", hostId: targetHostId, detail: `key=${snapshotHostStorageKey(targetHostId)} reason=exceeds_byte_budget` }), CLEAR_PERSIST) : pruned;
+    });
+  }, persistSnapshotCache = (hostId) => {
+    if (hostId)
+      enqueueHostSnapshotPersist(hostId), migratedLegacyHosts.delete(hostId);
+    else {
+      let keys = [...ctx.goodHostSnap.keys()].slice(-MAX_PERSISTED_HOSTS);
+      for (let k of keys)
+        enqueueHostSnapshotPersist(k), migratedLegacyHosts.delete(k);
+    }
+    enqueuePersist(STORAGE.snapshotIndex, () => {
+      let allKeys = [...ctx.goodHostSnap.keys()], kept = allKeys.slice(-MAX_PERSISTED_HOSTS), keptSet = new Set(kept), evicted = /* @__PURE__ */ new Set();
+      for (let prev of persistedHostIndex) keptSet.has(prev) || evicted.add(prev);
+      for (let overflow of allKeys.slice(0, Math.max(0, allKeys.length - MAX_PERSISTED_HOSTS)))
+        keptSet.has(overflow) || evicted.add(overflow);
+      for (let evictedId of evicted)
+        enqueuePersist(snapshotHostStorageKey(evictedId), () => CLEAR_PERSIST);
+      if (migratedLegacyHosts.size > 0)
+        for (let legacyHost of [...migratedLegacyHosts])
+          migratedLegacyHosts.delete(legacyHost), keptSet.has(legacyHost) && enqueueHostSnapshotPersist(legacyHost);
+      return legacySnapshotBlobPresent && (legacySnapshotBlobPresent = !1, enqueuePersist(STORAGE.snapshot, () => CLEAR_PERSIST)), persistedHostIndex = kept, kept;
+    });
+  }, persistModelCache = () => enqueuePersist(STORAGE.model, () => boundedRecord(ctx.modelCacheByHost, (e) => e.models.length === 0 && (e.error || e.warnings?.length) ? null : e)), persistGuidanceCache = () => enqueuePersist(STORAGE.guidance, () => boundedRecord(ctx.guidanceCacheByHost, (e) => e)), persistScopedPolicyCache = () => enqueuePersist(STORAGE.scopedPolicy, () => {
     let byHost = /* @__PURE__ */ new Map();
     for (let [k, entry] of ctx.lastScopedPolicyByHostRepo) {
       let sep2 = k.indexOf("\0");
@@ -21170,8 +21443,9 @@ function createStorageHelpers(ctx) {
     key && (ctx.lastScopedPolicyByHostRepo.set(key, { policy, fetchedAtMs: ctx.nowFn() }), persist && persistScopedPolicyCache());
   }, ensureCacheHydrated = () => ctx.state.cacheHydratePromise ??= (async () => {
     try {
-      let [storedSnaps, storedModels, storedWtIndex, storedScoped, storedGuidance, storedAutoUpdate, storedLatestRelease] = await Promise.all(
+      let [storedIndex, storedLegacySnaps, storedModels, storedWtIndex, storedScoped, storedGuidance, storedAutoUpdate, storedLatestRelease] = await Promise.all(
         [
+          STORAGE.snapshotIndex,
           STORAGE.snapshot,
           STORAGE.model,
           STORAGE.wtIndex,
@@ -21185,16 +21459,30 @@ function createStorageHelpers(ctx) {
         let ver = typeof storedLatestRelease.version == "string" ? normalizeVersion(storedLatestRelease.version) : null, checkedAt = typeof storedLatestRelease.checkedAtMs == "number" && Number.isFinite(storedLatestRelease.checkedAtMs) ? storedLatestRelease.checkedAtMs : null;
         ver && !ctx.state.latestRemoteVersion && (ctx.state.latestRemoteVersion = ver), checkedAt !== null && ctx.state.latestRemoteCheckedAtMs === null && (ctx.state.latestRemoteCheckedAtMs = checkedAt);
       }
-      ctx.wtIdx.hydrate(storedWtIndex), eachObj(storedSnaps, (hostId, raw) => {
+      ctx.wtIdx.hydrate(storedWtIndex);
+      let hydrateSnap = (hostId, raw) => {
+        if (!isPlainObject(raw)) return !1;
         let s = raw;
-        if (!isValidCachedSnap(s)) return;
+        if (!isValidCachedSnap(s)) return !1;
         let typed = {
-          ...s,
-          pluginVersion: PLUGIN_VERSION,
-          cliUpdateAvailable: !!(!s.cliMissing && s.cliVersion && compareSemver(PLUGIN_VERSION, s.cliVersion) > 0)
+          ...calibrateCachedSnapshot(s, PLUGIN_VERSION),
+          persistPruned: !0
         };
-        ctx.lastSnapshotByHost.has(hostId) || ctx.lastSnapshotByHost.set(hostId, typed), ctx.goodHostSnap.has(hostId) || ctx.goodHostSnap.set(hostId, { snap: typed }), typed.repoRoot && !ctx.goodRepoSnap.has(`${hostId}\0${typed.repoRoot}`) && ctx.goodRepoSnap.set(`${hostId}\0${typed.repoRoot}`, { snap: typed });
-      }), eachObj(storedModels, (hostId, raw) => {
+        return ctx.lastSnapshotByHost.has(hostId) || ctx.lastSnapshotByHost.set(hostId, typed), ctx.goodHostSnap.has(hostId) || ctx.goodHostSnap.set(hostId, { snap: typed }), typed.repoRoot && !ctx.goodRepoSnap.has(`${hostId}\0${typed.repoRoot}`) && ctx.goodRepoSnap.set(`${hostId}\0${typed.repoRoot}`, { snap: typed }), !0;
+      }, indexedHosts = Array.isArray(storedIndex) ? [...new Set(storedIndex.filter((h) => typeof h == "string" && h.trim().length > 0))].slice(-MAX_PERSISTED_HOSTS) : [];
+      persistedHostIndex = [...indexedHosts];
+      let hydratedFromPerHost = /* @__PURE__ */ new Set();
+      if (indexedHosts.length > 0) {
+        let perHostValues = await Promise.all(
+          indexedHosts.map((hostId) => ctx.orca.storage.get(snapshotHostStorageKey(hostId)).catch(() => null))
+        );
+        indexedHosts.forEach((hostId, i) => {
+          hydrateSnap(hostId, perHostValues[i]) && hydratedFromPerHost.add(hostId);
+        });
+      }
+      isPlainObject(storedLegacySnaps) && (legacySnapshotBlobPresent = !0, eachObj(storedLegacySnaps, (hostId, raw) => {
+        hydratedFromPerHost.has(hostId) || hydrateSnap(hostId, raw) && migratedLegacyHosts.add(hostId);
+      })), eachObj(storedModels, (hostId, raw) => {
         if (ctx.modelCacheByHost.has(hostId) || typeof raw.atMs != "number" || !Array.isArray(raw.models)) return;
         let warnings = Array.isArray(raw.warnings) ? raw.warnings.filter((w) => typeof w == "string") : void 0, error = typeof raw.error == "string" ? raw.error : void 0;
         ctx.modelCacheByHost.set(hostId, {
@@ -21245,7 +21533,9 @@ function createStorageHelpers(ctx) {
       }
     }
   }, flushDiagToStorage = async () => {
-    ctx.state.diagFlushTimer !== null && (clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = null), ctx.state.diagDirty && (ctx.state.diagDirty = !1, await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch(() => {
+    ctx.state.diagFlushTimer !== null && (clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = null), ctx.state.diagDirty && (ctx.state.diagDirty = !1, await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch((err) => {
+      let msg = err instanceof Error ? err.message : String(err);
+      ctx.orca.log(`[owlgate] storage.set failed key=${STORAGE.diagLogs}: ${msg}`);
     }));
   }, logDiag = (entry) => {
     ctx.diagBuffer.record({ source: entry.source ?? "worker", ...entry }), ctx.state.diagDirty = !0, ctx.state.diagFlushTimer !== null && clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = setTimeout(() => {
