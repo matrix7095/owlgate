@@ -2549,10 +2549,11 @@ if (args[0] === "worktree" && args[1] === "list") {
         },
       });
       await raceHandlers.get("v1.snapshot")!({ hostId: "local" });
-      await new Promise((r) => setTimeout(r, 60));
-      const persistedAfterRace = delayedStorage.get("snapshotCache:v1") as Record<string, unknown> | undefined;
-      expect(persistedAfterRace?.["local"]).toBeDefined();
-      expect(persistedAfterRace?.["env:Gcp"]).toBeDefined();
+      await new Promise((r) => setTimeout(r, 80));
+      expect(delayedStorage.get("snapshotCache:v1:local")).toBeDefined();
+      expect(delayedStorage.get("snapshotCache:v1:env:Gcp")).toBeDefined();
+      expect(delayedStorage.get("snapshotCache:index:v1")).toEqual(expect.arrayContaining(["local", "env:Gcp"]));
+      expect(delayedStorage.get("snapshotCache:v1") ?? null).toBeNull();
 
       let invWsLookups = 0;
       let invCreateCount = 0;

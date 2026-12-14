@@ -4,21 +4,29 @@ import { deriveStatusBarUpdate } from "../host-capabilities.js";
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import { m } from "../i18n/index.js";
-import { compareSemver, normRepoPathKey, normalizeVersion, PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView } from "../orca-env.js";
+import { normRepoPathKey, normalizeVersion, PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView } from "../orca-env.js";
 import type { PolicyScope } from "../policy-scope-store.js";
 import { AGENT_LABELS as LOCAL_AGENT_NAMES, isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
+import { calibrateCachedSnapshot, pruneSnapshotForPersistence, utf8ByteLength } from "../snapshot-persist.js";
 import {
   policyHasRepoOverride,
   type GuidanceStatusPayload, type HostOptionView, type PolicySummaryView, type V1ModelsListResponse, type V1PanelSnapshot,
 } from "../v1-panel-service.js";
 import {
-  DIAG_FLUSH_MS, GLOBAL_SCOPE_KEY, MAX_PERSISTED_HOSTS, MAX_PERSISTED_PIPELINES, MAX_SCOPED_REPOS, MODEL_TTL_MS,
+  DIAG_FLUSH_MS, GLOBAL_SCOPE_KEY, MAX_PERSISTED_HOSTS, MAX_SCOPED_REPOS, MODEL_TTL_MS,
   STORAGE, type CachedModelEntry, type CachedScopedPolicy, type CoalescedPersistSlot, type ModelsFetchRes,
   type PersistedHostPolicies, type WorkerContext, type WorkerStorageHelpers,
 } from "./types.js";
 import { eachObj, mergeModelCatalogWithCache, policyTestCacheKey, scopedPolicyKey, unrefTimer } from "./utils.js";
 
+const SKIP_PERSIST = Symbol("SKIP_PERSIST");
+const CLEAR_PERSIST = Symbol("CLEAR_PERSIST");
+export const snapshotHostStorageKey = (hostId: string): string => `${STORAGE.snapshotHostPrefix}${hostId}`;
+
 export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
+  let legacySnapshotBlobPresent = false;
+  const migratedLegacyHosts = new Set<string>();
+  let persistedHostIndex: string[] = [];
   const syncStatusBar = (snap: V1PanelSnapshot | null): void => {
     if (!ctx.orca.host.has?.("statusBar.update")) return;
     const activeWtPath = snap ? (ctx.activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot) : null;
@@ -45,13 +53,41 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     return targetHost;
   };
 
+  const clearStorageKey = async (key: string): Promise<void> => {
+    if (typeof ctx.orca.storage.delete === "function") {
+      await ctx.orca.storage.delete(key);
+    } else {
+      await ctx.orca.storage.set(key, null);
+    }
+  };
+
   const drainPersistSlot = (key: string, slot: CoalescedPersistSlot): void => {
     if (slot.inFlight || !slot.pendingBuilder) return;
     const builder = slot.pendingBuilder;
     slot.pendingBuilder = null;
     const task = ensureCacheHydrated()
-      .then(() => ctx.orca.storage.set(key, builder()))
-      .catch(() => {})
+      .then(async () => {
+        const payload = builder();
+        if (payload === SKIP_PERSIST) return;
+        try {
+          if (payload === CLEAR_PERSIST) {
+            await clearStorageKey(key);
+          } else {
+            await ctx.orca.storage.set(key, payload);
+          }
+        } catch (err) {
+          let bytes = -1;
+          try { bytes = payload === CLEAR_PERSIST ? 0 : utf8ByteLength(JSON.stringify(payload) ?? ""); } catch {}
+          const msg = err instanceof Error ? err.message : String(err);
+          logDiag({ level: "warn", event: "storage.persist.error", detail: `key=${key} bytes=${bytes} err=${msg}` });
+          ctx.orca.log(`[owlgate] storage.set failed key=${key} bytes=${bytes}: ${msg}`);
+        }
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        logDiag({ level: "warn", event: "storage.persist.error", detail: `key=${key} err=${msg}` });
+        ctx.orca.log(`[owlgate] storage persist failed key=${key}: ${msg}`);
+      })
       .finally(() => {
         slot.inFlight = null;
         if (slot.pendingBuilder && !ctx.state.workerDisposed) drainPersistSlot(key, slot);
@@ -93,7 +129,50 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     return out;
   };
 
-  const persistSnapshotCache = () => enqueuePersist(STORAGE.snapshot, () => boundedRecord(ctx.goodHostSnap, ({ snap }) => ({ ...snap, pipelines: snap.pipelines.slice(0, MAX_PERSISTED_PIPELINES) })));
+  const enqueueHostSnapshotPersist = (targetHostId: string): void => {
+    enqueuePersist(snapshotHostStorageKey(targetHostId), () => {
+      const entry = ctx.goodHostSnap.get(targetHostId);
+      return entry ? pruneSnapshotForPersistence(entry.snap) : SKIP_PERSIST;
+    });
+  };
+
+  const persistSnapshotCache = (hostId?: string): void => {
+    if (hostId) {
+      enqueueHostSnapshotPersist(hostId);
+      migratedLegacyHosts.delete(hostId);
+    } else {
+      const keys = [...ctx.goodHostSnap.keys()].slice(-MAX_PERSISTED_HOSTS);
+      for (const k of keys) {
+        enqueueHostSnapshotPersist(k);
+        migratedLegacyHosts.delete(k);
+      }
+    }
+    enqueuePersist(STORAGE.snapshotIndex, () => {
+      const allKeys = [...ctx.goodHostSnap.keys()];
+      const kept = allKeys.slice(-MAX_PERSISTED_HOSTS);
+      const keptSet = new Set(kept);
+      const evicted = new Set<string>();
+      for (const prev of persistedHostIndex) if (!keptSet.has(prev)) evicted.add(prev);
+      for (const overflow of allKeys.slice(0, Math.max(0, allKeys.length - MAX_PERSISTED_HOSTS))) {
+        if (!keptSet.has(overflow)) evicted.add(overflow);
+      }
+      for (const evictedId of evicted) {
+        enqueuePersist(snapshotHostStorageKey(evictedId), () => CLEAR_PERSIST);
+      }
+      if (migratedLegacyHosts.size > 0) {
+        for (const legacyHost of [...migratedLegacyHosts]) {
+          migratedLegacyHosts.delete(legacyHost);
+          if (keptSet.has(legacyHost)) enqueueHostSnapshotPersist(legacyHost);
+        }
+      }
+      if (legacySnapshotBlobPresent) {
+        legacySnapshotBlobPresent = false;
+        enqueuePersist(STORAGE.snapshot, () => CLEAR_PERSIST);
+      }
+      persistedHostIndex = kept;
+      return kept;
+    });
+  };
   const persistModelCache = () => enqueuePersist(STORAGE.model, () => boundedRecord(ctx.modelCacheByHost, (e) => (e.models.length === 0 && (e.error || e.warnings?.length) ? null : e)));
   const persistGuidanceCache = () => enqueuePersist(STORAGE.guidance, () => boundedRecord(ctx.guidanceCacheByHost, (e) => e));
 
@@ -127,9 +206,9 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
   const ensureCacheHydrated = (): Promise<void> =>
     (ctx.state.cacheHydratePromise ??= (async () => {
       try {
-        const [storedSnaps, storedModels, storedWtIndex, storedScoped, storedGuidance, storedAutoUpdate, storedLatestRelease] = await Promise.all(
+        const [storedIndex, storedLegacySnaps, storedModels, storedWtIndex, storedScoped, storedGuidance, storedAutoUpdate, storedLatestRelease] = await Promise.all(
           [
-            STORAGE.snapshot, STORAGE.model, STORAGE.wtIndex, STORAGE.scopedPolicy, STORAGE.guidance,
+            STORAGE.snapshotIndex, STORAGE.snapshot, STORAGE.model, STORAGE.wtIndex, STORAGE.scopedPolicy, STORAGE.guidance,
             STORAGE.cliAutoUpdate, STORAGE.latestReleaseCache,
           ].map((k) => ctx.orca.storage.get(k).catch(() => null)),
         );
@@ -143,18 +222,39 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
           if (checkedAt !== null && ctx.state.latestRemoteCheckedAtMs === null) ctx.state.latestRemoteCheckedAtMs = checkedAt;
         }
         ctx.wtIdx.hydrate(storedWtIndex);
-        eachObj(storedSnaps, (hostId, raw) => {
+        const hydrateSnap = (hostId: string, raw: unknown): boolean => {
+          if (!isObj(raw)) return false;
           const s = raw as Partial<V1PanelSnapshot>;
-          if (!isValidCachedSnap(s)) return;
+          if (!isValidCachedSnap(s)) return false;
           const typed: V1PanelSnapshot = {
-            ...s,
-            pluginVersion: PLUGIN_VERSION,
-            cliUpdateAvailable: Boolean(!s.cliMissing && s.cliVersion && compareSemver(PLUGIN_VERSION, s.cliVersion) > 0),
+            ...calibrateCachedSnapshot(s, PLUGIN_VERSION),
+            persistPruned: true,
           };
           if (!ctx.lastSnapshotByHost.has(hostId)) ctx.lastSnapshotByHost.set(hostId, typed);
           if (!ctx.goodHostSnap.has(hostId)) ctx.goodHostSnap.set(hostId, { snap: typed });
           if (typed.repoRoot && !ctx.goodRepoSnap.has(`${hostId}\0${typed.repoRoot}`)) ctx.goodRepoSnap.set(`${hostId}\0${typed.repoRoot}`, { snap: typed });
-        });
+          return true;
+        };
+        const indexedHosts = Array.isArray(storedIndex)
+          ? [...new Set(storedIndex.filter((h): h is string => typeof h === "string" && h.trim().length > 0))].slice(-MAX_PERSISTED_HOSTS)
+          : [];
+        persistedHostIndex = [...indexedHosts];
+        const hydratedFromPerHost = new Set<string>();
+        if (indexedHosts.length > 0) {
+          const perHostValues = await Promise.all(
+            indexedHosts.map((hostId) => ctx.orca.storage.get(snapshotHostStorageKey(hostId)).catch(() => null)),
+          );
+          indexedHosts.forEach((hostId, i) => {
+            if (hydrateSnap(hostId, perHostValues[i])) hydratedFromPerHost.add(hostId);
+          });
+        }
+        if (isObj(storedLegacySnaps)) {
+          legacySnapshotBlobPresent = true;
+          eachObj(storedLegacySnaps, (hostId, raw) => {
+            if (hydratedFromPerHost.has(hostId)) return;
+            if (hydrateSnap(hostId, raw)) migratedLegacyHosts.add(hostId);
+          });
+        }
         eachObj(storedModels, (hostId, raw) => {
           if (ctx.modelCacheByHost.has(hostId) || typeof raw["atMs"] !== "number" || !Array.isArray(raw["models"])) return;
           const warnings = Array.isArray(raw["warnings"]) ? raw["warnings"].filter((w): w is string => typeof w === "string") : undefined;
@@ -217,7 +317,10 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     if (ctx.state.diagFlushTimer !== null) { clearTimeout(ctx.state.diagFlushTimer); ctx.state.diagFlushTimer = null; }
     if (!ctx.state.diagDirty) return;
     ctx.state.diagDirty = false;
-    await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch(() => {});
+    await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      ctx.orca.log(`[owlgate] storage.set failed key=${STORAGE.diagLogs}: ${msg}`);
+    });
   };
 
   const logDiag = (entry: Omit<DiagnosticLogEntry, "at" | "source"> & { readonly source?: DiagnosticLogEntry["source"] }): void => {

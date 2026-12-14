@@ -19,8 +19,8 @@ import {
   normalizeSettingsTab, noticeAtom, patchHostSnapshotsInPlace, pauseTrack, pendingActionAtom,
   pendingScopeAtom, pickerAtom, pingingAtom, readDisplayedSnapshot, rememberScopedPolicy,
   REQ_TIMEOUT_MS, reviewingCaseIdAtom, scopedPolicyAtom, scopedPolicyCacheAtom,
-  scriptTestStateAtom, settingsScopeAtom, settingsTabAtom, snapshotAtom, staleSnapshotAtom,
-  syncDraftFromPolicy, syncWorkerLocale, worktreeBadgeTrack, type SwitchTrack,
+  scriptTestStateAtom, settingsScopeAtom, settingsTabAtom, staleSnapshotAtom,
+  syncDraftFromPolicy, syncWorkerLocale, worktreeBadgeTrack, writeSnapshotAtoms, type SwitchTrack,
 } from "./panel-store.js";
 import { GLOBAL_SCOPE, type NoticeView, type Tone } from "./primitives.js";
 
@@ -351,7 +351,7 @@ export function makeConfigSaveCtx(scopeKey: string, locale: SupportedLocale): Co
     setRawSnapshotAndCache: (h, s) => {
       const prevCache = hostCache.get(h);
       if (prevCache) hostCache.set(h, { ...prevCache, snapshot: s });
-      set(displayOverlaySnapshotAtom, null); set(snapshotAtom, s);
+      set(displayOverlaySnapshotAtom, null); writeSnapshotAtoms(s);
     },
     applySnapshot: (s, fromPush) => applySnapshot(s, fromPush),
     patchHostSnapshotsInPlace,

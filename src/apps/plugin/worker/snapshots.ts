@@ -66,6 +66,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       const hostEntry = decorated.hosts.find((h) => h.hostId === decorated.hostId);
       if (!decorated.dataStale && !hostEntry?.stale && !decorated.cliMissing) {
         const okAt = ctx.nowFn();
+        ctx.goodHostSnap.delete(decorated.hostId);
         ctx.goodHostSnap.set(decorated.hostId, { snap: decorated, liveAt: okAt });
         if (decorated.hostError) {
           for (const k of ctx.goodRepoSnap.keys()) if (k.startsWith(`${decorated.hostId}\0`)) ctx.goodRepoSnap.delete(k);
@@ -93,7 +94,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
           scopedUpdated = true;
         }
         if (scopedUpdated) ctx.storage.persistScopedPolicyCache();
-        ctx.storage.persistSnapshotCache();
+        ctx.storage.persistSnapshotCache(decorated.hostId);
       }
     }
     if (updateStatusBar && decorated.hostId === ctx.state.activeHostId) ctx.storage.syncStatusBar(decorated);

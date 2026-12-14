@@ -197,7 +197,7 @@ export interface V1PanelSnapshot {
   readonly rubricsCatalog?: readonly RubricCatalogItemView[]; readonly rubricsWarnings?: readonly string[];
   readonly connectionStats?: HostTimingSnapshot; readonly modelCatalog?: ModelCatalogSummaryView;
   readonly statusSessionMs?: number;
-  readonly dataStale?: boolean; readonly policyPlaceholder?: boolean; readonly overlay?: boolean; readonly lastSuccessAt?: string | null; readonly refreshedAt: string;
+  readonly dataStale?: boolean; readonly persistPruned?: boolean; readonly policyPlaceholder?: boolean; readonly overlay?: boolean; readonly lastSuccessAt?: string | null; readonly refreshedAt: string;
 }
 export interface V1JumpRequest {
   readonly sessionId?: string | null; readonly terminalHandle?: string | null; readonly worktreePath: string;

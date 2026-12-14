@@ -1,6 +1,7 @@
 import { env, plugin, read, set } from "orca";
 import { m, resolveLocale } from "../i18n/index.js";
 import { isValidPanelSnap as isValidCachedSnap } from "../policy-utils.js";
+import { isPluginVersionMismatched } from "../snapshot-persist.js";
 import type { V1ModelsListResponse, V1PanelSnapshot, V1WorkspaceHostResponse } from "../v1-panel-service.js";
 import { CLOSED_PICKER } from "./candidate-editor.js";
 import { IDLE_SCRIPT_TEST } from "./delegation-section.js";
@@ -12,15 +13,16 @@ import {
 import { applySnapshot } from "./panel-snapshot.js";
 import {
   activeWorktreeAtom, applyScopedHit, AUTO_FOLLOW_DEBOUNCE_MS,
-  cachedDiagByHost, checkSeedAtom, clearAutoFollowRefresh, clearRemoteAgentRefresh,
+  cachedDiagByHost, checkSeedAtom, clearAutoFollowRefresh, clearMemorySnapshotAtom, clearRemoteAgentRefresh,
   conflictRetryAtom, curHost, curLocale, curLocalePref, curScopeRaw, customTzModeAtom,
   diagStateAtom, displayOverlaySnapshotAtom, draftAtom, expandedStepAtom,
   followWorkspaceAtom, guidanceCache, guidanceStateAtom, hostCache, isFreshAge,
   isHostSnap, isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   leaseDrawerOpenAtom, liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy,
   modelsAtom, modelsCache, modelsStateAtom, noticeAtom, normalizeSettingsTab,
-  overlayHostCacheForRepo, parseSnapMs, pendingScopeAtom, pickerAtom, quotasCache,
-  quotasStateAtom, readDisplayedSnapshot, refreshingAtom, scopedLoadingAtom,
+  overlayHostCacheForRepo, parseSnapMs, pendingScopeAtom, persistedSnapshotAtom, pickerAtom,
+  purgeLegacyPersistedHostCache, quotasCache, quotasStateAtom, readDisplayedSnapshot,
+  readPersistedSnapshot, refreshingAtom, scheduleStaleDeadline, scopedLoadingAtom,
   scopedMatches, scopedPolicyAtom, scriptTestStateAtom, selectedHostAtom,
   selectedRepoAtom, selectedWorktreeAtom, seqs, setTimer, settingsScopeAtom,
   settingsTabAtom, SNAPSHOT_FRESHNESS_TTL_MS, snapshotAtom, staleSnapshotAtom,
@@ -213,17 +215,24 @@ export async function switchHost(
   const panelCachedEntry = hostCache.get(target);
   const repoPolicyMustMatch = Boolean(inSettings && nextScope !== GLOBAL_SCOPE && opts.repoRoot);
   const repoScopeOk = (s: V1PanelSnapshot) => !repoPolicyMustMatch || s.repoRoot === opts.repoRoot || Boolean(lookupCachedScopedPolicy(target, nextScope, null));
-  if (panelCachedEntry && isFreshAge(panelCachedEntry.liveAtMs) && isSnapValid(panelCachedEntry.snapshot) && repoScopeOk(panelCachedEntry.snapshot)) {
+  const panelEntryFresh = Boolean(
+    panelCachedEntry
+    && !panelCachedEntry.snapshot.persistPruned
+    && isFreshAge(panelCachedEntry.liveAtMs)
+    && isSnapValid(panelCachedEntry.snapshot),
+  );
+  if (panelCachedEntry && panelEntryFresh && repoScopeOk(panelCachedEntry.snapshot)) {
     const displayedFresh = overlayHostCacheForRepo(target, panelCachedEntry.snapshot, opts.repoRoot);
     applySnapshot(displayedFresh, false, { stale: false, fromCache: true });
     finishFreshCacheHit(target, displayedFresh, opts.repoRoot, inSettings, sTab, false);
     return;
   }
 
-  const warmSnap = panelCachedEntry && panelCachedEntry.liveAtMs !== null && isSnapValid(panelCachedEntry.snapshot) ? panelCachedEntry.snapshot : null;
+  const warmSnap = panelCachedEntry && isSnapValid(panelCachedEntry.snapshot) ? panelCachedEntry.snapshot : null;
+  const warmFresh = Boolean(warmSnap && panelEntryFresh);
   if (warmSnap) {
     const displayedWarm = overlayHostCacheForRepo(target, warmSnap, opts.repoRoot);
-    applySnapshot(displayedWarm, false, { stale: false, fromCache: true });
+    applySnapshot(displayedWarm, false, { stale: !warmFresh, fromCache: true });
     if (opts.repoRoot) set(selectedRepoAtom, opts.repoRoot);
     set(loadingAtom, false); set(refreshingAtom, true);
     if (inSettings) hydrateScopeFromCache(target, curScopeRaw(), displayedWarm, { deferLoad: true });
@@ -233,21 +242,22 @@ export async function switchHost(
   let effectiveSilentSync = Boolean(warmSnap);
   if (opts.auto) timerRuntime.pendingAutoFollowRefresh = { hostId: target, switchSeq, repoRoot: opts.repoRoot ?? null, silent: effectiveSilentSync, awaitingCache: true };
 
+  const needWorkerCache = !warmSnap || !warmFresh;
   const wantCachedModels = inSettings && sTab === "review" && !hasModels;
   const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
-  let cached: V1PanelSnapshot | null = warmSnap, cachedModelsRes: V1ModelsListResponse | null = null;
+  let workerCached: V1PanelSnapshot | null = null, cachedModelsRes: V1ModelsListResponse | null = null;
   try {
-    if (!warmSnap && wantCachedModels) {
-      [cached, cachedModelsRes] = await Promise.all([
+    if (needWorkerCache && wantCachedModels) {
+      [workerCached, cachedModelsRes] = await Promise.all([
         plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 }).catch(() => null),
         plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 }).catch(() => null),
       ]);
-    } else if (!warmSnap) {
-      cached = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 });
+    } else if (needWorkerCache) {
+      workerCached = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 });
     } else if (wantCachedModels) {
       cachedModelsRes = await plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 }).catch(() => null);
     }
-  } catch { if (!warmSnap) cached = null; }
+  } catch { workerCached = null; }
   if (switchSeq !== seqs.hostSwitch || seq !== seqs.snapshot || curHost() !== target) return;
 
   if (cachedModelsRes?.cached && Array.isArray(cachedModelsRes.models)) {
@@ -256,20 +266,29 @@ export async function switchHost(
     set(modelsAtom, cachedModelsRes.models);
     set(modelsStateAtom, { hostId: target, loading: false, fetchedAt: null, warnings, error });
   }
-  if (!warmSnap) {
-    if (isHostSnap(cached, target)) {
-      const cachedValid = isSnapValid(cached);
-      applySnapshot(cached, false, { stale: !cachedValid, fromCache: true });
-      if (cachedValid && !cached.overlay && !cached.policyPlaceholder && isFreshAge(parseSnapMs(cached)) && repoScopeOk(cached)) {
-        clearAutoFollowRefresh();
-        finishFreshCacheHit(target, cached, opts.repoRoot, inSettings, sTab, false);
-        return;
+  if (needWorkerCache) {
+    if (isHostSnap(workerCached, target)) {
+      const warmMs = warmSnap ? (panelCachedEntry?.liveAtMs ?? parseSnapMs(warmSnap)) : Number.NaN;
+      const workerMs = parseSnapMs(workerCached);
+      const preferWorker = !warmSnap
+        || Boolean(warmSnap.persistPruned && !workerCached.persistPruned)
+        || !Number.isFinite(warmMs)
+        || (Number.isFinite(workerMs) && workerMs >= warmMs);
+      if (preferWorker) {
+        const workerValid = isSnapValid(workerCached);
+        const workerFresh = Boolean(workerValid && !workerCached.persistPruned && isFreshAge(workerMs));
+        applySnapshot(workerCached, false, { stale: !workerFresh, fromCache: true, fromWorkerCache: true });
+        if (workerFresh && !workerCached.overlay && !workerCached.policyPlaceholder && repoScopeOk(workerCached)) {
+          clearAutoFollowRefresh();
+          finishFreshCacheHit(target, workerCached, opts.repoRoot, inSettings, sTab, false);
+          return;
+        }
+        if (opts.repoRoot) set(selectedRepoAtom, opts.repoRoot);
+        set(loadingAtom, false);
+        if (workerValid) { effectiveSilentSync = true; if (inSettings) hydrateScopeFromCache(target, curScopeRaw(), workerCached, { deferLoad: true }); }
       }
-      if (opts.repoRoot) set(selectedRepoAtom, opts.repoRoot);
-      set(loadingAtom, false);
-      if (cachedValid) { effectiveSilentSync = true; if (inSettings) hydrateScopeFromCache(target, curScopeRaw(), cached, { deferLoad: true }); }
-    } else {
-      set(displayOverlaySnapshotAtom, null); set(snapshotAtom, null); scheduleDelayedLoading(seq, target);
+    } else if (!warmSnap) {
+      set(displayOverlaySnapshotAtom, null); clearMemorySnapshotAtom(); scheduleDelayedLoading(seq, target);
     }
   }
   if (inSettings && sTab === "system") { if (!hasDiag) void loadDiagnostics(); void loadGuidanceStatus(); }
@@ -298,12 +317,36 @@ export async function syncFollowWorkspaceNow(): Promise<void> {
 }
 
 function hydrateHostViewFromPluginCaches(hostId: string): void {
-  const existingSnap = read(snapshotAtom);
-  if (existingSnap && !isValidCachedSnap(existingSnap)) set(snapshotAtom, null);
-  if (!isHostSnap(existingSnap, hostId)) {
+  purgeLegacyPersistedHostCache();
+  const rawPersisted = read(persistedSnapshotAtom);
+  if (rawPersisted && (!isValidCachedSnap(rawPersisted) || isPluginVersionMismatched(rawPersisted))) {
+    set(persistedSnapshotAtom, null);
+  }
+  const memSnap = read(snapshotAtom);
+  if (memSnap && !isValidCachedSnap(memSnap)) set(snapshotAtom, null);
+  const persistedSnap = readPersistedSnapshot();
+  const existingSnap = isHostSnap(memSnap, hostId)
+    ? memSnap
+    : isHostSnap(persistedSnap, hostId)
+      ? persistedSnap
+      : null;
+  if (!existingSnap) {
     const cachedHost = hostCache.get(hostId);
-    if (cachedHost) applySnapshot(cachedHost.snapshot, false, { stale: Boolean(cachedHost.snapshot.dataStale), fromCache: true });
+    if (cachedHost) {
+      const entryFresh = Boolean(
+        !cachedHost.snapshot.persistPruned
+        && isFreshAge(cachedHost.liveAtMs ?? parseSnapMs(cachedHost.snapshot))
+        && isSnapValid(cachedHost.snapshot),
+      );
+      applySnapshot(cachedHost.snapshot, false, { stale: !entryFresh, fromCache: true });
+    }
   } else {
+    const existingFresh = Boolean(!existingSnap.persistPruned && isFreshAge(parseSnapMs(existingSnap)) && isSnapValid(existingSnap));
+    if (!existingFresh) {
+      set(staleSnapshotAtom, true);
+      set(liveSnapshotAtom, false);
+      scheduleStaleDeadline(existingSnap, true);
+    }
     if (existingSnap.repoRoot && !read(selectedRepoAtom)) set(selectedRepoAtom, existingSnap.repoRoot);
     if (Array.isArray(existingSnap.hosts) && existingSnap.hosts.length > 0) set(knownHostsAtom, existingSnap.hosts);
     const curScope = curScopeRaw();
@@ -356,25 +399,62 @@ export async function initPanel(): Promise<void> {
   }
   if (initSwitchSeq !== seqs.hostSwitchApplied) return;
   const initHost = curHost(), hostCached = hostCache.get(initHost);
-  let cachedSnap: V1PanelSnapshot | null = hostCached?.snapshot ?? null;
+  const persistedForHost = !hostCached ? (() => {
+    const p = readPersistedSnapshot();
+    return isHostSnap(p, initHost) ? p : null;
+  })() : null;
+  let cachedSnap: V1PanelSnapshot | null = hostCached?.snapshot ?? persistedForHost;
+  let cachedFromWorker = false;
   const ageOf = (refMs: number) => (Number.isFinite(refMs) ? Date.now() - refMs : Number.POSITIVE_INFINITY);
-  let cachedAgeMs = hostCached ? ageOf(hostCached.liveAtMs ?? parseSnapMs(hostCached.snapshot)) : Number.POSITIVE_INFINITY;
-  if (!isSnapValid(cachedSnap) || cachedSnap?.policyPlaceholder) {
+  let cachedAgeMs = hostCached
+    ? ageOf(hostCached.liveAtMs ?? parseSnapMs(hostCached.snapshot))
+    : persistedForHost
+      ? ageOf(parseSnapMs(persistedForHost))
+      : Number.POSITIVE_INFINITY;
+  const localCacheFresh = Boolean(
+    cachedSnap
+    && !cachedSnap.persistPruned
+    && !cachedSnap.policyPlaceholder
+    && isSnapValid(cachedSnap)
+    && cachedAgeMs >= 0
+    && cachedAgeMs < SNAPSHOT_FRESHNESS_TTL_MS,
+  );
+  if (cachedSnap && initRepoRoot && (!cachedSnap.repoRoot || !sameScopePath(cachedSnap.repoRoot, initRepoRoot))) {
+    const preOverlay = overlayHostCacheForRepo(initHost, cachedSnap, initRepoRoot);
+    applySnapshot(preOverlay, false, { stale: !localCacheFresh, fromCache: true });
+    set(selectedRepoAtom, initRepoRoot);
+  }
+  if (!localCacheFresh) {
     try {
       const wc = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true }, { timeoutMs: 3_000 });
       if (initSwitchSeq !== seqs.hostSwitchApplied) return;
-      if (curHost() === initHost && isHostSnap(wc, initHost)) { cachedSnap = wc; cachedAgeMs = ageOf(parseSnapMs(wc)); }
+      if (curHost() === initHost && isHostSnap(wc, initHost)) {
+        const wcAgeMs = ageOf(parseSnapMs(wc));
+        const preferWorker = !cachedSnap
+          || Boolean(cachedSnap.persistPruned && !wc.persistPruned)
+          || !isSnapValid(cachedSnap)
+          || wcAgeMs <= cachedAgeMs;
+        if (preferWorker) {
+          cachedSnap = wc;
+          cachedAgeMs = wcAgeMs;
+          cachedFromWorker = true;
+        }
+      }
     } catch { if (initSwitchSeq !== seqs.hostSwitchApplied) return; }
   }
   if (initSwitchSeq !== seqs.hostSwitchApplied || curHost() !== initHost) return;
   let silent = false;
   if (cachedSnap) {
-    const displaySnap = overlayHostCacheForRepo(initHost, cachedSnap, initRepoRoot), cachedValid = isSnapValid(displaySnap);
-    applySnapshot(displaySnap, false, { stale: !cachedValid, fromCache: true });
+    const displaySnap = overlayHostCacheForRepo(initHost, cachedSnap, initRepoRoot);
+    const cachedValid = isSnapValid(displaySnap);
+    const cachedIsFresh = Boolean(
+      cachedValid && !displaySnap.persistPruned && cachedAgeMs >= 0 && cachedAgeMs < SNAPSHOT_FRESHNESS_TTL_MS,
+    );
+    applySnapshot(displaySnap, false, { stale: !cachedIsFresh, fromCache: true, ...(cachedFromWorker ? { fromWorkerCache: true } : {}) });
     if (initRepoRoot) set(selectedRepoAtom, initRepoRoot);
     if (cachedValid) {
       const repoPolicyMissing = Boolean(initRepoRoot && cachedSnap.repoRoot !== initRepoRoot && !lookupCachedScopedPolicy(initHost, initRepoRoot, null));
-      if (!cachedSnap.overlay && !displaySnap.policyPlaceholder && !repoPolicyMissing && cachedAgeMs >= 0 && cachedAgeMs < SNAPSHOT_FRESHNESS_TTL_MS) {
+      if (cachedIsFresh && !cachedSnap.overlay && !displaySnap.policyPlaceholder && !repoPolicyMissing) {
         syncWorkerActiveHost(initHost, initRepoRoot ?? (read(selectedRepoAtom) || displaySnap.repoRoot || null));
         if (isSettingsTabActive()) { hydrateScopeFromCache(initHost, curScopeRaw(), displaySnap, { preserveDirty: true }); hydrateSettingsSubTab(normalizeSettingsTab(read(settingsTabAtom)), initHost, false); }
         applyCheckSeed(displaySnap);

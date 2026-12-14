@@ -133,12 +133,13 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     for (let i = 0; i < 20 && posted.length === 0; i += 1) await new Promise((r) => setTimeout(r, 25));
     expect(posted.some((p) => p.event === "v1.snapshot.updated" && (p.payload as V1PanelSnapshot).hostId === "local")).toBe(true);
 
-    const setsBeforeBurst = setCounts.get("snapshotCache:v1") ?? 0;
+    const setsBeforeBurst = setCounts.get("snapshotCache:v1:local") ?? 0;
     await Promise.all([handlers.get("v1.pause.set")!({ hostId: "local", paused: true }), handlers.get("v1.pause.set")!({ hostId: "local", paused: false }), handlers.get("v1.pause.set")!({ hostId: "local", paused: true })]);
     await deactivate();
     expect([disposedCount, events.size]).toEqual([5, 0]);
-    expect((setCounts.get("snapshotCache:v1") ?? 0) - setsBeforeBurst).toBeLessThanOrEqual(2);
-    expect(((storage.get("snapshotCache:v1") as Record<string, V1PanelSnapshot>)["local"])?.paused).toBe(true);
+    expect((setCounts.get("snapshotCache:v1:local") ?? 0) - setsBeforeBurst).toBeLessThanOrEqual(2);
+    expect((storage.get("snapshotCache:v1:local") as V1PanelSnapshot | undefined)?.paused).toBe(true);
+    expect(storage.get("snapshotCache:index:v1")).toContain("local");
     posted.length = 0;
     savedAgentHandler({ workspaceId: "ws::a", state: "working" });
     await new Promise((r) => setTimeout(r, 35));
@@ -215,6 +216,6 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     expect(tip.indexOf("· repoA ·")).toBeGreaterThan(0);
     expect(tip.indexOf("· repoA ·")).toBeLessThan(tip.indexOf("· repoB ·"));
     await deactivate();
-    expect(((storage.get("snapshotCache:v1") as Record<string, V1PanelSnapshot>)["local"])?.repoRoot).toBe(repoA);
+    expect((storage.get("snapshotCache:v1:local") as V1PanelSnapshot | undefined)?.repoRoot).toBe(repoA);
   });
 });

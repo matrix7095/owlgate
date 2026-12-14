@@ -98,6 +98,18 @@ describe("syncVersionFiles", () => {
     const second = syncVersionFiles(dir, { skipBuild: true });
     expect(second.updatedFiles).toEqual([]);
   });
+
+  it("prefers src/apps/plugin/plugin-version.ts when present", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-sync-version-pv-"));
+    tempDirs.push(dir);
+    mkdirSync(join(dir, "src/apps/plugin"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "owlgate", version: "4.3.1" }, null, 2));
+    writeFileSync(join(dir, "src/apps/plugin/plugin-version.ts"), 'export const DEFAULT_RELEASE_TAG = "v4.3.0";\n');
+
+    const res = syncVersionFiles(dir, { skipBuild: true });
+    expect(res.updatedFiles).toEqual(["src/apps/plugin/plugin-version.ts"]);
+    expect(readFileSync(join(dir, "src/apps/plugin/plugin-version.ts"), "utf8")).toContain('DEFAULT_RELEASE_TAG = "v4.3.1"');
+  });
 });
 
 describe("publish-github-release helpers", () => {
