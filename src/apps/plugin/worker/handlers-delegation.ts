@@ -10,18 +10,18 @@ import { grantBoundedDelegationLease, revokeBoundedDelegationLeases } from "../.
 import {
   loadWorktreeBadgeConfig, reconcileWorktreeBadges, refreshActiveWorktreeBadgesForStyle, saveWorktreeBadgeConfig,
 } from "../../shared/worktree-badge-service.js";
-import { parseHostKey, toHostKey } from "../host-key.js";
+import { parseHostKey } from "../host-key.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { PLUGIN_VERSION } from "../orca-env.js";
 import {
-  defaultRunRemote, formatDecisionReviewOutcome, grantRemoteDelegationLease, reviewRemoteDelegationDecision,
+  formatDecisionReviewOutcome, grantRemoteDelegationLease, reviewRemoteDelegationDecision,
   revokeRemoteDelegationLease, setRemotePaused, setRemoteWorktreeBadge, testRemoteDelegationScript,
 } from "../remote-host-service.js";
 import type {
   V1ActionResult, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse, V1PanelSnapshot,
 } from "../v1-panel-service.js";
 import type { SwitchWriteLane, WorkerContext } from "./types.js";
-import { errText, withLocalStore } from "./utils.js";
+import { withLocalStore } from "./utils.js";
 
 export function registerDelegationHandlers(ctx: WorkerContext): void {
   const syncHostSwitchInRepoCaches = (targetHost: string, patch: { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig }, atIso: string) => {
@@ -74,14 +74,12 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
     return firstResult;
   };
 
-  const resolveLocalRepoSlug = (repoRoot: string | null | undefined, verifiedOnly = false): string | null => {
+  const resolveLocalRepoSlug = (repoRoot: string | null | undefined): string | null => {
     if (!repoRoot) return null;
     try {
       const root = resolveRepoRoot(repoRoot);
       const originUrl = resolveOriginUrl(root);
-      if (verifiedOnly && !originUrl) return null;
-      const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
-      return !verifiedOnly || (/^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) ? slug : null;
+      return parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
     } catch {
       return null;
     }
@@ -91,9 +89,8 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
     hk: string, repoRootArg: string | null | undefined,
     patchFn?: (snap: V1PanelSnapshot) => { readonly presence?: "online" | "resting"; readonly paused?: boolean; readonly worktreeBadge?: WorktreeBadgeConfig },
     swallowError = false,
-    rememberRepo = true,
   ): Promise<V1PanelSnapshot | undefined> => {
-    const p = ctx.snapshots.buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true, rememberRepo });
+    const p = ctx.snapshots.buildSnapshotForHost({ hostId: hk, ...(repoRootArg !== undefined ? { repoRoot: repoRootArg } : {}), force: true });
     const snapshot = swallowError ? await p.catch(() => undefined) : await p;
     if (snapshot) {
       if (patchFn) syncHostSwitchInRepoCaches(hk, patchFn(snapshot), snapshot.refreshedAt);
@@ -127,131 +124,40 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
   const handleGrantDelegationLease = async (req: {
     readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global";
     readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null;
-    readonly syncRemoteHosts?: boolean; readonly locale?: SupportedLocale;
+    readonly locale?: SupportedLocale;
   } | undefined): Promise<V1DelegationLeaseActionResult> => {
     const locale = ctx.reqLocale(req);
     const targetHost = ctx.resolveTargetHost(req?.hostId);
     const scopeType = req?.scopeType === "repo" ? "repo" : "global";
-    const skippedHosts: Array<{ readonly hostId: string; readonly label: string; readonly reason: string }> = [];
+    const parsed = parseHostKey(targetHost);
 
-    const grantOneHost = async (hk: string, sType: "repo" | "global", repoRootArg: string | null | undefined, rememberRepo = true) => {
-      const p = parseHostKey(hk);
-      if (p.kind === "local") {
-        const loadedPol = repoRootArg ? loadPolicy(repoRootArg) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
-        if (!loadedPol.ok) return { ok: false as const, error: loadedPol.error };
-        const repoSlug = sType === "repo" ? resolveLocalRepoSlug(repoRootArg) : null;
-        const res = withLocalStore(ctx.deps.v1DbPath, (store) => grantBoundedDelegationLease({
-          store, policy: loadedPol.policy, scopeType: sType, repo: repoSlug,
-          ...(req?.forDuration ? { forDuration: req.forDuration } : {}),
-          ...(req?.untilClock ? { untilClock: req.untilClock } : {}),
-          ...(req?.maxDecisions !== undefined ? { maxDecisions: req.maxDecisions } : {}),
-          nowMs: ctx.nowFn(),
-        }));
-        if (!res.ok) return { ok: false as const, error: res.error };
-        const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), false, rememberRepo);
-        return { ok: true as const, lease: res.lease, snapshot: snapshot! };
-      }
-      if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
-      await ctx.hosts.ensurePairedHostIdentity(p);
-      const cap = await ensureRemoteDelegationCapable(hk, p.envName);
-      if (!cap.supported) return { ok: false as const, error: cap.error };
-      const remoteRes = await grantRemoteDelegationLease(p.envName, {
-        scopeType: sType, repoRoot: repoRootArg ?? null, forDuration: req?.forDuration ?? null,
-        untilClock: req?.untilClock ?? null, maxDecisions: req?.maxDecisions ?? null,
-      }, ctx.hosts.remoteOpsFor(locale));
-      if (!remoteRes.ok || !remoteRes.lease) return { ok: false as const, error: remoteRes.error ?? m.worker_lease_remote_failed({}, ctx.lo(locale)) };
-      const snapshot = await refreshAndBroadcastHost(hk, repoRootArg, (s) => ({ presence: s.presence }), true, rememberRepo);
-      return { ok: true as const, lease: remoteRes.lease, ...(snapshot ? { snapshot } : {}) };
-    };
-
-    const primary = await grantOneHost(targetHost, scopeType, req?.repoRoot);
-    if (!primary.ok) return { ok: false, error: primary.error, ...(skippedHosts.length > 0 ? { skippedHosts } : {}) };
-
-    if (req?.syncRemoteHosts) {
-      const discoveredHosts = await ctx.hosts.discoverHostEntries(false).catch(() => []);
-      const isVerifiedOriginSlug = (s: unknown): s is string => typeof s === "string" && /^[^/\s]+\/[^/\s]+$/.test(s.trim()) && !/^local\//i.test(s.trim());
-      const normalizeSlug = (s: string): string => s.trim().toLowerCase();
-      const resolveRemoteOriginSlug = async (envName: string, repoPath: string): Promise<string | null> => {
-        const stRes = await defaultRunRemote(ctx.hosts.effectiveRemoteOps)(envName, ["status", "--repo-root", repoPath]).catch(() => null);
-        const data = stRes?.ok ? stRes.output?.data : null;
-        if (!data) return null;
-        if ("verifiedOriginRepo" in data) return isVerifiedOriginSlug(data["verifiedOriginRepo"]) ? data["verifiedOriginRepo"].trim() : null;
-        return isVerifiedOriginSlug(data["repo"]) ? data["repo"].trim() : null;
-      };
-      const resolvePrimaryRepoSlug = async (): Promise<string | null> => {
-        if (scopeType !== "repo") return null;
-        const parsedPrimary = parseHostKey(targetHost);
-        if (parsedPrimary.kind === "local") return resolveLocalRepoSlug(req.repoRoot, true);
-        if (req.repoRoot) { const liveSlug = await resolveRemoteOriginSlug(parsedPrimary.envName, req.repoRoot); if (liveSlug) return liveSlug; }
-        return isVerifiedOriginSlug(primary.lease?.repo) ? primary.lease!.repo!.trim() : null;
-      };
-      const primaryRepoSlug = await resolvePrimaryRepoSlug();
-      const seenRemoteLower = new Set<string>([toHostKey(targetHost).toLowerCase()]);
-      const allRemoteHostIds: string[] = [];
-      for (const rawHk of [
-        ...discoveredHosts.map((h) => toHostKey(h.hostId)),
-        ...Array.from(ctx.knownHostEntryByKey.keys()).map((k) => toHostKey(k)),
-        ...Array.from(ctx.discoveredEnvNames).map((n) => toHostKey(`env:${n}`)),
-      ]) {
-        const low = rawHk.toLowerCase();
-        if (seenRemoteLower.has(low) || parseHostKey(rawHk).kind !== "paired") continue;
-        seenRemoteLower.add(low);
-        allRemoteHostIds.push(rawHk);
-      }
-      const syncOneRemote = async (remoteHk: string) => {
-        const parsedRemote = parseHostKey(remoteHk);
-        const lbl = ctx.knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, "");
-        let remoteRepoRoot: string | null = null;
-        if (scopeType === "repo") {
-          if (!primaryRepoSlug) return { hostId: remoteHk, label: lbl, reason: m.worker_lease_no_slug({}, ctx.lo(locale)) };
-          if (parsedRemote.kind === "paired") {
-            if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
-            await ctx.hosts.ensurePairedHostIdentity(parsedRemote);
-            const cap = await ensureRemoteDelegationCapable(remoteHk, parsedRemote.envName);
-            if (!cap.supported) return { hostId: remoteHk, label: lbl, reason: cap.error };
-          }
-          const existingSnap = ctx.lastSnapshotByHost.get(remoteHk) ?? ctx.goodHostSnap.get(remoteHk)?.snap ?? null;
-          let remoteRepos = existingSnap?.repos ?? [];
-          if (remoteRepos.length === 0 && parsedRemote.kind === "paired") {
-            remoteRepos = (await ctx.hosts.effectiveRemoteOps.listRepos?.(parsedRemote.envName).catch(() => []) ?? []).map((r) => ({ path: r.path, name: r.name }));
-          }
-          const matches: string[] = [];
-          if (parsedRemote.kind === "paired") {
-            await ctx.hosts.ensurePairedHostIdentity(parsedRemote);
-            const wantSlug = normalizeSlug(primaryRepoSlug);
-            for (const r of remoteRepos) {
-              const slug = await resolveRemoteOriginSlug(parsedRemote.envName, r.path);
-              if (slug && normalizeSlug(slug) === wantSlug) matches.push(r.path);
-            }
-          }
-          if (matches.length !== 1) {
-            const detail = matches.length === 0
-              ? m.worker_lease_remote_missing_repo({ label: lbl, slug: primaryRepoSlug }, ctx.lo(locale))
-              : m.worker_lease_remote_ambiguous({ label: lbl, slug: primaryRepoSlug }, ctx.lo(locale));
-            return { hostId: remoteHk, label: lbl, reason: detail };
-          }
-          remoteRepoRoot = matches[0]!;
-        }
-        const synced = await grantOneHost(remoteHk, scopeType, scopeType === "repo" ? remoteRepoRoot : null, false);
-        return synced.ok ? null : { hostId: remoteHk, label: lbl, reason: synced.error };
-      };
-      const remoteSkips = await Promise.all(
-        allRemoteHostIds.map((remoteHk) => syncOneRemote(remoteHk).catch((err) => ({
-          hostId: remoteHk, label: ctx.knownHostEntryByKey.get(remoteHk)?.label ?? remoteHk.replace(/^env:/, ""), reason: errText(err),
-        }))),
-      );
-      for (const skipped of remoteSkips) if (skipped) skippedHosts.push(skipped);
+    if (parsed.kind === "local") {
+      const loadedPol = req?.repoRoot ? loadPolicy(req.repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+      if (!loadedPol.ok) return { ok: false, error: loadedPol.error };
+      const repoSlug = scopeType === "repo" ? resolveLocalRepoSlug(req?.repoRoot) : null;
+      const res = withLocalStore(ctx.deps.v1DbPath, (store) => grantBoundedDelegationLease({
+        store, policy: loadedPol.policy, scopeType, repo: repoSlug,
+        ...(req?.forDuration ? { forDuration: req.forDuration } : {}),
+        ...(req?.untilClock ? { untilClock: req.untilClock } : {}),
+        ...(req?.maxDecisions !== undefined ? { maxDecisions: req.maxDecisions } : {}),
+        nowMs: ctx.nowFn(),
+      }));
+      if (!res.ok) return { ok: false, error: res.error };
+      const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }), false);
+      return { ok: true, lease: res.lease, message: m.delegation_granted({}, ctx.lo(locale)), ...(snapshot ? { snapshot } : {}) };
     }
 
-    const sep = locale === "zh-CN" ? "、" : ", ";
-    return {
-      ok: true, lease: primary.lease,
-      message: skippedHosts.length > 0
-        ? m.delegation_granted_with_skips({ count: skippedHosts.length, hosts: skippedHosts.map((s) => s.label).join(sep) }, ctx.lo(locale))
-        : m.delegation_granted({}, ctx.lo(locale)),
-      ...(primary.snapshot ? { snapshot: primary.snapshot } : {}),
-      ...(skippedHosts.length > 0 ? { skippedHosts } : {}),
-    };
+    if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
+    await ctx.hosts.ensurePairedHostIdentity(parsed);
+    const cap = await ensureRemoteDelegationCapable(targetHost, parsed.envName);
+    if (!cap.supported) return { ok: false, error: cap.error };
+    const remoteRes = await grantRemoteDelegationLease(parsed.envName, {
+      scopeType, repoRoot: req?.repoRoot ?? null, forDuration: req?.forDuration ?? null,
+      untilClock: req?.untilClock ?? null, maxDecisions: req?.maxDecisions ?? null,
+    }, ctx.hosts.remoteOpsFor(locale));
+    if (!remoteRes.ok || !remoteRes.lease) return { ok: false, error: remoteRes.error ?? m.worker_lease_remote_failed({}, ctx.lo(locale)) };
+    const snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }), true);
+    return { ok: true, lease: remoteRes.lease, message: m.delegation_granted({}, ctx.lo(locale)), ...(snapshot ? { snapshot } : {}) };
   };
 
   const handleRevokeDelegationLease = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly repoOnly?: boolean; readonly locale?: SupportedLocale } | undefined): Promise<V1ActionResult> => {
@@ -271,7 +177,7 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
     return { ok: true, message: m.delegation_revoked({}, ctx.lo(locale)), ...(snapshot ? { snapshot } : {}) };
   };
 
-  ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global"; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null; readonly syncRemoteHosts?: boolean; readonly locale?: SupportedLocale }, V1DelegationLeaseActionResult>("v1.delegation.grantLease", (req) => handleGrantDelegationLease(req));
+  ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global"; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null; readonly locale?: SupportedLocale }, V1DelegationLeaseActionResult>("v1.delegation.grantLease", (req) => handleGrantDelegationLease(req));
   ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly repoOnly?: boolean; readonly locale?: SupportedLocale }, V1ActionResult>("v1.delegation.revokeLease", (req) => handleRevokeDelegationLease(req));
   ctx.on<{ readonly hostId?: string; readonly script?: string | null; readonly timezone?: string | null; readonly locale?: SupportedLocale }, V1DelegationTestScriptResponse>("v1.delegation.testScript", async (req) => {
     const locale = ctx.reqLocale(req);

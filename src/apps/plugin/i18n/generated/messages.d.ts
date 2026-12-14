@@ -77,8 +77,6 @@ export declare const m: {
   readonly delegation_grant_btn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_grant_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_granted: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_granted_partial_title: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
-  readonly delegation_granted_with_skips: (params: { readonly count: string | number; readonly hosts: string | number }, opts?: I18nOptions) => string;
   readonly delegation_granting: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_pending_count: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly delegation_pending_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -127,7 +125,6 @@ export declare const m: {
   readonly delegation_summary_repo_allowed_window: (params: { readonly window: string | number }, opts?: I18nOptions) => string;
   readonly delegation_summary_repo_disabled: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_summary_temp_lease: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly delegation_sync_remote: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_ttl_2h: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_ttl_4h: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_ttl_8h: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -749,10 +746,7 @@ export declare const m: {
   readonly worker_guidance_uninstall_agent: (params: { readonly agent: string | number }, opts?: I18nOptions) => string;
   readonly worker_guidance_uninstall_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_host_unreachable: (params: { readonly envName: string | number }, opts?: I18nOptions) => string;
-  readonly worker_lease_no_slug: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly worker_lease_remote_ambiguous: (params: { readonly label: string | number; readonly slug: string | number }, opts?: I18nOptions) => string;
   readonly worker_lease_remote_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly worker_lease_remote_missing_repo: (params: { readonly label: string | number; readonly slug: string | number }, opts?: I18nOptions) => string;
   readonly worker_open_file_failed: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly worker_open_file_invalid_path: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly worker_open_file_no_ws: (params?: Record<string, never>, opts?: I18nOptions) => string;

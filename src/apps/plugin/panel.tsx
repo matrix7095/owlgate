@@ -29,7 +29,7 @@ import {
   expandedRubricIdAtom, expandedStepAtom, followWorkspaceAtom, guidanceBusyAtom,
   guidanceCache, guidanceStateAtom, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
-  leaseSyncRemoteAtom, leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
+  leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
   modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
   normalizeSettingsTab, normalizeTab, noticeAtom, pendingActionAtom, pendingScopeAtom,
   pickerAtom, pingingAtom, quotasCache, quotasStateAtom, readDisplayedSnapshot,
@@ -435,9 +435,8 @@ export default function Panel() {
         snap={snap} hostReady={hostReady} locale={locale} isBusy={isBusy} pendingAction={pending}
         cliIsOutdated={cliIsOutdated} cliActionLocked={cliActionLocked} targetCliVersion={targetCliVersion}
         effectivePresence={effectivePresence} activeLease={activeLease} repoPath={repoPath}
-        hasPairedRemotes={hosts.some((h) => h.hostId !== hostId && h.kind === "environment")}
         leaseDrawerOpen={leaseDrawerOpen} leasePreset={read(leaseTtlPresetAtom)} leasePresets={leasePresets}
-        leaseScope={read(leaseScopeAtom)} leaseSyncRemote={read(leaseSyncRemoteAtom)}
+        leaseScope={read(leaseScopeAtom)}
         showSaveBar={showSaveBar} canSave={canSave} draftOk={draftCheck.ok} draftReason={draftCheck.ok ? null : draftCheck.reason}
         hasTopAccentPrimary={Boolean(persistentNotice?.hasAccentPrimary)}
         onSaveConfig={() => { if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(saveCtx, draftCheck.patch, activePol, m.notice_saved({}, lo)); }}
@@ -449,7 +448,6 @@ export default function Panel() {
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}
         onSelectLeasePreset={(id) => set(leaseTtlPresetAtom, id)}
         onSelectLeaseScope={(sc) => set(leaseScopeAtom, sc)}
-        onChangeLeaseSyncRemote={(c) => set(leaseSyncRemoteAtom, c)}
         onGrantLease={() => grantDelegationLease(leasePresets, repoPath, locale)}
         onRevokeLease={() => revokeDelegationLease(repoPath, locale)}
       />
