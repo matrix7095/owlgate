@@ -746,7 +746,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
 
         const copyBtn = mustFind(
           diagCol,
-          (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo),
+          (n) => n.type === "Button" && collectText(n) === m.system_diag_copy({}, lo),
           "Diagnostics copy button",
         );
         h.press(copyBtn);

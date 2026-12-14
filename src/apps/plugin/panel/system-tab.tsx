@@ -3,6 +3,8 @@ import {
   formatRelativeTimeCompact, m, shouldUseNativeRelativeTime, type LocalePreference, type SupportedLocale,
 } from "../i18n/index.js";
 import type { HostOptionView, ModelOptionView, V1DiagnosticsExportResponse, V1PanelSnapshot } from "../v1-panel-service.js";
+import { clearSwitches, copyDiagnostics, withSwitches } from "./sync-trace.js";
+import { syncBadge } from "../sync-state.js";
 import { formatClockTime, formatLatencySec } from "./format.js";
 import {
   Btn, buildManualUpgradeCmd, CopyPathRow, GhostIcon, Grow, HRow, Muted,
@@ -18,15 +20,10 @@ export interface DiagHostState {
 }
 
 export function buildFallbackDiagText(hostId: string, snap: V1PanelSnapshot | null, warnings: readonly string[]): string {
-  const notes = [
-    ...warnings.map((w) => `[WARN] [models] ${w}`),
-    ...(snap?.hostError ? [`[WARN] [host] ${snap.hostError}`] : []),
-    ...(snap?.policy?.error ? [`[ERROR] [policy] ${snap.policy.error}`] : []),
-  ];
   return [
-    "=== OwlGate Diagnostics ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${hostId} (CLI=${snap?.cliVersion ?? "unknown"})`,
-    ...(snap?.localCliPath ? [`CLI Path: ${snap.localCliPath}`] : []), ...(snap?.connection ? [`Connection: ${snap.connection}`] : []),
-    "", `--- Events (${notes.length}) ---`, ...(notes.length > 0 ? notes : ["(no events recorded)"]), "",
+    "=== OwlGate Diagnostics ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${/^[\w.:-]{1,80}$/.test(hostId) ? hostId : "[host]"} (CLI=${snap?.cliVersion ?? "unknown"})`,
+    `Last successful sync: ${snap?.lastSuccessAt ?? "unknown"}`,
+    `modelWarnings=${warnings.length} hostError=${Boolean(snap?.hostError)} policyError=${Boolean(snap?.policy?.error)}`, "",
   ].join("\n");
 }
 
@@ -88,12 +85,14 @@ export function SystemTab(p: {
   const syncLastOkAtMs = snapLastOkAtMs ?? connLastOkAtMs;
   const connError = lastFetchErr ?? snap?.hostError ?? stats?.lastError ?? null;
   const connFailed = Boolean(!isLocal && (isStaleSnapshot || stats?.lastError) && connError);
+  const badge = syncBadge(locale, currentHost, connError, isRefreshing);
   const connBadge: { readonly tone: Tone; readonly label: string } = !snap
     ? { tone: "neutral", label: m.header_status_connecting({}, lo) }
-    : connFailed || snap.cliMissing || isStaleSnapshot
-      ? { tone: "warning", label: m.system_conn_offline({}, lo) }
+    : snap.cliMissing ? { tone: "warning", label: m.header_status_disconnected({}, lo) }
+    : connFailed || isStaleSnapshot
+      ? { tone: badge.tone, label: badge.text }
       : { tone: "success", label: m.system_conn_ok({}, lo) };
-  const chKind = stats?.transport === "host_api" || stats?.transport === "in_process" ? m.system_channel_in_process({}, lo) : m.system_channel_orca_sub({}, lo);
+  const chKind = stats?.transport === "forward" ? m.system_channel_forward({}, lo) : stats?.transport === "host_api" || stats?.transport === "in_process" ? m.system_channel_in_process({}, lo) : m.system_channel_orca_sub({}, lo);
   const connChannel = isLocal
     ? m.common_local_cli({}, lo)
     : stats?.spawnsPerCall != null ? m.system_channel_spawns({ kind: chKind, spawns: String(stats.spawnsPerCall) }, lo) : chKind;
@@ -125,7 +124,7 @@ export function SystemTab(p: {
     (diag.hostId === hostId && diag.reportText ? diag.reportText : "") || buildFallbackDiagText(hostId, snap, modelsWarnings);
 
   const handleExportDiagnostics = () => {
-    const exportHost = hostId, reportData = getCurrentDiagText();
+    const exportHost = hostId, reportData = withSwitches(hostId, getCurrentDiagText());
     const suggestedName = `owlgate-diag-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`;
     const exportViaWorker = () => plugin.request<V1DiagnosticsExportResponse>("diagnostics.export", { hostId: exportHost, text: reportData }, { timeoutMs: 10_000 })
       .then((r) => {
@@ -157,6 +156,7 @@ export function SystemTab(p: {
     const targetHost = hostId;
     void plugin.request<{ readonly ok: boolean; readonly error?: string }>("diagnostics.clear", { hostId: targetHost }, { timeoutMs: 10_000 })
       .then((res) => {
+        if (res?.ok) clearSwitches(targetHost);
         void onReloadDiagnostics();
         if (readCurHost() === targetHost) {
           setNotice(res?.ok !== false
@@ -337,11 +337,11 @@ export function SystemTab(p: {
         <Stack gap="xs">
           <HRow>
             <Btn v="outline" icon="download" disabled={diag.loading && diag.hostId !== hostId} onPress={handleExportDiagnostics}>{m.common_export({}, lo)}</Btn>
-            <Btn v="outline" icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={() => onCopyText(getCurrentDiagText(), m.system_diag_copied({}, lo))}>{m.common_copy({}, lo)}</Btn>
+            <Btn v="outline" icon="copy" disabled={diag.loading && diag.hostId !== hostId} onPress={() => void copyDiagnostics(hostId, locale, readCurHost, onCopyText, getCurrentDiagText())}>{m.system_diag_copy({}, lo)}</Btn>
             <GhostIcon icon="refresh" label={m.system_diag_refresh_aria({}, lo)} disabled={diag.loading} onPress={() => void onReloadDiagnostics()} />
             <GhostIcon icon="delete" label={m.system_diag_clear_aria({}, lo)} tooltip={m.system_diag_clear_tip({}, lo)} disabled={diag.count === 0} onPress={handleClearDiagnostics} />
           </HRow>
-          <CodeView code={getCurrentDiagText()} language="log" maxHeight="md" wrap />
+          <CodeView code={withSwitches(hostId, getCurrentDiagText())} language="log" maxHeight="md" wrap />
         </Stack>
       </Collapsible>
       <Collapsible title={m.system_env_title({}, lo)} description={catalogFetchedAt != null ? m.system_env_desc_counts({ count: String(catalogCount) }, lo) : m.system_env_desc_default({}, lo)}>

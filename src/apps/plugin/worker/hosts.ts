@@ -25,7 +25,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       ctx.timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: ctx.nowFn(), transport: diag.transport, ...(diag.error ? { error: diag.error } : {}) });
       ctx.storage.logDiag({
         level: diag.ok ? "info" : "warn", event: "remote.exec", hostId: diagHostId, durationMs: diag.totalMs,
-        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
+        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
       });
     },
   };
@@ -125,8 +125,12 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
   };
 
   const resolveActiveWorkspaceHost = async (opts: { readonly skipWorkspaceListRefresh?: boolean; readonly skipUnresolvedRefresh?: boolean; readonly preloadedHosts?: readonly OrcaCliHostEntry[] } = {}): Promise<V1WorkspaceHostResponse> => {
+    const workspaceSeq = ctx.state.workspaceChangedSeq;
+    const obsolete = () => ctx.state.workerDisposed || ctx.state.workspaceChangedSeq !== workspaceSeq;
+    const superseded = { hostId: null, workspaceId: null, repoRoot: null, unresolved: true };
     try {
       const wsCtx = await callHost(ctx.orca.host, "workspace.readContext", {});
+      if (obsolete()) return superseded;
       const wsId = wsCtx?.workspaceId?.trim() || null;
       ctx.state.lastFocusedWorkspaceId = wsId;
       const displayName = typeof wsCtx?.displayName === "string" && wsCtx.displayName.trim() ? stripManagedWorktreeBadgePrefix(wsCtx.displayName.trim()) : null;
@@ -139,6 +143,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
         if (!opts.skipWorkspaceListRefresh && (!ctx.wtIdx.workspaceLoaded || (!ctx.wtIdx.workspaceHostById.has(wsId) && !knownInPaired))) await refreshWorkspaceIndex();
       }
       const makeRes = (hostId: string | null, repoRoot: string | null, worktreePath: string | null, unresolved?: boolean): V1WorkspaceHostResponse => {
+        if (obsolete()) return superseded;
         if (hostId && repoRoot) ctx.activeWorkspaceByHost.set(hostId, repoRoot);
         return { hostId, workspaceId: wsId, repoRoot, ...(worktreePath ? { worktreePath } : {}), ...(displayName ? { displayName } : {}), ...(branch ? { branch } : {}), ...(unresolved ? { unresolved: true } : {}) };
       };

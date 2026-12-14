@@ -583,7 +583,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     cleanups.push(() => hInit.dispose());
 
     // Frame 0 renders display-only stale state (never live green "运行中")
-    expect(collectText(hInit.Panel())).toContain("已离线");
+    expect(collectText(hInit.Panel())).toContain("缓存");
     expect(collectText(hInit.Panel())).not.toContain("运行中");
 
     hInit.setup();
@@ -592,7 +592,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     // Must NOT have taken <45s fresh fast-path; live v1.snapshot must be in flight
     expect(initLiveCalls).toBe(1);
     expect(resolveInitLive).not.toBeNull();
-    expect(collectText(hInit.Panel())).toContain("已离线");
+    expect(collectText(hInit.Panel())).toContain("同步中");
     expect(collectText(hInit.Panel())).not.toContain("运行中");
 
     // Once live refresh resolves, persistPruned is cleared and panel transitions to green "运行中"
@@ -632,7 +632,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
 
     expect(switchLiveCalls).toBe(1);
     expect(resolveSwitchLive).not.toBeNull();
-    expect(collectText(hSwitch.Panel())).toContain("已离线");
+    expect(collectText(hSwitch.Panel())).toContain("同步中");
     expect(collectText(hSwitch.Panel())).not.toContain("运行中");
 
     resolveSwitchLive!(liveFullSnap);

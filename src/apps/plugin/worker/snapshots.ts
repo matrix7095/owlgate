@@ -168,8 +168,9 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   ): Promise<V1PanelSnapshot> => {
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
     const isLocalWsStale = () => ctx.isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWs);
-    const { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(false);
     const startedAt = ctx.nowFn();
+    const { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(false);
+    const discoveredAt = ctx.nowFn();
     const wsHost = req.preloadedWsHost ?? await ctx.hosts.resolveActiveWorkspaceHost({ preloadedHosts: hostEntries });
     const isLatest = () => fetchSeq > 0 && ctx.hostFetchSeq.get(targetHost) === fetchSeq;
     const liveWsRepo = wsHost.hostId === targetHost && !isLocalWsStale() ? wsHost.repoRoot : null;
@@ -189,6 +190,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       }
       return snap;
     }
+    const statusAt = ctx.nowFn();
     const activeWsWriting = ctx.storage.isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo);
     const activeWsCachedKey = !activeWsWriting && activeWorkspaceRepo ? scopedPolicyKey(targetHost, "repo", activeWorkspaceRepo) : null;
     const activeWsCachedEntry = activeWsCachedKey ? ctx.lastScopedPolicyByHostRepo.get(activeWsCachedKey) : undefined;
@@ -224,7 +226,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       if (latestNow) ctx.hostBackoff.delete(targetHost);
       snap = decorateSnapshot(rawSnap, latestNow);
     }
-    ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: snap.hostError ?? `pipelines=${snap.pipelines.length} cli=${snap.cliVersion ?? "missing"}` });
+    ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `seq=${fetchSeq} source=live discoverMs=${discoveredAt-startedAt} workspaceMs=${statusAt-discoveredAt} statusMs=${ctx.nowFn()-statusAt} pipelines=${snap.pipelines.length} stale=${failed} ${snap.hostError ?? ""}` });
     if (latestNow && !req.skipAutoSync) {
       const reachable = Boolean(!failed || (rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale));
       ctx.maybeTriggerCliAutoUpdate(targetHost, snap, { reachable });
@@ -278,6 +280,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       const bo = ctx.hostBackoff.get(targetHost), prevGood = ctx.goodHostSnap.get(targetHost)?.snap, latestSnap = ctx.lastSnapshotByHost.get(targetHost);
       const cached = prevGood ?? latestSnap;
       if (bo && ctx.nowFn() < bo.nextRetryAtMs && cached) {
+        ctx.storage.logDiag({ level: "info", event: "snapshot.cache", hostId: targetHost, detail: `source=backoff failures=${bo.consecutiveFailures} retryMs=${bo.nextRetryAtMs - ctx.nowFn()}` });
         const repoMatch = matchCachedRepoSnap(targetHost, cached, effectiveRepo);
         const liveOutdated = Boolean(bo.reachableOutdatedCli && latestSnap?.cliUpdateAvailable);
         const resolvedCliVersion = liveOutdated && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion;
@@ -305,6 +308,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       else {
         const existingHostTask = ctx.inFlightSnapshot.get(targetHost);
         if (existingHostTask) {
+          ctx.storage.logDiag({ level: "info", event: "snapshot.cache", hostId: targetHost, detail: "source=inflight" });
           const baseSnap = await existingHostTask;
           const overlaid = applyCachedRepoOverlay(targetHost, baseSnap, effectiveRepo);
           if (overlaid.exact || !effectiveRepo) return overlaid.snapshot;
@@ -388,8 +392,13 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     const oldTimer = ctx.remoteBgRefreshTimers.get(targetHost);
     if (oldTimer !== undefined) { clearTimeout(oldTimer); ctx.remoteBgRefreshTimers.delete(targetHost); }
     ctx.lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
+    const workspaceSeq = ctx.state.workspaceChangedSeq;
     void buildSnapshotForHost({ hostId: targetHost })
-      .then((snap) => { if (ctx.state.activeHostId === targetHost) ctx.orca.panels.post("v1.snapshot.updated", snap); })
+      .then((snap) => {
+        if (!ctx.state.workerDisposed && ctx.state.activeHostId === targetHost && workspaceSeq === ctx.state.workspaceChangedSeq) {
+          ctx.orca.panels.post("v1.snapshot.updated", snap);
+        }
+      })
       .catch(() => {})
       .finally(() => {
         if (ctx.pendingRemoteBgRefreshHosts.has(targetHost)) schedulePairedBackgroundStatusRefresh(targetHost);

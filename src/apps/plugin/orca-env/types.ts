@@ -51,7 +51,7 @@ export type EnvCommandPriority = "high" | "low";
 export interface HostApiBridge { readonly call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly has?: (method: string) => boolean; readonly api?: { readonly major: number; readonly minor: number } }
 export interface HostApiRemoteContext { readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null; readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void }
 export interface RemoteExecDiag {
-  readonly envName: string; readonly command: string; readonly transport: "host_api" | "orca_subprocess" | "in_process"; readonly mode: "create" | "send" | "recreate";
+  readonly envName: string; readonly command: string; readonly transport: "host_api" | "orca_subprocess" | "forward"; readonly queueMs?: number; readonly mode: "create" | "send" | "recreate";
   readonly stageMs: number; readonly readPolls: number; readonly readMs: number; readonly totalMs: number; readonly spawns: number; readonly ok: boolean; readonly error?: string;
 }
 export interface OrcaModelListRaw { readonly ok?: boolean; readonly error?: unknown; readonly result?: { readonly models?: ReadonlyArray<Record<string, unknown>> } }

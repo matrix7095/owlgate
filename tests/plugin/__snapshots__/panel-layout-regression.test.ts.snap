@@ -503,7 +503,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Stack
             Row
               Button[variant="outline"] "Export"
-              Button[variant="outline"] "Copy"
+              Button[variant="outline"] "Copy diagnostics"
               IconButton[variant="ghost" label="Refresh logs"]
               IconButton[variant="ghost" label="Clear logs"]
             CodeView

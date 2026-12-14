@@ -209,12 +209,15 @@ export declare const m: {
   readonly header_settings_back_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_settings_open_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_active: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly header_status_cached: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_connecting: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_delegated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_delegated_rem: (params: { readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly header_status_disconnected: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_offline: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_status_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly header_status_sync_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly header_status_syncing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly lang_auto: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly lang_en: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly lang_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -253,12 +256,8 @@ export declare const m: {
   readonly notice_policy_error_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved_overwrite: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly notice_stale_lead_never: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
-  readonly notice_stale_lead_prior: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
-  readonly notice_stale_reconnecting: (params: { readonly host: string | number; readonly lead: string | number }, opts?: I18nOptions) => string;
   readonly notice_stale_title_never: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_stale_title_prior: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
-  readonly notice_stale_with_err: (params: { readonly err: string | number; readonly lead: string | number }, opts?: I18nOptions) => string;
   readonly notice_update_check_done: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_update_check_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly panel_no_snapshot_body: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -497,6 +496,7 @@ export declare const m: {
   readonly step_running_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly step_running_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly step_running_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_channel_forward: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_channel_in_process: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_channel_orca_sub: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_channel_spawns: (params: { readonly kind: string | number; readonly spawns: string | number }, opts?: I18nOptions) => string;
@@ -525,7 +525,6 @@ export declare const m: {
   readonly system_conn_latency_local: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_latency_reading: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_latency_stats: (params: { readonly last: string | number; readonly med: string | number }, opts?: I18nOptions) => string;
-  readonly system_conn_offline: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_ok: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_ping: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_ping_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -538,6 +537,7 @@ export declare const m: {
   readonly system_diag_clear_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_cleared: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_copied: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_diag_copy: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_desc: (params: { readonly count: string | number; readonly warns: string | number }, opts?: I18nOptions) => string;
   readonly system_diag_desc_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_desc_warns: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
@@ -545,6 +545,7 @@ export declare const m: {
   readonly system_diag_export_failed_detail: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly system_diag_exported: (params: { readonly path: string | number }, opts?: I18nOptions) => string;
   readonly system_diag_exported_name: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
+  readonly system_diag_fallback: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_refresh_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_diag_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_env_desc_counts: (params: { readonly count: string | number }, opts?: I18nOptions) => string;

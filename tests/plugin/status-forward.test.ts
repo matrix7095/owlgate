@@ -80,6 +80,11 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
     expect(await check("POST", url, true)).toBe(404);
     expect(await check("GET", url + "x", true)).toBe(404);
     expect(await readForwardedStatus(client, { ...target, envId: "another" }, 1000, warn)).toBeNull();
+    expect(warn).toHaveBeenCalledWith("fallback=identity");
+    warn.mockClear();
+    expect(await readForwardedStatus(client, { ...target, root: root + "-denied" }, 5000, warn)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("fallback=scope code=404"));
+    warn.mockClear();
     const status = await read();
     expect(warn).not.toHaveBeenCalled();
     expect(JSON.stringify(status).length).toBeGreaterThan(100000);
@@ -112,6 +117,15 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
     copyFileSync(join(wrong, "cert.pem"), join(client, "peer.pem"));
     expect(await read()).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
+    await clearSyncTerminals({ close: false });
+    copyFileSync(join(remote, "cert.pem"), join(client, "peer.pem"));
+    expect((await read())?.ok).toBe(true);
+    writeFileSync(join(client, "peer.pem"), "broken");
+    warn.mockClear();
+    expect(await read()).toBeNull();
+    expect(await read()).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("fallback=config"));
   } finally {
     await clearSyncTerminals({ close: false });
     server?.closeAllConnections();

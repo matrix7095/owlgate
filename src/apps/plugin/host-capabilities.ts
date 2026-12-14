@@ -7,6 +7,7 @@ import {
   parseClockMinutes,
   type ActiveDelegationLeaseView,
 } from "../../kernel/delegation.js";
+import { isDisconnected, syncBadge } from "./sync-state.js";
 import { classifyPipelineAttention } from "../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, formatLocalHostLabel, m, type SupportedLocale } from "./i18n/index.js";
 import type { PolicyDelegationQuietWindowView, V1PanelSnapshot } from "./v1-panel-service.js";
@@ -231,7 +232,11 @@ export function deriveStatusBarUpdate(
   const hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
 
   if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
-  if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
+  if (snap.dataStale || currentHost?.stale || snap.persistPruned) {
+    if (isDisconnected(currentHost, snap.hostError)) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
+    const badge = syncBadge(locale, currentHost, snap.hostError, false);
+    return mk(`OwlGate · ${badge.text}`, badge.tone, `${hostLabel} · ${badge.text}`);
+  }
 
   const gateSummary = formatGateSummary(snap, locale);
   if (snap.paused) {

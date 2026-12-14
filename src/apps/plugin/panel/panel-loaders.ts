@@ -7,6 +7,7 @@ import type {
 import { normalizeWorktreePath } from "../worktree-path.js";
 import { isLaneBusy, isRepoFallbackInvalidated, scopedCacheKey } from "./config-save.js";
 import { GLOBAL_SCOPE, sameScopePath } from "./policy-draft.js";
+import { alias, traceSwitch } from "./sync-trace.js";
 import { applySnapshot } from "./panel-snapshot.js";
 import {
   applyScopedHit, cachedDiagByHost, clearAutoFollowRefresh,
@@ -18,7 +19,7 @@ import {
   normalizeSettingsTab, PANEL_GUIDANCE_TTL_MS, PANEL_MODEL_TTL_MS,
   PANEL_QUOTA_TTL_MS, quotasCache, quotasStateAtom, readDisplayedSnapshot,
   refreshingAtom, rememberScopedPolicy, REMOTE_AGENT_DEBOUNCE_MS,
-  REMOTE_AGENT_MIN_INTERVAL_MS, REQ_TIMEOUT_MS, scheduleStaleDeadline,
+  REMOTE_AGENT_MIN_INTERVAL_MS, REQ_TIMEOUT_MS,
   scopedLoadingAtom, scopedMatches, scopedPolicyAtom, selectedRepoAtom, seqs,
   setTimer, settingsTabAtom, SNAPSHOT_FRESHNESS_TTL_MS, staleSnapshotAtom,
   syncDraftFromPolicy, syncEmptyWorktreePreview, timerRuntime, timers,
@@ -149,9 +150,7 @@ export async function loadDiagnostics(): Promise<void> {
     if (res && typeof res.reportText === "string") {
       const entries = Array.isArray(res.entries) ? res.entries : [];
       const count = entries.length, warnCount = entries.filter((e) => e.level === "warn" || e.level === "error").length;
-      const reportText = entries.length > 0
-        ? [...entries].reverse().map((e) => `${e.at} [${e.level.toUpperCase()}] [${e.source}] ${e.event}${e.durationMs != null ? ` (${e.durationMs}ms)` : ""}: ${e.detail}`).join("\n")
-        : res.reportText;
+      const reportText = res.reportText;
       cachedDiagByHost.set(hostId, { count, warnCount, reportText });
       set(diagStateAtom, { hostId, loading: false, count, warnCount, reportText });
       return;
@@ -259,15 +258,16 @@ export function hydrateSettingsAfterLiveSnap(hostId: string, liveSnap: V1PanelSn
 export async function refreshSnapshot(
   repoOverride?: string | null,
   force = false,
-  opts: { readonly silent?: boolean; readonly markStaleOnError?: boolean; readonly maxAgeMs?: number } = {},
+  opts: { readonly silent?: boolean; readonly maxAgeMs?: number } = {},
 ): Promise<V1PanelSnapshot | null> {
   clearAutoFollowRefresh();
-  const hostId = curHost(), seq = ++seqs.snapshot;
+  const hostId = curHost(), seq = ++seqs.snapshot, started = Date.now();
   if (hostId !== "local") { clearRemoteAgentRefresh(); timerRuntime.lastRemoteRefreshAtMs = Date.now(); }
   set(refreshingAtom, true);
   if (!opts.silent && !isHostSnap(readDisplayedSnapshot(), hostId)) scheduleDelayedLoading(seq, hostId);
   try {
     const repoRoot = repoOverride !== undefined ? repoOverride : read(selectedRepoAtom) || null;
+    traceSwitch(hostId, `read #${seq} repo=${alias(hostId, repoRoot)} mode=${force ? "manual" : opts.silent ? "background" : "live"}`);
     const snap = await plugin.request<V1PanelSnapshot>(
       "v1.snapshot",
       {
@@ -276,14 +276,13 @@ export async function refreshSnapshot(
       },
       { timeoutMs: REQ_TIMEOUT_MS },
     );
-    if (seq !== seqs.snapshot || curHost() !== hostId) return null;
-    if (snap) {
-      applySnapshot(snap, false);
-      if (repoRoot && snap.repoRoot !== repoRoot) set(selectedRepoAtom, repoRoot);
-      if (force) syncEmptyWorktreePreview({ force: true });
-    } else if (!opts.silent && !isHostSnap(readDisplayedSnapshot(), hostId)) {
-      set(lastFetchErrorAtom, m.notice_load_failed({}, { locale: curLocale() }));
-    }
+    const obsolete = seq !== seqs.snapshot || curHost() !== hostId;
+    traceSwitch(hostId, `reply #${seq} ${Date.now() - started}ms result=${obsolete ? "superseded" : !snap ? "empty" : snap.hostId !== hostId ? "wrong-host" : snap.hostError ? "error" : snap.dataStale ? "stale" : "ok"}`);
+    if (obsolete) return null;
+    if (!snap || snap.hostId !== hostId) throw new Error(m.notice_load_failed({}, { locale: curLocale() }));
+    applySnapshot(snap, false);
+    if (repoRoot && snap.repoRoot !== repoRoot) set(selectedRepoAtom, repoRoot);
+    if (force) syncEmptyWorktreePreview({ force: true });
     if (force && isSettingsTabActive()) {
       const curScope = curScopeRaw();
       if (!(curScope === GLOBAL_SCOPE && snap?.globalPolicy)) await loadScopedPolicy(curScope, { preserveDirty: true, skipCache: true });
@@ -291,15 +290,16 @@ export async function refreshSnapshot(
     }
     return snap ?? null;
   } catch (err) {
-    if (seq !== seqs.snapshot || curHost() !== hostId) return null;
-    const msg = errMsg(err, m.notice_load_failed({}, { locale: curLocale() })), cur = readDisplayedSnapshot();
-    if (!opts.silent || opts.markStaleOnError) {
-      if (isHostSnap(cur, hostId)) {
-        set(staleSnapshotAtom, true); set(liveSnapshotAtom, false); set(lastFetchErrorAtom, msg); scheduleStaleDeadline(cur, true);
-      } else {
-        set(lastFetchErrorAtom, msg);
-      }
+    if (seq !== seqs.snapshot || curHost() !== hostId) {
+      traceSwitch(hostId, `failed #${seq} result=superseded`);
+      return null;
     }
+    const msg = errMsg(err, m.notice_load_failed({}, { locale: curLocale() })), cur = readDisplayedSnapshot();
+    traceSwitch(hostId, `failed #${seq} ${Date.now() - started}ms reason=${/timed? ?out|超时/i.test(msg) ? "timeout" : "request"}`);
+    if (isHostSnap(cur, hostId)) {
+      set(staleSnapshotAtom, true); set(liveSnapshotAtom, false);
+    }
+    set(lastFetchErrorAtom, msg);
     return null;
   } finally {
     if (seq === seqs.snapshot) {
@@ -311,7 +311,7 @@ export async function refreshSnapshot(
 
 timerRuntime.onKeepAliveTick = () => {
   const h = curHost();
-  if ((h !== "local" || hasRunningPipeline(readDisplayedSnapshot(), h)) && !read(refreshingAtom)) {
+  if ((h !== "local" || hasRunningPipeline(readDisplayedSnapshot(), h)) && !read(refreshingAtom) && !timerRuntime.pendingAutoFollowRefresh) {
     void refreshSnapshot(undefined, false, { silent: true });
   }
 };

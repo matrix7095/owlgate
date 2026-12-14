@@ -197,7 +197,7 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "human")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · Offline", tone: "warning" });
+    ).toMatchObject({ text: "OwlGate · Cached", tone: "neutral" });
 
     expect(
       deriveStatusBarUpdate(
@@ -205,7 +205,7 @@ describe("host-capabilities pure helpers", () => {
           hostId: "env:Gcp",
           hosts: [
             { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
-            { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: false, stale: true },
+            { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: false, stale: true, errorMessage: "relay_disconnected" },
           ],
           dataStale: false,
           pipelines: [makePipe("/repo/a", "running")],

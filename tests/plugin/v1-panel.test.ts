@@ -1352,9 +1352,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await (checkBtn.props["onPress"] as () => Promise<void>)();
     expect(checkUpdateCalls).toHaveLength(1);
 
-    const copyBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "复制")[0]!;
+    const copyBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "复制诊断日志")[0]!;
     (copyBtn.props["onPress"] as () => void)();
     await Promise.resolve();
+    await Promise.resolve(); await Promise.resolve();
     expect(diagCopyCalls).toHaveLength(1);
 
     const exportBtn = findNodes(sysTree, (n) => n.type === "Button" && collectText(n) === "导出")[0]!;
@@ -1421,7 +1422,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect((installCalls[0] as Record<string, unknown>)["versionTag"]).toBeUndefined();
   });
 
-  it("shows cached snapshot immediately on switchHost without full-page loading, disables writes while stale, shows >1m red banner, and defers loadModels until Models tab", async () => {
+  it("shows cached snapshot immediately on switchHost without full-page loading, disables writes while stale, keeps old data quiet until a read fails, and defers loadModels until Models tab", async () => {
     const staleIso = new Date(Date.now() - 120_000).toISOString();
     const freshIso = new Date().toISOString();
     const hosts = [
@@ -1492,7 +1493,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const midText = collectText(midTree);
     expect(midText).toContain("feat/cached-gcp");
     expect(midText).not.toContain("连接中…");
-    expect(midText).toContain("已离线");
+    expect(midText).toContain("同步中");
+    expect(midText).not.toContain("已离线");
+    expect(midText).not.toContain("重试");
+    expect(findNodes(midTree, (n) => n.type === "Callout")).toHaveLength(0);
     expect(midText).not.toContain("运行中");
 
     resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
@@ -1502,9 +1506,10 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(collectText(errTree)).toContain("feat/cached-gcp");
     expect(collectText(errTree)).toContain("ssh timeout");
     expect(collectText(errTree)).toContain(m.notice_stale_title_prior({ clock: "" }, { locale: "zh-CN" }).trim());
-    const redCallout = findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "danger")[0];
-    expect(redCallout).toBeDefined();
-    expect(collectText(redCallout)).toContain("超过 1 分钟未更新");
+    expect(collectText(errTree)).toContain("同步失败");
+    expect(collectText(errTree)).toContain("复制诊断日志");
+    expect(findNodes(errTree, (n) => n.type === "Callout" && n.props["tone"] === "warning")).toHaveLength(1);
+    expect(findNodes(errTree, (n) => n.type === "Button" && collectText(n) === "重试")[0]?.props["disabled"]).toBe(false);
     const upgradeWhileStale = findNodes(errTree, (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").includes("升级 CLI"))[0]!;
     expect(upgradeWhileStale.props["disabled"]).toBe(true);
 
@@ -2152,7 +2157,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(findNodes(hInit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
     expect(collectText(hInit.Panel())).not.toContain("连接中…");
-    expect(collectText(hInit.Panel())).toContain("已离线");
+    expect(collectText(hInit.Panel())).toContain("同步中");
     resolveInitLive!(gcpSnap);
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     expect(collectText(hInit.Panel())).toContain("运行中");
@@ -2664,7 +2669,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flushMicrotasks();
       expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(collectText(hHit.Panel())).not.toContain("连接中…");
-      expect(collectText(hHit.Panel())).toContain("已离线");
+      expect(collectText(hHit.Panel())).toContain("同步中");
       expect(releaseHitLive).not.toBeNull();
       releaseHitLive!();
       await flushMicrotasks();
@@ -6130,7 +6135,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     (findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Mini");
     await flush();
-    expect(collectText(hErr.Panel())).toContain("已离线");
+    expect(collectText(hErr.Panel())).toContain("同步失败");
     expect(collectText(hErr.Panel())).toContain("mini ssh down");
     const errSelect = findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
     expect(errSelect.props["disabled"]).toBe(true);
@@ -7923,7 +7928,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     const frame0FreshText = collectText(hReopenFresh.Panel());
     expect(frame0FreshText).not.toContain("连接中…");
-    expect(frame0FreshText).toContain("已离线");
+    expect(frame0FreshText).toContain("缓存");
     hReopenFresh.setup({ subscriptions: [] });
     await flush();
     expect(collectText(hReopenFresh.Panel())).toContain("运行中");
@@ -7957,7 +7962,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     hReopenStale.setup({ subscriptions: [] });
     await flush(4);
-    expect(collectText(hReopenStale.Panel())).toContain("已离线");
+    expect(collectText(hReopenStale.Panel())).toContain("同步中");
     expect(collectText(hReopenStale.Panel())).not.toContain("运行中");
     expect(collectText(hReopenStale.Panel())).not.toContain("连接中…");
     expect(findNodes(hReopenStale.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
@@ -8337,7 +8342,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           (pauseBtn.props["onPress"] as () => void)();
           await flush(4);
         } else {
-          expect(text).toContain("已离线");
+          expect(text).toMatch(/同步中|缓存/);
         }
 
         const persistedSnapAfter = pStore.get("panel.snapshot") as V1PanelSnapshot;

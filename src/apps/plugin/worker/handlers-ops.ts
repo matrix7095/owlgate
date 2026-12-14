@@ -349,7 +349,7 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
     return { ok: latestRes.ok, latestVersion, currentVersion, updateAvailable, message, snapshot };
   });
 
-  ctx.on<{ readonly hostId?: string }, V1DiagnosticsListResponse>("diagnostics.list", async (req) => { await ctx.storage.ensureDiagHydrated(); return ctx.storage.buildHostDiagReport(ctx.resolveTargetHost(req?.hostId)); });
+  ctx.on<{ readonly hostId?: string }, V1DiagnosticsListResponse>("diagnostics.list", async (req) => { await ctx.storage.ensureDiagHydrated(); const hostId = ctx.resolveTargetHost(req?.hostId); return { hostId, ...ctx.storage.buildHostDiagReport(hostId) }; });
   ctx.on<{ readonly text?: string }, { readonly ok: boolean }>("diagnostics.copy", async (req) => {
     const text = typeof req?.text === "string" ? req.text : "";
     return { ok: text.length > 0 && text.length <= DIAG_COPY_MAX_CHARS ? await ctx.copyClipboardFn(redactSecrets(text)) : false };
