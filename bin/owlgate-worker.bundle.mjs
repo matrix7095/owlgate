@@ -6951,22 +6951,25 @@ var redactSecrets = (raw) => applySecretPatterns(redactStructuredJsonStrings(raw
     this.entries = this.entries.filter((e) => !!(e.hostId && e.hostId !== hostId));
   }
 };
+function diagnosticDetail(raw) {
+  let detail = sanitizeLogDetail(raw), fields = detail.match(/\b(?:stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [], labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [], reason = /timed?\s*out|timeout|超时/i.test(detail) ? "timeout" : /unreachable|offline|unavailable|不可达|离线/i.test(detail) ? "unavailable" : /permission denied|access denied|拒绝访问/i.test(detail) ? "permission" : null;
+  return [.../* @__PURE__ */ new Set([...labels, ...fields, ...reason ? [`reason=${reason}`] : []])].join(" ") || "-";
+}
 function formatDiagnosticReport(meta) {
-  let lines = meta.entries.map((e) => {
-    let ctx = [e.hostId, e.durationMs !== void 0 ? `${e.durationMs}ms` : void 0].filter(Boolean);
-    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
-  });
+  let items = meta.entries.filter((e) => !e.hostId || e.hostId === meta.activeHostId), reads = items.filter((e) => e.event === "remote.exec" && e.detail.startsWith("cmd=status")), durations = reads.filter((e) => e.level === "info" && e.durationMs != null).map((e) => e.durationMs), lines = [...items].reverse().map((e) => {
+    let ms = e.durationMs == null ? "" : ` ${e.durationMs}ms`;
+    return `${e.at} [${e.level.toUpperCase()}] [${e.source}] ${e.event}${ms} ${diagnosticDetail(e.detail)}`;
+  }), host = /^[\w.:-]{1,80}$/.test(meta.activeHostId) ? redactSecrets(meta.activeHostId) : "[host]";
   return [
     "=== OwlGate Diagnostics ===",
     `Generated: ${meta.generatedAt}`,
     `Plugin: v${meta.pluginVersion}`,
     `Runtime: ${meta.platform} (Node ${meta.nodeVersion})`,
-    `Active Host: ${meta.activeHostId} (CLI=${meta.cliVersion ?? "unknown"})`,
-    `Hosts: ${redactSecrets(meta.hostsSummary || "none")}`,
-    ...meta.localCliPath ? [`CLI Path: ${redactSecrets(meta.localCliPath)}`] : [],
-    ...meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : [],
+    `Active Host: ${host} (CLI=${meta.cliVersion ?? "unknown"})`,
+    `Last successful sync: ${meta.lastSuccessAt ?? "unknown"} stale=${meta.stale ?? "unknown"} retryMs=${meta.retryMs ?? 0}`,
+    `Status reads: ${reads.length} failed=${reads.filter((e) => e.level !== "info").length} medianMs=${computeMedianMs(durations) ?? "-"}`,
     "",
-    `--- Events (${meta.entries.length}) ---`,
+    `--- Events (${items.length}, newest first) ---`,
     ...lines.length > 0 ? lines : ["(no events recorded)"],
     ""
   ].join(`
@@ -7070,6 +7073,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_demo_weekend_summary: ["Delegate all day on weekends; follow quiet window on weekdays", "\u5468\u672B\u5168\u5929\u6258\u7BA1\uFF0C\u5DE5\u4F5C\u65E5\u6309\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5"],
   delegation_drawer_close: ["Close delegation drawer", "\u5173\u95ED\u6258\u7BA1\u62BD\u5C49"],
   delegation_drawer_hint: ["Returns to online automatically on expiry; L2 red lines are never delegated", "\u5230\u671F\u81EA\u52A8\u5207\u56DE\u5728\u7EBF\uFF0CL2 \u7EA2\u7EBF\u6C38\u4E0D\u6258\u7BA1"],
+  delegation_drawer_repo_disabled_hint: ["Delegation is disabled in this repo; only host-wide leases are available", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF0C\u4EC5\u53EF\u7B7E\u53D1\u5F53\u524D\u4E3B\u673A\u5168\u90E8\u4ED3\u5E93\u7684\u79DF\u7EA6"],
   delegation_drawer_title: ["Grant delegation lease", "\u7B7E\u53D1\u6258\u7BA1\u79DF\u7EA6"],
   delegation_err_invalid_tz: ["Invalid timezone: {tz} (use an IANA timezone such as Asia/Shanghai)", "\u65F6\u533A\u65E0\u6548\uFF1A{tz}\uFF08\u8BF7\u4F7F\u7528 IANA \u65F6\u533A\uFF0C\u5982 Asia/Shanghai\uFF09"],
   delegation_err_window_format: ["Quiet window must be HH:MM-HH:MM (e.g. 23:00-08:30)", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u683C\u5F0F\u5FC5\u987B\u4E3A HH:MM-HH:MM\uFF08\u5982 23:00-08:30\uFF09"],
@@ -7078,6 +7082,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_fill_path: ["Use path", "\u586B\u5165\u8DEF\u5F84"],
   delegation_footer_btn: ["Delegate", "\u6258\u7BA1"],
   delegation_footer_btn_tip: ["Grant a time-bounded delegation lease", "\u7B7E\u53D1\u5E26\u8FC7\u671F\u65F6\u95F4\u7684\u6258\u7BA1\u79DF\u7EA6"],
+  delegation_footer_disabled_tip: ["Delegation is disabled by policy", "\u7B56\u7565\u5DF2\u5173\u95ED\u6258\u7BA1"],
   delegation_footer_go_online: ["Go online", "\u5207\u56DE\u5728\u7EBF"],
   delegation_footer_go_online_tip: ["Delegated; click to return online", "\u6258\u7BA1\u4E2D\uFF0C\u70B9\u51FB\u5207\u56DE\u5728\u7EBF"],
   delegation_footer_revoke: ["Revoke lease", "\u64A4\u9500\u79DF\u7EA6"],
@@ -7094,6 +7099,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_reason_lease_active: ["Matched active delegation lease {leaseId} ({remaining}/{max} decisions left).", "\u547D\u4E2D\u751F\u6548\u4E2D\u7684\u6258\u7BA1\u79DF\u7EA6 {leaseId}\uFF08\u5269\u4F59 {remaining}/{max} \u6B21\uFF09\u3002"],
   delegation_reason_lease_budget_exhausted: ["Delegation lease {leaseId} decision limit reached ({used}/{max}).", "\u6258\u7BA1\u79DF\u7EA6 {leaseId} \u51B3\u7B56\u6B21\u6570\u5DF2\u7528\u5C3D\uFF08{used}/{max}\uFF09\u3002"],
   delegation_reason_online_default: ["Online; L1 decisions require human confirmation.", "\u5F53\u524D\u5728\u7EBF\uFF1BL1 \u51B3\u7B56\u9700\u4EBA\u5DE5\u786E\u8BA4\u3002"],
+  delegation_reason_online_override: ["Returned online manually (until {expiresAt}).", "\u5DF2\u624B\u52A8\u5207\u56DE\u5728\u7EBF\uFF08\u81F3 {expiresAt}\uFF09\u3002"],
   delegation_reason_paused: ["OwlGate dispatch is paused.", "OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\u3002"],
   delegation_reason_pep_blocked: ["Policy check blocked auto-decision.", "\u7B56\u7565\u6821\u9A8C\u62D2\u7EDD\u81EA\u52A8\u51B3\u7B56\u3002"],
   delegation_reason_pep_invalid_path: ["Path validation failed: {detail}", "\u8DEF\u5F84\u6821\u9A8C\u672A\u901A\u8FC7\uFF1A{detail}"],
@@ -7128,6 +7134,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_script_unconfigured: ["Overrides quiet window when set; uses quiet window otherwise", "\u914D\u7F6E\u540E\u8986\u76D6\u9ED8\u8BA4\u65F6\u6BB5\uFF1B\u672A\u914D\u7F6E\u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD"],
   delegation_script_untested: ["Not tested \xB7 outputs online / resting / default", "\u5C1A\u672A\u6D4B\u8BD5 \xB7 \u8FD4\u56DE online / resting / default"],
   delegation_section_title: ["Delegation", "\u6258\u7BA1"],
+  delegation_still_resting: ["Host is still in delegated mode ({route}); upgrade remote CLI to override quiet window or custom script", "\u4E3B\u673A\u4ECD\u5904\u4E8E\u6258\u7BA1\u6A21\u5F0F\uFF08{route}\uFF09\uFF1B\u5982\u9700\u8986\u76D6\u9ED8\u8BA4\u65F6\u6BB5\u6216\u811A\u672C\uFF0C\u8BF7\u5347\u7EA7\u8FDC\u7AEF CLI"],
   delegation_summary_custom_script: ["Custom script", "\u81EA\u5B9A\u4E49\u811A\u672C"],
   delegation_summary_no_window: ["No quiet window", "\u672A\u8BBE\u9ED8\u8BA4\u65F6\u6BB5"],
   delegation_summary_repo_allowed_inherit: ["Allowed \xB7 inherits global", "\u5DF2\u5141\u8BB8 \xB7 \u7EE7\u627F\u5168\u5C40"],
@@ -7218,12 +7225,15 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   header_settings_back_tip: ["Back to timeline", "\u8FD4\u56DE\u65F6\u95F4\u7EBF"],
   header_settings_open_tip: ["Open settings", "\u6253\u5F00\u8BBE\u7F6E"],
   header_status_active: ["Active", "\u8FD0\u884C\u4E2D"],
+  header_status_cached: ["Cached", "\u7F13\u5B58"],
   header_status_connecting: ["Connecting", "\u8FDE\u63A5\u4E2D"],
   header_status_delegated: ["Delegated", "\u6258\u7BA1\u4E2D"],
   header_status_delegated_rem: ["Delegated \xB7 {rem}", "\u6258\u7BA1\u4E2D \xB7 \u5269 {rem}"],
   header_status_disconnected: ["Disconnected", "\u672A\u8FDE\u63A5"],
   header_status_offline: ["Offline", "\u5DF2\u79BB\u7EBF"],
   header_status_paused: ["Paused", "\u5DF2\u6682\u505C"],
+  header_status_sync_failed: ["Sync failed", "\u540C\u6B65\u5931\u8D25"],
+  header_status_syncing: ["Syncing", "\u540C\u6B65\u4E2D"],
   lang_auto: ["Auto (follow Orca)", "\u8DDF\u968F Orca"],
   lang_en: ["English", "English"],
   lang_label: ["Language", "\u754C\u9762\u8BED\u8A00"],
@@ -7262,12 +7272,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   notice_policy_error_title: ["Policy config error", "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF"],
   notice_saved: ["Configuration saved", "\u914D\u7F6E\u5DF2\u4FDD\u5B58"],
   notice_saved_overwrite: ["Configuration overwritten and saved", "\u914D\u7F6E\u5DF2\u8986\u76D6\u4FDD\u5B58"],
-  notice_stale_lead_never: ["Not connected for over 1 minute since {clock}", "\u81EA {clock} \u8D77\u8D85\u8FC7 1 \u5206\u949F\u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
-  notice_stale_lead_prior: ["Data unchanged for over 1 minute since {clock}", "\u6570\u636E\u81EA {clock} \u8D77\u5DF2\u8D85\u8FC7 1 \u5206\u949F\u672A\u66F4\u65B0"],
-  notice_stale_reconnecting: ["{lead}; reconnecting to {host}\u2026", "{lead}\uFF0C\u6B63\u5728\u8FDE\u63A5 {host}\u2026"],
   notice_stale_title_never: ["Not updated \xB7 never connected", "\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
-  notice_stale_title_prior: ["Stale \xB7 last synced {clock}", "\u6570\u636E\u5DF2\u8FC7\u671F \xB7 \u6700\u540E\u540C\u6B65 {clock}"],
-  notice_stale_with_err: ["{lead}: {err}", "{lead}\uFF1A{err}"],
+  notice_stale_title_prior: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   notice_update_check_done: ["Update check complete", "\u68C0\u67E5\u5B8C\u6210"],
   notice_update_check_failed: ["Update check failed", "\u68C0\u67E5\u66F4\u65B0\u5931\u8D25"],
   panel_no_snapshot_body: ["Snapshot unavailable; click Refresh in the top bar to retry.", "\u6682\u672A\u83B7\u53D6\u5230\u72B6\u6001\u5FEB\u7167\uFF0C\u8BF7\u70B9\u9876\u680F\u5237\u65B0\u91CD\u8BD5\u3002"],
@@ -7495,6 +7501,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   statusbar_tip_inline_toggle: ["{head} \u2014 click to toggle sidebar", "{head} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_offline: ["OwlGate ({host}): Host offline \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_online: ["OwlGate ({host}): Online", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF"],
+  statusbar_tip_online_override: ["OwlGate ({host}): Online (manual override, {rem} left)", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u5DF2\u624B\u52A8\u5207\u56DE\u5728\u7EBF\uFF0C\u5269 {rem}\uFF09"],
   statusbar_tip_online_script: ["OwlGate ({host}): Online (custom script)", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
   statusbar_tip_online_window: ["OwlGate ({host}): Online (quiet window {start}-{end})", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
   statusbar_tip_paused: ["OwlGate ({host}): Dispatch paused", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1"],
@@ -7506,6 +7513,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   step_running_decide: ["Deciding", "\u51B3\u7B56\u4E2D"],
   step_running_plan: ["Planning", "\u65B9\u6848\u4E2D"],
   step_running_review: ["Reviewing", "\u5BA1\u67E5\u4E2D"],
+  system_channel_forward: ["Loopback forward", "\u672C\u673A\u7AEF\u53E3\u8F6C\u53D1"],
   system_channel_in_process: ["In-process", "\u8FDB\u7A0B\u5185\u8C03\u7528"],
   system_channel_orca_sub: ["orca subprocess", "orca \u5B50\u8FDB\u7A0B"],
   system_channel_spawns: ["{kind} ({spawns} proc/call)", "{kind}\uFF08{spawns} \u8FDB\u7A0B/\u6B21\uFF09"],
@@ -7534,19 +7542,19 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_conn_latency_local: ["Local", "\u672C\u673A"],
   system_conn_latency_reading: ["Loading latency", "\u8BFB\u53D6\u5EF6\u65F6"],
   system_conn_latency_stats: ["Last {last} \xB7 Med {med}", "\u6700\u8FD1 {last} \xB7 \u4E2D\u4F4D {med}"],
-  system_conn_offline: ["Offline", "\u5DF2\u79BB\u7EBF"],
   system_conn_ok: ["Healthy", "\u6B63\u5E38"],
   system_conn_ping: ["Ping", "\u6D4B\u901F"],
   system_conn_ping_failed: ["Ping failed", "\u6D4B\u901F\u5931\u8D25"],
   system_conn_ping_failed_detail: ["Ping failed: {detail}", "\u6D4B\u901F\u5931\u8D25\uFF1A{detail}"],
   system_conn_pinging: ["Pinging\u2026", "\u6D4B\u901F\u4E2D\u2026"],
-  system_conn_stale_last: ["Stale \xB7 last synced {clock}", "\u6570\u636E\u5DF2\u8FC7\u671F \xB7 \u6700\u540E\u540C\u6B65 {clock}"],
+  system_conn_stale_last: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   system_conn_stale_never: ["Not updated \xB7 never connected", "\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
   system_conn_title: ["Connection", "\u8FDE\u63A5"],
   system_diag_clear_aria: ["Clear logs", "\u6E05\u7A7A\u65E5\u5FD7"],
   system_diag_clear_tip: ["Clear current host logs", "\u6E05\u7A7A\u5F53\u524D\u4E3B\u673A\u65E5\u5FD7"],
   system_diag_cleared: ["Cleared diagnostic logs", "\u5DF2\u6E05\u7A7A\u8BCA\u65AD\u65E5\u5FD7"],
   system_diag_copied: ["Logs copied to clipboard", "\u65E5\u5FD7\u5DF2\u590D\u5236\u5230\u526A\u8D34\u677F"],
+  system_diag_copy: ["Copy diagnostics", "\u590D\u5236\u8BCA\u65AD\u65E5\u5FD7"],
   system_diag_desc: ["{count} entries{warns} \xB7 newest first", "{count} \u6761{warns} \xB7 \u6700\u65B0\u5728\u524D"],
   system_diag_desc_empty: ["No logs; warnings and errors appear here", "\u6682\u65E0\u65E5\u5FD7\uFF0C\u51FA\u73B0\u544A\u8B66\u6216\u51FA\u9519\u65F6\u8BB0\u5728\u8FD9\u91CC"],
   system_diag_desc_warns: [" \xB7 {count} warning(s)", " \xB7 {count} \u6761\u8B66\u544A"],
@@ -7554,6 +7562,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_diag_export_failed_detail: ["Export failed: {detail}", "\u5BFC\u51FA\u5931\u8D25\uFF1A{detail}"],
   system_diag_exported: ["Logs exported to {path}", "\u65E5\u5FD7\u5DF2\u5BFC\u51FA\u5230 {path}"],
   system_diag_exported_name: ["Logs exported ({name})", "\u5DF2\u5BFC\u51FA\u65E5\u5FD7\uFF08{name}\uFF09"],
+  system_diag_fallback: ["Latest events unavailable. Showing the cached report.", "\u672A\u80FD\u83B7\u53D6\u6700\u65B0\u65E5\u5FD7\uFF0C\u4EE5\u4E0B\u662F\u4E0A\u6B21\u8BB0\u5F55\u3002"],
   system_diag_refresh_aria: ["Refresh logs", "\u5237\u65B0\u65E5\u5FD7"],
   system_diag_title: ["Diagnostics", "\u6392\u67E5\u65E5\u5FD7"],
   system_env_desc_counts: ["Policy paths \xB7 {count} models", "\u7B56\u7565\u8DEF\u5F84 \xB7 {count} \u4E2A\u6A21\u578B"],
@@ -7680,8 +7689,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_snippet_fixed: ["{count} fixed", "\u4FEE {count}"],
   timeline_snippet_fixed_found: ["{resolved} fixed \xB7 {raised} found", "\u4FEE {resolved} \xB7 \u53D1\u73B0 {raised}"],
   timeline_snippet_found: ["{count} found", "\u53D1\u73B0 {count}"],
-  timeline_stale_never: ["Host offline \xB7 no prior successful sync", "\u4E3B\u673A\u79BB\u7EBF \xB7 \u6682\u65E0\u5386\u53F2\u6210\u529F\u8BB0\u5F55"],
-  timeline_stale_prior: ["Stale \xB7 last synced {clock}", "\u6570\u636E\u5DF2\u8FC7\u671F \xB7 \u6700\u540E\u540C\u6B65 {clock}"],
+  timeline_stale_never: ["Waiting for first sync", "\u7B49\u5F85\u9996\u6B21\u540C\u6B65"],
+  timeline_stale_prior: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   timeline_sync_seconds: ["{seconds}s ago", "{seconds} \u79D2\u524D"],
   timeline_sync_unknown: ["Sync time unavailable", "\u540C\u6B65\u65F6\u95F4\u672A\u77E5"],
   timeline_totals_issues: ["Issues", "\u95EE\u9898"],
@@ -7860,7 +7869,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.4.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.4.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -8036,15 +8045,18 @@ function readForwardCredentials(dir) {
 }
 
 // src/apps/plugin/orca-env/status-forward.ts
-var channels = /* @__PURE__ */ new Map();
+var channels = /* @__PURE__ */ new Map(), configRetryAt = /* @__PURE__ */ new Map();
+function dropChannel(dir) {
+  channels.get(dir)?.agent.destroy(), channels.delete(dir);
+}
 function clearStatusForwards() {
   for (let entry of channels.values()) entry.agent.destroy();
-  channels.clear();
+  channels.clear(), configRetryAt.clear();
 }
 function forwardDirectory(runtimeId) {
   if (!runtimeId || !/^[a-zA-Z0-9_-]{1,128}$/.test(runtimeId)) return null;
   let dir = join2(forwardDir(), runtimeId);
-  return existsSync(join2(dir, "config.json")) ? dir : null;
+  return existsSync(join2(dir, "config.json")) ? Math.max(configRetryAt.get(dir) ?? 0, channels.get(dir)?.retryAt ?? 0) > Date.now() ? null : dir : (dropChannel(dir), configRetryAt.delete(dir), null);
 }
 function query(agent, port, root, budget) {
   return new Promise((resolve11, reject) => {
@@ -8056,7 +8068,7 @@ function query(agent, port, root, budget) {
       signal: AbortSignal.timeout(budget)
     }, (res) => {
       if (res.on("error", reject), res.statusCode !== 200 || res.headers["content-encoding"] !== "gzip") {
-        res.destroy(), reject(new Error("Forward refused status"));
+        res.destroy(), reject(new Error("Forward refused status", { cause: res.statusCode }));
         return;
       }
       let chunks = [], bytes = 0;
@@ -8080,10 +8092,13 @@ async function readForwardedStatus(dir, target, timeoutMs, warn) {
   let { name, envId, runtimeId, root, version } = target, matches = () => {
     let rows = target.environments().filter((e) => e.name?.toLowerCase() === name.toLowerCase());
     return rows.length === 1 && rows[0]?.name === name && rows[0].id === envId && rows[0].runtimeId === runtimeId;
-  }, channel;
+  };
+  if ((configRetryAt.get(dir) ?? 0) > Date.now()) return null;
+  let channel, reason = "config", started = Date.now();
   try {
     let { config, port } = readForwardConfig(dir);
-    if (config.name !== name || config.envId !== envId || config.runtimeId !== runtimeId || !matches()) return null;
+    if (config.name !== name || config.envId !== envId || config.runtimeId !== runtimeId || !matches())
+      return dropChannel(dir), warn("fallback=identity"), null;
     let { tls, peer } = readForwardCredentials(dir), stamp = createHash("sha256").update(JSON.stringify([name, envId, runtimeId, port, peer])).update(tls.cert).update(tls.key).digest("hex");
     if (channel = channels.get(dir), channel?.stamp !== stamp) {
       channel?.agent.destroy();
@@ -8096,14 +8111,16 @@ async function readForwardedStatus(dir, target, timeoutMs, warn) {
         timeout: 4e4,
         checkServerIdentity: (host, cert) => checkServerIdentity(host, cert) ?? (cert.fingerprint256 === peer ? void 0 : new Error("Unexpected forward peer"))
       });
-      channel = { stamp, agent, retryAt: 0 }, channels.set(dir, channel);
+      channel = { stamp, agent, retryAt: 0, refused: /* @__PURE__ */ new Map() }, channels.set(dir, channel);
     }
-    if (channel.retryAt > Date.now()) return null;
+    if (Math.max(channel.retryAt, channel.refused.get(root) ?? 0) > Date.now()) return null;
+    reason = "connection";
     let parsed = validateCliOutput2(await query(channel.agent, port, root, Math.min(6e3, timeoutMs)));
-    if (!parsed.ok || !parsed.value.ok || parsed.value.command !== "status" || parsed.value.data?.cliVersion !== version || parsed.value.data.repoRoot !== root || !Array.isArray(parsed.value.data.pipelines)) throw new Error("Unexpected status");
-    return channels.get(dir) !== channel || !matches() ? null : parsed.value;
-  } catch {
-    return channel && (channel.agent.destroy(), channel.retryAt = Date.now() + 3e4), warn("Loopback status unavailable. Using paired terminal."), null;
+    if (reason = parsed.ok && parsed.value.data?.cliVersion !== version ? "version" : "response", !parsed.ok || !parsed.value.ok || parsed.value.command !== "status" || parsed.value.data?.cliVersion !== version || parsed.value.data.repoRoot !== root || !Array.isArray(parsed.value.data.pipelines)) throw new Error("Unexpected status");
+    return channels.get(dir) !== channel ? null : matches() ? (channel.refused.delete(root), parsed.value) : (dropChannel(dir), warn("fallback=identity"), null);
+  } catch (err) {
+    let code = err instanceof Error && typeof err.cause == "number" ? err.cause : 0, retryAt = Date.now() + 3e4;
+    return channel ? [403, 404, 409, 413, 503].includes(code) ? (reason = "scope", channel.refused.size >= 32 && channel.refused.delete(channel.refused.keys().next().value), channel.refused.set(root, retryAt)) : (err instanceof Error && (err.message.includes("handshake") ? reason = "handshake" : err.name === "TimeoutError" || err.name === "AbortError" ? reason = "timeout" : /certificate|peer/i.test(err.message) && (reason = "certificate")), channel.agent.destroy(), channel.retryAt = retryAt) : (dropChannel(dir), configRetryAt.set(dir, retryAt)), warn(`fallback=${reason} code=${code} retryMs=30000 stageMs=${Date.now() - started}`), null;
   }
 }
 
@@ -9797,6 +9814,29 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/delegation-time.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai", ONLINE_OVERRIDE_SETTING_KEY = "delegation:online_override", ONLINE_OVERRIDE_REPO_PREFIX = "delegation:online_override:repo:";
+function onlineOverrideSettingKey(repo) {
+  let norm = typeof repo == "string" ? repo.trim().toLowerCase() : "";
+  return norm ? `${ONLINE_OVERRIDE_REPO_PREFIX}${norm}` : ONLINE_OVERRIDE_SETTING_KEY;
+}
+function parseOnlineOverrideSetting(raw) {
+  if (!raw || !raw.trim()) return null;
+  try {
+    let parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    let expiresAt = typeof parsed.expiresAt == "string" ? parsed.expiresAt.trim() : "", createdAt = typeof parsed.createdAt == "string" ? parsed.createdAt.trim() : "";
+    if (!expiresAt || !Number.isFinite(Date.parse(expiresAt))) return null;
+    let scopeType = parsed.scopeType === "repo" ? "repo" : "global", repo = typeof parsed.repo == "string" && parsed.repo.trim() ? parsed.repo.trim() : null;
+    return { scopeType, repo: scopeType === "repo" ? repo : null, createdAt, expiresAt };
+  } catch {
+    return null;
+  }
+}
+function isOnlineOverrideLive(override, nowMs) {
+  if (!override || !Number.isFinite(nowMs)) return !1;
+  let expMs = Date.parse(override.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
 var MAX_TZ_FORMATTER_CACHE = 32, tzFormatterCache = /* @__PURE__ */ new Map();
 function getCachedClockFormatter(timezone) {
   let tz = timezone.trim();
@@ -10080,42 +10120,29 @@ function resolveDelegationRoute(input) {
     allowOracleDecide,
     activeLease: opts?.includeLease ? liveLease : null,
     remainingLeaseMs: opts?.includeLease ? remainingLeaseMs : null,
-    remainingBudget: opts?.includeLease ? remainingBudget : null
+    remainingBudget: opts?.includeLease ? remainingBudget : null,
+    ...opts?.onlineOverrideUntil !== void 0 ? { onlineOverrideUntil: opts.onlineOverrideUntil } : {}
   });
   if (input.paused)
-    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", !1, {
-      includeLease: !0
-    });
+    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", !1, { includeLease: !0 });
   if (input.pep && !input.pep.allowed)
-    return mk(
-      liveLease ? "resting" : "online",
-      "pep_blocked",
-      input.pep.reason ?? "PEP rejected automatic delegation.",
-      input.pep.reasonCode ?? "pep_blocked",
-      !1,
-      { includeLease: !0, ...input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {} }
-    );
+    return mk(liveLease ? "resting" : "online", "pep_blocked", input.pep.reason ?? "PEP rejected automatic delegation.", input.pep.reasonCode ?? "pep_blocked", !1, {
+      includeLease: !0,
+      ...input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}
+    });
   if (!cfg.enabled)
-    return mk(
-      "online",
-      "pep_blocked",
-      "Delegation is disabled in this repository (delegation.enabled = false).",
-      "disabled_in_repo",
-      !1,
-      { includeLease: !0 }
-    );
+    return mk("online", "pep_blocked", "Delegation is disabled in this repository (delegation.enabled = false).", "disabled_in_repo", !1, { includeLease: !0 });
   if (liveLease)
-    return mk(
-      "resting",
-      "lease",
-      `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`,
-      "lease_active",
-      (remainingBudget ?? 0) > 0,
-      {
-        includeLease: !0,
-        reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions }
-      }
-    );
+    return mk("resting", "lease", `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`, "lease_active", (remainingBudget ?? 0) > 0, {
+      includeLease: !0,
+      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions }
+    });
+  let liveOverride = isOnlineOverrideLive(input.onlineOverride, input.nowMs) ? input.onlineOverride : null;
+  if (liveOverride)
+    return mk("online", "default_online", `Online override active until ${liveOverride.expiresAt}.`, "online_override", !1, {
+      reasonParams: { expiresAt: liveOverride.expiresAt },
+      onlineOverrideUntil: liveOverride.expiresAt
+    });
   let probe = input.scriptProbe;
   if (probe?.ok && (probe.state === "resting" || probe.state === "online")) {
     let resting = probe.state === "resting";
@@ -10130,14 +10157,9 @@ function resolveDelegationRoute(input) {
   }
   if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
     let qw = cfg.quiet_window;
-    return mk(
-      "resting",
-      "quiet_window",
-      `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`,
-      "quiet_window",
-      !0,
-      { reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone } }
-    );
+    return mk("resting", "quiet_window", `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`, "quiet_window", !0, {
+      reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone }
+    });
   }
   return mk("online", "default_online", "Online; L1 decisions require human confirmation.", "online_default", !1);
 }
@@ -12699,6 +12721,10 @@ function settleDelegatedDecisionTx(runner, ops, input) {
       }
       let row = runner.getCached("SELECT * FROM delegation_leases WHERE lease_id = ?", input.leaseId);
       lease = row ? mapLeaseRow(row) : null;
+    } else {
+      let nowMs = Date.parse(input.nowIso), repoOverride = input.caseRecord.repo ? parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(input.caseRecord.repo))) : null, globalOverride = parseOnlineOverrideSetting(ops.getSetting(onlineOverrideSettingKey(null)));
+      if (isOnlineOverrideLive(repoOverride, nowMs) || isOnlineOverrideLive(globalOverride, nowMs))
+        return ops.upsertCase({ ...input.caseRecord, status: "human", updatedAt: input.nowIso }), runner.exec("COMMIT"), { settled: !1, reason: "Online override became active before Oracle returned." };
     }
     return ops.upsertCase({ ...input.caseRecord, status: "decided", updatedAt: input.nowIso }), ops.upsertDelegationDecision(input.decisionRecord), runner.exec("COMMIT"), { settled: !0, lease };
   } catch (err) {
@@ -13173,10 +13199,10 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
       let repoMatch = rows.find((l) => l.scopeType === "repo" && l.repo === repo);
       if (repoMatch) return repoMatch;
     }
-    return rows.find((l) => l.scopeType === "global") ?? (repo ? null : rows[0] ?? null);
+    return rows.find((l) => l.scopeType === "global") ?? null;
   }
   revokeActiveDelegationLeases(nowIso, repo) {
-    let res = repo ? this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND (scope_type = 'global' OR repo = ?)", nowIso, nowIso, repo) : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
+    let res = repo ? this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND scope_type = 'repo' AND repo = ?", nowIso, nowIso, repo) : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
     return Number(res.changes ?? 0);
   }
   incrementDelegationLeaseUsed(leaseId) {
@@ -13550,9 +13576,43 @@ var DEFAULT_EMPTY_POLICY = {
   roles: { oracle: [], reviewer: [] },
   rules: [{ default: !0, then: { action: "review" } }]
 };
+function readActiveOnlineOverride(store, nowMs, repo, cleanupExpired = !1) {
+  let keys = repo && repo.trim() ? [onlineOverrideSettingKey(repo), onlineOverrideSettingKey(null)] : [onlineOverrideSettingKey(null)];
+  for (let key of keys) {
+    let raw = store.getSetting(key);
+    if (!raw) continue;
+    let parsed = parseOnlineOverrideSetting(raw);
+    if (isOnlineOverrideLive(parsed, nowMs)) return parsed;
+    if (cleanupExpired)
+      try {
+        store.deleteSetting(key);
+      } catch {
+      }
+  }
+  return null;
+}
+function clearOnlineOverrides(store, scopeType, repo) {
+  if (scopeType === "repo") {
+    if (repo && repo.trim())
+      try {
+        store.deleteSetting(onlineOverrideSettingKey(repo));
+      } catch {
+      }
+    return;
+  }
+  try {
+    store.deleteSetting(onlineOverrideSettingKey(null));
+  } catch {
+  }
+  try {
+    for (let entry of store.listSettingsByPrefix(ONLINE_OVERRIDE_REPO_PREFIX))
+      store.deleteSetting(entry.key);
+  } catch {
+  }
+}
 function prepareDelegationContext(store, policy, repo, nowMs = Date.now()) {
-  let effectivePolicy = policy ?? DEFAULT_EMPTY_POLICY, cfg = resolveDelegationConfig(effectivePolicy), paused = store.getSetting("paused") === "1", activeLease = syncPresenceMirror(store, nowMs, repo ?? null);
-  return { nowMs, effectivePolicy, cfg, paused, activeLease };
+  let effectivePolicy = policy ?? DEFAULT_EMPTY_POLICY, cfg = resolveDelegationConfig(effectivePolicy), paused = store.getSetting("paused") === "1", activeLease = syncPresenceMirror(store, nowMs, repo ?? null), onlineOverride = readActiveOnlineOverride(store, nowMs, repo ?? null, !0);
+  return { nowMs, effectivePolicy, cfg, paused, activeLease, onlineOverride };
 }
 function finalizeDelegationStatus(store, ctx, scriptProbe, pep = null) {
   let routeRes = resolveDelegationRoute({
@@ -13560,6 +13620,7 @@ function finalizeDelegationStatus(store, ctx, scriptProbe, pep = null) {
     nowMs: ctx.nowMs,
     paused: ctx.paused,
     activeLease: ctx.activeLease,
+    onlineOverride: ctx.onlineOverride,
     scriptProbe,
     pep
   });
@@ -13574,26 +13635,45 @@ function finalizeDelegationStatus(store, ctx, scriptProbe, pep = null) {
     activeLease: routeRes.activeLease,
     remainingLeaseMs: routeRes.remainingLeaseMs,
     remainingBudget: routeRes.remainingBudget,
+    ...routeRes.onlineOverrideUntil ? { onlineOverrideUntil: routeRes.onlineOverrideUntil } : {},
     quietWindow: ctx.cfg.quiet_window,
     script: ctx.cfg.script,
     scriptProbe,
-    pendingDecisions: store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 })
+    pendingDecisions: store.listDelegationDecisions({ reviewStatus: "pending", limit: 20 }),
+    recentDecisions: store.listDelegationDecisions({ limit: 30 })
   };
 }
 function syncAndResolveDelegationSync(input) {
-  let ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs), scriptProbe = ctx.cfg.script && !ctx.activeLease && !ctx.paused ? runDelegationScriptProbeSync({
+  let ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs), scriptProbe = ctx.cfg.script && !ctx.activeLease && !ctx.onlineOverride && !ctx.paused ? runDelegationScriptProbeSync({
     script: ctx.cfg.script,
     nowMs: ctx.nowMs,
-    timezone: ctx.cfg.quiet_window?.timezone ?? "UTC",
+    timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
     repo: input.repo ?? null,
     ...input.env ? { env: input.env } : {}
   }) : null;
   return finalizeDelegationStatus(input.store, ctx, scriptProbe);
 }
+async function syncAndResolveDelegation(input) {
+  let ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs), scriptProbe = input.runScript !== !1 && ctx.cfg.script && !ctx.activeLease && !ctx.onlineOverride && !ctx.paused ? await runDelegationScriptProbe({
+    script: ctx.cfg.script,
+    nowMs: ctx.nowMs,
+    timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+    repo: input.repo ?? null,
+    bypassCache: input.bypassScriptCache === !0,
+    ...input.env ? { env: input.env } : {}
+  }) : null;
+  return finalizeDelegationStatus(input.store, ctx, scriptProbe, input.pep ?? null);
+}
 function grantBoundedDelegationLease(input) {
-  let nowMs = input.nowMs ?? Date.now(), cfg = resolveDelegationConfig(input.policy), expiresAtMs = null;
+  let nowMs = input.nowMs ?? Date.now(), cfg = resolveDelegationConfig(input.policy);
+  if (!cfg.enabled)
+    return {
+      ok: !1,
+      error: input.scopeType === "repo" ? "Delegation is disabled in this repository (delegation.enabled = false)." : "Delegation is disabled by policy (delegation.enabled = false)."
+    };
+  let expiresAtMs = null;
   if (input.untilClock?.trim()) {
-    let tz = cfg.quiet_window?.timezone || "Asia/Shanghai";
+    let tz = cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE;
     if (expiresAtMs = parseUntilMs(input.untilClock.trim(), tz, nowMs), expiresAtMs === null) return { ok: !1, error: `Invalid --until time "${input.untilClock}" (expected HH:MM).` };
   } else {
     let ttlSpec = input.forDuration?.trim() || cfg.default_lease_ttl || DEFAULT_DELEGATION_TTL, ttlMs = parseDurationMs(ttlSpec);
@@ -13617,11 +13697,67 @@ function grantBoundedDelegationLease(input) {
     expiresAt: new Date(expiresAtMs).toISOString(),
     revokedAt: null
   };
-  return input.store.grantDelegationLease(record), syncPresenceMirror(input.store, nowMs, record.repo), { ok: !0, lease: toLeaseView(record) };
+  return input.store.grantDelegationLease(record), clearOnlineOverrides(input.store, input.scopeType, record.repo), syncPresenceMirror(input.store, nowMs, record.repo), { ok: !0, lease: toLeaseView(record) };
 }
 function revokeBoundedDelegationLeases(store, repo, nowMs = Date.now()) {
   let nowIso = new Date(nowMs).toISOString(), revoked = store.revokeActiveDelegationLeases(nowIso, repo ?? null), activeLease = syncPresenceMirror(store, nowMs, repo ?? null);
   return { revoked, activeLease };
+}
+async function returnOnlineDelegation(input) {
+  let nowMs = input.nowMs ?? Date.now(), effectivePolicy = input.policy ?? DEFAULT_EMPTY_POLICY, cfg = resolveDelegationConfig(effectivePolicy), repoOnly = input.repoOnly === !0;
+  if (repoOnly && !input.repo)
+    return { ok: !1, error: "Repo scope requires an active repository." };
+  let explicitExpiresAtMs = null;
+  if (input.untilClock?.trim()) {
+    let tz = cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE;
+    if (explicitExpiresAtMs = parseUntilMs(input.untilClock.trim(), tz, nowMs), explicitExpiresAtMs === null)
+      return { ok: !1, error: `Invalid --until time "${input.untilClock}" (expected HH:MM).` };
+  } else if (input.forDuration?.trim()) {
+    let ttlMs = parseDurationMs(input.forDuration.trim());
+    if (ttlMs === null)
+      return { ok: !1, error: `Invalid override duration "${input.forDuration}" (expected e.g. 2h, 8h, 30m).` };
+    explicitExpiresAtMs = nowMs + ttlMs;
+  }
+  let nowIso = new Date(nowMs).toISOString(), { revoked, activeLease } = revokeBoundedDelegationLeases(input.store, repoOnly ? input.repo ?? null : null, nowMs), paused = input.store.getSetting("paused") === "1", overrideExpiresAtMs = explicitExpiresAtMs;
+  if (overrideExpiresAtMs === null && !activeLease && !paused && cfg.enabled) {
+    let probe = cfg.script ? await runDelegationScriptProbe({
+      script: cfg.script,
+      nowMs,
+      timezone: cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+      repo: input.repo ?? null,
+      ...input.env ? { env: input.env } : {}
+    }) : null, baseRoute = resolveDelegationRoute({
+      policy: effectivePolicy,
+      nowMs,
+      paused,
+      activeLease: null,
+      onlineOverride: null,
+      scriptProbe: probe
+    });
+    if (baseRoute.route === "quiet_window" || baseRoute.route === "script_resting") {
+      let qwRemMs = computeQuietWindowRemainingMs(nowMs, cfg.quiet_window), defaultTtlMs = parseDurationMs(cfg.default_lease_ttl || DEFAULT_DELEGATION_TTL) ?? 8 * 36e5, durMs = baseRoute.route === "quiet_window" ? qwRemMs ?? defaultTtlMs : Math.max(qwRemMs ?? 0, defaultTtlMs);
+      overrideExpiresAtMs = nowMs + durMs;
+    }
+  }
+  let overrideExpiresAt = null;
+  if (overrideExpiresAtMs !== null) {
+    overrideExpiresAt = new Date(overrideExpiresAtMs).toISOString();
+    let override = {
+      scopeType: repoOnly ? "repo" : "global",
+      repo: repoOnly ? input.repo ?? null : null,
+      createdAt: nowIso,
+      expiresAt: overrideExpiresAt
+    };
+    input.store.setSetting(onlineOverrideSettingKey(repoOnly ? input.repo : null), JSON.stringify(override));
+  }
+  let state = await syncAndResolveDelegation({
+    store: input.store,
+    policy: effectivePolicy,
+    repo: input.repo ?? null,
+    nowMs,
+    ...input.env ? { env: input.env } : {}
+  });
+  return { ok: !0, revoked, overrideExpiresAt, state };
 }
 
 // src/apps/shared/worktree-badge-service.ts
@@ -13810,7 +13946,12 @@ var nonEmptyString = (v) => typeof v == "string" && v.trim() ? v.trim() : null, 
   return parsed ? nonEmptyString(parsed.summary) : null;
 };
 function extractOracleSummary(lastRound, findings) {
-  let parsed = parseRoundResultJson(lastRound?.result), summary = parsed ? nonEmptyString(parsed.summary) : null;
+  let parsed = parseRoundResultJson(lastRound?.result);
+  if (parsed?.effective_result === "ESCALATE_HUMAN") {
+    let escalatedReason = nonEmptyString(parsed.escalated_reason);
+    if (escalatedReason) return escalatedReason;
+  }
+  let summary = parsed ? nonEmptyString(parsed.summary) : null;
   if (summary) return summary;
   for (let f of findings)
     if (f.status === "open" || f.status === "upheld") {
@@ -13824,7 +13965,7 @@ function extractOracleSummary(lastRound, findings) {
       if (val) return val;
     }
   }
-  return null;
+  return parsed ? nonEmptyString(parsed.rationale) : null;
 }
 
 // src/apps/shared/pipeline-compact.ts
@@ -14521,6 +14662,26 @@ function getSharedTranscriptResolver(nowMs, homeOverride) {
   let home = homeOverride?.trim() || process.env.HOME?.trim() || process.env.USERPROFILE?.trim() || homedir8(), envKey = [home, process.env.CLAUDE_CONFIG_DIR ?? "", process.env.CODEX_HOME ?? "", process.env.PI_CODING_AGENT_DIR ?? "", process.env.PI_SESSION_DIR ?? ""].join("\0");
   return (!sharedTokenResolverState || sharedTokenResolverState.envKey !== envKey || nowMs - sharedTokenResolverState.createdAtMs >= TOKEN_RESOLVER_TTL_MS || nowMs < sharedTokenResolverState.createdAtMs) && (sharedTokenResolverState = { envKey, createdAtMs: nowMs, resolver: new LocalTranscriptTokenResolver(home) }), { envKey, resolver: sharedTokenResolverState.resolver };
 }
+var REPO_SLUG_CACHE_TTL_MS = 3e4, REPO_SLUG_CACHE_MAX = 64, localRepoSlugCache = /* @__PURE__ */ new Map();
+function resolveCachedLocalRepoSlug(repoRoot, nowMs = Date.now()) {
+  let key = canonicalLocalPathKey(repoRoot);
+  if (!key) return null;
+  let cached = localRepoSlugCache.get(key);
+  if (cached && nowMs >= cached.atMs && nowMs - cached.atMs < REPO_SLUG_CACHE_TTL_MS)
+    return cached.slug;
+  let slug = null;
+  try {
+    let root = resolveRepoRoot(repoRoot), originUrl = resolveOriginUrl(root);
+    slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
+  } catch {
+    slug = null;
+  }
+  if (localRepoSlugCache.size >= REPO_SLUG_CACHE_MAX) {
+    let firstKey = localRepoSlugCache.keys().next().value;
+    firstKey !== void 0 && localRepoSlugCache.delete(firstKey);
+  }
+  return localRepoSlugCache.set(key, { slug, atMs: nowMs }), slug;
+}
 var EMPTY_WS_SCAN = { pathsById: /* @__PURE__ */ new Map(), repos: [], coveredPaths: /* @__PURE__ */ new Set(), hiddenPaths: /* @__PURE__ */ new Set(), hiddenRawPaths: [], ambiguousNames: /* @__PURE__ */ new Set() }, buildPolicySummary = (loaded, locale) => loaded.ok ? { ...policyObjectToSummaryView(loaded.policy, loaded.source, loaded.path, locale), layers: { global: loaded.layers.global ?? null, repo: loaded.layers.repo ?? null }, fieldSources: loaded.fieldSources, hashes: loaded.hashes } : emptyPolicySummary("error", loaded.path, loaded.error);
 async function buildV1PanelSnapshot(orca, options = {}) {
   let earlyDiffTarget = options.activeWorkspaceRepo !== void 0 ? options.activeWorkspaceRepo ?? options.repoRoot ?? null : options.repoRoot ?? null, [sessions, earlyWsScan, earlyDiff] = await Promise.all([listOrcaSessionsSafe(orca), options.repos === void 0 ? listLocalWorkspacesSafe(orca) : Promise.resolve(null), earlyDiffTarget ? collectWorktreeDiffSummaryAsync(earlyDiffTarget) : Promise.resolve(null)]), store = new SqliteV1Store(options.v1DbPath ?? defaultV1DbPath());
@@ -14586,7 +14747,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       } catch {
         resolvedPolicyRepo = repoRoot;
       }
-    let loadedPolicyForDelegation = repoRoot ? loadPolicy(resolvedPolicyRepo) : loadPolicy(resolvedPolicyRepo, { repoPolicyOverride: null }), repoSlugForDelegation = repoRoot ? history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null : null, delegation = syncAndResolveDelegationSync({
+    let loadedPolicyForDelegation = repoRoot ? loadPolicy(resolvedPolicyRepo) : loadPolicy(resolvedPolicyRepo, { repoPolicyOverride: null }), repoSlugForDelegation = repoRoot ? resolveCachedLocalRepoSlug(resolvedPolicyRepo) ?? history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null : null, delegation = syncAndResolveDelegationSync({
       store,
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
       repo: repoSlugForDelegation,
@@ -15125,7 +15286,7 @@ function mapRemoteDelegation(raw) {
     ...typeof rawProbe.reason == "string" || rawProbe.reason === null ? { reason: rawProbe.reason } : {},
     ...typeof rawProbe.error == "string" ? { error: rawProbe.error } : {},
     ...typeof rawProbe.durationMs == "number" ? { durationMs: rawProbe.durationMs } : {}
-  } : null, pendingDecisions = Array.isArray(raw.pendingDecisions) ? raw.pendingDecisions.filter(isPlainObject).map((d) => ({
+  } : null, mapDecisionList = (rawList) => Array.isArray(rawList) ? rawList.filter(isPlainObject).map((d) => ({
     caseId: asStr(d.caseId) ?? "",
     leaseId: asStr(d.leaseId),
     route: asStr(d.route) ?? "lease",
@@ -15136,7 +15297,7 @@ function mapRemoteDelegation(raw) {
     reviewStatus: d.reviewStatus === "accepted" || d.reviewStatus === "rolled_back" ? d.reviewStatus : "pending",
     reviewedAt: asStr(d.reviewedAt),
     createdAt: asStr(d.createdAt) ?? ""
-  })).filter((d) => !!d.caseId) : [], rawReasonParams = isPlainObject(raw.reasonParams) ? Object.fromEntries(Object.entries(raw.reasonParams).filter(([, v]) => typeof v == "string" || typeof v == "number")) : null, rawQw = isPlainObject(raw.quietWindow) ? raw.quietWindow : null, qwStart = rawQw ? asStr(rawQw.start) : null, qwEnd = rawQw ? asStr(rawQw.end) : null, qwTz = rawQw ? asStr(rawQw.timezone) : null, quietWindow = qwStart && qwEnd && qwTz ? { start: qwStart, end: qwEnd, timezone: qwTz } : null;
+  })).filter((d) => !!d.caseId) : [], pendingDecisions = mapDecisionList(raw.pendingDecisions), recentDecisions = Array.isArray(raw.recentDecisions) ? mapDecisionList(raw.recentDecisions) : void 0, rawReasonParams = isPlainObject(raw.reasonParams) ? Object.fromEntries(Object.entries(raw.reasonParams).filter(([, v]) => typeof v == "string" || typeof v == "number")) : null, rawQw = isPlainObject(raw.quietWindow) ? raw.quietWindow : null, qwStart = rawQw ? asStr(rawQw.start) : null, qwEnd = rawQw ? asStr(rawQw.end) : null, qwTz = rawQw ? asStr(rawQw.timezone) : null, quietWindow = qwStart && qwEnd && qwTz ? { start: qwStart, end: qwEnd, timezone: qwTz } : null, onlineOverrideUntil = asStr(raw.onlineOverrideUntil), script = raw.script === null || typeof raw.script == "string" ? raw.script === null ? null : asStr(raw.script) : void 0;
   return {
     presence,
     route,
@@ -15147,9 +15308,12 @@ function mapRemoteDelegation(raw) {
     activeLease,
     remainingLeaseMs: asNumOrNull(raw.remainingLeaseMs),
     remainingBudget: asNumOrNull(raw.remainingBudget),
+    ...onlineOverrideUntil ? { onlineOverrideUntil } : {},
     ...quietWindow ? { quietWindow } : {},
+    ...script !== void 0 ? { script } : {},
     scriptProbe,
-    pendingDecisions
+    pendingDecisions,
+    ...recentDecisions ? { recentDecisions } : {}
   };
 }
 function mapRemoteWorktreeDiff(raw) {
@@ -15433,8 +15597,13 @@ async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   } : { ok: !0, lease };
 }
 var revokeRemoteDelegationLease = (envName, repoRoot, ops = {}) => runRemoteSimpleCmd(envName, ["presence", "online", ...repoRoot ? ["--repo", "--repo-root", repoRoot] : []], `Failed to revoke delegation lease on remote ${envName}`, ops);
-async function testRemoteDelegationScript(envName, script, ops = {}) {
-  let args = ["presence", "test-script", ...script?.trim() ? ["--script", script.trim()] : []], res = await defaultRunRemote(ops)(envName, args), d = res.output?.data;
+async function testRemoteDelegationScript(envName, script, ops = {}, timezone) {
+  let args = [
+    "presence",
+    "test-script",
+    ...script?.trim() ? ["--script", script.trim()] : [],
+    ...timezone?.trim() ? ["--timezone", timezone.trim()] : []
+  ], res = await defaultRunRemote(ops)(envName, args), d = res.output?.data;
   return d ? {
     ok: d.ok === !0,
     ...typeof d.script == "string" ? { script: d.script } : {},
@@ -16438,6 +16607,19 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/host-capabilities.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/apps/plugin/sync-state.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function isDisconnected(host, error) {
+  let reason = error ?? host?.errorMessage ?? "";
+  return !!(host?.reachable === !1 && host.stale && /\b(?:offline|relay_disconnected|disconnected|ENETUNREACH|EHOSTUNREACH)\b|已离线|已断开/i.test(reason));
+}
+function syncBadge(locale, host, error, refreshing) {
+  let lo = { locale };
+  return refreshing ? { tone: "neutral", text: m.header_status_syncing({}, lo) } : isDisconnected(host, error) ? { tone: "warning", text: m.header_status_offline({}, lo) } : error || host?.errorMessage ? { tone: "warning", text: m.header_status_sync_failed({}, lo) } : { tone: "neutral", text: m.header_status_cached({}, lo) };
+}
+
+// src/apps/plugin/host-capabilities.ts
 function hasHostMethod(host, method, opts = {}) {
   return host ? typeof host.has != "function" ? opts.defaultIfMissing ?? !0 : !!host.has(method) : !1;
 }
@@ -16493,6 +16675,12 @@ function resolveStatusBarDelegation(snap, nowMs) {
   }
   if (route === "script_resting") return { kind: "delegated_script" };
   if (route === "script_online") return { kind: "online_script" };
+  let overrideUntil = del?.onlineOverrideUntil ?? (del?.reasonCode === "online_override" && typeof del.reasonParams?.expiresAt == "string" ? del.reasonParams.expiresAt : null);
+  if (overrideUntil) {
+    let ovMs = Date.parse(overrideUntil);
+    if (Number.isFinite(ovMs) && ovMs > effectiveNowMs)
+      return { kind: "online_override", remainingMs: ovMs - effectiveNowMs, expiresAt: overrideUntil };
+  }
   if (del && quietWindow) {
     let qwRem = computeQuietWindowRemainingMs(effectiveNowMs, quietWindow);
     return qwRem !== null && qwRem > 0 ? { kind: "delegated_quiet_window", remainingMs: qwRem, quietWindow } : {
@@ -16527,7 +16715,10 @@ function computeNextStatusBarTick(snap, nowMs) {
     let mod = resolved.remainingMs % 6e4, untilChange = mod === 0 ? 6e4 : mod;
     return { kind: resolved.kind, delayMs: Math.min(6e4, untilChange) + STATUSBAR_TICK_SAFETY_MS };
   }
-  return resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0 ? {
+  return resolved.kind === "online_override" && resolved.remainingMs > 0 ? {
+    kind: resolved.kind,
+    delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.remainingMs + STATUSBAR_TICK_SAFETY_MS)
+  } : resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0 ? {
     kind: resolved.kind,
     delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS)
   } : { kind: resolved.kind, delayMs: null };
@@ -16543,7 +16734,11 @@ function deriveStatusBarUpdate(snap, _activeWorktreePath, locale = DEFAULT_LOCAL
   if (!snap) return mk("OwlGate", "neutral", m.statusbar_tip_default({}, o));
   let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId), hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
   if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
-  if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
+  if (snap.dataStale || currentHost?.stale || snap.persistPruned) {
+    if (isDisconnected(currentHost, snap.hostError)) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
+    let badge = syncBadge(locale, currentHost, snap.hostError, !1);
+    return mk(`OwlGate \xB7 ${badge.text}`, badge.tone, `${hostLabel} \xB7 ${badge.text}`);
+  }
   let gateSummary = formatGateSummary(snap, locale);
   if (snap.paused)
     return mk(
@@ -16595,6 +16790,18 @@ function deriveStatusBarUpdate(snap, _activeWorktreePath, locale = DEFAULT_LOCAL
         "neutral",
         buildStatusTooltip(m.statusbar_tip_delegation_off({ host: hostLabel }, o), gateSummary, locale)
       );
+    case "online_override": {
+      let rem = formatCompactRemainingMs(resolved.remainingMs);
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(
+          rem ? m.statusbar_tip_online_override({ host: hostLabel, rem }, o) : m.statusbar_tip_online({ host: hostLabel }, o),
+          gateSummary,
+          locale
+        )
+      );
+    }
     case "online_scheduled":
       return mk(
         m.statusbar_online_next({ start: resolved.quietWindow.start }, o),
@@ -17629,11 +17836,12 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
   if (coalesceKey) {
     let existing = inFlightReadOnlyEnvCommands.get(coalesceKey);
     if (existing)
-      return opts.onExecDiag && existing.diagListeners.push(opts.onExecDiag), existing.promise;
+      return opts.onExecDiag && !existing.diagListeners.includes(opts.onExecDiag) && existing.diagListeners.push(opts.onExecDiag), existing.promise;
   }
-  let diagListeners = opts.onExecDiag ? [opts.onExecDiag] : [], emitExecDiag = (diag) => {
-    for (let fn of diagListeners) fn(diag);
-  }, execPromise = enqueueEnvCommand(envName, async () => {
+  let diagListeners = opts.onExecDiag ? [opts.onExecDiag] : [], execPromise = enqueueEnvCommand(envName, async () => {
+    let queueMs = Date.now() - tTotal, emitExecDiag = (diag) => {
+      for (let fn of diagListeners) fn({ ...diag, queueMs });
+    };
     if (isSyncAborted(startEpoch)) return { ok: !1, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     let cmdLabel = args.slice(0, 2).join(" ") || "cli", panelStatus = isPanelStatus(args), [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], directory = panelStatus && args[5] && opts.envId && forwardDirectory(opts.runtimeId);
     if (directory && opts.envId && opts.runtimeId && args[5]) {
@@ -17651,7 +17859,7 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
         return emitExecDiag({
           envName,
           command: "status forward",
-          transport: "in_process",
+          transport: "forward",
           mode: "send",
           stageMs: 0,
           readPolls: 0,
@@ -18364,10 +18572,10 @@ function createConfigMutationHelpers(ctx) {
     error: res.error ?? m.notice_conflict_reloaded({}, ctx.lo()),
     ...policy ? { policy } : {},
     snapshot
-  }), finishConfigMutation = async (cCtx, res, okMsg, failMsg, mutation) => {
+  }), mutationTouchesDelegation = (mutation) => mutation ? (mutation.kind === "save" ? patchedPolicyKeys(mutation.patch) : mutation.keys).some((k) => k === "delegation" || k.startsWith("delegation.")) : !1, finishConfigMutation = async (cCtx, res, okMsg, failMsg, mutation) => {
     if (!res.ok && !res.conflict) return { ok: !1, error: res.error ?? failMsg };
     let emitOk = (policy, snapshot2) => (ctx.orca.panels.post("v1.snapshot.updated", snapshot2), { ok: !0, message: okMsg, policy, snapshot: snapshot2 }), cachedBase = ctx.lastSnapshotByHost.get(cCtx.targetHost) ?? ctx.goodHostSnap.get(cCtx.targetHost)?.snap, hasLiveBase = !!(cachedBase && !cachedBase.cliMissing);
-    if (cCtx.parsed.kind === "paired" && res.ok && mutation && hasLiveBase) {
+    if (cCtx.parsed.kind === "paired" && res.ok && mutation && hasLiveBase && !mutationTouchesDelegation(mutation)) {
       let baseSnap = cachedBase, inPlace = buildInPlaceUpdatedPolicy(cCtx, res, mutation, baseSnap);
       if (inPlace) return emitOk(inPlace.policy, inPlace.snapshot);
       let reloadTargetRepo = res.policy ? cCtx.scope === "repo" ? cCtx.repoRoot : baseSnap.repoRoot : null;
@@ -18840,7 +19048,7 @@ function registerDelegationHandlers(ctx) {
   }, handleGrantDelegationLease = async (req) => {
     let locale = ctx.reqLocale(req), targetHost = ctx.resolveTargetHost(req?.hostId), scopeType = req?.scopeType === "repo" ? "repo" : "global", parsed = parseHostKey(targetHost);
     if (parsed.kind === "local") {
-      let loadedPol = req?.repoRoot ? loadPolicy(req.repoRoot) : loadPolicy(process.cwd(), { repoPolicyOverride: null });
+      let loadedPol = scopeType === "repo" && req?.repoRoot ? loadPolicy(req.repoRoot) : loadPolicy(req?.repoRoot || process.cwd(), { repoPolicyOverride: null });
       if (!loadedPol.ok) return { ok: !1, error: loadedPol.error };
       let repoSlug = scopeType === "repo" ? resolveLocalRepoSlug(req?.repoRoot) : null, res = withLocalStore(ctx.deps.v1DbPath, (store) => grantBoundedDelegationLease({
         store,
@@ -18872,26 +19080,41 @@ function registerDelegationHandlers(ctx) {
   }, handleRevokeDelegationLease = async (req) => {
     let locale = ctx.reqLocale(req), targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (parsed.kind === "local") {
-      let repoSlug = req?.repoOnly ? resolveLocalRepoSlug(req?.repoRoot) : null;
-      withLocalStore(ctx.deps.v1DbPath, (store) => revokeBoundedDelegationLeases(store, repoSlug, ctx.nowFn()));
+      let repoOnly = req?.repoOnly === !0, repoSlug = resolveLocalRepoSlug(req?.repoRoot);
+      if (repoOnly && !repoSlug)
+        return { ok: !1, error: "Repo scope requires an active repository." };
+      let loadedPol = repoOnly && req?.repoRoot ? loadPolicy(req.repoRoot) : loadPolicy(req?.repoRoot || process.cwd(), { repoPolicyOverride: null }), store = new SqliteV1Store(ctx.deps.v1DbPath ?? defaultV1DbPath()), res2;
+      try {
+        res2 = await returnOnlineDelegation({
+          store,
+          policy: loadedPol.ok ? loadedPol.policy : null,
+          repo: repoSlug,
+          repoOnly,
+          nowMs: ctx.nowFn()
+        });
+      } finally {
+        store.close();
+      }
+      if (!res2.ok) return { ok: !1, error: res2.error };
       let snapshot2 = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }));
-      return { ok: !0, message: m.delegation_revoked({}, ctx.lo(locale)), snapshot: snapshot2 };
+      return snapshot2?.delegation?.presence === "resting" ? { ok: !1, error: m.delegation_still_resting({ route: snapshot2.delegation.route }, ctx.lo(locale)), snapshot: snapshot2 } : { ok: !0, message: m.delegation_revoked({}, ctx.lo(locale)), snapshot: snapshot2 };
     }
-    ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed);
+    if (ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed), req?.repoOnly && !req?.repoRoot)
+      return { ok: !1, error: "Repo scope requires an active repository." };
     let res = await revokeRemoteDelegationLease(parsed.envName, req?.repoOnly ? req?.repoRoot ?? null : null, ctx.hosts.remoteOpsFor(locale));
     if (!res.ok) return { ok: !1, error: res.error ?? m.delegation_revoke_failed({}, ctx.lo(locale)) };
     let snapshot = await refreshAndBroadcastHost(targetHost, req?.repoRoot, (s) => ({ presence: s.presence }), !0);
-    return { ok: !0, message: m.delegation_revoked({}, ctx.lo(locale)), ...snapshot ? { snapshot } : {} };
+    return snapshot?.delegation?.presence === "resting" ? { ok: !1, error: m.delegation_still_resting({ route: snapshot.delegation.route }, ctx.lo(locale)), snapshot } : { ok: !0, message: m.delegation_revoked({}, ctx.lo(locale)), ...snapshot ? { snapshot } : {} };
   };
   ctx.on("v1.delegation.grantLease", (req) => handleGrantDelegationLease(req)), ctx.on("v1.delegation.revokeLease", (req) => handleRevokeDelegationLease(req)), ctx.on("v1.delegation.testScript", async (req) => {
     let locale = ctx.reqLocale(req), targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (parsed.kind === "local") {
       let loaded = loadPolicy(process.cwd(), { repoPolicyOverride: null }), cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, scriptPath = req?.script?.trim() || cfg?.script;
       if (!scriptPath) return { ok: !1, error: m.worker_script_missing({}, ctx.lo(locale)) };
-      let res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || "Asia/Shanghai", bypassCache: !0 });
+      let res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, bypassCache: !0 });
       return { script: scriptPath, ...res };
     }
-    return ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed), testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale));
+    return ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed), testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone);
   }), ctx.on("v1.delegation.reviewDecision", async (req) => {
     let locale = ctx.reqLocale(req), targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (!req?.caseId?.trim()) return { ok: !1, error: m.worker_decision_missing_id({}, ctx.lo(locale)) };
@@ -20702,10 +20925,18 @@ function registerNavigationAndEventHandlers(ctx) {
     if (ctx.state.workerDisposed) return;
     let ev = isPlainObject(raw) ? raw : null;
     ev && "context" in ev && (ctx.state.lastFocusedWorkspaceId = nonEmptyStr2(ev.context?.workspaceId));
-    let seq = ++ctx.state.workspaceChangedSeq;
+    let seq = ++ctx.state.workspaceChangedSeq, startedAt = ctx.nowFn();
     if (await ctx.hosts.refreshWorkspaceIndex(), ctx.state.workerDisposed || seq !== ctx.state.workspaceChangedSeq) return;
     let wsHost = await ctx.hosts.resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: !0 });
-    if (!(ctx.state.workerDisposed || seq !== ctx.state.workspaceChangedSeq) && (wsHost.workspaceId && (ctx.state.lastFocusedWorkspaceId = wsHost.workspaceId), wsHost.hostId === "local" && (ctx.state.localWorkspaceSeq += 1, ctx.bumpLocalFetchSeq()), wsHost.hostId && wsHost.repoRoot && (ctx.activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot), ctx.selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot)), wsHost.workspaceId && ctx.orca.panels.post("v1.workspaceHost.changed", wsHost), wsHost.hostId === "local" && ctx.state.activeHostId === "local")) {
+    if (ctx.state.workerDisposed || seq !== ctx.state.workspaceChangedSeq) return;
+    let hostId = wsHost.hostId ?? ctx.state.activeHostId;
+    if (ctx.storage.logDiag({
+      level: wsHost.unresolved ? "warn" : "info",
+      event: "workspace.changed",
+      hostId,
+      durationMs: ctx.nowFn() - startedAt,
+      detail: `seq=${seq} resolved=${!wsHost.unresolved} hostChanged=${hostId !== ctx.state.activeHostId} repoChanged=${!!(wsHost.repoRoot && ctx.selectedRepoByHost.get(hostId) !== wsHost.repoRoot)}`
+    }), wsHost.workspaceId && (ctx.state.lastFocusedWorkspaceId = wsHost.workspaceId), wsHost.hostId === "local" && (ctx.state.localWorkspaceSeq += 1, ctx.bumpLocalFetchSeq()), wsHost.hostId && wsHost.repoRoot && (ctx.activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot), ctx.selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot)), wsHost.workspaceId && ctx.orca.panels.post("v1.workspaceHost.changed", wsHost), wsHost.hostId === "local" && ctx.state.activeHostId === "local") {
       let targetWtNorm = normalizeWorktreePath2(wsHost.repoRoot ?? wsHost.worktreePath), cachedLocal = ctx.goodHostSnap.get("local")?.snap, cachedDiffNorm = normalizeWorktreePath2(cachedLocal?.worktreeDiff?.worktreePath ?? cachedLocal?.repoRoot), sameFreshTarget = !ctx.snapshots.findInFlightSnapshotForHost("local") && !!(targetWtNorm && cachedDiffNorm === targetWtNorm);
       await ctx.snapshots.pushSnapshotUpdate({ preloadedWsHost: wsHost, workspaceSeq: seq, ...sameFreshTarget ? { maxAgeMs: 1500 } : {} });
     }
@@ -20945,7 +21176,11 @@ function registerOpsHandlers(ctx) {
     }
     let snapshot = await ctx.snapshots.buildSnapshotForHost({ hostId: targetHost, ...req?.repoRoot !== void 0 ? { repoRoot: req.repoRoot } : {}, force: !0 }), latestVersion = ctx.latestCliVer(), currentVersion = snapshot.cliVersion, updateAvailable = !!(currentVersion && compareSemver(latestVersion, currentVersion) > 0), message = latestRes.ok ? snapshot.cliMissing ? m.worker_cli_check_missing({ plugin: PLUGIN_VERSION }, ctx.lo(locale)) : compareSemver(latestVersion, PLUGIN_VERSION) > 0 ? m.worker_cli_check_newer({ latest: latestVersion, plugin: PLUGIN_VERSION }, ctx.lo(locale)) : updateAvailable ? m.worker_cli_check_sync({ plugin: PLUGIN_VERSION, current: currentVersion ?? "" }, ctx.lo(locale)) : m.worker_cli_check_up_to_date({ version: currentVersion ?? PLUGIN_VERSION }, ctx.lo(locale)) : m.worker_cli_check_failed({ error: latestRes.error ?? "network error" }, ctx.lo(locale));
     return ctx.storage.logDiag({ level: latestRes.ok ? "info" : "warn", event: "v1.checkUpdate", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `latest=${latestVersion} current=${currentVersion ?? "missing"} updateAvailable=${String(updateAvailable)}${latestRes.error ? ` err=${latestRes.error}` : ""}` }), { ok: latestRes.ok, latestVersion, currentVersion, updateAvailable, message, snapshot };
-  }), ctx.on("diagnostics.list", async (req) => (await ctx.storage.ensureDiagHydrated(), ctx.storage.buildHostDiagReport(ctx.resolveTargetHost(req?.hostId)))), ctx.on("diagnostics.copy", async (req) => {
+  }), ctx.on("diagnostics.list", async (req) => {
+    await ctx.storage.ensureDiagHydrated();
+    let hostId = ctx.resolveTargetHost(req?.hostId);
+    return { hostId, ...ctx.storage.buildHostDiagReport(hostId) };
+  }), ctx.on("diagnostics.copy", async (req) => {
     let text = typeof req?.text == "string" ? req.text : "";
     return { ok: text.length > 0 && text.length <= DIAG_COPY_MAX_CHARS ? await ctx.copyClipboardFn(redactSecrets(text)) : !1 };
   }), ctx.on("diagnostics.export", async (req) => {
@@ -20987,7 +21222,7 @@ function createHostHelpers(ctx) {
         event: "remote.exec",
         hostId: diagHostId,
         durationMs: diag.totalMs,
-        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
+        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
       });
     }
   }, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), discoverHostEntries = async (force = !1, logErr = !1) => {
@@ -21058,8 +21293,11 @@ function createHostHelpers(ctx) {
       }
     })());
   }, resolveActiveWorkspaceHost = async (opts = {}) => {
+    let workspaceSeq = ctx.state.workspaceChangedSeq, obsolete = () => ctx.state.workerDisposed || ctx.state.workspaceChangedSeq !== workspaceSeq, superseded = { hostId: null, workspaceId: null, repoRoot: null, unresolved: !0 };
     try {
-      let wsCtx = await callHost(ctx.orca.host, "workspace.readContext", {}), wsId = wsCtx?.workspaceId?.trim() || null;
+      let wsCtx = await callHost(ctx.orca.host, "workspace.readContext", {});
+      if (obsolete()) return superseded;
+      let wsId = wsCtx?.workspaceId?.trim() || null;
       ctx.state.lastFocusedWorkspaceId = wsId;
       let displayName = typeof wsCtx?.displayName == "string" && wsCtx.displayName.trim() ? stripManagedWorktreeBadgePrefix(wsCtx.displayName.trim()) : null, branch = typeof wsCtx?.branch == "string" && wsCtx.branch.trim() ? wsCtx.branch.trim() : null;
       if (!wsId) return { hostId: ctx.state.activeHostId, workspaceId: null, repoRoot: null, ...branch ? { branch } : {} };
@@ -21069,7 +21307,7 @@ function createHostHelpers(ctx) {
         let knownInPaired = ctx.wtIdx.byWorktreeId.has(wsId) || !!(parsedRepoId && ctx.wtIdx.byRepoId.has(parsedRepoId));
         !opts.skipWorkspaceListRefresh && (!ctx.wtIdx.workspaceLoaded || !ctx.wtIdx.workspaceHostById.has(wsId) && !knownInPaired) && await refreshWorkspaceIndex();
       }
-      let makeRes = (hostId, repoRoot, worktreePath, unresolved) => (hostId && repoRoot && ctx.activeWorkspaceByHost.set(hostId, repoRoot), { hostId, workspaceId: wsId, repoRoot, ...worktreePath ? { worktreePath } : {}, ...displayName ? { displayName } : {}, ...branch ? { branch } : {}, ...unresolved ? { unresolved: !0 } : {} }), hostEntriesCache = opts.preloadedHosts, rawWsHost = ctx.wtIdx.workspaceHostById.get(wsId);
+      let makeRes = (hostId, repoRoot, worktreePath, unresolved) => obsolete() ? superseded : (hostId && repoRoot && ctx.activeWorkspaceByHost.set(hostId, repoRoot), { hostId, workspaceId: wsId, repoRoot, ...worktreePath ? { worktreePath } : {}, ...displayName ? { displayName } : {}, ...branch ? { branch } : {}, ...unresolved ? { unresolved: !0 } : {} }), hostEntriesCache = opts.preloadedHosts, rawWsHost = ctx.wtIdx.workspaceHostById.get(wsId);
       if (rawWsHost) {
         let wsPath = ctx.wtIdx.workspacePathById.get(wsId) ?? parsedRawPath;
         if (rawWsHost === "local") return makeRes("local", wsPath, canonicalLocalPath(wsPath));
@@ -21254,7 +21492,7 @@ function createSnapshotHelpers(ctx) {
     for (let [k, p] of ctx.inFlightSnapshot) if (k.startsWith(prefix)) return p;
     return null;
   }, fetchSnapshotForHost = async (targetHost, parsed, req, fetchSeq) => {
-    let originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq, isLocalWsStale = () => ctx.isObsoleteWsReq(req.workspaceSeq) || parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWs, { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(!1), startedAt = ctx.nowFn(), wsHost = req.preloadedWsHost ?? await ctx.hosts.resolveActiveWorkspaceHost({ preloadedHosts: hostEntries }), isLatest = () => fetchSeq > 0 && ctx.hostFetchSeq.get(targetHost) === fetchSeq, liveWsRepo = wsHost.hostId === targetHost && !isLocalWsStale() ? wsHost.repoRoot : null;
+    let originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq, isLocalWsStale = () => ctx.isObsoleteWsReq(req.workspaceSeq) || parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWs, startedAt = ctx.nowFn(), { hosts, entries: hostEntries } = await ctx.hosts.loadHostsWithEntries(!1), discoveredAt = ctx.nowFn(), wsHost = req.preloadedWsHost ?? await ctx.hosts.resolveActiveWorkspaceHost({ preloadedHosts: hostEntries }), isLatest = () => fetchSeq > 0 && ctx.hostFetchSeq.get(targetHost) === fetchSeq, liveWsRepo = wsHost.hostId === targetHost && !isLocalWsStale() ? wsHost.repoRoot : null;
     liveWsRepo ? ctx.activeWorkspaceByHost.set(targetHost, liveWsRepo) : parsed.kind === "paired" && !ctx.activeWorkspaceByHost.has(targetHost) && req.repoRoot && ctx.activeWorkspaceByHost.set(targetHost, req.repoRoot);
     let activeWorkspaceRepo = liveWsRepo ?? ctx.activeWorkspaceByHost.get(targetHost) ?? (isLocalWsStale() ? null : req.repoRoot) ?? ctx.selectedRepoByHost.get(targetHost) ?? null, repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
     if (parsed.kind === "local") {
@@ -21262,7 +21500,7 @@ function createSnapshotHelpers(ctx) {
       return ctx.storage.logDiag({ level: snap2.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `pipelines=${snap2.pipelines.length} repo=${snap2.repoRoot ?? "none"}${snap2.policy.error ? ` policyErr=${snap2.policy.error}` : ""}` }), canCommitLocal && !req.skipAutoSync && ctx.state.localShimRepairPending && ctx.maybeRepairLocalCliShim({ liveSnap: snap2 }).catch(() => {
       }), snap2;
     }
-    let activeWsCachedKey = !ctx.storage.isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo) && activeWorkspaceRepo ? scopedPolicyKey(targetHost, "repo", activeWorkspaceRepo) : null, activeWsCachedEntry = activeWsCachedKey ? ctx.lastScopedPolicyByHostRepo.get(activeWsCachedKey) : void 0, cachedActiveWorkspacePolicy = activeWsCachedEntry && activeWsCachedEntry.policy.source !== "error" && ctx.isFresh(activeWsCachedEntry.fetchedAtMs, MODEL_TTL_MS) ? activeWsCachedEntry.policy : null, rawSnap = await buildPairedEnvSnapshot(parsed.envName, {
+    let statusAt = ctx.nowFn(), activeWsCachedKey = !ctx.storage.isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo) && activeWorkspaceRepo ? scopedPolicyKey(targetHost, "repo", activeWorkspaceRepo) : null, activeWsCachedEntry = activeWsCachedKey ? ctx.lastScopedPolicyByHostRepo.get(activeWsCachedKey) : void 0, cachedActiveWorkspacePolicy = activeWsCachedEntry && activeWsCachedEntry.policy.source !== "error" && ctx.isFresh(activeWsCachedEntry.fetchedAtMs, MODEL_TTL_MS) ? activeWsCachedEntry.policy : null, rawSnap = await buildPairedEnvSnapshot(parsed.envName, {
       hostId: targetHost,
       hosts,
       repoRoot,
@@ -21283,7 +21521,7 @@ function createSnapshotHelpers(ctx) {
       snap = decorateSnapshot(retainLastGoodOnFailure(targetHost, repoRoot, rawSnap, msg), latestNow);
     } else
       latestNow && ctx.hostBackoff.delete(targetHost), snap = decorateSnapshot(rawSnap, latestNow);
-    if (ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: snap.hostError ?? `pipelines=${snap.pipelines.length} cli=${snap.cliVersion ?? "missing"}` }), latestNow && !req.skipAutoSync) {
+    if (ctx.storage.logDiag({ level: snap.hostError || snap.cliMissing ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `seq=${fetchSeq} source=live discoverMs=${discoveredAt - startedAt} workspaceMs=${statusAt - discoveredAt} statusMs=${ctx.nowFn() - statusAt} pipelines=${snap.pipelines.length} stale=${failed} ${snap.hostError ?? ""}` }), latestNow && !req.skipAutoSync) {
       let reachable = !!(!failed || rawSnap.cliUpdateAvailable && hostEntry?.reachable && !hostEntry.stale);
       ctx.maybeTriggerCliAutoUpdate(targetHost, snap, { reachable });
     }
@@ -21314,6 +21552,7 @@ function createSnapshotHelpers(ctx) {
     if (parsed.kind === "paired" && !req.force) {
       let bo = ctx.hostBackoff.get(targetHost), prevGood = ctx.goodHostSnap.get(targetHost)?.snap, latestSnap = ctx.lastSnapshotByHost.get(targetHost), cached = prevGood ?? latestSnap;
       if (bo && ctx.nowFn() < bo.nextRetryAtMs && cached) {
+        ctx.storage.logDiag({ level: "info", event: "snapshot.cache", hostId: targetHost, detail: `source=backoff failures=${bo.consecutiveFailures} retryMs=${bo.nextRetryAtMs - ctx.nowFn()}` });
         let repoMatch = matchCachedRepoSnap(targetHost, cached, effectiveRepo), liveOutdated = !!(bo.reachableOutdatedCli && latestSnap?.cliUpdateAvailable), resolvedCliVersion = liveOutdated && latestSnap?.cliVersion ? latestSnap.cliVersion : cached.cliVersion;
         return decorateSnapshot({
           ...cached,
@@ -21338,6 +21577,7 @@ function createSnapshotHelpers(ctx) {
       else {
         let existingHostTask = ctx.inFlightSnapshot.get(targetHost);
         if (existingHostTask) {
+          ctx.storage.logDiag({ level: "info", event: "snapshot.cache", hostId: targetHost, detail: "source=inflight" });
           let baseSnap = await existingHostTask, overlaid = applyCachedRepoOverlay(targetHost, baseSnap, effectiveRepo);
           return overlaid.exact || !effectiveRepo ? overlaid.snapshot : await resolveOverlayPolicyForRepo(targetHost, parsed, baseSnap, effectiveRepo) ?? runFetch(dedupeKey, !1);
         }
@@ -21399,8 +21639,10 @@ function createSnapshotHelpers(ctx) {
     }
     ctx.pendingRemoteBgRefreshHosts.delete(targetHost);
     let oldTimer = ctx.remoteBgRefreshTimers.get(targetHost);
-    oldTimer !== void 0 && (clearTimeout(oldTimer), ctx.remoteBgRefreshTimers.delete(targetHost)), ctx.lastRemoteBgRefreshAtByHost.set(targetHost, nowMs), buildSnapshotForHost({ hostId: targetHost }).then((snap) => {
-      ctx.state.activeHostId === targetHost && ctx.orca.panels.post("v1.snapshot.updated", snap);
+    oldTimer !== void 0 && (clearTimeout(oldTimer), ctx.remoteBgRefreshTimers.delete(targetHost)), ctx.lastRemoteBgRefreshAtByHost.set(targetHost, nowMs);
+    let workspaceSeq = ctx.state.workspaceChangedSeq;
+    buildSnapshotForHost({ hostId: targetHost }).then((snap) => {
+      !ctx.state.workerDisposed && ctx.state.activeHostId === targetHost && workspaceSeq === ctx.state.workspaceChangedSeq && ctx.orca.panels.post("v1.snapshot.updated", snap);
     }).catch(() => {
     }).finally(() => {
       ctx.pendingRemoteBgRefreshHosts.has(targetHost) && schedulePairedBackgroundStatusRefresh(targetHost);
@@ -21505,16 +21747,40 @@ function buildPrunedPipelines(pipelines, activeRepoRoot, maxPipelines, maxStepsP
   }), urgent = compacted.filter((p) => p.state === "running" || p.state === "human"), rest = compacted.filter((p) => p.state !== "running" && p.state !== "human");
   return [...urgent, ...rest].slice(0, maxPipelines).map((p) => prunePipelineForPersistence(p, maxStepsPerPipeline, stripStepText));
 }
+function pruneCompensationJson(raw, maxChars) {
+  if (!raw || raw.length <= maxChars) return raw;
+  try {
+    let parsed = JSON.parse(raw);
+    if (parsed && typeof parsed == "object" && !Array.isArray(parsed)) {
+      let obj = parsed, preserved = {};
+      for (let k of ["kind", "base_sha", "baseSha", "commit_sha", "commitSha", "branch"])
+        typeof obj[k] == "string" && obj[k] && (preserved[k] = obj[k]);
+      let textBudget = Math.max(16, maxChars - JSON.stringify(preserved).length - 24);
+      for (let k of ["summary", "command", "manualNote", "note"])
+        typeof obj[k] == "string" && obj[k] && (preserved[k] = truncateStr(obj[k], textBudget) ?? "");
+      let serialized = JSON.stringify(preserved);
+      if (serialized.length <= maxChars) return serialized;
+      let minimal = {};
+      for (let k of ["kind", "base_sha", "baseSha"])
+        typeof preserved[k] == "string" && (minimal[k] = preserved[k]);
+      return Object.keys(minimal).length > 0 ? JSON.stringify(minimal) : JSON.stringify({ kind: "manual_steps" });
+    }
+  } catch {
+  }
+  return truncateStr(raw, maxChars) ?? raw;
+}
 function pruneDelegationForPersistence(delegation, maxDecisions, maxRationaleChars) {
   if (!delegation) return;
-  let pending = delegation.pendingDecisions;
-  if (!pending || pending.length === 0) return delegation;
-  let trimmed = pending.slice(0, maxDecisions).map((d) => ({
+  let trimList = (list) => !list || list.length === 0 ? list : list.slice(0, maxDecisions).map((d) => ({
     ...d,
     rationale: truncateStr(d.rationale, maxRationaleChars) ?? "",
-    compensationJson: truncateStr(d.compensationJson, maxRationaleChars) ?? d.compensationJson
-  }));
-  return { ...delegation, pendingDecisions: trimmed };
+    compensationJson: pruneCompensationJson(d.compensationJson, maxRationaleChars)
+  })), pending = trimList(delegation.pendingDecisions), recent = trimList(delegation.recentDecisions);
+  return {
+    ...delegation,
+    ...pending ? { pendingDecisions: pending } : {},
+    ...recent ? { recentDecisions: recent } : {}
+  };
 }
 function pruneReposForPersistence(repos, activeRepoRoot, opts) {
   let mapped = opts.stripAliases ? repos.map(({ aliasPaths: _dropAliases, ...rest }) => rest) : repos;
@@ -21815,20 +22081,17 @@ function createStorageHelpers(ctx) {
     ...cached !== void 0 ? { cached } : {},
     ...res.warnings?.length ? { warnings: res.warnings } : {},
     ...res.error ? { error: res.error } : {}
-  }), ensureDiagHydrated = async () => {
-    if (!ctx.state.diagHydrated) {
-      ctx.state.diagHydrated = !0;
-      try {
-        let stored = await ctx.orca.storage.get(STORAGE.diagLogs);
-        Array.isArray(stored) && ctx.diagBuffer.seed(stored);
-      } catch {
-      }
+  }), hydration, ensureDiagHydrated = () => hydration ??= (async () => {
+    try {
+      let stored = await ctx.orca.storage.get(STORAGE.diagLogs);
+      Array.isArray(stored) && ctx.diagBuffer.seed([...stored, ...ctx.diagBuffer.list()]);
+    } catch {
     }
-  }, flushDiagToStorage = async () => {
-    ctx.state.diagFlushTimer !== null && (clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = null), ctx.state.diagDirty && (ctx.state.diagDirty = !1, await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch((err) => {
+  })(), flushDiagToStorage = async () => {
+    ctx.state.diagFlushTimer !== null && (clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = null), ctx.state.diagDirty && (await ensureDiagHydrated(), ctx.state.diagDirty && (ctx.state.diagDirty = !1, await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch((err) => {
       let msg = err instanceof Error ? err.message : String(err);
       ctx.orca.log(`[owlgate] storage.set failed key=${STORAGE.diagLogs}: ${msg}`);
-    }));
+    })));
   }, logDiag = (entry) => {
     ctx.diagBuffer.record({ source: entry.source ?? "worker", ...entry }), ctx.state.diagDirty = !0, ctx.state.diagFlushTimer !== null && clearTimeout(ctx.state.diagFlushTimer), ctx.state.diagFlushTimer = setTimeout(() => {
       ctx.state.diagFlushTimer = null, flushDiagToStorage();
@@ -21864,9 +22127,9 @@ function createStorageHelpers(ctx) {
         nodeVersion: process.version,
         activeHostId: targetHost,
         cliVersion: snap?.cliVersion ?? null,
-        localCliPath: snap?.localCliPath ?? (targetHost === "local" ? resolveLocalCliPath() : null),
-        connection: snap?.connection ?? describeHostConnection(targetHost),
-        hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "),
+        lastSuccessAt: snap?.timelineSyncedAt ?? snap?.lastSuccessAt ?? null,
+        ...snap ? { stale: !!(snap.dataStale || snap.persistPruned) } : {},
+        retryMs: Math.max(0, (ctx.hostBackoff.get(targetHost)?.nextRetryAtMs ?? 0) - ctx.nowFn()),
         entries
       })
     };
@@ -21951,7 +22214,6 @@ function createPluginWorker(deps = {}) {
       workspaceChangedSeq: 0,
       localWorkspaceSeq: 0,
       workerDisposed: !1,
-      diagHydrated: !1,
       diagDirty: !1,
       cacheHydrated: !1,
       activeHostExplicitlySet: !1,
