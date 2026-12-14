@@ -17,6 +17,7 @@ import {
   enforcePlanConvergenceFreeze, formatPlanFindingsForDisplay, hydratePriorPlanBlockerAcceptanceCriteria,
   validateOracleConclusionSemantics, type DecisionOptionInput, type OracleValidationContext, type PriorPlanFindingContext,
 } from "../../../kernel/oracle-roles.js";
+import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
@@ -36,8 +37,8 @@ import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
 import { failOracle, reviewProgress } from "./review-output.js";
 import {
-  closeCaseTerminals, countDecidedArbitrations, hashPromptTemplate, isWorkerHandleAlive, listAvailableModels, loadPolicyForRef, loadPromptTemplate,
-  makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
+  closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, loadPolicyForRef, loadPromptTemplate,
+  makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
   teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, tryResolveRepoRoot, withV1Store, type WorkerPick,
 } from "./review-helpers.js";
 
@@ -239,13 +240,20 @@ export async function runOracleArbitration(input: {
     return arbErr(2, ORCA_TERMINAL_REQUIRED_MSG, reviewCase.caseId);
   }
   input.progress?.("Selecting Oracle model");
-  const pick = pickOracleModel(loadedPolicy.policy, await listAvailableModels(input.orca), {
+  const discovery = await discoverAvailableModels(input.orca, { stateDir: input.stateDir, supportedOnly: !input.isFakeOrca });
+  const pick = pickOracleModel(loadedPolicy.policy, discovery.available, {
     authorFamily: input.authorFamily ?? null, avoidFamily: input.store.listRounds(reviewCase.caseId).at(-1)?.family ?? null,
+    unavailableAgents: discovery.unavailableAgents,
   });
   if (!pick) {
+    const unavailNote = formatUnavailableCandidatesNote(
+      loadedPolicy.policy.roles.oracle, discovery.unavailableAgents,
+      resolveCrossFamilyConfig(loadedPolicy.policy).oracle === "require_cross" ? input.authorFamily : null,
+    );
     await setStatus("error", "No available Oracle model; arbitration failed");
-    return arbErr(4, "No available model matches `roles.oracle` candidates.", reviewCase.caseId);
+    return arbErr(4, `No available model matches \`roles.oracle\` candidates.${unavailNote ? ` (${unavailNote})` : ""}`, reviewCase.caseId);
   }
+  if (pick.catalogNote) input.progress?.(pick.catalogNote);
 
   const priorArbs = countDecidedArbitrations(input.store, reviewCase.repo, reviewCase.caseId);
   const oracleCaseId = `arb-${randomUUID().slice(0, 8)}`;
@@ -264,7 +272,8 @@ export async function runOracleArbitration(input: {
   }
   const template = loadOracleTemplate(input.repoRoot, "oracle-arbitrate.md"), reviewCfg = resolveReviewConfig(loadedPolicy.policy);
   const sameFam = sameFamilySuffix(resolveCrossFamilyConfig(loadedPolicy.policy).oracle, pick, "arbitrate");
-  const quotaSuffix = pick.quotaNote ? ` (${pick.quotaNote})` : "";
+  const pickNotes = formatPickNotes(pick);
+  const quotaSuffix = pickNotes ? ` (${pickNotes})` : "";
   const dispatched = await dispatchOracleSession({
     orca: input.orca, store: input.store, repoRoot: input.repoRoot, stateDir: input.stateDir, caseRecord: oracleCase,
     trigger: input.trigger, reason: `Oracle arbitration for ${reviewCase.caseId}${sameFam}${quotaSuffix}`, pick,
@@ -411,9 +420,19 @@ async function prepareOracleDispatch(
   if (!loaded.ok) return err("POLICY_CONFIG_ERROR", loaded.error);
   if (!isFake && !fromTerminal) return err("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG);
   progress?.("Selecting Oracle model");
-  const [available, { authorFamily }] = await Promise.all([listAvailableModels(orca), resolveAuthor({ ...ctx, orca }, explicitFrom)]);
-  const pick = pickOracleModel(loaded.policy, available, { authorFamily });
-  if (!pick) return err("NO_AVAILABLE_MODEL", "No available model matches `roles.oracle`.", 4);
+  const [discovery, { authorFamily }] = await Promise.all([
+    discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !isFake }),
+    resolveAuthor({ ...ctx, orca }, explicitFrom),
+  ]);
+  const pick = pickOracleModel(loaded.policy, discovery.available, { authorFamily, unavailableAgents: discovery.unavailableAgents });
+  if (!pick) {
+    const unavailNote = formatUnavailableCandidatesNote(
+      loaded.policy.roles.oracle, discovery.unavailableAgents,
+      resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" ? authorFamily : null,
+    );
+    return err("NO_AVAILABLE_MODEL", `No available model matches \`roles.oracle\`.${unavailNote ? ` (${unavailNote})` : ""}`, 4);
+  }
+  if (pick.catalogNote) progress?.(pick.catalogNote);
   return { ok: true, policy: loaded.policy, pick, oracleMode: resolveCrossFamilyConfig(loaded.policy).oracle };
 }
 
@@ -462,7 +481,11 @@ export async function handleOracle(
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot), stateDir = resolveV1StateDir(ctx);
   const explicitFrom = stringFlag(args.flags, "from"), fromTerminal = resolveOrcaCallerHandle(ctx.env ?? process.env, explicitFrom);
   const timeoutOverride = parsedTimeout.minutes;
-  const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({ agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily });
+  const pickFields = (p: NonNullable<ReturnType<typeof pickOracleModel>>) => ({
+    agent: p.agent, model: p.model, effort: p.effort, family: p.family, crossFamily: p.crossFamily,
+    ...(p.catalogNote ? { catalogNote: p.catalogNote } : {}),
+    ...(p.quotaNote ? { quotaNote: p.quotaNote } : {}),
+  });
   const resolveOracleStageRubrics = (stage: "plan" | "decide", sha: string | null, policy: OwlGatePolicy, round: number, glob = new PicomatchGlobMatcher()) => {
     const baseRef = sha ? resolveReviewBaseDetails(repoRoot, sha, undefined, branch).baseSha : null;
     const basePol = baseRef ? loadPolicyForRef(repoRoot, baseRef, ctx.env ? { env: ctx.env } : undefined) : null;
@@ -526,10 +549,11 @@ export async function handleOracle(
       const template = loadOracleTemplate(repoRoot, "oracle-plan.md");
       const planRubrics = resolveOracleStageRubrics("plan", headSha, policy, round);
       const planPromptHash = hashPromptTemplate(planRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${planRubrics.fingerprintSource}` : template);
+      const planPickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, round,
         ...(reusableCase ? { restoreOnFailure: { status: "revise" as const, round: reusableCase.round } } : {}),
-        trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
+        trigger: "manual", reason: `Oracle plan review (${target!}, R${round}/${planMaxRounds})${sameFamilySuffix(oracleMode, pick, "reason")}${planPickNotes ? `（${planPickNotes}）` : ""}`,
         pick, headSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: planPromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress,
@@ -644,9 +668,10 @@ export async function handleOracle(
       const template = loadOracleTemplate(repoRoot, "oracle-decide.md");
       const decideRubrics = resolveOracleStageRubrics("decide", preBaseSha, policy, 1, glob);
       const decidePromptHash = hashPromptTemplate(decideRubrics.fingerprintSource ? `${template}\n<!--rubrics-->\n${decideRubrics.fingerprintSource}` : template);
+      const decidePickNotes = formatPickNotes(pick);
       const dispatched = await dispatchOracleSession({
         orca, store, repoRoot, stateDir, caseRecord: caseRec, trigger: "manual",
-        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${pick.quotaNote ? `（${pick.quotaNote}）` : ""}`,
+        reason: `Oracle L1 decide (${parsedOpts.question})${sameFamilySuffix(oracleMode, pick, "reason")}${decidePickNotes ? `（${decidePickNotes}）` : ""}`,
         pick, headSha: preBaseSha, checkTamper: false, fromTerminal, cliVersion: ctx.cliVersion ?? null, promptHash: decidePromptHash,
         timeoutMinutes: timeoutOverride ?? resolveReviewConfig(policy).timeout_minutes, pollIntervalMs: ctx.pollIntervalMs ?? 2_000,
         isFakeOrca: isFake, progress,

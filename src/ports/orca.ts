@@ -40,6 +40,12 @@ export interface OrcaModelInfo {
   readonly efforts?: readonly OrcaEffort[];
 }
 
+export interface OrcaModelListOutcome {
+  readonly ok: boolean;
+  readonly models: readonly OrcaModelInfo[];
+  readonly errorMessage?: string;
+}
+
 export interface OrcaWorktreeAgent {
   readonly agent: string;
   readonly model?: string | null;
@@ -214,6 +220,7 @@ export interface OrcaPort {
   version(): Promise<string | null>;
   listInstalledAgents(environment?: string): Promise<readonly OrcaAgentInfo[]>;
   listModels(agent: string, environment?: string): Promise<readonly OrcaModelInfo[]>;
+  listModelsDetailed?(agent: string, environment?: string): Promise<OrcaModelListOutcome>;
   listAgents(worktree?: string): Promise<readonly OrcaWorktreeAgent[]>;
   listRateLimits?(): Promise<readonly OrcaAgentQuotaSnapshot[]>;
   workerStart(req: OrcaWorkerStartRequest): Promise<OrcaWorkerStartResult>;

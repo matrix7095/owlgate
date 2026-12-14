@@ -5,7 +5,7 @@ import { isPlainObject as isObj } from "../../../kernel/utils.js";
 import { hostKeyLabel } from "../host-key.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { compareSemver, normRepoPathKey, PLUGIN_VERSION, type ModelOptionView, type OrcaCliHostEntry } from "../orca-env.js";
-import { CATALOG_CLI_MISSING_RE as CLI_MISSING_WARN_RE } from "../panel/quota.js";
+import { CATALOG_CLI_MISSING_RE as CLI_MISSING_WARN_RE } from "../../../kernel/model-catalog.js";
 import type { PolicyScope } from "../policy-scope-store.js";
 import { isValidPolicySummary } from "../policy-utils.js";
 import type {
