@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -253,7 +252,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           return {
             ok: true,
             snapshot: snap,
-            skippedHosts: [{ hostId: "env:Gcp", label: "Gcp", reason: "CLI 版本过旧" }],
           };
         },
         "v1.delegation.revokeLease": (p) => {
@@ -273,14 +271,15 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
 
     const openBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
     (openBtn.props["onPress"] as () => void)();
-    const drawerText = collectText(h.Panel());
+    const drawerTree = h.Panel();
+    const drawerText = collectText(drawerTree);
     expect(drawerText).toContain("签发托管租约");
     expect(drawerText).toContain("至 09:00");
+    expect(drawerText).not.toContain("远端主机");
+    expect(findNodes(drawerTree, (n) => n.type === "Switch" && String(n.props["label"]).includes("远端主机"))).toHaveLength(0);
 
     const untilBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "至 09:00")[0]!;
     (untilBtn.props["onPress"] as () => void)();
-    const syncSwitch = findNodes(h.Panel(), (n) => n.type === "Switch" && String(n.props["label"]).includes("远端主机"))[0]!;
-    (syncSwitch.props["onChange"] as (v: boolean) => void)(true);
     const submitBtn = findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!;
     (submitBtn.props["onPress"] as () => void)();
     await flush();
@@ -288,11 +287,10 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(grantCalls[0]).toEqual(expect.objectContaining({
       hostId: "local",
       untilClock: "09:00",
-      syncRemoteHosts: true,
     }));
+    expect(grantCalls[0]).not.toHaveProperty("syncRemoteHosts");
     const activeText = collectText(h.Panel());
     expect(activeText).toContain(m.header_status_delegated_rem({ rem: "3h20m" }, { locale: "zh-CN" }));
-    expect(activeText).toContain("1 台远端主机已跳过");
     expect(activeText).toContain("待审阅托管决策");
     expect(activeText).toContain("基准 abcdef1 · 仅回滚本决策提交");
 
@@ -311,6 +309,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
   it("drops legacy v1.presence.set RPC and surfaces remote lease errors without calling bare presence", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-p2-worker-"));
     const remoteCmds: string[][] = [];
+    let listReposCalls = 0;
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
     try {
       createPluginWorker({
@@ -322,7 +321,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
           ],
         }),
         remoteOps: {
-          listRepos: async () => [{ path: "/srv/app", name: "app" }],
+          listRepos: async () => { listReposCalls += 1; return [{ path: "/srv/app", name: "app" }]; },
           runRemote: async (_env, args) => {
             remoteCmds.push([...args]);
             if (args[0] === "presence" && args[1] === "resting") {
@@ -364,173 +363,53 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(directRes.ok).toBe(false);
       expect(directRes.error).toContain("upgrade remote owlgate CLI");
 
-      const syncRes = (await handlers.get("v1.delegation.grantLease")!({
+      remoteCmds.length = 0;
+      listReposCalls = 0;
+      const localRes = (await handlers.get("v1.delegation.grantLease")!({
         hostId: "local",
         scopeType: "global",
         forDuration: "2h",
         syncRemoteHosts: true,
       })) as V1DelegationLeaseActionResult;
-      expect(syncRes.ok).toBe(true);
-      expect(syncRes.skippedHosts).toHaveLength(1);
-      expect(syncRes.skippedHosts?.[0]?.label).toBe("OldGcp");
-      expect(remoteCmds.every((c) => c[0] !== "presence" || c.includes("--for"))).toBe(true);
+      expect(localRes.ok).toBe(true);
+      expect("skippedHosts" in localRes).toBe(false);
+      expect(remoteCmds).toEqual([]);
+      expect(listReposCalls).toBe(0);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it("requires verified live origin identity on repo-only sync (rejecting local/<name> fallbacks and stale pipeline entries) (F4), and surfaces manualRequired on rollback (F5)", async () => {
-    const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f4f5-"));
-    const originlessLocalDir = join(tmpDir, "service");
-    const remoteCmds: Array<{ env: string; args: string[] }> = [];
-    const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
-    try {
-      execFileSync("git", ["init", "-b", "main", originlessLocalDir], { stdio: "ignore" });
-      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: originlessLocalDir });
-      execFileSync("git", ["config", "user.name", "Test"], { cwd: originlessLocalDir });
-      writeFileSync(join(originlessLocalDir, "a.ts"), "export const a = 1;\n", "utf8");
-      execFileSync("git", ["add", "."], { cwd: originlessLocalDir });
-      execFileSync("git", ["commit", "-m", "init"], { cwd: originlessLocalDir, stdio: "ignore" });
-
-      createPluginWorker({
-        v1DbPath: join(tmpDir, "v1.sqlite"),
-        discoverHosts: async () => ({
-          hosts: [
-            { hostId: "local", label: "本地", kind: "local" },
-            { hostId: "env:ExactMatchRenamed", label: "ExactMatchRenamed", kind: "environment", envName: "ExactMatchRenamed" },
-            { hostId: "env:ChangedOriginStalePipe", label: "ChangedOriginStalePipe", kind: "environment", envName: "ChangedOriginStalePipe" },
-            { hostId: "env:OriginlessRemote", label: "OriginlessRemote", kind: "environment", envName: "OriginlessRemote" },
-          ],
-        }),
-        remoteOps: {
-          listRepos: async (envName) => {
-            if (envName === "ExactMatchRenamed") return [{ path: "/srv/renamed-checkout", name: "renamed-checkout" }];
-            if (envName === "ChangedOriginStalePipe") return [{ path: "/srv/owlgate", name: "owlgate" }];
-            return [{ path: "/srv/service", name: "service" }, { path: "/srv/missing", name: "missing" }, { path: "/srv/old", name: "old" }];
-          },
-          runRemote: async (envName, args) => {
-            remoteCmds.push({ env: envName, args: [...args] });
-            if (args[0] === "status") {
-              if (args.includes("/srv/missing")) return { ok: false, output: null, error: "INVALID_REPO_ROOT" };
-              if (args.includes("/srv/old")) return { ok: true, output: { schema_version: 1, ok: true, command: "status", protocol_version: 1, data: { repo: null } } };
-              const isRenamed = envName === "ExactMatchRenamed";
-              const isChanged = envName === "ChangedOriginStalePipe";
-              return {
-                ok: true,
-                output: {
-                  schema_version: 1, ok: true, command: "status", protocol_version: 1,
-                  data: {
-                    cliVersion: "3.1.0",
-                    repo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : "local/service",
-                    verifiedOriginRepo: isRenamed ? "matrix7095/owlgate" : isChanged ? "other-org/owlgate" : null,
-                    presence: "online", paused: false,
-                    pipelines: isChanged ? [{ worktreePath: "/srv/owlgate", repo: "matrix7095/owlgate", branch: "main", updatedAt: "2026-12-01T00:00:00Z", state: "pass", totals: { durationMs: 0, tokens: 0, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [] }] : [],
-                    delegation: { presence: "online", route: "default_online" },
-                    policy: { ok: true, source: "default", path: "policy/default.yaml", policy: { version: 1, roles: { oracle: [], reviewer: [] }, rules: [{ default: null, then: { action: "review" } }] } },
-                  },
-                },
-              };
-            }
-            if (args[0] === "presence" && args[1] === "resting") {
-              return {
-                ok: true,
-                output: {
-                  schema_version: 1, ok: true, command: "presence", protocol_version: 1,
-                  data: {
-                    presence: "resting",
-                    lease: { leaseId: "l-rem", scopeType: args.includes("--repo") ? "repo" : "global", repo: args.includes("--repo") ? "matrix7095/owlgate" : null, maxDecisions: 5, usedDecisions: 0, grantedAt: "2026-12-09T00:00:00Z", expiresAt: "2026-12-09T04:00:00Z" },
-                  },
-                },
-              };
-            }
-            return { ok: true, output: { schema_version: 1, ok: true, command: args[0] ?? "unknown", protocol_version: 1, data: {} } };
+  it("surfaces manualRequired on remote rollback and succeeds on executed git_revert rollback (F5)", async () => {
+    const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {
+      runRemote: async () => ({
+        ok: true,
+        output: {
+          schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+          data: {
+            caseId: "dec-manual", reviewStatus: "pending", executed: false, manualRequired: true,
+            compensation: { kind: "command", summary: "Reset cache", command: "rm -rf .cache/idx" },
+            nextCommand: "owlgate decide-review dec-manual --rollback --confirm-manual",
           },
         },
-      })({
-        log: () => {},
-        host: { call: async () => null },
-        panels: { handle: (m, fn) => { handlers.set(m, fn as (req?: unknown) => Promise<unknown>); }, post: () => {} },
-        hooks: { on: () => {} },
-        storage: { get: async () => null, set: async () => {} },
-      });
+      }),
+    });
+    expect(manualRes.ok).toBe(false);
+    expect(manualRes.manualRequired).toBe(true);
+    expect(manualRes.error).toContain("Manual rollback required");
+    expect(manualRes.error).toContain("rm -rf .cache/idx");
 
-      await handlers.get("v1.snapshot")!({ hostId: "env:ChangedOriginStalePipe" });
-
-      remoteCmds.length = 0;
-      const originlessSync = (await handlers.get("v1.delegation.grantLease")!({
-        hostId: "local",
-        repoRoot: originlessLocalDir,
-        scopeType: "repo",
-        forDuration: "2h",
-        syncRemoteHosts: true,
-      })) as V1DelegationLeaseActionResult;
-      expect(originlessSync.ok).toBe(true);
-      expect(remoteCmds.some((c) => c.args[0] === "presence" && c.args[1] === "resting")).toBe(false);
-      expect(originlessSync.skippedHosts).toHaveLength(3);
-
-      remoteCmds.length = 0;
-      const repoSync = (await handlers.get("v1.delegation.grantLease")!({
-        hostId: "local",
-        repoRoot: process.cwd(),
-        scopeType: "repo",
-        forDuration: "2h",
-        syncRemoteHosts: true,
-      })) as V1DelegationLeaseActionResult;
-      expect(repoSync.ok).toBe(true);
-      for (const path of ["/srv/missing", "/srv/old"]) {
-        expect(remoteCmds.some((c) => c.args[0] === "status" && c.args.includes(path))).toBe(true);
-      }
-      const exactGrant = remoteCmds.find((c) => c.env === "ExactMatchRenamed" && c.args[0] === "presence" && c.args[1] === "resting");
-      expect(exactGrant?.args).toContain("--repo");
-      expect(exactGrant?.args).toContain("--repo-root");
-      expect(exactGrant?.args).toContain("/srv/renamed-checkout");
-      expect(exactGrant?.args).not.toContain("--global");
-      expect(remoteCmds.some((c) => c.env === "ChangedOriginStalePipe" && c.args[0] === "presence")).toBe(false);
-      expect(remoteCmds.some((c) => c.env === "OriginlessRemote" && c.args[0] === "presence")).toBe(false);
-      expect(repoSync.skippedHosts?.map((s) => s.hostId).sort()).toEqual(["env:ChangedOriginStalePipe", "env:OriginlessRemote"]);
-
-      remoteCmds.length = 0;
-      const globalSync = (await handlers.get("v1.delegation.grantLease")!({
-        hostId: "local",
-        scopeType: "global",
-        forDuration: "2h",
-        syncRemoteHosts: true,
-      })) as V1DelegationLeaseActionResult;
-      expect(globalSync.ok).toBe(true);
-      expect(remoteCmds.filter((c) => c.args[0] === "presence" && c.args[1] === "resting" && c.args.includes("--global"))).toHaveLength(3);
-
-      const manualRes = await reviewRemoteDelegationDecision("HasRepo", "dec-manual", "rollback", {
-        runRemote: async () => ({
-          ok: true,
-          output: {
-            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
-            data: {
-              caseId: "dec-manual", reviewStatus: "pending", executed: false, manualRequired: true,
-              compensation: { kind: "command", summary: "Reset cache", command: "rm -rf .cache/idx" },
-              nextCommand: "owlgate decide-review dec-manual --rollback --confirm-manual",
-            },
-          },
-        }),
-      });
-      expect(manualRes.ok).toBe(false);
-      expect(manualRes.manualRequired).toBe(true);
-      expect(manualRes.error).toContain("Manual rollback required");
-      expect(manualRes.error).toContain("rm -rf .cache/idx");
-
-      const execRes = await reviewRemoteDelegationDecision("HasRepo", "dec-git", "rollback", {
-        runRemote: async () => ({
-          ok: true,
-          output: {
-            schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
-            data: { caseId: "dec-git", reviewStatus: "rolled_back", executed: true },
-          },
-        }),
-      });
-      expect(execRes.ok).toBe(true);
-      expect(execRes.message).toContain("Rolled back dec-git");
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
-    }
+    const execRes = await reviewRemoteDelegationDecision("HasRepo", "dec-git", "rollback", {
+      runRemote: async () => ({
+        ok: true,
+        output: {
+          schema_version: 1, ok: true, command: "decide-review", protocol_version: 1,
+          data: { caseId: "dec-git", reviewStatus: "rolled_back", executed: true },
+        },
+      }),
+    });
+    expect(execRes.ok).toBe(true);
+    expect(execRes.message).toContain("Rolled back dec-git");
   });
 
   it("renders worktree status icon as a single toggle with style-aware hover tooltip and no style selector", async () => {
@@ -643,7 +522,7 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
     expect(laSummer.label).toContain("UTC-7");
   });
 
-  it("F2: guards paired grants with positive capability proof and requires valid lease receipts across direct and syncRemoteHosts global/repo flows", async () => {
+  it("F2: guards paired grants with positive capability proof and requires valid lease receipts across direct global/repo flows", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-f2-lease-guard-"));
     const remoteCmds: Array<{ env: string; args: string[] }> = [];
     const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
@@ -797,27 +676,6 @@ describe("Panel delegation UI placement, lease drawer, handover, and P2 remote g
       expect(directRepoOk.ok).toBe(true);
       expect(directRepoOk.lease?.leaseId).toBe("lease-cap-repo");
       expect(directRepoOk.lease?.scopeType).toBe("repo");
-
-      for (const scopeType of ["global", "repo"] as const) {
-        remoteCmds.length = 0;
-        const syncRes = (await grant({
-          hostId: "local",
-          scopeType,
-          ...(scopeType === "repo" ? { repoRoot: process.cwd() } : {}),
-          forDuration: "2h",
-          syncRemoteHosts: true,
-        })) as V1DelegationLeaseActionResult;
-        expect(syncRes.ok).toBe(true);
-        expect(remoteCmds.some((c) => c.env === "LegacyAccept" && c.args[0] === "presence")).toBe(false);
-        expect(remoteCmds.some((c) => c.env === "AutoDecideAccept" && c.args[0] === "presence")).toBe(false);
-        expect(remoteCmds.some((c) => c.env === "CapableValid" && c.args[0] === "presence" && c.args[1] === "resting")).toBe(true);
-        const skippedIds = (syncRes.skippedHosts ?? []).map((s) => s.hostId).sort();
-        expect(skippedIds).toEqual(["env:AutoDecideAccept", "env:CapableNoReceipt", "env:LegacyAccept"]);
-        for (const hostId of ["env:LegacyAccept", "env:AutoDecideAccept"] as const) {
-          const skip = syncRes.skippedHosts?.find((s) => s.hostId === hostId);
-          expect(skip?.reason.toLowerCase()).toContain("upgrade");
-        }
-      }
 
       const cachedHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const cachedCmds: Array<{ env: string; args: readonly string[] }> = [];

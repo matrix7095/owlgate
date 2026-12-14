@@ -1287,7 +1287,6 @@ if (args[0] === "worktree" && args[1] === "list") {
       "delegation_drawer_title",
       "delegation_quiet_window_label",
       "delegation_section_title",
-      "delegation_sync_remote",
       "delegation_tz_label",
       "guidance_card_title",
       "quota_section_title",

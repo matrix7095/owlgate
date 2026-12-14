@@ -90,7 +90,6 @@ export const reviewingCaseIdAtom = atom<string | null>(null);
 export const leaseDrawerOpenAtom = atom<boolean>(false);
 export const leaseTtlPresetAtom = atom<LeaseTtlPresetId>("4h");
 export const leaseScopeAtom = atom<"repo" | "global">("repo");
-export const leaseSyncRemoteAtom = atom<boolean>(false);
 export const scriptTestStateAtom = atom<ScriptTestState>(IDLE_SCRIPT_TEST);
 export const scriptDemoOpenAtom = atom<boolean>(false);
 export const scriptDemoIdAtom = atom<DelegationScriptDemoId>("weekend");
