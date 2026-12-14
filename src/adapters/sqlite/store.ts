@@ -128,6 +128,12 @@ const mapDecisionRow = (r: RowObj): DelegationDecisionRecord => ({
 });
 
 export interface SqliteV1StoreOptions { readonly readOnly?: boolean; }
+export interface RecoveredInterruptedRound {
+  readonly caseId: string;
+  readonly round: number;
+  readonly orcaDispatchId: string | null;
+  readonly terminalHandle: string | null;
+}
 
 export class SqliteV1Store implements StorePort {
   private static readonly MAX_STMT_CACHE = 64;
@@ -183,38 +189,56 @@ export class SqliteV1Store implements StorePort {
     this.ownedRounds.clear();
   };
 
-  private finishOwner(key: string, value: string): void {
+  private finishOwner(key: string, value: string): RecoveredInterruptedRound | null {
     const { caseId, round, updatedAt, previous } = JSON.parse(value) as
       Pick<CaseRecord, "caseId" | "round" | "updatedAt"> & { previous?: CaseRecord };
+    const endIso = new Date().toISOString();
+    let recovered: RecoveredInterruptedRound | null = null;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (this.getSetting(key) === value) {
-        const changed = this.db.prepare("UPDATE cases SET status='error' WHERE case_id=? AND round=? AND status='running' AND updated_at=?")
-          .run(caseId, round, updatedAt).changes;
+        const changed = this.db.prepare("UPDATE cases SET status='error', updated_at=? WHERE case_id=? AND round=? AND status='running' AND updated_at=?")
+          .run(endIso, caseId, round, updatedAt).changes;
         if (changed) {
           if (previous?.caseId === caseId && previous.round === round - 1 &&
               ((previous.kind === "review" && previous.status === "block") || (previous.kind === "plan" && previous.status === "revise"))) {
-            this.upsertCase({ ...previous, updatedAt });
+            this.upsertCase({ ...previous, updatedAt: endIso });
           }
           this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL")
-            .run(new Date().toISOString(), caseId, round);
+            .run(endIso, caseId, round);
+          const roundRow = this.db.prepare("SELECT orca_dispatch_id, terminal_handle FROM rounds WHERE case_id=? AND round=?")
+            .get(caseId, round) as RowObj | undefined;
+          recovered = {
+            caseId,
+            round,
+            orcaDispatchId: roundRow ? optStr(roundRow, "orca_dispatch_id") : null,
+            terminalHandle: roundRow ? optStr(roundRow, "terminal_handle") : null,
+          };
         }
         this.deleteSetting(key);
       }
       this.db.exec("COMMIT");
+      return recovered;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 
-  recoverInterruptedCases(): void {
+  recoverInterruptedCases(): readonly RecoveredInterruptedRound[] {
     const prefix = "round-owner:", host = hostname();
+    const recovered: RecoveredInterruptedRound[] = [];
     for (const { key, value } of this.listSettingsByPrefix(prefix)) {
       let owner: { host?: string; pid?: number; caseId?: string; round?: number; updatedAt?: string };
       try { owner = JSON.parse(value) as typeof owner; } catch { continue; }
       if (owner?.host !== host || !Number.isSafeInteger(owner.pid) || !(owner.pid! > 0) ||
           key !== prefix + owner.caseId || typeof owner.updatedAt !== "string" || !Number.isInteger(owner.round)) continue;
       try { process.kill(owner.pid!, 0); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") this.finishOwner(key, value); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") {
+          const item = this.finishOwner(key, value);
+          if (item) recovered.push(item);
+        }
+      }
     }
+    return recovered;
   }
 
   beginRunningCase(record: CaseRecord, opts?: { readonly agent?: string | null }): void {

@@ -17,7 +17,9 @@ export function inferModelFamily(modelId: string): string {
   if (!withoutVariant) return "unknown";
   const segments = withoutVariant.split("/").filter(Boolean);
   if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
-  const leaf = segments[segments.length - 1]!;
+  const rawLeaf = segments[segments.length - 1]!;
+  const leaf = rawLeaf.replace(/(?:\s*\([^)]*\))+\s*$/, "").trim().replace(/\s+/g, "-");
+  if (!leaf || OPAQUE_ROUTER_SEGMENTS.has(leaf)) return "unknown";
   const subTokens = leaf.split(".").filter(Boolean);
   for (let j = subTokens.length - 1; j >= 0; j -= 1) {
     for (const [prefix, family] of FAMILY_PREFIXES) if (subTokens[j]!.startsWith(prefix!)) return family!;

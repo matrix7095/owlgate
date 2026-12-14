@@ -408,6 +408,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
     );
     const prevGlobal = process.env["OWLGATE_GLOBAL_POLICY_PATH"];
     process.env["OWLGATE_GLOBAL_POLICY_PATH"] = globalPolicyPath;
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
     try {
       const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const noopDisp: OrcaDisposable = { dispose: () => {} };
@@ -440,6 +441,7 @@ describe("Panel, status bar, persistence, and worker delegation regression fixes
       expect(revokeRes.snapshot?.delegation?.presence).toBe("online");
       expect(revokeRes.snapshot?.delegation?.reasonCode).toBe("online_override");
     } finally {
+      vi.useRealTimers();
       await deactivate();
       if (prevGlobal === undefined) delete process.env["OWLGATE_GLOBAL_POLICY_PATH"];
       else process.env["OWLGATE_GLOBAL_POLICY_PATH"] = prevGlobal;

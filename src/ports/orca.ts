@@ -150,6 +150,7 @@ export interface OrcaTerminalInfo {
   readonly leafId?: string;
   readonly paneKey?: string;
   readonly worktreeId?: string;
+  readonly worktreePath?: string;
   readonly status?: string;
 }
 

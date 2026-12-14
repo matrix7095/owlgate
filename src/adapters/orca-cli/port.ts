@@ -236,11 +236,16 @@ export class OrcaCliPort implements OrcaPort {
   }
 
   async showTerminal(terminal: string): Promise<OrcaTerminalInfo | null> {
-    type TermRow = { handle?: string; tabId?: string; leafId?: string; worktreeId?: string; status?: string; connected?: boolean; orphaned?: boolean };
+    type TermRow = { handle?: string; tabId?: string; leafId?: string; worktreeId?: string; worktreePath?: string; status?: string; connected?: boolean; orphaned?: boolean };
     const r = await this.runJsonOk<TermRow & { terminal?: TermRow }>(["terminal", "show", "--terminal", terminal, "--json"]);
     if (!r) return null;
     const t = r.terminal ?? r, paneKey = t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : undefined;
-    return { handle: t.handle ?? terminal, ...(t.tabId ? { tabId: t.tabId } : {}), ...(t.leafId ? { leafId: t.leafId } : {}), ...(paneKey ? { paneKey } : {}), ...(t.worktreeId ? { worktreeId: t.worktreeId } : {}), status: t.orphaned === true || t.connected === false ? "closed" : (t.status ?? "running") };
+    return {
+      handle: t.handle ?? terminal, ...(t.tabId ? { tabId: t.tabId } : {}), ...(t.leafId ? { leafId: t.leafId } : {}),
+      ...(paneKey ? { paneKey } : {}), ...(t.worktreeId ? { worktreeId: t.worktreeId } : {}),
+      ...(t.worktreePath ? { worktreePath: t.worktreePath } : {}),
+      status: t.orphaned === true || t.connected === false ? "closed" : (t.status ?? "running"),
+    };
   }
 
   async closeTerminal(terminal: string, options?: { readonly tab?: boolean }): Promise<OrcaCloseTerminalResult> {
