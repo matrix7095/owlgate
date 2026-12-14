@@ -1,8 +1,15 @@
 import type { OrcaApiVersion, OrcaStatusBarUpdateParams } from "orca/worker";
+import {
+  computeMsUntilQuietWindowStart,
+  computeQuietWindowRemainingMs,
+  formatCompactRemainingMs,
+  isValidIanaTimezone,
+  parseClockMinutes,
+  type ActiveDelegationLeaseView,
+} from "../../kernel/delegation.js";
 import { classifyPipelineAttention } from "../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, formatLocalHostLabel, m, type SupportedLocale } from "./i18n/index.js";
-import type { PipelineStepView, V1PanelSnapshot, WorktreePipelineView } from "./v1-panel-service.js";
-import { normalizeWorktreePath } from "./worktree-path.js";
+import type { PolicyDelegationQuietWindowView, V1PanelSnapshot } from "./v1-panel-service.js";
 
 export interface HostCapabilityProbe {
   readonly has?: (method: string) => boolean;
@@ -26,112 +33,292 @@ export function supportsHostApiMinor(
   return api.major > 1 || (api.major === 1 && api.minor >= minMinor);
 }
 
-function formatRunningStageLabel(step: PipelineStepView | undefined, locale: SupportedLocale): { readonly label: string; readonly concrete: boolean } {
+const STATUSBAR_TICK_SAFETY_MS = 50;
+const MAX_STATUSBAR_PRE_WINDOW_TICK_MS = 300_000;
+
+export type StatusBarDelegationKind =
+  | "disabled_in_repo"
+  | "delegated_lease"
+  | "delegated_quiet_window"
+  | "delegated_script"
+  | "delegated_other"
+  | "online_scheduled"
+  | "online_script"
+  | "online";
+
+type ResolvedStatusBarDelegation =
+  | { readonly kind: "disabled_in_repo" }
+  | {
+    readonly kind: "delegated_lease";
+    readonly remainingMs: number;
+    readonly activeLease: ActiveDelegationLeaseView | null;
+    readonly remainingBudget: number | null;
+  }
+  | {
+    readonly kind: "delegated_quiet_window";
+    readonly remainingMs: number;
+    readonly quietWindow: PolicyDelegationQuietWindowView;
+  }
+  | { readonly kind: "delegated_script" }
+  | { readonly kind: "delegated_other" }
+  | {
+    readonly kind: "online_scheduled";
+    readonly quietWindow: PolicyDelegationQuietWindowView;
+    readonly msUntilStart: number | null;
+  }
+  | { readonly kind: "online_script" }
+  | { readonly kind: "online" };
+
+function normalizeValidQuietWindow(
+  raw: PolicyDelegationQuietWindowView | null | undefined,
+): PolicyDelegationQuietWindowView | null {
+  if (!raw) return null;
+  const start = typeof raw.start === "string" ? raw.start.trim() : "";
+  const end = typeof raw.end === "string" ? raw.end.trim() : "";
+  const timezone = typeof raw.timezone === "string" ? raw.timezone.trim() : "";
+  if (!start || !end || !timezone || start === end) return null;
+  if (parseClockMinutes(start) === null || parseClockMinutes(end) === null || !isValidIanaTimezone(timezone)) {
+    return null;
+  }
+  return { start, end, timezone };
+}
+
+function extractQuietWindow(snap: V1PanelSnapshot): PolicyDelegationQuietWindowView | null {
+  const fromDelegation = normalizeValidQuietWindow(snap.delegation?.quietWindow);
+  if (fromDelegation) return fromDelegation;
+  const fromPolicy = normalizeValidQuietWindow(snap.policy?.delegation?.quiet_window);
+  if (fromPolicy) return fromPolicy;
+  const fromGlobal = normalizeValidQuietWindow(snap.globalPolicy?.delegation?.quiet_window);
+  if (fromGlobal) return fromGlobal;
+  const rp = snap.delegation?.reasonParams;
+  if (rp && typeof rp["start"] === "string" && typeof rp["end"] === "string" && typeof rp["timezone"] === "string") {
+    return normalizeValidQuietWindow({ start: rp["start"], end: rp["end"], timezone: rp["timezone"] });
+  }
+  return null;
+}
+
+function resolveEffectiveNowMs(
+  snap: V1PanelSnapshot,
+  nowMs?: number,
+): { readonly nowMs: number; readonly live: boolean } {
+  if (typeof nowMs === "number" && Number.isFinite(nowMs)) return { nowMs, live: true };
+  const parsedRef = typeof snap.refreshedAt === "string" ? Date.parse(snap.refreshedAt) : Number.NaN;
+  return { nowMs: Number.isFinite(parsedRef) ? parsedRef : Date.now(), live: false };
+}
+
+function resolveStatusBarDelegation(
+  snap: V1PanelSnapshot,
+  nowMs?: number,
+): ResolvedStatusBarDelegation {
+  const { nowMs: effectiveNowMs, live } = resolveEffectiveNowMs(snap, nowMs);
+  const del = snap.delegation;
+  const route = del?.route;
+  const quietWindow = extractQuietWindow(snap);
+  if (del && (del.enabled === false || del.reasonCode === "disabled_in_repo")) {
+    return { kind: "disabled_in_repo" };
+  }
+
+  if (del?.activeLease || route === "lease") {
+    const lease = del?.activeLease ?? null;
+    if (lease?.expiresAt) {
+      const expMs = Date.parse(lease.expiresAt);
+      if (Number.isFinite(expMs)) {
+        const remMs = expMs - effectiveNowMs;
+        if (remMs > 0) {
+          const remainingBudget = typeof del?.remainingBudget === "number"
+            ? Math.max(0, del.remainingBudget)
+            : Math.max(0, lease.maxDecisions - lease.usedDecisions);
+          return { kind: "delegated_lease", remainingMs: remMs, activeLease: lease, remainingBudget };
+        }
+      }
+    } else if (typeof del?.remainingLeaseMs === "number" && Number.isFinite(del.remainingLeaseMs) && del.remainingLeaseMs > 0) {
+      const refMs = typeof snap.refreshedAt === "string" ? Date.parse(snap.refreshedAt) : Number.NaN;
+      const elapsed = live && Number.isFinite(refMs) ? Math.max(0, effectiveNowMs - refMs) : 0;
+      const remMs = del.remainingLeaseMs - elapsed;
+      if (remMs > 0) {
+        return {
+          kind: "delegated_lease",
+          remainingMs: remMs,
+          activeLease: null,
+          remainingBudget: typeof del.remainingBudget === "number" ? Math.max(0, del.remainingBudget) : null,
+        };
+      }
+    }
+  }
+
+  if (route === "script_resting") return { kind: "delegated_script" };
+  if (route === "script_online") return { kind: "online_script" };
+
+  if (del && quietWindow) {
+    const qwRem = computeQuietWindowRemainingMs(effectiveNowMs, quietWindow);
+    if (qwRem !== null && qwRem > 0) {
+      return { kind: "delegated_quiet_window", remainingMs: qwRem, quietWindow };
+    }
+    return {
+      kind: "online_scheduled",
+      quietWindow,
+      msUntilStart: computeMsUntilQuietWindowStart(effectiveNowMs, quietWindow),
+    };
+  }
+
+  if (route !== "lease" && route !== "quiet_window" && (del?.presence ?? snap.presence) === "resting") {
+    return { kind: "delegated_other" };
+  }
+  return { kind: "online" };
+}
+
+function formatGateSummary(snap: V1PanelSnapshot, locale: SupportedLocale): string | null {
+  let runningCount = 0;
+  let humanCount = 0;
+  let errorCount = 0;
+  for (const p of snap.pipelines ?? []) {
+    const attention = classifyPipelineAttention(p);
+    if (attention === "human") humanCount += 1;
+    else if (attention === "error") errorCount += 1;
+    else if (p.state === "running") runningCount += 1;
+  }
   const o = { locale };
-  if (!step) return { label: m.statusbar_stage_running({}, o), concrete: false };
-  const round = Math.max(1, Math.floor(step.round || 1));
-  if (step.kind === "plan") return { label: round > 1 ? m.statusbar_stage_plan_round({ round }, o) : m.statusbar_stage_plan({}, o), concrete: true };
-  if (step.role === "reviewer" || step.kind === "review") return { label: m.statusbar_stage_review({ round }, o), concrete: true };
-  if (step.kind === "decide") return { label: m.statusbar_stage_decide({}, o), concrete: true };
-  if (step.kind === "arbitrate") return { label: m.statusbar_stage_arbitrate({}, o), concrete: true };
-  return { label: m.statusbar_stage_running({}, o), concrete: false };
+  const parts: string[] = [];
+  if (runningCount > 0) parts.push(m.statusbar_tip_gates_running({ count: runningCount }, o));
+  if (humanCount > 0) parts.push(m.statusbar_tip_gates_human({ count: humanCount }, o));
+  if (errorCount > 0) parts.push(m.statusbar_tip_gates_error({ count: errorCount }, o));
+  return parts.length > 0 ? m.statusbar_tip_gates_summary({ parts: parts.join(" · ") }, o) : null;
 }
 
-function formatCompactElapsed(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return "";
-  const totalSec = Math.floor(ms / 1000);
-  if (totalSec < 60) return `${totalSec}s`;
-  const totalMin = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  if (totalMin < 60) return `${totalMin}m${String(sec).padStart(2, "0")}s`;
-  const hrs = Math.floor(totalMin / 60);
-  return `${hrs}h${String(totalMin % 60).padStart(2, "0")}m`;
+function buildStatusTooltip(head: string, gateSummary: string | null, locale: SupportedLocale): string {
+  const o = { locale };
+  if (!gateSummary) return m.statusbar_tip_inline_toggle({ head }, o);
+  return [head, gateSummary, m.statusbar_tip_click_footer({}, o)].join("\n");
 }
 
-function worktreeShortName(worktreePath: string): string {
-  const clean = worktreePath.replace(/[\\/]+$/, "");
-  const parts = clean.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? worktreePath;
+export function computeNextStatusBarTick(
+  snap: V1PanelSnapshot | null,
+  nowMs: number,
+): { readonly kind: StatusBarDelegationKind | null; readonly delayMs: number | null } {
+  if (!snap || !Number.isFinite(nowMs)) return { kind: null, delayMs: null };
+  const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
+  if (snap.cliMissing || snap.dataStale || currentHost?.stale || snap.paused) {
+    return { kind: null, delayMs: null };
+  }
+  const resolved = resolveStatusBarDelegation(snap, nowMs);
+  if (resolved.kind === "delegated_lease" || resolved.kind === "delegated_quiet_window") {
+    const mod = resolved.remainingMs % 60_000;
+    const untilChange = mod === 0 ? 60_000 : mod;
+    return { kind: resolved.kind, delayMs: Math.min(60_000, untilChange) + STATUSBAR_TICK_SAFETY_MS };
+  }
+  if (resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0) {
+    return {
+      kind: resolved.kind,
+      delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS),
+    };
+  }
+  return { kind: resolved.kind, delayMs: null };
 }
 
 export function deriveStatusBarUpdate(
   snap: V1PanelSnapshot | null,
-  activeWorktreePath?: string | null,
+  _activeWorktreePath?: string | null,
   locale: SupportedLocale = DEFAULT_LOCALE,
+  nowMs?: number,
 ): OrcaStatusBarUpdateParams {
   const o = { locale };
-  const mk = (text: string, tone: "neutral" | "warning" | "danger", tooltip: string): OrcaStatusBarUpdateParams => ({
+  const mk = (text: string, tone: "neutral" | "success" | "warning" | "danger", tooltip: string): OrcaStatusBarUpdateParams => ({
     id: "owlgate", icon: "gauge", text, tone, tooltip,
   });
   if (!snap) return mk("OwlGate", "neutral", m.statusbar_tip_default({}, o));
 
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
   const hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
-  const restingSuffix = snap.presence === "resting" ? m.statusbar_resting_suffix({}, o) : "";
 
   if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
   if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
 
-  let humanCount = 0;
-  let errorCount = 0;
-  const runningPipelines: WorktreePipelineView[] = [];
-  for (const p of snap.pipelines ?? []) {
-    const attention = classifyPipelineAttention(p);
-    if (attention === "human") humanCount += 1;
-    else if (attention === "error") errorCount += 1;
-    else if (p.state === "running") runningPipelines.push(p);
-  }
-  if (humanCount > 0) {
+  const gateSummary = formatGateSummary(snap, locale);
+  if (snap.paused) {
     return mk(
-      humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
-      "danger",
-      errorCount > 0
-        ? m.statusbar_tip_human_and_error({ host: hostLabel, resting: restingSuffix, human: humanCount, error: errorCount }, o)
-        : m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
-    );
-  }
-  if (errorCount > 0) {
-    return mk(
-      errorCount > 1 ? m.statusbar_error_many({ count: errorCount }, o) : m.statusbar_error_one({}, o),
-      "danger",
-      m.statusbar_tip_error({ host: hostLabel, resting: restingSuffix, count: errorCount }, o),
+      m.statusbar_paused({}, o),
+      "warning",
+      buildStatusTooltip(m.statusbar_tip_paused({ host: hostLabel }, o), gateSummary, locale),
     );
   }
 
-  const runningCount = runningPipelines.length;
-  if (runningCount > 0) {
-    const normActive = activeWorktreePath ? normalizeWorktreePath(activeWorktreePath) : "";
-    const matchedActive = normActive ? runningPipelines.find((p) => normalizeWorktreePath(p.worktreePath) === normActive) ?? null : null;
-    const ordered = matchedActive ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)] : runningPipelines;
-    const primaryStage = formatRunningStageLabel(ordered[0]!.steps?.find((s) => s.verdict === "running"), locale);
-    const restingPill = snap.presence === "resting" ? m.statusbar_resting_pill({}, o) : "";
-    const text = runningCount === 1
-      ? m.statusbar_running_one({ stage: primaryStage.label, resting: restingPill }, o)
-      : matchedActive && primaryStage.concrete
-        ? m.statusbar_running_primary_plus({ stage: primaryStage.label, extra: runningCount - 1, resting: restingPill }, o)
-        : m.statusbar_running_many({ count: runningCount, resting: restingPill }, o);
-    const details = ordered.slice(0, 4).map((p) => {
-      const st = p.steps?.find((s) => s.verdict === "running");
-      const stage = formatRunningStageLabel(st, locale);
-      const elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
-      return `· ${worktreeShortName(p.worktreePath || p.branch || p.repo)} · ${stage.label}${elapsed ? ` · ${elapsed}` : ""}`;
-    });
-    const more = ordered.length > 4 ? [m.statusbar_running_more({ count: ordered.length - 4 }, o)] : [];
-    const tooltip = primaryStage.concrete
-      ? [m.statusbar_tip_running_head({ host: hostLabel, resting: restingSuffix, count: runningCount }, o), ...details, ...more, m.statusbar_tip_running_footer({}, o)].join("\n")
-      : m.statusbar_tip_running_inline({ host: hostLabel, resting: restingSuffix, count: runningCount }, o);
-    return mk(text, "neutral", tooltip);
+  const resolved = resolveStatusBarDelegation(snap, nowMs);
+  switch (resolved.kind) {
+    case "delegated_lease": {
+      const rem = formatCompactRemainingMs(resolved.remainingMs);
+      const detail = !rem
+        ? ""
+        : resolved.activeLease
+          ? (resolved.remainingBudget === 0
+            ? m.statusbar_tip_delegated_lease_exhausted({ rem }, o)
+            : m.statusbar_tip_delegated_lease({
+              rem,
+              remaining: resolved.remainingBudget ?? Math.max(0, resolved.activeLease.maxDecisions - resolved.activeLease.usedDecisions),
+              max: resolved.activeLease.maxDecisions,
+            }, o))
+          : m.statusbar_tip_delegated_rem({ rem }, o);
+      return mk(
+        rem ? m.statusbar_delegated_rem({ rem }, o) : m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail }, o), gateSummary, locale),
+      );
+    }
+    case "delegated_quiet_window": {
+      const rem = formatCompactRemainingMs(resolved.remainingMs);
+      const detail = rem
+        ? m.statusbar_tip_delegated_window({ rem, start: resolved.quietWindow.start, end: resolved.quietWindow.end }, o)
+        : "";
+      return mk(
+        rem ? m.statusbar_delegated_rem({ rem }, o) : m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail }, o), gateSummary, locale),
+      );
+    }
+    case "delegated_script":
+      return mk(
+        m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(
+          m.statusbar_tip_delegated({ host: hostLabel, detail: m.statusbar_tip_delegated_script({}, o) }, o),
+          gateSummary,
+          locale,
+        ),
+      );
+    case "delegated_other":
+      return mk(
+        m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail: "" }, o), gateSummary, locale),
+      );
+    case "disabled_in_repo":
+      return mk(
+        m.statusbar_delegation_off({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_delegation_off({ host: hostLabel }, o), gateSummary, locale),
+      );
+    case "online_scheduled":
+      return mk(
+        m.statusbar_online_next({ start: resolved.quietWindow.start }, o),
+        "neutral",
+        buildStatusTooltip(
+          m.statusbar_tip_online_window({ host: hostLabel, start: resolved.quietWindow.start, end: resolved.quietWindow.end }, o),
+          gateSummary,
+          locale,
+        ),
+      );
+    case "online_script":
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_online_script({ host: hostLabel }, o), gateSummary, locale),
+      );
+    case "online":
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_online({ host: hostLabel }, o), gateSummary, locale),
+      );
   }
-
-  if (snap.paused) return mk(m.statusbar_paused({}, o), "warning", m.statusbar_tip_paused({ host: hostLabel }, o));
-  if ((snap.delegation?.presence ?? snap.presence) === "resting") {
-    const remMs = snap.delegation?.remainingLeaseMs ?? null;
-    const remStr = remMs && remMs > 0
-      ? (remMs >= 3_600_000 ? `${Math.floor(remMs / 3_600_000)}h${Math.floor((remMs % 3_600_000) / 60_000)}m` : `${Math.max(1, Math.ceil(remMs / 60_000))}m`)
-      : "";
-    return mk(m.statusbar_delegated({}, o), "neutral", m.statusbar_tip_delegated({ host: hostLabel, rem: remStr ? m.statusbar_tip_delegated_rem({ rem: remStr }, o) : "" }, o));
-  }
-  return mk("OwlGate", "neutral", m.statusbar_tip_active({ host: hostLabel }, o));
 }
 
 interface ParsedNormalizedPath {

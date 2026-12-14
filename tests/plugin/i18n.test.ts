@@ -1209,7 +1209,6 @@ if (args[0] === "worktree" && args[1] === "list") {
     const BANNED_BARE_STATE_COPY = /^(?:暂无记录|No logs yet|读取中…|Loading…)[。.…]?$/;
     const WORKTREE_REFERENT_ZH_KEYS = [
       "scope_worktree",
-      "statusbar_tip_human",
       "timeline_host_subtitle",
       "timeline_project_subtitle",
       "worker_config_missing_repo",
@@ -1251,7 +1250,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         violations.push(`${k}: stale-token hint must name what to run before refreshing`);
       }
     }
-    for (const k of ["statusbar_running_many", "statusbar_running_more"] as const) {
+    for (const k of ["statusbar_tip_gates_running"] as const) {
       if (/运行中/.test(zh[k] ?? "")) violations.push(`${k} (zh-CN): gate progress must use 进行中, not 运行中`);
     }
     for (const k of WORKTREE_REFERENT_ZH_KEYS) {
@@ -1267,8 +1266,8 @@ if (args[0] === "worktree" && args[1] === "list") {
     expect(zh["timeline_brief_pass_fixed"]).toBe("放行 · 修 {count}");
     expect(zh["common_undo"]).toBe(zh["settings_discard_btn"]);
     expect(en["common_undo"]).toBe(en["settings_discard_btn"]);
-    expect(zh["statusbar_resting_pill"]).toBe(zh["statusbar_resting_suffix"]);
-    expect(en["statusbar_resting_pill"]).toBe(en["statusbar_resting_suffix"]);
+    expect(zh["statusbar_delegated_rem"]).toBe(`OwlGate · ${zh["header_status_delegated_rem"]}`);
+    expect(en["statusbar_delegated_rem"]).toBe(`OwlGate · ${en["header_status_delegated_rem"]}`);
     expect(zh["delegation_script_state_resting"]).toBe(zh["header_status_delegated"]);
     expect(en["delegation_script_state_resting"]).toBe(en["header_status_delegated"]);
     expect(en["notice_stale_title_prior"]).toBe(en["system_conn_stale_last"]);

@@ -20,6 +20,7 @@ function getCachedClockFormatter(timezone: string): Intl.DateTimeFormat | null {
 }
 
 function formatMinutesWith(fmt: Intl.DateTimeFormat, ms: number): number {
+  if (!Number.isFinite(ms)) return 0;
   let hour = 0, minute = 0;
   for (const p of fmt.formatToParts(new Date(ms))) {
     if (p.type === "hour") hour = Number.parseInt(p.value, 10) % 24;
@@ -40,6 +41,7 @@ export const parseClockMinutes = (hhmm: string): number | null => { const m = /^
 export const getMinutesInTimezone = (nowMs: number, timezone: string): number => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC")!, nowMs);
 
 export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow | null | undefined): boolean {
+  if (!Number.isFinite(nowMs)) return false;
   const s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
   if (!window || s === null || e === null || s === e) return false;
   const cur = getMinutesInTimezone(nowMs, window.timezone);
@@ -47,11 +49,42 @@ export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow
 }
 
 export function parseUntilMs(hhmm: string, timezone: string, nowMs: number): number | null {
+  if (!Number.isFinite(nowMs)) return null;
   const targetMin = parseClockMinutes(hhmm), fmt = targetMin !== null ? getCachedClockFormatter(timezone) : null;
   if (targetMin === null || !fmt) return null;
   const baseMin = formatMinutesWith(fmt, nowMs), approxMs = Math.floor(nowMs / 60_000) * 60_000 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 60_000;
   for (let off = -180; off <= 180; off += 1) { const cand = approxMs + off * 60_000; if (cand > nowMs && formatMinutesWith(fmt, cand) === targetMin) return cand; }
   return approxMs > nowMs ? approxMs : nowMs + 60_000;
+}
+
+export function computeQuietWindowRemainingMs(
+  nowMs: number,
+  window: DelegationQuietWindow | null | undefined,
+): number | null {
+  if (!Number.isFinite(nowMs) || !window || !isWithinQuietWindow(nowMs, window)) return null;
+  const endMs = parseUntilMs(window.end, window.timezone, nowMs);
+  return endMs !== null && endMs > nowMs ? endMs - nowMs : null;
+}
+
+export function computeMsUntilQuietWindowStart(
+  nowMs: number,
+  window: DelegationQuietWindow | null | undefined,
+): number | null {
+  if (!Number.isFinite(nowMs) || !window) return null;
+  const s = parseClockMinutes(window.start), e = parseClockMinutes(window.end);
+  if (s === null || e === null || s === e || !isValidIanaTimezone(window.timezone)) return null;
+  if (isWithinQuietWindow(nowMs, window)) return null;
+  const startMs = parseUntilMs(window.start, window.timezone, nowMs);
+  return startMs !== null && startMs > nowMs ? startMs - nowMs : null;
+}
+
+export function formatCompactRemainingMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h${String(mins).padStart(2, "0")}m`;
 }
 
 export function parseAvailabilityScriptOutput(stdout: string): ParsedScriptAvailability | null {

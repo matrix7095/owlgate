@@ -1,6 +1,6 @@
 import { isPlainObject as isObj } from "../../../kernel/utils.js";
 import { formatDiagnosticReport, type DiagnosticLogEntry } from "../diagnostics.js";
-import { deriveStatusBarUpdate } from "../host-capabilities.js";
+import { computeNextStatusBarTick, deriveStatusBarUpdate } from "../host-capabilities.js";
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import { m } from "../i18n/index.js";
@@ -27,14 +27,43 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
   let legacySnapshotBlobPresent = false;
   const migratedLegacyHosts = new Set<string>();
   let persistedHostIndex: string[] = [];
+  const clearStatusBarTickTimer = (): void => {
+    if (ctx.state.statusBarTickTimer !== null) {
+      clearTimeout(ctx.state.statusBarTickTimer);
+      ctx.state.statusBarTickTimer = null;
+    }
+  };
   const syncStatusBar = (snap: V1PanelSnapshot | null): void => {
+    clearStatusBarTickTimer();
     if (!ctx.orca.host.has?.("statusBar.update")) return;
+    const nowMs = ctx.nowFn();
     const activeWtPath = snap ? (ctx.activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot) : null;
-    const payload = deriveStatusBarUpdate(snap, activeWtPath, ctx.state.currentLocale);
+    const payload = deriveStatusBarUpdate(snap, activeWtPath, ctx.state.currentLocale, nowMs);
     const key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
-    if (key === ctx.state.lastStatusBarKey) return;
-    ctx.state.lastStatusBarKey = key;
-    void callHost(ctx.orca.host, "statusBar.update", payload).catch(() => {});
+    if (key !== ctx.state.lastStatusBarKey) {
+      ctx.state.lastStatusBarKey = key;
+      void callHost(ctx.orca.host, "statusBar.update", payload).catch(() => {});
+    }
+    if (ctx.state.workerDisposed) return;
+    const tick = computeNextStatusBarTick(snap, nowMs);
+    if (tick.delayMs !== null) {
+      const scheduledKind = tick.kind;
+      const scheduledHostId = snap?.hostId ?? ctx.state.activeHostId;
+      ctx.state.statusBarTickTimer = setTimeout(() => {
+        ctx.state.statusBarTickTimer = null;
+        if (ctx.state.workerDisposed) return;
+        const tickNowMs = ctx.nowFn();
+        if (tickNowMs <= nowMs) return;
+        if (ctx.state.activeHostId !== scheduledHostId) return;
+        const curSnap = ctx.lastSnapshotByHost.get(scheduledHostId) ?? ctx.goodHostSnap.get(scheduledHostId)?.snap ?? null;
+        const nextKind = computeNextStatusBarTick(curSnap, tickNowMs).kind;
+        syncStatusBar(curSnap);
+        if (curSnap?.hostId === "local" && scheduledKind !== null && nextKind !== scheduledKind) {
+          void ctx.snapshots.pushSnapshotUpdate().catch(() => {});
+        }
+      }, tick.delayMs);
+      unrefTimer(ctx.state.statusBarTickTimer);
+    }
   };
 
   const setActiveHost = (hostId?: string, repoRoot?: string | null): string => {

@@ -73,6 +73,7 @@ export interface DelegationSnapshotView {
   readonly activeLease?: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs?: number | null;
   readonly remainingBudget?: number | null;
+  readonly quietWindow?: PolicyDelegationQuietWindowView | null;
   readonly scriptProbe?: DelegationScriptProbeResult | null;
   readonly pendingDecisions?: readonly DelegationDecisionRecord[];
 }
