@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.3.2
+
+### Patch Changes
+
+- f25de14: Separate runtime error counts from human-attention counts in the Orca plugin panel and status bar, and prevent aborted duplicate reviewer errors on an already-passed commit from overriding a passing worktree state.
+
 ## 4.3.1
 
 ### Patch Changes

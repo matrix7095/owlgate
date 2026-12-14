@@ -7475,6 +7475,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   status_tampered: ["Tampered", "\u88AB\u7BE1\u6539"],
   statusbar_delegated: ["OwlGate \xB7 Delegated", "OwlGate \xB7 \u6258\u7BA1\u4E2D"],
   statusbar_disconnected: ["OwlGate \xB7 Disconnected", "OwlGate \xB7 \u672A\u8FDE\u63A5"],
+  statusbar_error_many: ["OwlGate \xB7 {count} Error", "OwlGate \xB7 {count} \u51FA\u9519"],
+  statusbar_error_one: ["OwlGate \xB7 Error", "OwlGate \xB7 \u51FA\u9519"],
   statusbar_human_many: ["OwlGate \xB7 {count} Human", "OwlGate \xB7 {count} \u9700\u4EBA\u5DE5"],
   statusbar_human_one: ["OwlGate \xB7 Human", "OwlGate \xB7 \u9700\u4EBA\u5DE5"],
   statusbar_offline: ["OwlGate \xB7 Offline", "OwlGate \xB7 \u5DF2\u79BB\u7EBF"],
@@ -7496,7 +7498,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   statusbar_tip_default: ["OwlGate: click to toggle sidebar", "OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_delegated: ["OwlGate ({host}): Delegated{rem} \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u6258\u7BA1\u4E2D{rem} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_delegated_rem: [" ({rem} left)", "\uFF08\u5269 {rem}\uFF09"],
+  statusbar_tip_error: ["OwlGate ({host}{resting}): {count} worktree(s) errored \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A worktree \u8FD0\u884C\u51FA\u9519 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_human: ["OwlGate ({host}{resting}): {count} worktree(s) need human attention \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A worktree \u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
+  statusbar_tip_human_and_error: ["OwlGate ({host}{resting}): {human} worktree(s) need human attention, {error} errored \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{human} \u4E2A worktree \u9700\u4EBA\u5DE5\u5904\u7406\uFF0C{error} \u4E2A\u8FD0\u884C\u51FA\u9519 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_offline: ["OwlGate ({host}): Host offline \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_paused: ["OwlGate ({host}): Dispatch paused \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_running_footer: ["Click to toggle sidebar", "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
@@ -7612,6 +7616,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_btn_resume: ["Resume \xB7 restarts agent", "\u6062\u590D\u4F1A\u8BDD \xB7 \u4F1A\u91CD\u542F agent"],
   timeline_btn_resuming: ["Resuming\u2026", "\u6B63\u5728\u6062\u590D\u2026"],
   timeline_count_blocked: ["{count} blocked", "{count} \u62E6\u622A"],
+  timeline_count_error: ["{count} error", "{count} \u51FA\u9519"],
   timeline_count_human: ["{count} human", "{count} \u9700\u4EBA\u5DE5"],
   timeline_count_passed: ["{count} passed", "{count} \u5DF2\u653E\u884C"],
   timeline_count_running: ["{count} running", "{count} \u8FDB\u884C\u4E2D"],
@@ -7866,7 +7871,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.3.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.3.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13799,10 +13804,42 @@ var statusToGroupState = (status, kind) => {
   let v = statusToVerdict(status, kind);
   return v === "running" ? "running" : v === "human" || v === "error" || v === "tampered" ? "human" : v === "block" || v === "revise" ? "blocked" : "pass";
 };
+function isSupersededDuplicateReviewError(candidate, allCases) {
+  return candidate.role !== "reviewer" || candidate.status !== "error" || candidate.lastReviewedSha || !candidate.attemptedHeadSha || !candidate.baseSha ? !1 : allCases.some(
+    (other) => other !== candidate && other.role === "reviewer" && other.status === "pass" && other.lastReviewedSha === candidate.attemptedHeadSha && other.baseSha === candidate.baseSha
+  );
+}
+var stepTimeMs = (s) => Math.max(parseMs(s.endedAt), parseMs(s.startedAt));
+function resolvePipelineAttentionVerdict(p) {
+  if (p.state !== "human") return null;
+  let latestByCase = [], seenCases = /* @__PURE__ */ new Set();
+  for (let s of p.steps)
+    seenCases.has(s.caseId) || (seenCases.add(s.caseId), latestByCase.push(s));
+  let passedReviewerShas = /* @__PURE__ */ new Set();
+  for (let s of latestByCase)
+    s.role === "reviewer" && s.verdict === "pass" && s.trigger.headSha && passedReviewerShas.add(s.trigger.headSha);
+  let effective = latestByCase.filter(
+    (s) => !(s.role === "reviewer" && s.verdict === "error" && s.trigger.headSha && passedReviewerShas.has(s.trigger.headSha))
+  ), pool = effective.length > 0 ? effective : latestByCase, rev = pool.find((s) => s.role === "reviewer") ?? null, active = rev ? [rev] : [];
+  for (let kind of ["plan", "decide", "arbitrate"]) {
+    let oc = pool.find((s) => s.kind === kind);
+    oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev)) && active.push(oc);
+  }
+  if (active.some((s) => s.verdict === "human") || active.some((s) => s.role === "reviewer" && s.verdict === "block") && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled"))
+    return "human";
+  if (active.find((s) => s.verdict === "tampered")) return "tampered";
+  if (active.find((s) => s.verdict === "error")) return "error";
+  let rawTop = latestByCase[0]?.verdict;
+  return rawTop === "tampered" || rawTop === "error" ? rawTop : "human";
+}
+function classifyPipelineAttention(p) {
+  let verdict = resolvePipelineAttentionVerdict(p);
+  return verdict === null ? null : verdict === "human" ? "human" : "error";
+}
 function deriveGroupState(cases, steps) {
   if (steps.length === 0) return "idle";
   if (cases.some((c) => c.running || c.status === "running") || steps.some((s) => s.verdict === "running")) return "running";
-  let latest = (pred) => cases.reduce((b, c) => pred(c) && (!b || c.updatedAtMs > b.updatedAtMs) ? c : b, null), rev = latest((c) => c.role === "reviewer"), oracles = ["plan", "decide", "arbitrate"].map((k) => latest((c) => c.kind === k)).filter((c) => c !== null);
+  let latest = (pred) => cases.reduce((b, c) => pred(c) && (!b || c.updatedAtMs > b.updatedAtMs) ? c : b, null), rev = latest((c) => c.role === "reviewer" && !isSupersededDuplicateReviewError(c, cases)) ?? latest((c) => c.role === "reviewer"), oracles = ["plan", "decide", "arbitrate"].map((k) => latest((c) => c.kind === k)).filter((c) => c !== null);
   if (rev) {
     let rs = statusToGroupState(rev.status, "review"), blockedByPlan = !1;
     for (let oc of oracles) {
@@ -13968,7 +14005,16 @@ function buildWorktreePipelines(inputs, options = {}) {
       let c = item.caseRecord, caseSteps = buildStepsForCase(item, nowMs, arbReviewIds.has(c.caseId)), caseLatestMs = parseMs(c.updatedAt);
       for (let s of caseSteps)
         steps.push(s), caseLatestMs = Math.max(caseLatestMs, parseMs(s.endedAt) || parseMs(s.startedAt)), s.durationMs !== null && Number.isFinite(s.durationMs) && s.durationMs > 0 && (totalDuration += s.durationMs, hasDuration = !0);
-      outcomes.push({ role: c.role, kind: c.kind, status: c.status, updatedAtMs: caseLatestMs, running: c.status === "running" || caseSteps.some((s) => s.verdict === "running") }), c.status !== "skipped" && item.caseTokens && item.caseTokens > 0 && (totalTokens += item.caseTokens, hasTokens = !0);
+      outcomes.push({
+        role: c.role,
+        kind: c.kind,
+        status: c.status,
+        updatedAtMs: caseLatestMs,
+        running: c.status === "running" || caseSteps.some((s) => s.verdict === "running"),
+        baseSha: c.baseSha ?? null,
+        lastReviewedSha: c.lastReviewedSha ?? null,
+        attemptedHeadSha: item.rounds.at(-1)?.headSha ?? null
+      }), c.status !== "skipped" && item.caseTokens && item.caseTokens > 0 && (totalTokens += item.caseTokens, hasTokens = !0);
       let { evidenceById, reproById } = extractRoundFindingNotes(item.rounds, new Map(item.findings.map((f) => [f.findingId, f])));
       for (let f of item.findings) {
         let key = `${c.caseId}:${f.findingId}`;
@@ -16272,14 +16318,22 @@ function deriveStatusBarUpdate(snap, activeWorktreePath, locale = DEFAULT_LOCALE
   let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId), hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale), restingSuffix = snap.presence === "resting" ? m.statusbar_resting_suffix({}, o) : "";
   if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
   if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
-  let humanCount = 0, runningPipelines = [];
-  for (let p of snap.pipelines ?? [])
-    p.state === "human" ? humanCount += 1 : p.state === "running" && runningPipelines.push(p);
+  let humanCount = 0, errorCount = 0, runningPipelines = [];
+  for (let p of snap.pipelines ?? []) {
+    let attention = classifyPipelineAttention(p);
+    attention === "human" ? humanCount += 1 : attention === "error" ? errorCount += 1 : p.state === "running" && runningPipelines.push(p);
+  }
   if (humanCount > 0)
     return mk(
       humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
       "danger",
-      m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o)
+      errorCount > 0 ? m.statusbar_tip_human_and_error({ host: hostLabel, resting: restingSuffix, human: humanCount, error: errorCount }, o) : m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o)
+    );
+  if (errorCount > 0)
+    return mk(
+      errorCount > 1 ? m.statusbar_error_many({ count: errorCount }, o) : m.statusbar_error_one({}, o),
+      "danger",
+      m.statusbar_tip_error({ host: hostLabel, resting: restingSuffix, count: errorCount }, o)
     );
   let runningCount = runningPipelines.length;
   if (runningCount > 0) {
