@@ -83,7 +83,7 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
       return { ok: true, locale: nextLocale };
     },
   );
-  ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly cachedOnly?: boolean; readonly maxAgeMs?: number }, V1PanelSnapshot | null>(
+  ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly cachedOnly?: boolean; readonly previewId?: number; readonly maxAgeMs?: number }, V1PanelSnapshot | null>(
     "v1.snapshot",
     async (req) => {
       if (!req?.cachedOnly) return ctx.snapshots.buildSnapshotForHost({ ...(req ?? {}), updateActiveHost: true });

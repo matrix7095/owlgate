@@ -1,6 +1,7 @@
 import { isPlainObject as isObj } from "../../../kernel/utils.js";
 import { formatDiagnosticReport, type DiagnosticLogEntry } from "../diagnostics.js";
 import { computeNextStatusBarTick, deriveStatusBarUpdate } from "../host-capabilities.js";
+import { stopStatusWatch } from "../orca-env/status-forward.js";
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import { m } from "../i18n/index.js";
@@ -70,6 +71,7 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     const targetHost = ctx.resolveTargetHost(hostId);
     if (hostId !== undefined) ctx.state.activeHostExplicitlySet = true;
     if (targetHost !== ctx.state.activeHostId) {
+      stopStatusWatch();
       const prevHost = ctx.state.activeHostId;
       ctx.state.activeHostId = targetHost;
       ctx.pendingRemoteBgRefreshHosts.delete(prevHost);

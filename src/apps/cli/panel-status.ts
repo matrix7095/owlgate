@@ -1,7 +1,23 @@
 import type { Readable } from "node:stream";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_IDLE_MS } from "../shared/panel-status.js";
+import { MAX_STATUS_BYTES } from "../shared/status-forward.js";
 import { dispatchCli } from "./dispatch.js";
+
+export function encodePanelStatusFrame(json: string, nonce: string, exitCode: number): string | null {
+  const bytes = Buffer.byteLength(json);
+  if (bytes > MAX_STATUS_BYTES) return null;
+  let codec = "GZB64", payload = gzipSync(json).toString("base64");
+  if (payload.length > STATUS_FRAME_LIMIT) {
+    codec = "BRB64";
+    payload = brotliCompressSync(json, { params: {
+      [constants.BROTLI_PARAM_QUALITY]: 6, [constants.BROTLI_PARAM_SIZE_HINT]: bytes,
+    } }).toString("base64");
+  }
+  if (payload.length > STATUS_FRAME_LIMIT) return null;
+  const lines = payload.match(/.{1,76}/g)!.join("\n");
+  return `\n@@OG-BEGIN-${codec}:${nonce}\n${lines}\n@@OG-END:${nonce} ${exitCode}\n`;
+}
 
 export async function servePanelStatus(
   args: readonly string[], input: Readable, write: (frame: string) => Promise<void>,
@@ -17,14 +33,9 @@ export async function servePanelStatus(
 
   async function refresh(nonce: string): Promise<boolean> {
     const result = await dispatchCli(argv, { cwd: process.cwd() });
-    const payload = gzipSync(JSON.stringify(result.output)).toString("base64");
-    if (payload.length > STATUS_FRAME_LIMIT) {
-      await write(`\n@@OG-END:${nonce} 97\n`);
-      return false;
-    }
-    const lines = payload.match(/.{1,76}/g)!.join("\n");
-    await write(`\n@@OG-BEGIN-GZB64:${nonce}\n${lines}\n@@OG-END:${nonce} ${result.exitCode}\n`);
-    return true;
+    const frame = encodePanelStatusFrame(JSON.stringify(result.output), nonce, result.exitCode);
+    await write(frame ?? `\n@@OG-END:${nonce} 97\n`);
+    return frame !== null;
   }
 
   if (!await refresh(initial)) return 0;

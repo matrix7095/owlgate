@@ -12,7 +12,7 @@ import { dispatchCli } from "../../src/apps/cli/dispatch.js";
 import { LOOPBACK, readForwardCredentials, STATUS_PATH } from "../../src/apps/shared/status-forward.js";
 import { PANEL_STATUS_ARGS } from "../../src/apps/shared/panel-status.js";
 import { activateSyncTerminals, clearSyncTerminals, PLUGIN_VERSION, runCliOnPairedEnv } from "../../src/apps/plugin/orca-env.js";
-import { readForwardedStatus } from "../../src/apps/plugin/orca-env/status-forward.js";
+import { readForwardedStatus, type ForwardMetrics } from "../../src/apps/plugin/orca-env/status-forward.js";
 
 const gitOpenSSL = "C:/Program Files/Git/usr/bin/openssl.exe";
 function issue(dir: string, role: "client" | "server") {
@@ -32,7 +32,8 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
   const dir = join(home, ".config", "owlgate", "forward"), client = join(dir, "runtime"), remote = join(dir, "server");
   const identity = { name: "test-host", envId: "paired-id", runtimeId: "runtime" };
   const environments = () => [{ name: identity.name, id: identity.envId, runtimeId: identity.runtimeId }];
-  const target = { ...identity, root, version: PLUGIN_VERSION, environments };
+  const metrics: ForwardMetrics[] = [];
+  const target = { ...identity, root, version: PLUGIN_VERSION, environments, onMetrics: (sample: ForwardMetrics) => metrics.push(sample) };
   const warn = vi.fn(), read = () => readForwardedStatus(client, target, 5000, warn);
   const config = (path: string, data: object) => writeFileSync(join(path, "config.json"), JSON.stringify(data));
   const argv = [...PANEL_STATUS_ARGS, "--repo-root", root];
@@ -100,9 +101,19 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
     expect(write.ok).toBe(false);
     expect(runJson).toHaveBeenCalled();
     runJson.mockClear();
+    const notified = vi.fn();
+    const watched = await readForwardedStatus(client, { ...target, watch: () => notified }, 5000, warn);
+    expect(watched).toEqual(status);
+    expect(metrics.at(-1)?.delta).toBe(true);
+    expect(metrics.at(-1)!.bytes).toBeLessThan(metrics[0]!.bytes / 10);
+    expect(notified).not.toHaveBeenCalled();
     const changed = new SqliteV1Store(dbPath);
     try { changed.setSetting("paused", "1"); } finally { changed.close(); }
+    await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(1), { timeout: 4000 });
     expect((await read())?.data?.["paused"]).toBe(true);
+    expect(metrics.at(-1)?.delta).toBe(true);
+    expect(metrics.at(-1)!.bytes).toBeGreaterThan(0);
+    expect(metrics.at(-1)!.bytes).toBeLessThan(metrics[0]!.bytes / 10);
     server.closeAllConnections();
     await new Promise<void>((done) => server!.close(() => done()));
     expect((await probe()).ok).toBe(false);
@@ -110,8 +121,8 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
     server.listen(addr.port, LOOPBACK);
     await once(server, "listening");
     expect(await read()).toBeNull();
-    await clearSyncTerminals({ close: false });
-    expect((await read())?.ok).toBe(true);
+    await vi.waitFor(async () => expect((await read())?.ok).toBe(true), { timeout: 4000, interval: 120 });
+    expect(metrics.at(-1)?.delta).toBe(false);
     const wrong = join(dir, "wrong");
     issue(wrong, "server");
     copyFileSync(join(wrong, "cert.pem"), join(client, "peer.pem"));
@@ -129,7 +140,7 @@ it("forwards only pinned, scoped status, preserving large snapshots and recoveri
   } finally {
     await clearSyncTerminals({ close: false });
     server?.closeAllConnections();
-    server?.close();
+    if (server?.listening) await new Promise<void>((done) => server!.close(() => done()));
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }

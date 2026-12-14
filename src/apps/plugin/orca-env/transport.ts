@@ -12,7 +12,7 @@ import {
   buildPairedEnvCommand, buildPairedEnvSendCommands, chunkBatchConfigPathPaths,
   parseBatchConfigPathResults, wrapWindowsHostApiCommand,
 } from "./commands.js";
-import { forwardDirectory, readForwardedStatus } from "./status-forward.js";
+import { forwardDirectory, readForwardedStatus, type ForwardMetrics, type ForwardTarget } from "./status-forward.js";
 import { environmentsConfigFingerprint, readOrcaEnvironmentsFile } from "./hosts.js";
 import { runOrcaJsonAsync } from "./local-cli.js";
 import {
@@ -160,7 +160,7 @@ async function runPanelStatusSession(
         ...opts, runJson: transport.runJson, sweepOrphans: transport.sweepOrphans ?? true,
       });
   if (run.ok && !isSyncAborted(startEpoch)) {
-    const frame = extractMarkedCliJson(run.lines, { nonce, truncated: run.truncated });
+    const frame = extractMarkedCliJson(run.lines, { nonce, panelSession: true, truncated: run.truncated });
     if (frame.ok) {
       const result = finalizeRemoteCliOutput(frame, () => {});
       if (result.output?.command === "status" && result.output.data?.["cliVersion"] === getRuntimePluginVersion() && result.output.data["panelStatusSession"] === 1) {
@@ -184,6 +184,7 @@ export async function runCliOnPairedEnv(
   envName: string, args: readonly string[],
   opts: {
     readonly orcaBin?: string; readonly timeoutMs?: number; readonly createTimeoutMs?: number; readonly pollIntervalMs?: number;
+    readonly watch?: ForwardTarget["watch"];
     readonly priority?: EnvCommandPriority; readonly sweepOrphans?: boolean;
     readonly runJson?: RunOrcaJsonFn; readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null;
     readonly onExecDiag?: (diag: RemoteExecDiag) => void; readonly onDiag?: (level: "info" | "warn" | "error", detail: string) => void;
@@ -215,7 +216,9 @@ export async function runCliOnPairedEnv(
     const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
     const directory = panelStatus && args[5] && opts.envId && forwardDirectory(opts.runtimeId);
     if (directory && opts.envId && opts.runtimeId && args[5]) {
+      let metrics: ForwardMetrics | undefined;
       const output = await readForwardedStatus(directory, {
+        onMetrics: (sample) => { metrics = sample; }, ...(opts.watch ? { watch: opts.watch } : {}),
         name: envName, envId: opts.envId, runtimeId: opts.runtimeId, root: args[5],
         version: getRuntimePluginVersion(), environments: readOrcaEnvironmentsFile,
       }, opts.timeoutMs ?? 6000, (detail) => opts.onDiag?.("warn", detail));
@@ -223,8 +226,8 @@ export async function runCliOnPairedEnv(
       if (output) {
         const totalMs = Date.now() - tTotal;
         emitExecDiag({ envName, command: "status forward", transport: "forward", mode: "send",
-          stageMs: 0, readPolls: 0, readMs: totalMs, totalMs, spawns: 0, ok: true });
-        return { ok: true, output };
+          ...metrics, stageMs: 0, readPolls: 0, readMs: totalMs - queueMs, totalMs, spawns: 0, ok: true });
+        return { ok: true, output, forwarded: true };
       }
     }
     const observeStatus = (result: RemoteCliResult) => {

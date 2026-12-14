@@ -112,3 +112,74 @@ it("keeps only scoped timings and safe categories in the shared support report",
   expect(report).toContain("fallback=scope");
   expect(report).not.toMatch(/Gcp|88|private|token=|abc|secret|terminal body/);
 });
+
+it("coalesces change notifications, ignores other hosts and catches up when visible again", async () => {
+  vi.useFakeTimers();
+  const { remote } = fixture();
+  const visible = { value: true };
+  let reads = 0;
+  const h = mountPanel({
+    initialStorage: { activeHost: "env:Gcp", followWorkspace: false },
+    requests: { "v1.snapshot": (p: { cachedOnly?: boolean }) => {
+      if (p.cachedOnly) return null;
+      reads++;
+      return remote("/app");
+    } },
+  });
+  const subscriptions: Array<{ dispose(): void }> = [];
+  try {
+    h.setup({ visible, subscriptions }); await h.flush(); h.Panel();
+    const change = () => h.emitEvent("v1.status.changed", { hostId: "env:Gcp" });
+    expect(reads).toBe(1);
+    h.emitEvent("v1.status.changed", { hostId: "env:Mini" });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(reads).toBe(1);
+    change(); change(); change();
+    await vi.advanceTimersByTimeAsync(180);
+    expect(reads).toBe(2);
+    visible.value = false; h.Panel(); change();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reads).toBe(2);
+    visible.value = true; h.Panel();
+    await vi.advanceTimersByTimeAsync(110);
+    expect(reads).toBe(3);
+    change();
+    subscriptions.forEach(s => s.dispose());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reads).toBe(3);
+  } finally { h.dispose(); }
+});
+
+it("renders the requested timeline before discovery without persisting a partial response", async () => {
+  const { remote } = fixture();
+  const root = "/private/checkout";
+  const snap = remote(root);
+  const display = { ...snap, pipelines: [{ ...snap.pipelines[0]!, worktreePath: root, branch: "fast-preview" }] };
+  const live = Promise.withResolvers<V1PanelSnapshot>();
+  let id: number | undefined;
+  const h = mountPanel({
+    initialStorage: { activeHost: "env:Gcp", followWorkspace: true },
+    requests: {
+      "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "one", repoRoot: root, worktreePath: root }),
+      "v1.snapshot": (p: { cachedOnly?: boolean; previewId?: number }) => {
+        if (p.cachedOnly) return null;
+        id = p.previewId;
+        return live.promise;
+      },
+    },
+  });
+  try {
+    h.setup(); await h.flush();
+    expect(id).toBeDefined();
+    h.emitEvent("v1.snapshot.preview", { id: id! - 1, preview: display });
+    expect(collectText(h.Panel())).not.toContain("fast-preview");
+    h.emitEvent("v1.snapshot.preview", { id, preview: { ...display, hostId: "env:Mini" } });
+    expect(collectText(h.Panel())).not.toContain("fast-preview");
+    h.emitEvent("v1.snapshot.preview", { id, preview: { ...display, policyPlaceholder: true, dataStale: true } });
+    expect(collectText(h.Panel())).toContain("fast-preview");
+    expect(h.pluginStore.get("panel.snapshot") ?? null).toBeNull();
+    live.resolve(snap); await h.flush();
+    expect(collectText(h.Panel())).not.toContain("fast-preview");
+    expect((h.pluginStore.get("panel.snapshot") as V1PanelSnapshot).repoRoot).toBe(root);
+  } finally { h.dispose(); }
+});

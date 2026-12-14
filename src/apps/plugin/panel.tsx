@@ -28,13 +28,13 @@ import {
   clearTransientReceipt, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, followWorkspaceAtom, guidanceBusyAtom,
-  guidanceCache, guidanceStateAtom, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
+  guidanceCache, guidanceStateAtom, hostCache, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
   modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
   normalizeSettingsTab, normalizeTab, noticeAtom, pendingActionAtom, pendingScopeAtom,
   pickerAtom, pingingAtom, quotasCache, quotasStateAtom, readDisplayedSnapshot,
-  refreshingAtom, resolveActiveScope, reviewingCaseIdAtom, scopedLoadingAtom, scopedMatches,
+  previewAtom, refreshingAtom, resolveActiveScope, reviewingCaseIdAtom, scopedLoadingAtom, scopedMatches,
   scopedPolicyAtom, scriptDemoIdAtom, scriptDemoOpenAtom, scriptTestStateAtom,
   selectedRepoAtom, selectedWorktreeAtom, seqs, settingsScopeAtom, settingsTabAtom,
   staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
@@ -79,13 +79,28 @@ export function setup(ctx: PanelContext): void {
       displayName: ev.displayName ?? null, branch: ev.branch ?? null,
     });
   });
+  const previewSub = plugin.on("v1.snapshot.preview", (payload) => {
+    const event = payload as { id: number; preview: V1PanelSnapshot } | null;
+    if (!event?.preview || event.id !== seqs.snapshot || !read(refreshingAtom) ||
+        event.preview.hostId !== curHost() || event.preview.repoRoot !== read(selectedRepoAtom)) return;
+    set(previewAtom, event);
+  });
+  const statusSub = plugin.on("v1.status.changed", (payload) => {
+    const id = (payload as { hostId?: unknown } | null)?.hostId;
+    if (typeof id !== "string" || id === "local") return;
+    const cached = hostCache.get(id);
+    if (cached) hostCache.set(id, { ...cached, liveAtMs: 0 });
+    if (id !== curHost()) return;
+    if (!isPanelVisible()) { timerRuntime.dirtyHost = id; return; }
+    scheduleRemoteAgentRefresh(id, true);
+  });
   const agentSub = plugin.on("v1.agentStatus.changed", (payload) => {
     const activeHostId = payload && typeof payload === "object" && typeof (payload as { activeHostId?: unknown }).activeHostId === "string"
       ? (payload as { activeHostId: string }).activeHostId
       : undefined;
     scheduleRemoteAgentRefresh(activeHostId);
   });
-  ctx.subscriptions.push(snapSub, hostSub, agentSub, { dispose: () => { clearAllTimers(); timerRuntime.panelVisibleAtom = null; } });
+  ctx.subscriptions.push(snapSub, hostSub, agentSub, statusSub, previewSub, { dispose: () => { clearAllTimers(); timerRuntime.panelVisibleAtom = null; } });
   void initPanel();
 }
 
@@ -254,6 +269,10 @@ export default function Panel() {
   const quotaInstalledAgents = qState.hostId === hostId ? qState.installedAgents : (quotasCache.get(hostId)?.installedAgents ?? []);
   const leasePresets = getLeaseTtlPresets(locale);
   const lastTimelineSync = snap?.timelineSyncedAt && Number.isFinite(Date.parse(snap.timelineSyncedAt)) ? snap.timelineSyncedAt : snap?.lastSuccessAt;
+  const early = read(previewAtom);
+  const timelinePreview = !snap && isRefreshing && early?.id === seqs.snapshot && early.preview.hostId === hostId &&
+    early.preview.repoRoot === repoPath && normalizeListScope(read(listScopeAtom)) === "worktree" &&
+    !selectedWtPath && activeWt?.hostId === hostId && activeWt.path === repoPath ? early.preview : null;
   const previewTargetWt = selectedWtPath || (activeWtSummary?.hostId === hostId ? activeWtSummary.path : (snap?.repoRoot ?? null));
   const previewKey = previewTargetWt ? `${hostId}::${normalizeWorktreePath(previewTargetWt)}` : "";
   const emptyPreviewState = read(emptyPreviewAtom);
@@ -417,10 +436,10 @@ export default function Panel() {
           </Stack>
         ) : (
           <TimelineView
-            snap={snap} isLoading={isLoading} hostId={hostId} hostLabel={hostLabel} scope={normalizeListScope(read(listScopeAtom))}
-            activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={read(expandedStepAtom)}
-            jumpingStepKey={read(jumpingStepKeyAtom)} reviewingCaseId={read(reviewingCaseIdAtom)} models={models} isStaleSnapshot={isStaleSnapshot}
-            hideInlineStale={persistentNotice?.kind === "stale"}
+            snap={snap ?? timelinePreview} isLoading={isLoading && !timelinePreview} hostId={hostId} hostLabel={hostLabel} scope={normalizeListScope(read(listScopeAtom))}
+            activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={timelinePreview ? null : read(expandedStepAtom)}
+            jumpingStepKey={read(jumpingStepKeyAtom)} reviewingCaseId={read(reviewingCaseIdAtom)} models={models} isStaleSnapshot={Boolean(timelinePreview) || isStaleSnapshot}
+            hideInlineStale={Boolean(timelinePreview) || persistentNotice?.kind === "stale"}
             suppressAccentPrimary={hasAnyAccentPrimary}
             lastSuccessClock={lastTimelineSync ? formatClockTime(lastTimelineSync, locale) : null}
             emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
