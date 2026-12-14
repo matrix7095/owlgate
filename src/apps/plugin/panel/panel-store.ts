@@ -46,7 +46,7 @@ export const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000;
 export const VISIBLE_KEEPALIVE_MS = 60_000, VISIBLE_REMOTE_TIMELINE_POLL_MS = 15_000;
 export const RUNNING_LOCAL_POLL_MS = 5_000, RUNNING_REMOTE_POLL_MS = 8_000;
 export const REMOTE_AGENT_DEBOUNCE_MS = 1_500, REMOTE_AGENT_MIN_INTERVAL_MS = 6_000;
-export const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA_TTL_MS = 120_000, STALE_RED_BANNER_MS = 60_000;
+export const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA_TTL_MS = 120_000;
 export const SNAPSHOT_FRESHNESS_TTL_MS = 45_000, LOADING_INDICATOR_DELAY_MS = 150, AUTO_FOLLOW_DEBOUNCE_MS = 600;
 const PANEL_HOST_CACHE_MAX = 6, PANEL_SCOPED_POLICY_CACHE_MAX = 16;
 
@@ -83,7 +83,6 @@ export const loadingAtom = atom<boolean>(false);
 export const refreshingAtom = atom<boolean>(false);
 export const staleSnapshotAtom = atom<boolean>(false);
 export const liveSnapshotAtom = atom<boolean>(false);
-export const staleClockTickAtom = atom<number>(0);
 export const delegationClockTickAtom = atom<number>(0);
 export const lastFetchErrorAtom = atom<string | null>(null);
 export const pendingActionAtom = atom<string | null>(null);
@@ -177,7 +176,7 @@ export const cliAutoUpdateTrack = mkSwitchTrack<boolean>();
 export const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 export const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
-export type TimerKey = "stale" | "loading" | "autoFollow" | "keepAlive" | "agentRefresh" | "delegationTick";
+export type TimerKey = "loading" | "autoFollow" | "keepAlive" | "agentRefresh" | "delegationTick";
 export const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 export const timerRuntime = {
   pendingAutoFollowRefresh: null as { readonly hostId: string; readonly switchSeq: number; repoRoot: string | null; readonly silent: boolean; awaitingCache: boolean } | null,
@@ -209,7 +208,8 @@ export function setTimer(key: TimerKey, fn: () => void, ms: number, interval = f
 export const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); timerRuntime.pendingAutoFollowRefresh = null; };
 export const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); timerRuntime.agentRefreshDeferred = false; };
 export const clearAllTimers = () => {
-  clearTimer("stale"); clearTimer("loading"); clearAutoFollowRefresh();
+  ++seqs.snapshot; ++seqs.hostSwitch; ++seqs.hostSwitchApplied; ++seqs.workspaceLookup; ++seqs.scoped; ++seqs.diag;
+  clearTimer("loading"); clearAutoFollowRefresh();
   clearTimer("keepAlive"); clearRemoteAgentRefresh(); clearTimer("delegationTick");
   timerRuntime.lastRemoteRefreshAtMs = 0; timerRuntime.snapshotReceivedAtMs = 0; timerRuntime.emptyPreviewInFlightKey = "";
 };
@@ -265,6 +265,7 @@ export function syncKeepAliveTimer(visible: boolean): void {
   const desiredMs = !visible ? null : (() => {
     const host = curHost(), snapshot = readDisplayedSnapshot(), running = hasRunningPipeline(snapshot, host);
     if (host === "local") return running ? RUNNING_LOCAL_POLL_MS : null;
+    if (read(staleSnapshotAtom) || read(lastFetchErrorAtom)) return 10_000;
     if (running && snapshot?.statusSessionMs !== undefined && !snapshot.dataStale) {
       if (snapshot.statusSessionMs < 1_000) return 2_000;
       if (snapshot.statusSessionMs < 3_500) return 4_000;
@@ -393,13 +394,6 @@ export function scheduleDelegationCountdownTick(snap: V1PanelSnapshot | null, is
   }, waitMs);
 }
 
-export function scheduleStaleDeadline(snap: V1PanelSnapshot | null, isStale: boolean): void {
-  clearTimer("stale");
-  if (!snap || !isStale) return;
-  const sinceMs = parseSnapMs(snap);
-  const waitMs = Number.isFinite(sinceMs) ? sinceMs + STALE_RED_BANNER_MS - Date.now() + 50 : 0;
-  if (waitMs > 0) setTimer("stale", () => set(staleClockTickAtom, read(staleClockTickAtom) + 1), waitMs);
-}
 
 export function resolveActiveScope(rawScope: string, snap: V1PanelSnapshot | null, hostId: string, hostChanged: boolean) {
   const draft = read(draftAtom);

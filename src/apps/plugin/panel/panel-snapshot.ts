@@ -13,11 +13,12 @@ import {
   isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy, parseSnapMs,
   pauseTrack, pendingScopeAtom, readDisplayedSnapshot, rememberScopedPolicy,
-  resolveActiveScope, scheduleDelegationCountdownTick, scheduleStaleDeadline, scopedLoadingAtom, scopedMatches,
+  resolveActiveScope, scheduleDelegationCountdownTick, scopedLoadingAtom, scopedMatches,
   scopedPolicyAtom, scopedPolicyCacheAtom, selectedRepoAtom, settingsScopeAtom,
   staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
   syncKeepAliveTimer, timerRuntime, worktreeBadgeTrack, writeSnapshotAtoms,
 } from "./panel-store.js";
+import { traceSwitch } from "./sync-trace.js";
 import { canonicalizeScopeKey, GLOBAL_SCOPE, sameScopePath } from "./policy-draft.js";
 
 export function applySnapshot(
@@ -61,6 +62,7 @@ export function applySnapshot(
     }
   }
   const prevCache = hostCache.get(nextHost);
+  if (opts.fromCache) traceSwitch(nextHost, `display source=${opts.fromWorkerCache ? "worker" : "panel"} pruned=${isPruned} stale=${isStale} ageMs=${Number.isFinite(parsedSnapAtMs) ? Date.now() - parsedSnapAtMs : "-"}`);
   if (!isOverlaySnap) {
     if (!opts.fromCache && snapIsValid && !isPruned) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
     else if (!prevCache || prevCache.liveAtMs === null) {
@@ -78,10 +80,9 @@ export function applySnapshot(
   else { set(displayOverlaySnapshotAtom, null); writeSnapshotAtoms(effectiveNext); }
   set(staleSnapshotAtom, isStale);
   set(liveSnapshotAtom, !isStale && !isPruned && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
-  if (!isStale) set(lastFetchErrorAtom, null);
+  if (!opts.fromCache || !isStale) set(lastFetchErrorAtom, null);
   timerRuntime.snapshotReceivedAtMs = Date.now();
   scheduleDelegationCountdownTick(effectiveNext, isStale);
-  scheduleStaleDeadline(effectiveNext, isStale);
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);

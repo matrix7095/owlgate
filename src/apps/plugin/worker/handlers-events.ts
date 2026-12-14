@@ -282,11 +282,17 @@ export function registerNavigationAndEventHandlers(ctx: WorkerContext): void {
     if (ctx.state.workerDisposed) return;
     const ev = isObj(raw) ? (raw as Partial<OrcaWorkspaceChangedEvent>) : null;
     if (ev && "context" in ev) ctx.state.lastFocusedWorkspaceId = nonEmptyStr(ev.context?.workspaceId);
-    const seq = ++ctx.state.workspaceChangedSeq;
+    const seq = ++ctx.state.workspaceChangedSeq, startedAt = ctx.nowFn();
     await ctx.hosts.refreshWorkspaceIndex();
     if (ctx.state.workerDisposed || seq !== ctx.state.workspaceChangedSeq) return;
     const wsHost = await ctx.hosts.resolveActiveWorkspaceHost({ skipWorkspaceListRefresh: true });
     if (ctx.state.workerDisposed || seq !== ctx.state.workspaceChangedSeq) return;
+    const hostId = wsHost.hostId ?? ctx.state.activeHostId;
+    ctx.storage.logDiag({
+      level: wsHost.unresolved ? "warn" : "info", event: "workspace.changed", hostId,
+      durationMs: ctx.nowFn() - startedAt,
+      detail: `seq=${seq} resolved=${!wsHost.unresolved} hostChanged=${hostId !== ctx.state.activeHostId} repoChanged=${Boolean(wsHost.repoRoot && ctx.selectedRepoByHost.get(hostId) !== wsHost.repoRoot)}`,
+    });
     if (wsHost.workspaceId) ctx.state.lastFocusedWorkspaceId = wsHost.workspaceId;
     if (wsHost.hostId === "local") { ctx.state.localWorkspaceSeq += 1; ctx.bumpLocalFetchSeq(); }
     if (wsHost.hostId && wsHost.repoRoot) { ctx.activeWorkspaceByHost.set(wsHost.hostId, wsHost.repoRoot); ctx.selectedRepoByHost.set(wsHost.hostId, wsHost.repoRoot); }

@@ -2,7 +2,7 @@ export interface DiagnosticLogEntry {
   readonly at: string; readonly level: "info" | "warn" | "error"; readonly source: "worker" | "panel";
   readonly event: string; readonly hostId?: string; readonly durationMs?: number; readonly detail: string;
 }
-export type RemoteTransportKind = "host_api" | "in_process" | "orca_subprocess";
+export type RemoteTransportKind = "host_api" | "forward" | "in_process" | "orca_subprocess";
 export interface RemoteTimingSample {
   readonly durationMs: number; readonly spawns: number | null; readonly ok: boolean;
   readonly atMs: number; readonly error?: string; readonly transport?: RemoteTransportKind;
@@ -80,22 +80,36 @@ export class DiagnosticRingBuffer {
   clearHost(hostId: string): void { this.entries = this.entries.filter((e) => Boolean(e.hostId && e.hostId !== hostId)); }
 }
 
+export function diagnosticDetail(raw: string): string {
+  const detail = sanitizeLogDetail(raw);
+  const fields = detail.match(/\b(?:stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [];
+  const labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [];
+  const reason = /timed?\s*out|timeout|超时/i.test(detail) ? "timeout"
+    : /unreachable|offline|unavailable|不可达|离线/i.test(detail) ? "unavailable"
+      : /permission denied|access denied|拒绝访问/i.test(detail) ? "permission" : null;
+  return [...new Set([...labels, ...fields, ...(reason ? [`reason=${reason}`] : [])])].join(" ") || "-";
+}
+
 export function formatDiagnosticReport(meta: {
   readonly generatedAt: string; readonly pluginVersion: string; readonly platform: string; readonly nodeVersion: string;
-  readonly activeHostId: string; readonly cliVersion: string | null; readonly localCliPath?: string | null;
-  readonly connection?: string | null; readonly hostsSummary: string; readonly entries: readonly DiagnosticLogEntry[];
+  readonly activeHostId: string; readonly cliVersion: string | null;
+  readonly lastSuccessAt?: string | null; readonly stale?: boolean; readonly retryMs?: number;
+  readonly entries: readonly DiagnosticLogEntry[];
 }): string {
-  const lines = meta.entries.map((e) => {
-    const ctx = [e.hostId, e.durationMs !== undefined ? `${e.durationMs}ms` : undefined].filter(Boolean);
-    return `${e.at} [${e.level.toUpperCase().padEnd(5, " ")}] [${e.source}] ${e.event}${ctx.length ? ` (${ctx.join(", ")})` : ""}: ${sanitizeLogDetail(e.detail)}`;
+  const items = meta.entries.filter((e) => !e.hostId || e.hostId === meta.activeHostId);
+  const reads = items.filter((e) => e.event === "remote.exec" && e.detail.startsWith("cmd=status"));
+  const durations = reads.filter((e) => e.level === "info" && e.durationMs != null).map((e) => e.durationMs!);
+  const lines = [...items].reverse().map((e) => {
+    const ms = e.durationMs == null ? "" : ` ${e.durationMs}ms`;
+    return `${e.at} [${e.level.toUpperCase()}] [${e.source}] ${e.event}${ms} ${diagnosticDetail(e.detail)}`;
   });
+  const host = /^[\w.:-]{1,80}$/.test(meta.activeHostId) ? redactSecrets(meta.activeHostId) : "[host]";
   return [
     "=== OwlGate Diagnostics ===", `Generated: ${meta.generatedAt}`, `Plugin: v${meta.pluginVersion}`,
-    `Runtime: ${meta.platform} (Node ${meta.nodeVersion})`, `Active Host: ${meta.activeHostId} (CLI=${meta.cliVersion ?? "unknown"})`,
-    `Hosts: ${redactSecrets(meta.hostsSummary || "none")}`,
-    ...(meta.localCliPath ? [`CLI Path: ${redactSecrets(meta.localCliPath)}`] : []),
-    ...(meta.connection ? [`Connection: ${redactSecrets(meta.connection)}`] : []),
-    "", `--- Events (${meta.entries.length}) ---`, ...(lines.length > 0 ? lines : ["(no events recorded)"]), "",
+    `Runtime: ${meta.platform} (Node ${meta.nodeVersion})`, `Active Host: ${host} (CLI=${meta.cliVersion ?? "unknown"})`,
+    `Last successful sync: ${meta.lastSuccessAt ?? "unknown"} stale=${meta.stale ?? "unknown"} retryMs=${meta.retryMs ?? 0}`,
+    `Status reads: ${reads.length} failed=${reads.filter((e) => e.level !== "info").length} medianMs=${computeMedianMs(durations) ?? "-"}`,
+    "", `--- Events (${items.length}, newest first) ---`, ...(lines.length > 0 ? lines : ["(no events recorded)"]), "",
   ].join("\n");
 }
 
