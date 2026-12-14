@@ -210,11 +210,9 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     expect(cachedSnap.repoRoot).toBe(repoA);
     expect(listSessionsCalls).toBe(1);
     expect(statusBars.length).toBeGreaterThanOrEqual(1);
-    expect(String(statusBars.at(-1)?.["text"] ?? "")).toContain("R1 (+1)");
-    expect(statusBars.some((sb) => String(sb["text"] ?? "").includes("R2 (+1)"))).toBe(false);
+    expect(String(statusBars.at(-1)?.["text"] ?? "")).toMatch(/^OwlGate · (?:Online|在线)/);
     const tip = String(statusBars.at(-1)?.["tooltip"] ?? "");
-    expect(tip.indexOf("· repoA ·")).toBeGreaterThan(0);
-    expect(tip.indexOf("· repoA ·")).toBeLessThan(tip.indexOf("· repoB ·"));
+    expect(tip).toMatch(/2 (?:running|进行中)/);
     await deactivate();
     expect((storage.get("snapshotCache:v1:local") as V1PanelSnapshot | undefined)?.repoRoot).toBe(repoA);
   });

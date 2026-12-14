@@ -56,6 +56,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       diagFlushTimer: null,
       agentStatusTimer: null,
       wsIndexRefreshTimer: null,
+      statusBarTickTimer: null,
       localAgentsCache: null,
       cacheHydratePromise: null,
       latestRemoteVersion: null,
@@ -174,6 +175,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     activeWorkerCleanups.add(async () => {
       if (state.agentStatusTimer !== null) { clearTimeout(state.agentStatusTimer); state.agentStatusTimer = null; }
       if (state.wsIndexRefreshTimer !== null) { clearTimeout(state.wsIndexRefreshTimer); state.wsIndexRefreshTimer = null; }
+      if (state.statusBarTickTimer !== null) { clearTimeout(state.statusBarTickTimer); state.statusBarTickTimer = null; }
       for (const timer of ctx.remoteBgRefreshTimers.values()) clearTimeout(timer);
       ctx.remoteBgRefreshTimers.clear();
       ctx.pendingRemoteBgRefreshHosts.clear();
