@@ -11,13 +11,14 @@ import {
   loadPolicy, parsePolicyOverlayFile,
 } from "../../../adapters/fs/policy.js";
 import { findRedundantRepoOverrides } from "../../../adapters/fs/policy-writer.js";
+import { readAntigravityActiveModel } from "../../../adapters/fs/antigravity-model.js";
 import { LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch,
   resolveHeadSha, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
 } from "../../../adapters/git/index.js";
 import { deriveRetryRequestUUID, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
-import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { parseRoundResultJson } from "../../../kernel/case-summary.js";
 import { canFallbackToCachedCatalog, classifyCatalogProbeError, formatCatalogFailureShort } from "../../../kernel/model-catalog.js";
 import { isSupportedGateAgent } from "../../../kernel/model-family.js";
@@ -392,6 +393,37 @@ export async function teardownAndDrainWorker(
   }
 }
 
+const RECOVERED_ORPHAN_STOP_TIMEOUT_MS = 3_000;
+
+async function withBoundedTimeout(task: Promise<unknown>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) { await task.catch(() => {}); return; }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      task.catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function stopRecoveredInterruptedWorkers(
+  orca: Pick<OrcaPort, "workerStop" | "workerRelease">,
+  recovered: readonly RecoveredInterruptedRound[],
+  timeoutMs = RECOVERED_ORPHAN_STOP_TIMEOUT_MS,
+): Promise<void> {
+  const dispatchIds = [...new Set(recovered.map((r) => r.orcaDispatchId?.trim() ?? "").filter(Boolean))];
+  if (dispatchIds.length === 0) return;
+  await Promise.allSettled(dispatchIds.map(async (dispatchId) => {
+    if (orca.workerStop) await withBoundedTimeout(orca.workerStop({ dispatchId }), timeoutMs);
+    if (orca.workerRelease) await withBoundedTimeout(orca.workerRelease({ dispatchId }), timeoutMs);
+  }));
+}
+
 export async function closeCaseTerminals(store: SqliteV1Store, orca: OrcaPort, caseId: string, extraDispatchIds: readonly string[] = []): Promise<void> {
   const byHandle = new Map<string, RoundRecord[]>();
   let lastHandle: string | undefined;
@@ -531,6 +563,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
   mkdirSync(input.roundDir, { recursive: true });
   const specPath = join(input.roundDir, "spec.md"), conclusionPath = join(input.roundDir, "conclusion.json");
   let activeTerminal = input.initialTerminal ?? null, activeRunId = input.initialRunId, sessionId = input.initialSessionId ?? null;
+  let workerWorktreePath: string | null = null;
   let retryCount = 0, retryErrors: readonly string[] | undefined;
   const ownedDispatchIds: string[] = [];
   const label = input.workerLabel ?? "reviewer";
@@ -569,7 +602,9 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
     }
     const dispatchId = startRes.dispatchId;
     if (!ownedDispatchIds.includes(dispatchId)) ownedDispatchIds.push(dispatchId);
-    sessionId = (await resolveProviderSessionIdForTerminal(input.orca, activeTerminal)) ?? sessionId;
+    const termMeta = await inspectWorkerTerminal(input.orca, activeTerminal);
+    sessionId = termMeta.sessionId ?? sessionId;
+    if (termMeta.worktreePath) workerWorktreePath = termMeta.worktreePath;
     const roundRecord = makeRoundRecord({
       caseId: input.caseId, round: input.round, headSha: input.headSha, trigger: input.trigger, ruleIndex: input.ruleIndex,
       reason: input.reason, agent: input.pick.agent, model: input.pick.model, effort: input.pick.effort, family: input.pick.family,
@@ -598,7 +633,7 @@ export async function runWorkerSessionLoop<TConclusion>(input: {
       checkTamper: input.checkTamper, timeoutMs, pollIntervalMs: input.pollIntervalMs,
     }).finally(async () => { process.off("exit", onExit); controller.abort(); await watcher; });
     if (poll.kind === "settled") await drain();
-    const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord);
+    const resolvedFromTranscript = resolveProviderSessionIdForRound(input.repoRoot, input.store, input.caseId, roundRecord, workerWorktreePath);
     if (resolvedFromTranscript && resolvedFromTranscript !== sessionId) sessionId = resolvedFromTranscript;
     const settledRoundRecord: RoundRecord = sessionId !== roundRecord.sessionId ? { ...roundRecord, sessionId } : roundRecord;
     const base: SessionBase = { terminalHandle: activeTerminal, roundRecord: settledRoundRecord, dispatchId, ownedDispatchIds: [...ownedDispatchIds], runId: activeRunId };
@@ -665,29 +700,63 @@ export async function pollWorkerUntilDone(input: {
   return { kind: "timeout" };
 }
 
-export async function resolveProviderSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
+async function inspectWorkerTerminal(
+  orca: OrcaPort,
+  terminalHandle: string,
+): Promise<{ readonly sessionId: string | null; readonly worktreePath: string | null }> {
   try {
     const sessionId = parseOrcaSessionHandle(terminalHandle);
     if (sessionId) {
       const matched = (await orca.listAgents("current")).find((a) => matchesOrcaSessionAgent(a, sessionId));
-      return matched?.sessionId ?? null;
+      return { sessionId: matched?.sessionId ?? null, worktreePath: null };
     }
     const info = await orca.showTerminal(terminalHandle);
-    if (!info?.paneKey) return null;
+    const worktreePath = info?.worktreePath?.trim() || null;
+    if (!info?.paneKey) return { sessionId: null, worktreePath };
     const matched = (await orca.listAgents("current")).find((a) => a.paneKey === info.paneKey);
-    return matched?.sessionId ?? null;
-  } catch { return null; }
+    return { sessionId: matched?.sessionId ?? null, worktreePath };
+  } catch { return { sessionId: null, worktreePath: null }; }
 }
 
-function resolveProviderSessionIdForRound(
-  repoRoot: string, store: SqliteV1Store, caseId: string, currentRound: RoundRecord,
+export async function resolveProviderSessionIdForTerminal(orca: OrcaPort, terminalHandle: string): Promise<string | null> {
+  return (await inspectWorkerTerminal(orca, terminalHandle)).sessionId;
+}
+
+export function resolveProviderSessionIdForRound(
+  repoRoot: string,
+  store: SqliteV1Store,
+  caseId: string,
+  currentRound: RoundRecord,
+  workerWorktreePath?: string | null,
+  resolver: LocalTranscriptTokenResolver = new LocalTranscriptTokenResolver(),
 ): string | null {
   try {
     const priorRounds = store.listRounds(caseId).filter((r) => r.round !== currentRound.round);
     const probeRound: RoundRecord = { ...currentRound, endedAt: currentRound.endedAt ?? new Date().toISOString() };
-    const res = new LocalTranscriptTokenResolver().resolveCaseRoundTranscripts(repoRoot, [...priorRounds, probeRound]);
-    return res.roundSessionIds[res.roundSessionIds.length - 1] ?? null;
+    const rounds = [...priorRounds, probeRound];
+    const primary = resolver.resolveCaseRoundTranscripts(repoRoot, rounds);
+    const primarySid = primary.roundSessionIds[primary.roundSessionIds.length - 1] ?? null;
+    if (primarySid) return primarySid;
+    const altWt = workerWorktreePath?.trim();
+    if (altWt && normalizeWorktreePath(altWt) !== normalizeWorktreePath(repoRoot)) {
+      const fallback = resolver.resolveCaseRoundTranscripts(altWt, rounds);
+      return fallback.roundSessionIds[fallback.roundSessionIds.length - 1] ?? null;
+    }
+    return null;
   } catch { return null; }
+}
+
+function detectDirectCallerAgent(env: Readonly<Record<string, string | undefined>>): string | null {
+  if (env["ANTIGRAVITY_AGENT"] === "1") return "antigravity";
+  if (env["CLAUDECODE"] === "1" || env["CLAUDE_CODE_ENTRYPOINT"]?.trim()) return "claude";
+  if (env["CODEX_THREAD_ID"]?.trim() || env["CODEX_CI"]?.trim()) return "codex";
+  return null;
+}
+
+function hasAntigravityEnvContext(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env["ANTIGRAVITY_AGENT"] === "1"
+    || Boolean(env["ANTIGRAVITY_CONVERSATION_ID"]?.trim())
+    || Boolean(env["ANTIGRAVITY_APP_DATA_DIR"]?.trim());
 }
 
 export async function resolveAuthor(
@@ -697,11 +766,12 @@ export async function resolveAuthor(
   const explicitSessionId = parseOrcaSessionHandle(explicit);
   const envHandle = env["ORCA_TERMINAL_HANDLE"]?.trim() || undefined;
   const envPane = env["ORCA_PANE_KEY"]?.trim() || undefined;
+  const envWorktreeId = !explicit ? (env["ORCA_WORKTREE_ID"]?.trim() || undefined) : undefined;
   const envSessionId = !explicit && !envPane && !envHandle
     ? parseOrcaSessionHandle(formatOrcaSessionHandle(env["ORCA_AGENT_SESSION_ID"]))
     : null;
   const callerSessionId = explicitSessionId ?? envSessionId;
-  let callerPane = explicit ? undefined : envPane, targetWorktree = "current";
+  let callerPane = explicit ? undefined : envPane, targetWorktree = envWorktreeId ?? "current";
   const lookupHandle = callerSessionId ? undefined : (explicit ?? (!callerPane ? envHandle : undefined));
   if (lookupHandle) {
     try {
@@ -711,14 +781,24 @@ export async function resolveAuthor(
     } catch { callerPane = undefined; }
   }
   if (explicit && !callerSessionId && !callerPane) return { authorAgent: null, authorFamily: null };
-  let agents: readonly OrcaWorktreeAgent[] = [];
-  try { agents = ctx.orca?.listAgents ? await ctx.orca.listAgents(targetWorktree) : listOrcaWorktreeAgents(targetWorktree); } catch {}
+  const queryAgents = async (wt: string): Promise<readonly OrcaWorktreeAgent[]> => {
+    try { return ctx.orca?.listAgents ? await ctx.orca.listAgents(wt) : listOrcaWorktreeAgents(wt); }
+    catch { return []; }
+  };
+  let agents = await queryAgents(targetWorktree);
+  if (agents.length === 0 && targetWorktree !== "current") {
+    agents = await queryAgents("current");
+  }
   const hasCallerIdentity = Boolean(explicit || envPane || envHandle || callerSessionId);
   const matched = callerSessionId
     ? agents.find((a) => matchesOrcaSessionAgent(a, callerSessionId))
     : hasCallerIdentity
       ? (callerPane ? agents.find((a) => a.paneKey === callerPane) : undefined)
       : (agents.find((a) => a.state === "working") ?? agents[0]);
-  const authorAgent = matched?.agent ?? null;
-  return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, matched?.model ?? null) };
+  const authorAgent = matched?.agent ?? (!explicit ? detectDirectCallerAgent(env) : null);
+  let authorModel = matched?.model ?? null;
+  if (!authorModel && !explicit && authorAgent === "antigravity" && hasAntigravityEnvContext(env)) {
+    authorModel = readAntigravityActiveModel(env);
+  }
+  return { authorAgent, authorFamily: inferAuthorFamily(authorAgent, authorModel) };
 }

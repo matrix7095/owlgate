@@ -258,13 +258,24 @@ export class LocalTranscriptTokenResolver {
     if (needles.length === 0) return null;
     const minMs = startMs - 120_000;
     const maxCreatedMs = Number.isFinite(endMs) ? endMs + 120_000 : Number.POSITIVE_INFINITY;
+    const targetMtimeMs = Number.isFinite(endMs) ? endMs : startMs;
     for (const force of [false, true]) {
       const scanState: DirScanState = { force, usedCache: false };
-      const candidates = this.listAgyBrainDirs(scanState)
-        .filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs)
+      const allActive = this.listAgyBrainDirs(scanState)
+        .filter((d) => d.mtimeMs >= minMs && d.createdMs <= maxCreatedMs);
+      const primary = allActive
+        .filter((d) => d.createdMs >= minMs)
         .sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs))
         .slice(0, AGY_MAX_DIRS);
-      for (const c of candidates) {
+      for (const c of primary) {
+        const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+        if (needles.some((n) => prefix.includes(n))) return c.convId;
+      }
+      const reused = allActive
+        .filter((d) => d.createdMs < minMs)
+        .sort((a, b) => Math.abs(a.mtimeMs - targetMtimeMs) - Math.abs(b.mtimeMs - targetMtimeMs))
+        .slice(0, AGY_MAX_DIRS);
+      for (const c of reused) {
         const prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
         if (needles.some((n) => prefix.includes(n))) return c.convId;
       }

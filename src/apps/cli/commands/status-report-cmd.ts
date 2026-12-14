@@ -2,13 +2,14 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { computePolicyFileHash, loadPolicy, parsePolicyOverlayFile, resolveEffectiveRepoPolicyPath, resolveGlobalPolicyPath } from "../../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
-import { LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
+import { getSharedTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import {
   getMergeBase, inspectCheckoutRoots, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultBranchAndTarget,
   resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
 } from "../../../adapters/git/index.js";
 import type { CaseRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
+import { normalizeWorktreePathKey } from "../../shared/pipeline-compact.js";
 import {
   buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
@@ -100,7 +101,7 @@ export function handleV1Status(
     }
 
     const history = store.readStatusHistory(repoFilter);
-    const tokenResolver = new LocalTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined);
+    const tokenResolver = getSharedTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined, ctx.env);
     const checkoutRootsCache = new Map<string, ReturnType<typeof inspectCheckoutRoots>>();
     const cachedCheckoutRoots = (wt: string) => {
       let hit = checkoutRootsCache.get(wt);
@@ -110,7 +111,9 @@ export function handleV1Status(
       }
       return hit;
     };
-    const { pipelineInputs, reviewers, oracles } = buildStatusRows(history, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary);
+    const { pipelineInputs, reviewers, oracles } = buildStatusRows(
+      history, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary, compact ? { skipTokens: true } : undefined,
+    );
 
     const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
     const loadedForDelegation = targetRootForPolicy
@@ -143,7 +146,16 @@ export function handleV1Status(
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
     if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
     const rawPipelines = buildWorktreePipelines(pipelineInputs);
-    const pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
+    let pipelines: ReturnType<typeof buildWorktreePipelines>;
+    if (compact) {
+      const skeleton = compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot });
+      const keptWtKeys = new Set(skeleton.map((p) => normalizeWorktreePathKey(p.worktreePath)));
+      const keptHistory = history.filter(({ c }) => keptWtKeys.has(normalizeWorktreePathKey(c.worktreePath)));
+      const { pipelineInputs: hydratedInputs } = buildStatusRows(keptHistory, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary);
+      pipelines = compactWorktreePipelines(buildWorktreePipelines(hydratedInputs), { activeRepoRoot: resolvedRepoRoot });
+    } else {
+      pipelines = rawPipelines;
+    }
     const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
     const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
     const entries30d = store.readReviewerCasesHistory({ sinceIso: since30d });

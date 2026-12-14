@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadL2RulesFromYaml, PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { clearDelegationProbeCache } from "../../src/adapters/probe/index.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -154,6 +154,7 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
       "utf8",
     );
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath };
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-12-14T12:00:00Z") });
 
     try {
       // Inside quiet_window: initially resting.
@@ -263,6 +264,7 @@ describe("Delegation audit regression fixes (Defects 1-7)", () => {
         store.close();
       }
     } finally {
+      vi.useRealTimers();
       clearDelegationProbeCache();
       rmSync(repoDir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

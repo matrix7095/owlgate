@@ -36,12 +36,16 @@ function sumPiUsageObj(u: unknown): number {
   const parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] === "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
   return parts > 0 ? Math.round(parts) : 0;
 }
-function sumJsonlUsageById(filePath: string, extract: (parsed: Record<string, unknown>) => { readonly id: string | null; readonly tokens: number } | null): number | null {
+function sumJsonlUsageById(
+  filePath: string,
+  extract: (parsed: Record<string, unknown>) => { readonly id: string | null; readonly tokens: number } | null,
+  lineFilter?: (line: string) => boolean,
+): number | null {
   try {
     const byId = new Map<string, number>();
     let total = 0;
     for (const line of readFileSync(filePath, "utf8").split("\n")) {
-      if (!line.includes('"usage"')) continue;
+      if (!line.includes('"usage"') || (lineFilter && !lineFilter(line))) continue;
       let parsed: Record<string, unknown>;
       try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
       const entry = extract(parsed);
@@ -67,7 +71,7 @@ export function parseClaudeUsageTokens(filePath: string): number | null {
     if (!u) return null;
     const tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] === "number" ? u[k] : 0), 0);
     return tokens > 0 ? { id: typeof msg?.id === "string" && msg.id ? msg.id : null, tokens } : null;
-  });
+  }, (line) => line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"'));
 }
 export function parseCodexUsageTokens(filePath: string, size: number): number | null {
   try {

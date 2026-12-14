@@ -7,7 +7,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { isCommitAncestor, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
-import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store, type RecoveredInterruptedRound } from "../../../adapters/sqlite/store.js";
 import { isOrcaSessionHandle, resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { decide, resolveReviewConfig } from "../../../kernel/policy.js";
 import { DEFAULT_WORKER_LIVENESS_MARGIN_MS, stepReviewLoop, type ReviewState } from "../../../kernel/review-loop.js";
@@ -33,7 +33,7 @@ import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
   discoverAvailableModels, resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
   makeRoundRecord, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveModelCatalogStateDir, resolveOrcaPort, resolvePolicyDiffForRange,
-  resolveReviewBaseDetails, runWorkerSessionLoop, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, writeCommitStatusSafe,
+  resolveReviewBaseDetails, runWorkerSessionLoop, stopRecoveredInterruptedWorkers, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, writeCommitStatusSafe,
 } from "./review-helpers.js";
 
 export interface ReviewCommandResult { readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string; }
@@ -101,13 +101,19 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
   const { repoRoot, worktreePath, repo, branch } = repoCtx;
   const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
   let lazyStore = null as SqliteV1Store | null, storeRecovered = false;
+  const recoveredOrphans: RecoveredInterruptedRound[] = [];
   const getStore = (): SqliteV1Store => (lazyStore ??= new SqliteV1Store(dbPath));
   const ensureRecoveredStore = (): SqliteV1Store => {
     const s = getStore();
-    if (!storeRecovered) { s.recoverInterruptedCases(); storeRecovered = true; }
+    if (!storeRecovered) {
+      recoveredOrphans.push(...s.recoverInterruptedCases());
+      storeRecovered = true;
+    }
     return s;
   };
   const { orca, isFake } = resolveOrcaPort(ctx, repoRoot);
+  const flushRecoveredOrphans = (): Promise<void> =>
+    recoveredOrphans.length > 0 ? stopRecoveredInterruptedWorkers(orca, recoveredOrphans.splice(0)) : Promise.resolve();
   let forgePromise: Promise<ForgePort> | null = null;
   const getForge = (): Promise<ForgePort> => (forgePromise ??= resolveForgeSafe(ctx, repoRoot));
   const cliVersion = ctx.cliVersion ?? null;
@@ -256,6 +262,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     if (!canDispatch) return failReview("NO_ORCA_TERMINAL", ORCA_TERMINAL_REQUIRED_MSG, 2);
 
     const store = ensureRecoveredStore();
+    await flushRecoveredOrphans();
     if (latestBranchCase?.status === "block" && !reusableCase) await closeCaseTerminals(store, orca, latestBranchCase.caseId);
     progress(`Checking models for ${changedPaths.length} changed file(s) at ${headSha.slice(0, 7)}`);
     const [discovery, { authorAgent, authorFamily }] = await Promise.all([
@@ -269,7 +276,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const slotFreshWindowMs = timeoutMinutes * 60_000 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
     const freshCutoffIso = () => new Date(Date.now() - slotFreshWindowMs).toISOString();
     const getBusyAgents = (): ReadonlySet<string> => {
-      store.recoverInterruptedCases();
+      recoveredOrphans.push(...store.recoverInterruptedCases());
       const active = store.countActiveRunningAgents(freshCutoffIso(), caseId);
       const busy = new Set<string>();
       for (const [ag, cnt] of active) if (cnt >= maxConcurrentPerAgent) busy.add(ag);
@@ -375,6 +382,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       }
       await new Promise<void>((r) => setTimeout(r, Math.min(pollIntervalMs, remainingMs)));
       const nextDecision = decideWithBusy(getBusyAgents());
+      await flushRecoveredOrphans();
       if (nextDecision.action === "review") decision = nextDecision;
     }
     let badgeSettled = false, forgeFinalized = false, caseSettled = false;
@@ -664,5 +672,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         await writeCommitStatusSafe(forge, headSha, "error", formatReviewStatusDescription("Review interrupted unexpectedly", caseId)).catch(() => {});
       }
     }
-  } finally { lazyStore?.close(); }
+  } finally {
+    await flushRecoveredOrphans().catch(() => {});
+    lazyStore?.close();
+  }
 }

@@ -16,6 +16,8 @@ import { resolveRepoContext } from "./review-helpers.js";
 function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): {
   readonly policy: OwlGatePolicy;
   readonly globalPolicy: OwlGatePolicy;
+  readonly policyError: string | null;
+  readonly globalPolicyError: string | null;
   readonly repo: string | null;
   readonly repoRoot: string | null;
 } {
@@ -31,6 +33,8 @@ function loadPolicySafe(cwd: string, env?: NodeJS.ProcessEnv): {
   return {
     policy: loaded.ok ? loaded.policy : DEFAULT_EMPTY_POLICY,
     globalPolicy: loadedGlobal.ok ? loadedGlobal.policy : DEFAULT_EMPTY_POLICY,
+    policyError: loaded.ok ? null : loaded.error,
+    globalPolicyError: loadedGlobal.ok ? null : loadedGlobal.error,
     repo,
     repoRoot,
   };
@@ -42,7 +46,7 @@ export async function handleV1Presence(
 ): Promise<{ readonly exitCode: number; readonly output: CliOutput; readonly plainText?: string }> {
   const sub = args.positionals[1]?.trim().toLowerCase() || "status";
   const repoRootFlag = stringFlag(args.flags, "repo-root");
-  const { policy, globalPolicy, repo } = loadPolicySafe(repoRootFlag ?? ctx.cwd, ctx.env);
+  const { policy, globalPolicy, policyError, globalPolicyError, repo } = loadPolicySafe(repoRootFlag ?? ctx.cwd, ctx.env);
 
   if (sub === "test-script") {
     const cfg = resolveDelegationConfig(policy);
@@ -130,6 +134,10 @@ export async function handleV1Presence(
       const repoFlag = boolFlag(args.flags, "repo");
       const globalFlag = boolFlag(args.flags, "global");
       const scopeType = repoFlag && !globalFlag ? "repo" : "global";
+      const targetPolicyError = scopeType === "repo" ? policyError : globalPolicyError;
+      if (targetPolicyError) {
+        return errorOutput("presence", "POLICY_CONFIG_ERROR", targetPolicyError, 2, "owlgate config show");
+      }
       const forDuration = stringFlag(args.flags, "for");
       const untilClock = stringFlag(args.flags, "until");
       const parsedMax = intFlag(args.flags, "max-decisions", { min: 1 });
