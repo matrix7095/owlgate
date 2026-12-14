@@ -201,7 +201,7 @@ export async function runCliOnPairedEnv(
   if (coalesceKey) {
     const existing = inFlightReadOnlyEnvCommands.get(coalesceKey);
     if (existing) {
-      if (opts.onExecDiag) existing.diagListeners.push(opts.onExecDiag);
+      if (opts.onExecDiag && !existing.diagListeners.includes(opts.onExecDiag)) existing.diagListeners.push(opts.onExecDiag);
       return existing.promise;
     }
   }

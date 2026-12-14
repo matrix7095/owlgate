@@ -20,13 +20,10 @@ export interface DiagHostState {
 }
 
 export function buildFallbackDiagText(hostId: string, snap: V1PanelSnapshot | null, warnings: readonly string[]): string {
-  const notes = [
-    `modelWarnings=${warnings.length} hostError=${Boolean(snap?.hostError)} policyError=${Boolean(snap?.policy?.error)}`,
-  ];
   return [
     "=== OwlGate Diagnostics ===", `Generated: ${new Date().toISOString()}`, `Active Host: ${/^[\w.:-]{1,80}$/.test(hostId) ? hostId : "[host]"} (CLI=${snap?.cliVersion ?? "unknown"})`,
     `Last successful sync: ${snap?.lastSuccessAt ?? "unknown"}`,
-    "", `--- Events (${notes.length}) ---`, ...(notes.length > 0 ? notes : ["(no events recorded)"]), "",
+    `modelWarnings=${warnings.length} hostError=${Boolean(snap?.hostError)} policyError=${Boolean(snap?.policy?.error)}`, "",
   ].join("\n");
 }
 

@@ -137,7 +137,6 @@ export async function readForwardedStatus(
       dropChannel(dir);
       configRetryAt.set(dir, retryAt);
     } else if ([403, 404, 409, 413, 503].includes(code)) {
-      // A denied root or script-backed policy must not penalize sibling checkouts.
       reason = "scope";
       if (channel.refused.size >= 32) channel.refused.delete(channel.refused.keys().next().value!);
       channel.refused.set(root, retryAt);

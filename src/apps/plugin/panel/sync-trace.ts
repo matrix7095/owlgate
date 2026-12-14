@@ -2,8 +2,6 @@ import { plugin } from "orca";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import type { V1DiagnosticsListResponse } from "../v1-panel-service.js";
 
-// Keep the panel trace independent of the remote request queue. Paths stay
-// in this bounded lookup and never enter report text or persistent storage.
 const aliases = new Map<string, number>();
 let next = 0;
 let events: { host: string; line: string }[] = [];
@@ -42,7 +40,7 @@ export async function copyDiagnostics(
   try {
     const live = await plugin.request<V1DiagnosticsListResponse & { hostId?: string }>("diagnostics.list", { hostId: host }, { timeoutMs: 3000 });
     if (live?.reportText && (!live.hostId || live.hostId === host)) report = live.reportText;
-  } catch { /* The panel trace is still available when its worker is restarting. */ }
+  } catch {}
   if (current() !== host) return;
   copy(withSwitches(host, report || m.system_diag_fallback({}, lo) + "\n" + fallback), m.system_diag_copied({}, lo));
 }

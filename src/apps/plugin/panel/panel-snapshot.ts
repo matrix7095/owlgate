@@ -80,7 +80,7 @@ export function applySnapshot(
   else { set(displayOverlaySnapshotAtom, null); writeSnapshotAtoms(effectiveNext); }
   set(staleSnapshotAtom, isStale);
   set(liveSnapshotAtom, !isStale && !isPruned && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
-  if (!isStale) set(lastFetchErrorAtom, null);
+  if (!opts.fromCache || !isStale) set(lastFetchErrorAtom, null);
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);

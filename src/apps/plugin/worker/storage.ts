@@ -350,6 +350,8 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
   const flushDiagToStorage = async (): Promise<void> => {
     if (ctx.state.diagFlushTimer !== null) { clearTimeout(ctx.state.diagFlushTimer); ctx.state.diagFlushTimer = null; }
     if (!ctx.state.diagDirty) return;
+    await ensureDiagHydrated();
+    if (!ctx.state.diagDirty) return;
     ctx.state.diagDirty = false;
     await ctx.orca.storage.set(STORAGE.diagLogs, ctx.diagBuffer.list()).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);

@@ -29,6 +29,8 @@ it("switches to an old cache silently, never claims offline, and copies fresh di
       if (p.hostId === "local") return base;
       if (p.cachedOnly) return { ...remote(path, 120000), persistPruned: true };
       if (++reads === 1) throw new Error("request timeout");
+      if (reads === 2) return { ...remote(path), dataStale: true, hostError: "relay_disconnected",
+        hosts: [{ hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: false, stale: true }] };
       return remote(path);
     },
     "diagnostics.list": () => ({ hostId: "env:Gcp", reportText: "=== OwlGate Diagnostics ===\nlatest", entries: [] }),
@@ -55,6 +57,11 @@ it("switches to an old cache silently, never claims offline, and copies fresh di
     expect(copied).not.toContain(path);
     h.press(button("重试")); await h.flush();
     expect(reads).toBe(2);
+    expect(text()).toContain("已离线");
+    expect(text()).toContain("relay_disconnected");
+    expect(text()).not.toContain("request timeout");
+    h.press(button("重试")); await h.flush();
+    expect(reads).toBe(3);
     expect(text()).not.toMatch(/同步失败|已离线|重试|同步中/);
   } finally { h.dispose(); }
 });

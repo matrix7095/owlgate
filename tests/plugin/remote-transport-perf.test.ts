@@ -190,6 +190,11 @@ describe("W5 paired remote transport, batch root probes, coalescing & typed call
     const results = await Promise.all(Array.from({ length: 4 }, () => runCliOnPairedEnv("CoalEnv", ["config", "show", "--scope", "effective"], { hostApi: mock.hostApi, envId: "env-c", onExecDiag: (d) => diags.push(d) })));
     expect([results.every((r) => r.ok && r.output?.data?.["hash"] === "h-1"), mock.getSendCalls(), diags.length]).toEqual([true, 1, 4]);
 
+    const shared = (d: RemoteExecDiag) => diags.push(d);
+    await Promise.all([1, 2].map(() => runCliOnPairedEnv("CoalEnv", ["config", "show", "--scope", "effective"], {
+      hostApi: mock.hostApi, envId: "env-c", onExecDiag: shared,
+    })));
+    expect(diags).toHaveLength(5);
     const sendsBefore = mock.getSendCalls();
     const [resA, resW, resB] = await Promise.all([
       runCliOnPairedEnv("CoalEnv", ["config", "show", "--scope", "effective"], { hostApi: mock.hostApi, envId: "env-c" }),

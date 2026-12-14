@@ -1,8 +1,6 @@
 import { m, type SupportedLocale } from "./i18n/index.js";
 import type { HostOptionView } from "./v1-panel-service.js";
 
-// An unsuccessful status read can mark a reachable host stale. Only a
-// transport disconnect is evidence that the host is actually offline.
 export function isDisconnected(host?: HostOptionView, error?: string | null): boolean {
   const reason = error ?? host?.errorMessage ?? "";
   return Boolean(host?.reachable === false && host.stale && /\b(?:offline|relay_disconnected|disconnected|ENETUNREACH|EHOSTUNREACH)\b|已离线|已断开/i.test(reason));

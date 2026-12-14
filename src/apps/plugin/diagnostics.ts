@@ -80,8 +80,6 @@ export class DiagnosticRingBuffer {
   clearHost(hostId: string): void { this.entries = this.entries.filter((e) => Boolean(e.hostId && e.hostId !== hostId)); }
 }
 
-// Logs may contain tool output, paths and provider errors. Project known
-// counters and failure categories instead of trying to scrub arbitrary text.
 export function diagnosticDetail(raw: string): string {
   const detail = sanitizeLogDetail(raw);
   const fields = detail.match(/\b(?:stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [];
