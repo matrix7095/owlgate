@@ -206,8 +206,9 @@ export async function runCliOnPairedEnv(
     }
   }
   const diagListeners: Array<(diag: RemoteExecDiag) => void> = opts.onExecDiag ? [opts.onExecDiag] : [];
-  const emitExecDiag = (diag: RemoteExecDiag): void => { for (const fn of diagListeners) fn(diag); };
   const execPromise = enqueueEnvCommand(envName, async () => {
+    const queueMs = Date.now() - tTotal;
+    const emitExecDiag = (diag: RemoteExecDiag): void => { for (const fn of diagListeners) fn({ ...diag, queueMs }); };
     if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     const cmdLabel = args.slice(0, 2).join(" ") || "cli";
     const panelStatus = isPanelStatus(args);
@@ -221,7 +222,7 @@ export async function runCliOnPairedEnv(
       if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: "Plugin unloaded; cancelled status." };
       if (output) {
         const totalMs = Date.now() - tTotal;
-        emitExecDiag({ envName, command: "status forward", transport: "in_process", mode: "send",
+        emitExecDiag({ envName, command: "status forward", transport: "forward", mode: "send",
           stageMs: 0, readPolls: 0, readMs: totalMs, totalMs, spawns: 0, ok: true });
         return { ok: true, output };
       }

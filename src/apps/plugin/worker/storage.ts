@@ -4,7 +4,7 @@ import { computeNextStatusBarTick, deriveStatusBarUpdate } from "../host-capabil
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import { m } from "../i18n/index.js";
-import { normRepoPathKey, normalizeVersion, PLUGIN_VERSION, resolveLocalCliPath, type ModelOptionView } from "../orca-env.js";
+import { normRepoPathKey, normalizeVersion, PLUGIN_VERSION, type ModelOptionView } from "../orca-env.js";
 import type { PolicyScope } from "../policy-scope-store.js";
 import { AGENT_LABELS as LOCAL_AGENT_NAMES, isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
 import { calibrateCachedSnapshot, pruneSnapshotForPersistence, utf8ByteLength } from "../snapshot-persist.js";
@@ -339,14 +339,13 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     ...(cached !== undefined ? { cached } : {}), ...(res.warnings?.length ? { warnings: res.warnings } : {}), ...(res.error ? { error: res.error } : {}),
   });
 
-  const ensureDiagHydrated = async (): Promise<void> => {
-    if (ctx.state.diagHydrated) return;
-    ctx.state.diagHydrated = true;
+  let hydration: Promise<void> | undefined;
+  const ensureDiagHydrated = (): Promise<void> => hydration ??= (async () => {
     try {
       const stored = await ctx.orca.storage.get(STORAGE.diagLogs);
-      if (Array.isArray(stored)) ctx.diagBuffer.seed(stored as readonly DiagnosticLogEntry[]);
+      if (Array.isArray(stored)) ctx.diagBuffer.seed([...stored, ...ctx.diagBuffer.list()]);
     } catch {}
-  };
+  })();
 
   const flushDiagToStorage = async (): Promise<void> => {
     if (ctx.state.diagFlushTimer !== null) { clearTimeout(ctx.state.diagFlushTimer); ctx.state.diagFlushTimer = null; }
@@ -407,9 +406,9 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
       reportText: formatDiagnosticReport({
         generatedAt: new Date().toISOString(), pluginVersion: PLUGIN_VERSION, platform: process.platform, nodeVersion: process.version,
         activeHostId: targetHost, cliVersion: snap?.cliVersion ?? null,
-        localCliPath: snap?.localCliPath ?? (targetHost === "local" ? resolveLocalCliPath() : null),
-        connection: snap?.connection ?? describeHostConnection(targetHost),
-        hostsSummary: (snap?.hosts ?? []).map((h) => `${h.label}(${h.stale ? "stale" : "ok"})`).join(", "), entries,
+        lastSuccessAt: snap?.timelineSyncedAt ?? snap?.lastSuccessAt ?? null,
+        ...(snap ? { stale: Boolean(snap.dataStale || snap.persistPruned) } : {}),
+        retryMs: Math.max(0, (ctx.hostBackoff.get(targetHost)?.nextRetryAtMs ?? 0) - ctx.nowFn()), entries,
       }),
     };
   };

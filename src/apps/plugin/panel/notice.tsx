@@ -4,8 +4,6 @@ import type { V1PanelSnapshot } from "../v1-panel-service.js";
 import { formatClockTime } from "./format.js";
 import { Btn, Grow, HRow, NoShrink, SplitRow, type NoticeView, type Tone } from "./primitives.js";
 
-const STALE_RED_BANNER_MS = 60_000;
-
 export interface StatusNoticeAction {
   readonly label: string;
   readonly icon?: IconName;
@@ -33,23 +31,22 @@ export function computePersistentStatusNotice(opts: {
   readonly lastFetchErr: string | null;
   readonly hostLabel: string;
   readonly locale: SupportedLocale;
-  readonly cliUpgradeReady: boolean;
   readonly cliIsOutdated: boolean;
   readonly cliActionLocked: boolean;
   readonly targetCliVersion: string | null;
   readonly pendingAction: string | null;
   readonly suppressAccentPrimary: boolean;
-  readonly nowMs?: number;
   readonly onRetry: () => void;
+  readonly onCopy: () => void;
   readonly onInstallCli: () => void;
 }): PersistentStatusNotice | null {
   const {
     snap, isLoading, isRefreshing, isStaleSnapshot, lastFetchErr, hostLabel, locale,
-    cliUpgradeReady, cliIsOutdated, cliActionLocked, targetCliVersion, pendingAction,
+    cliIsOutdated, cliActionLocked, targetCliVersion, pendingAction,
     suppressAccentPrimary, onRetry, onInstallCli,
   } = opts;
   const lo = { locale };
-  const nowMs = opts.nowMs ?? Date.now();
+  const copy: StatusNoticeAction = { label: m.system_diag_copy({}, lo), icon: "copy", variant: "outline", onPress: opts.onCopy };
   const primaryStyle = (disabled: boolean): Pick<StatusNoticeAction, "variant" | "tone" | "disabled"> =>
     suppressAccentPrimary
       ? { variant: "outline", disabled }
@@ -62,7 +59,7 @@ export function computePersistentStatusNotice(opts: {
       tone: "danger",
       title: m.notice_load_error_title({}, lo),
       text: lastFetchErr ?? m.notice_load_failed({}, lo),
-      actions: [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(isRefreshing), onPress: onRetry }],
+      actions: [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(isRefreshing), onPress: onRetry }, copy],
       hasAccentPrimary: !suppressAccentPrimary,
     };
   }
@@ -91,32 +88,17 @@ export function computePersistentStatusNotice(opts: {
     onPress: onInstallCli,
   });
 
-  const hasPriorSuccess = snap.lastSuccessAt !== null;
-  const staleSinceIso = snap.lastSuccessAt ?? snap.refreshedAt;
-  const staleSinceMs = staleSinceIso ? Date.parse(staleSinceIso) : Number.NaN;
-  const isOverOneMinuteStale = Boolean(isStaleSnapshot && Number.isFinite(staleSinceMs) && nowMs - staleSinceMs > STALE_RED_BANNER_MS);
-  const staleClock = formatClockTime(staleSinceIso, locale);
-  const staleErr = lastFetchErr ?? snap.hostError ?? null;
-
-  if (isOverOneMinuteStale || (isStaleSnapshot && staleErr)) {
-    const staleTitle = hasPriorSuccess ? m.notice_stale_title_prior({ clock: staleClock }, lo) : m.notice_stale_title_never({}, lo);
-    const staleLead = hasPriorSuccess ? m.notice_stale_lead_prior({ clock: staleClock }, lo) : m.notice_stale_lead_never({ clock: staleClock }, lo);
-    const showUpgrade = cliUpgradeReady && cliIsOutdated;
-    const actions: StatusNoticeAction[] = showUpgrade
-      ? [
-          buildUpgradeAction(true),
-          { label: m.common_retry({}, lo), icon: "refresh", variant: "outline", disabled: isRefreshing, onPress: onRetry },
-        ]
-      : [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(isRefreshing), onPress: onRetry }];
+  const staleErr = lastFetchErr ?? snap.hostError ?? snap.hosts.find((h) => h.hostId === snap.hostId)?.errorMessage;
+  if (isStaleSnapshot) {
+    if (!staleErr) return null;
+    const since = snap.timelineSyncedAt ?? snap.lastSuccessAt;
+    const title = since && Number.isFinite(Date.parse(since))
+      ? m.notice_stale_title_prior({ clock: formatClockTime(since, locale) }, lo)
+      : m.notice_stale_title_never({}, lo);
     return {
-      kind: "stale",
-      tone: isOverOneMinuteStale ? "danger" : "warning",
-      title: staleTitle,
-      text: isOverOneMinuteStale
-        ? (staleErr ? m.notice_stale_with_err({ lead: staleLead, err: staleErr }, lo) : m.notice_stale_reconnecting({ lead: staleLead, host: hostLabel }, lo))
-        : staleErr!,
-      actions,
-      hasAccentPrimary: !suppressAccentPrimary,
+      kind: "stale", tone: "warning", title, text: staleErr,
+      actions: isRefreshing ? [copy] : [{ label: m.common_retry({}, lo), icon: "refresh", ...primaryStyle(false), onPress: onRetry }, copy],
+      hasAccentPrimary: !isRefreshing && !suppressAccentPrimary,
     };
   }
 

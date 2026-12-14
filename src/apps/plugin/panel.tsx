@@ -1,6 +1,7 @@
 import {
   Box, Button, env, Heading, IconButton, plugin, read, Select, set, Stack, Text, type PanelContext,
 } from "orca";
+import { isDisconnected, syncBadge } from "./sync-state.js";
 import { compareSemver } from "../../kernel/utils.js";
 import { formatLocalHostLabel, m, resolveLocale } from "./i18n/index.js";
 import { CandidateEditor, CLOSED_PICKER, SourceBadgeOrReset, type RoleKey } from "./panel/candidate-editor.js";
@@ -36,7 +37,7 @@ import {
   refreshingAtom, resolveActiveScope, reviewingCaseIdAtom, scopedLoadingAtom, scopedMatches,
   scopedPolicyAtom, scriptDemoIdAtom, scriptDemoOpenAtom, scriptTestStateAtom,
   selectedRepoAtom, selectedWorktreeAtom, seqs, settingsScopeAtom, settingsTabAtom,
-  staleClockTickAtom, staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
+  staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
   syncKeepAliveTimer, timerRuntime, worktreeBadgeTipOpenAtom,
 } from "./panel/panel-store.js";
 import {
@@ -49,7 +50,8 @@ import {
 } from "./panel/primitives.js";
 import { RubricsSection } from "./panel/rubrics-section.js";
 import { resolveSettingsRepoScope, SettingsPolicyView } from "./panel/settings-policy.js";
-import { SystemTab } from "./panel/system-tab.js";
+import { copyDiagnostics } from "./panel/sync-trace.js";
+import { buildFallbackDiagText, SystemTab } from "./panel/system-tab.js";
 import { Chip, Segmented, TimelineView } from "./panel/timeline.js";
 import { mergePolicySavePatch as mergePatchForPanel } from "./policy-utils.js";
 import type { PipelineStepView, V1PanelSnapshot, V1WorkspaceHostResponse } from "./v1-panel-service.js";
@@ -67,9 +69,11 @@ export function setup(ctx: PanelContext): void {
     const ev = payload as V1WorkspaceHostResponse;
     if (ev.workspaceId) seqs.workspaceLookup += 1;
     if (!ev.hostId || ev.unresolved) return;
-    set(selectedWorktreeAtom, null); set(expandedStepAtom, null);
-    applyPassiveWorktree(ev);
-    if (!read(followWorkspaceAtom)) return;
+    const previous = read(activeWorktreeAtom);
+    const sameTarget = previous && previous.hostId === ev.hostId && previous.workspaceId === ev.workspaceId &&
+      normalizeWorktreePath(previous.path) === normalizeWorktreePath(ev.worktreePath ?? ev.repoRoot);
+    if (!sameTarget) { set(selectedWorktreeAtom, null); set(expandedStepAtom, null); }
+    if (!read(followWorkspaceAtom)) { applyPassiveWorktree(ev); return; }
     void switchHost(ev.hostId, {
       manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
       displayName: ev.displayName ?? null, branch: ev.branch ?? null,
@@ -86,7 +90,6 @@ export function setup(ctx: PanelContext): void {
 }
 
 export default function Panel() {
-  void read(staleClockTickAtom);
   if (timerRuntime.panelVisibleAtom) syncKeepAliveTimer(Boolean(read(timerRuntime.panelVisibleAtom)));
   const rawSnap = readDisplayedSnapshot(), hostId = curHost();
   const snap = isHostSnap(rawSnap, hostId) ? rawSnap : null;
@@ -114,7 +117,7 @@ export default function Panel() {
     ? hosts : [{ hostId, label: hostLabel, kind: "environment" as const, reachable: true, stale: false }, ...hosts]
   ).map((h) => {
     const b = formatLocalHostLabel(h.hostId, h.label, locale);
-    return { value: h.hostId, label: h.stale && h.hostId !== hostId ? m.header_host_offline({ label: b }, lo) : b };
+    return { value: h.hostId, label: isDisconnected(h) && h.hostId !== hostId ? m.header_host_offline({ label: b }, lo) : b };
   });
 
   const { scopeKey } = resolveActiveScope(curScopeRaw(), snap, hostId, false);
@@ -132,11 +135,11 @@ export default function Panel() {
   const activeLease = snap?.delegation?.activeLease ?? null;
   const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
   const headerStatus: { readonly tone: Tone; readonly text: string; readonly countdown?: boolean } = !snap
-    ? (isLoading
+    ? (isLoading || isRefreshing || !lastFetchErr
       ? { tone: "neutral", text: m.header_status_connecting({}, lo) }
-      : { tone: "warning", text: m.header_status_offline({}, lo) })
+      : syncBadge(locale, currentHost, lastFetchErr, false))
     : snap.cliMissing ? { tone: "warning", text: m.header_status_disconnected({}, lo) }
-      : isStaleSnapshot ? { tone: "warning", text: m.header_status_offline({}, lo) }
+      : isStaleSnapshot || snap.hostError ? syncBadge(locale, currentHost, lastFetchErr ?? snap.hostError, isRefreshing)
         : snap.paused ? { tone: "warning", text: m.header_status_paused({}, lo) }
           : effectivePresence === "resting"
             ? { tone: "success", countdown: Boolean(remainingLeaseText), text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
@@ -176,10 +179,11 @@ export default function Panel() {
   };
   const laneSaveInFlight = isLaneBusy(scopedCacheKey(hostId, scopeKey)) || isLaneBusy(scopedCacheKey(hostId, GLOBAL_SCOPE));
   const persistentNotice = computePersistentStatusNotice({
-    snap, isLoading, isRefreshing, isStaleSnapshot, lastFetchErr, hostLabel, locale,
-    cliUpgradeReady, cliIsOutdated, cliActionLocked, targetCliVersion, pendingAction: pending,
+    snap, isLoading: isLoading || (!snap && (isRefreshing || !lastFetchErr)), isRefreshing, isStaleSnapshot, lastFetchErr, hostLabel, locale,
+    cliIsOutdated, cliActionLocked, targetCliVersion, pendingAction: pending,
     suppressAccentPrimary: footerOwnsAccent,
     onRetry: () => void refreshSnapshot(undefined, true),
+    onCopy: () => void copyDiagnostics(hostId, locale, curHost, (text, ok) => copyTextWithNotice(text, ok, locale), buildFallbackDiagText(hostId, snap, [])),
     onInstallCli: () => installHostCli(repoPath, locale),
   });
   const footerUpgradeOwnsAccent = Boolean(!snap?.cliMissing && cliIsOutdated && !footerOwnsAccent && !persistentNotice?.hasAccentPrimary);
@@ -295,6 +299,9 @@ export default function Panel() {
             </HRow>
           </NoShrink>
         </SplitRow>
+        {snap && isStaleSnapshot && !persistentNotice && tab === "settings" && lastTimelineSync
+          ? <Text muted size="xs">{m.timeline_stale_prior({ clock: formatClockTime(lastTimelineSync, locale) }, lo)}</Text>
+          : null}
         <PanelNoticeSlots
           persistent={persistentNotice} receipt={notice} conflictOverwriteAction={conflictOverwriteAction}
           cliActionLocked={cliActionLocked} locale={locale}

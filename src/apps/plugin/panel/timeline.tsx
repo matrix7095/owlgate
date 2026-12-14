@@ -524,7 +524,7 @@ export function TimelineView({
   projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
 
   const staleLine = isStaleSnapshot && !hideInlineStale
-    ? <Text size="xs" tone="warning">{lastSuccessClock ? m.timeline_stale_prior({ clock: lastSuccessClock }, o) : m.timeline_stale_never({}, o)}</Text> : null;
+    ? <Text size="xs" muted>{lastSuccessClock ? m.timeline_stale_prior({ clock: lastSuccessClock }, o) : m.timeline_stale_never({}, o)}</Text> : null;
   const current = snap.hostId === hostId && !isStaleSnapshot && !snap.hostError && !snap.cliMissing;
   const syncedAt = snap.timelineSyncedAt;
   const ageSeconds = syncedAt ? Math.floor((Date.now() - Date.parse(syncedAt)) / 1000) : NaN;

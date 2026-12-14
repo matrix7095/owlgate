@@ -10,6 +10,7 @@ import {
   loadDiagnostics, loadGuidanceStatus, loadScopedPolicy, parseCatalogWarnings,
   refreshSnapshot, resolveWorktreeDisplayName, scheduleDelayedLoading, syncWorkerActiveHost,
 } from "./panel-loaders.js";
+import { alias, traceSwitch } from "./sync-trace.js";
 import { applySnapshot } from "./panel-snapshot.js";
 import {
   activeWorktreeAtom, applyScopedHit, AUTO_FOLLOW_DEBOUNCE_MS,
@@ -22,7 +23,7 @@ import {
   modelsAtom, modelsCache, modelsStateAtom, noticeAtom, normalizeSettingsTab,
   overlayHostCacheForRepo, parseSnapMs, pendingScopeAtom, persistedSnapshotAtom, pickerAtom,
   purgeLegacyPersistedHostCache, quotasCache, quotasStateAtom, readDisplayedSnapshot,
-  readPersistedSnapshot, refreshingAtom, scheduleStaleDeadline, scopedLoadingAtom,
+  readPersistedSnapshot, refreshingAtom, scopedLoadingAtom,
   scopedMatches, scopedPolicyAtom, scriptTestStateAtom, selectedHostAtom,
   selectedRepoAtom, selectedWorktreeAtom, seqs, setTimer, settingsScopeAtom,
   settingsTabAtom, SNAPSHOT_FRESHNESS_TTL_MS, snapshotAtom, staleSnapshotAtom,
@@ -31,10 +32,12 @@ import {
 } from "./panel-store.js";
 import { buildDraftFromPolicy, GLOBAL_SCOPE, sameScopePath } from "./policy-draft.js";
 
+const CACHE_LOOKUP_MS = 800;
+
 async function runPostHostSwitchSync(target: string, switchSeq: number, repoRoot: string | null, silent: boolean): Promise<void> {
   if (switchSeq !== seqs.hostSwitch || curHost() !== target) return;
-  const liveSnap = await refreshSnapshot(repoRoot, false, { maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS, ...(silent ? { silent: true, markStaleOnError: true } : {}) });
-  if (switchSeq !== seqs.hostSwitch || curHost() !== target) return;
+  const liveSnap = await refreshSnapshot(repoRoot, false, { maxAgeMs: SNAPSHOT_FRESHNESS_TTL_MS, ...(silent ? { silent: true } : {}) });
+  if (switchSeq !== seqs.hostSwitch || curHost() !== target || (repoRoot && !sameScopePath(read(selectedRepoAtom), repoRoot))) return;
   if (!isSettingsTabActive()) { if (read(scopedLoadingAtom)) set(scopedLoadingAtom, false); return; }
   const curScope = curScopeRaw(), liveReady = Boolean(liveSnap && !liveSnap.cliMissing && !liveSnap.dataStale);
   if (!liveReady) set(scopedLoadingAtom, false);
@@ -128,6 +131,10 @@ export async function switchHost(
   seqs.workspaceLookup += 1;
   const target = nextHost.trim() || "local", wtPath = opts.worktreePath ?? opts.repoRoot ?? null;
   const activeHost = curHost(), curSnap = readDisplayedSnapshot();
+  const oldRepo = read(selectedRepoAtom) || curSnap?.repoRoot;
+  const moved = Boolean(opts.auto && opts.repoRoot && (!oldRepo || !sameScopePath(opts.repoRoot, oldRepo)));
+  const oldWt = read(activeWorktreeAtom);
+  traceSwitch(target, `switch #${seqs.hostSwitchApplied + 1} via=${opts.auto ? "workspace" : "picker"} host=${activeHost === target ? "same" : "changed"} from=${oldWt ? alias(oldWt.hostId, oldWt.path) : "-"} to=${alias(target, wtPath)} repo=${alias(target, opts.repoRoot)}`);
   if (opts.auto && target !== activeHost && read(draftAtom).dirty) {
     set(noticeAtom, { tone: "warning", text: m.notice_host_switch_paused({}, { locale: curLocale() }) });
     return;
@@ -139,6 +146,12 @@ export async function switchHost(
 
   if (target === activeHost && curSnap?.hostId === target) {
     const hasPendingRefresh = Boolean(prevPendingRefresh && prevPendingRefresh.hostId === target && prevPendingRefresh.switchSeq === seqs.hostSwitch);
+    const superseded = moved && read(refreshingAtom) && !hasPendingRefresh;
+    if (superseded) {
+      ++seqs.snapshot;
+      set(refreshingAtom, false);
+    }
+    const readSeq = seqs.snapshot;
     let handledPendingRefresh = false;
     const preservePendingRefresh = (repoRootForSync: string | null): void => {
       if (!prevPendingRefresh) return;
@@ -194,6 +207,14 @@ export async function switchHost(
       }
     }
     if (hasPendingRefresh && prevPendingRefresh && !handledPendingRefresh) preservePendingRefresh(opts.repoRoot ?? prevPendingRefresh.repoRoot ?? null);
+    if (target !== "local" && !hasPendingRefresh && readSeq === seqs.snapshot && !read(refreshingAtom)) {
+      const stale = read(staleSnapshotAtom) || curSnap.persistPruned || curSnap.dataStale || curSnap.hostError;
+      if (stale || superseded || (moved && !isFreshAge(hostCache.get(target)?.liveAtMs ?? null))) {
+        set(refreshingAtom, true);
+        if (opts.manual) await runPostHostSwitchSync(target, seqs.hostSwitch, opts.repoRoot ?? oldRepo ?? null, true);
+        else scheduleAutoFollowRefresh(target, seqs.hostSwitch, opts.repoRoot ?? oldRepo ?? null, true);
+      }
+    }
     return;
   }
 
@@ -213,6 +234,7 @@ export async function switchHost(
   const { hasModels, hasDiag } = hydrateHostSubCaches(target, true);
 
   const panelCachedEntry = hostCache.get(target);
+  traceSwitch(target, `cache #${switchSeq} source=panel hit=${Boolean(panelCachedEntry)} ageMs=${panelCachedEntry?.liveAtMs ? Date.now() - panelCachedEntry.liveAtMs : "-"}`);
   const repoPolicyMustMatch = Boolean(inSettings && nextScope !== GLOBAL_SCOPE && opts.repoRoot);
   const repoScopeOk = (s: V1PanelSnapshot) => !repoPolicyMustMatch || s.repoRoot === opts.repoRoot || Boolean(lookupCachedScopedPolicy(target, nextScope, null));
   const panelEntryFresh = Boolean(
@@ -242,6 +264,7 @@ export async function switchHost(
   let effectiveSilentSync = Boolean(warmSnap);
   if (opts.auto) timerRuntime.pendingAutoFollowRefresh = { hostId: target, switchSeq, repoRoot: opts.repoRoot ?? null, silent: effectiveSilentSync, awaitingCache: true };
 
+  const cacheStarted = Date.now();
   const needWorkerCache = !warmSnap || !warmFresh;
   const wantCachedModels = inSettings && sTab === "review" && !hasModels;
   const cachedReq = { hostId: target, ...(opts.repoRoot ? { repoRoot: opts.repoRoot } : {}), cachedOnly: true };
@@ -249,16 +272,22 @@ export async function switchHost(
   try {
     if (needWorkerCache && wantCachedModels) {
       [workerCached, cachedModelsRes] = await Promise.all([
-        plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 }).catch(() => null),
-        plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 }).catch(() => null),
+        plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: CACHE_LOOKUP_MS }).catch(() => null),
+        plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: CACHE_LOOKUP_MS }).catch(() => null),
       ]);
     } else if (needWorkerCache) {
-      workerCached = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: 3_000 });
+      workerCached = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", cachedReq, { timeoutMs: CACHE_LOOKUP_MS });
     } else if (wantCachedModels) {
-      cachedModelsRes = await plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: 3_000 }).catch(() => null);
+      cachedModelsRes = await plugin.request<V1ModelsListResponse | null>("v1.models.list", { hostId: target, cachedOnly: true }, { timeoutMs: CACHE_LOOKUP_MS }).catch(() => null);
     }
   } catch { workerCached = null; }
   if (switchSeq !== seqs.hostSwitch || seq !== seqs.snapshot || curHost() !== target) return;
+  traceSwitch(target, `cache #${switchSeq} source=worker hit=${Boolean(workerCached)} cacheMs=${Date.now() - cacheStarted}`);
+  if (opts.auto && timerRuntime.pendingAutoFollowRefresh?.repoRoot && timerRuntime.pendingAutoFollowRefresh.repoRoot !== opts.repoRoot) {
+    const pending = timerRuntime.pendingAutoFollowRefresh;
+    scheduleAutoFollowRefresh(target, switchSeq, pending.repoRoot, pending.silent);
+    return;
+  }
 
   if (cachedModelsRes?.cached && Array.isArray(cachedModelsRes.models)) {
     const warnings = parseCatalogWarnings(cachedModelsRes), error = warnings.length > 0 ? warnings.join("; ") : null;
@@ -345,7 +374,6 @@ function hydrateHostViewFromPluginCaches(hostId: string): void {
     if (!existingFresh) {
       set(staleSnapshotAtom, true);
       set(liveSnapshotAtom, false);
-      scheduleStaleDeadline(existingSnap, true);
     }
     if (existingSnap.repoRoot && !read(selectedRepoAtom)) set(selectedRepoAtom, existingSnap.repoRoot);
     if (Array.isArray(existingSnap.hosts) && existingSnap.hosts.length > 0) set(knownHostsAtom, existingSnap.hosts);
@@ -426,7 +454,7 @@ export async function initPanel(): Promise<void> {
   }
   if (!localCacheFresh) {
     try {
-      const wc = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true }, { timeoutMs: 3_000 });
+      const wc = await plugin.request<V1PanelSnapshot | null>("v1.snapshot", { hostId: initHost, ...(initRepoRoot ? { repoRoot: initRepoRoot } : {}), cachedOnly: true }, { timeoutMs: CACHE_LOOKUP_MS });
       if (initSwitchSeq !== seqs.hostSwitchApplied) return;
       if (curHost() === initHost && isHostSnap(wc, initHost)) {
         const wcAgeMs = ageOf(parseSnapMs(wc));

@@ -180,7 +180,7 @@ describe("OwlGate panel timeline & header visual regressions", () => {
     }
   });
 
-  it("shows fixed offline header status and clean dash footer version when snapshot is missing", async () => {
+  it("shows failed sync header status and clean dash footer version when snapshot is missing", async () => {
     for (const [name, locale] of [["error_no_snapshot", "zh-CN"], ["error_no_snapshot_en", "en"]] as const) {
       const h = mountScenario(scenarios[name]!);
       try {
@@ -188,7 +188,7 @@ describe("OwlGate panel timeline & header visual regressions", () => {
         await h.flush();
         const tree = h.render(`err:${name}`);
         assertDesignSystemInvariants(tree, `err:${name}`, { locale });
-        const pillText = m.header_status_offline({}, { locale });
+        const pillText = m.header_status_sync_failed({}, { locale });
         const pillBox = findNodes(tree, (n) => n.type === "Box" && n.props["radius"] === "full" && collectText(n) === pillText);
         expect(pillBox).toHaveLength(1);
         expect(pillBox[0]!.props["background"]).toBe("warning");

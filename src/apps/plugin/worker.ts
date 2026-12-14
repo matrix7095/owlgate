@@ -49,7 +49,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       workspaceChangedSeq: 0,
       localWorkspaceSeq: 0,
       workerDisposed: false,
-      diagHydrated: false,
       diagDirty: false,
       cacheHydrated: false,
       activeHostExplicitlySet: false,

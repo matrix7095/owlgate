@@ -88,7 +88,6 @@ export interface WorkerMutableState {
   workspaceChangedSeq: number;
   localWorkspaceSeq: number;
   workerDisposed: boolean;
-  diagHydrated: boolean;
   diagDirty: boolean;
   cacheHydrated: boolean;
   activeHostExplicitlySet: boolean;
