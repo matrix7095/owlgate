@@ -5,6 +5,7 @@ export { compactWorktreePipelines, resolveBlockerCounts, type BlockerFindingCoun
 
 export type StepVerdict = "running" | "block" | "pass" | "approve" | "revise" | "decided" | "ruled" | "skipped" | "human" | "error" | "tampered";
 export type PipelineGroupState = "running" | "pass" | "blocked" | "human" | "idle";
+export type PipelineAttentionKind = "human" | "error";
 export interface FindingView {
   readonly caseId?: string; readonly id: string; readonly severity: FindingSeverity; readonly claim: string;
   readonly file: string | null; readonly line: number | null; readonly acceptanceCriteria: string | null;
@@ -111,19 +112,78 @@ function deriveStepVerdict(
   return isLast ? statusToVerdict(c.status, c.kind) : c.role === "reviewer" ? "block" : c.kind === "plan" ? "revise" : statusToVerdict(c.status, c.kind);
 }
 
-interface CaseOutcomeSummary { readonly role: "reviewer" | "oracle"; readonly kind: string; readonly status: string; readonly updatedAtMs: number; readonly running: boolean; }
+interface CaseOutcomeSummary {
+  readonly role: "reviewer" | "oracle"; readonly kind: string; readonly status: string; readonly updatedAtMs: number; readonly running: boolean;
+  readonly baseSha: string | null; readonly lastReviewedSha: string | null; readonly attemptedHeadSha: string | null;
+}
 
 const statusToGroupState = (status: string, kind: string): PipelineGroupState => {
   const v = statusToVerdict(status, kind);
   return v === "running" ? "running" : v === "human" || v === "error" || v === "tampered" ? "human" : v === "block" || v === "revise" ? "blocked" : "pass";
 };
 
+function isSupersededDuplicateReviewError(candidate: CaseOutcomeSummary, allCases: readonly CaseOutcomeSummary[]): boolean {
+  if (candidate.role !== "reviewer" || candidate.status !== "error" || candidate.lastReviewedSha || !candidate.attemptedHeadSha || !candidate.baseSha) {
+    return false;
+  }
+  return allCases.some((other) =>
+    other !== candidate && other.role === "reviewer" && other.status === "pass" &&
+    other.lastReviewedSha === candidate.attemptedHeadSha && other.baseSha === candidate.baseSha,
+  );
+}
+
+const stepTimeMs = (s: Pick<PipelineStepView, "startedAt" | "endedAt">): number => Math.max(parseMs(s.endedAt), parseMs(s.startedAt));
+
+export function resolvePipelineAttentionVerdict(
+  p: Pick<WorktreePipelineView, "state" | "steps">,
+): "human" | "error" | "tampered" | null {
+  if (p.state !== "human") return null;
+  const latestByCase: PipelineStepView[] = [];
+  const seenCases = new Set<string>();
+  for (const s of p.steps) {
+    if (seenCases.has(s.caseId)) continue;
+    seenCases.add(s.caseId);
+    latestByCase.push(s);
+  }
+  const passedReviewerShas = new Set<string>();
+  for (const s of latestByCase) {
+    if (s.role === "reviewer" && s.verdict === "pass" && s.trigger.headSha) passedReviewerShas.add(s.trigger.headSha);
+  }
+  const effective = latestByCase.filter((s) =>
+    !(s.role === "reviewer" && s.verdict === "error" && Boolean(s.trigger.headSha) && passedReviewerShas.has(s.trigger.headSha!)),
+  );
+  const pool = effective.length > 0 ? effective : latestByCase;
+  const rev = pool.find((s) => s.role === "reviewer") ?? null;
+  const active: PipelineStepView[] = rev ? [rev] : [];
+  for (const kind of ["plan", "decide", "arbitrate"] as const) {
+    const oc = pool.find((s) => s.kind === kind);
+    if (oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev))) active.push(oc);
+  }
+  if (active.some((s) => s.verdict === "human")) return "human";
+  if (active.some((s) => s.role === "reviewer" && s.verdict === "block") && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled")) {
+    return "human";
+  }
+  const activeTampered = active.find((s) => s.verdict === "tampered");
+  if (activeTampered) return "tampered";
+  const activeError = active.find((s) => s.verdict === "error");
+  if (activeError) return "error";
+  const rawTop = latestByCase[0]?.verdict;
+  if (rawTop === "tampered" || rawTop === "error") return rawTop;
+  return "human";
+}
+
+export function classifyPipelineAttention(p: Pick<WorktreePipelineView, "state" | "steps">): PipelineAttentionKind | null {
+  const verdict = resolvePipelineAttentionVerdict(p);
+  return verdict === null ? null : verdict === "human" ? "human" : "error";
+}
+
 function deriveGroupState(cases: readonly CaseOutcomeSummary[], steps: readonly PipelineStepView[]): PipelineGroupState {
   if (steps.length === 0) return "idle";
   if (cases.some((c) => c.running || c.status === "running") || steps.some((s) => s.verdict === "running")) return "running";
   const latest = (pred: (c: CaseOutcomeSummary) => boolean) =>
     cases.reduce<CaseOutcomeSummary | null>((b, c) => (pred(c) && (!b || c.updatedAtMs > b.updatedAtMs) ? c : b), null);
-  const rev = latest((c) => c.role === "reviewer");
+  const rev = latest((c) => c.role === "reviewer" && !isSupersededDuplicateReviewError(c, cases))
+    ?? latest((c) => c.role === "reviewer");
   const oracles = ["plan", "decide", "arbitrate"].map((k) => latest((c) => c.kind === k)).filter((c): c is CaseOutcomeSummary => c !== null);
   if (rev) {
     const rs = statusToGroupState(rev.status, "review");
@@ -333,7 +393,11 @@ export function buildWorktreePipelines(inputs: readonly PipelineCaseInput[], opt
         caseLatestMs = Math.max(caseLatestMs, parseMs(s.endedAt) || parseMs(s.startedAt));
         if (s.durationMs !== null && Number.isFinite(s.durationMs) && s.durationMs > 0) { totalDuration += s.durationMs; hasDuration = true; }
       }
-      outcomes.push({ role: c.role, kind: c.kind, status: c.status, updatedAtMs: caseLatestMs, running: c.status === "running" || caseSteps.some((s) => s.verdict === "running") });
+      outcomes.push({
+        role: c.role, kind: c.kind, status: c.status, updatedAtMs: caseLatestMs,
+        running: c.status === "running" || caseSteps.some((s) => s.verdict === "running"),
+        baseSha: c.baseSha ?? null, lastReviewedSha: c.lastReviewedSha ?? null, attemptedHeadSha: item.rounds.at(-1)?.headSha ?? null,
+      });
       if (c.status !== "skipped" && item.caseTokens && item.caseTokens > 0) { totalTokens += item.caseTokens; hasTokens = true; }
       const { evidenceById, reproById } = extractRoundFindingNotes(item.rounds, new Map(item.findings.map((f) => [f.findingId, f])));
       for (const f of item.findings) {

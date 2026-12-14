@@ -1,4 +1,4 @@
-import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
+import { resolveBlockerCounts, resolvePipelineAttentionVerdict } from "../../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import { AGENT_LABELS } from "../policy-utils.js";
 import type {
@@ -158,11 +158,18 @@ export function pipelineStateLabel(
   state: PipelineGroupState,
   latestStep?: PipelineStepView | null,
   locale: SupportedLocale = DEFAULT_LOCALE,
+  steps?: readonly PipelineStepView[],
 ): string {
   const o = { locale };
   const v = latestStep?.verdict;
   if (state === "running") return m.status_running({}, o);
-  if (state === "human") return v === "error" || v === "tampered" ? stepVerdictText(v, locale) : m.status_human({}, o);
+  if (state === "human") {
+    if (steps && steps.length > 0) {
+      const av = resolvePipelineAttentionVerdict({ state, steps });
+      return av === "error" || av === "tampered" ? stepVerdictText(av, locale) : m.status_human({}, o);
+    }
+    return v === "error" || v === "tampered" ? stepVerdictText(v, locale) : m.status_human({}, o);
+  }
   if (state === "pass") return v === "approve" || v === "decided" || v === "ruled" || v === "skipped" ? stepVerdictLabel(v, latestStep?.conclusion, locale) : m.status_pass({}, o);
   if (state === "blocked") return v === "revise" ? m.status_revise({}, o) : m.status_block({}, o);
   return m.status_idle({}, o);
@@ -262,7 +269,16 @@ export function formatCompactStepPill(step: PipelineStepView, locale: SupportedL
 export function formatWorktreeBriefSummary(p: WorktreePipelineView, locale: SupportedLocale = DEFAULT_LOCALE): string {
   const o = { locale };
   if (p.steps.length === 0) return m.status_idle({}, o);
-  const latest = p.steps[0]!, stepLbl = formatStepLabel(latest, locale), stateLbl = pipelineStateLabel(p.state, latest, locale);
+  let latest = p.steps[0]!;
+  if (p.state === "pass" && latest.verdict === "error") {
+    latest = p.steps.find((s) => s.verdict === "pass" || s.verdict === "approve" || s.verdict === "decided" || s.verdict === "ruled" || s.verdict === "skipped") ?? latest;
+  } else if (p.state === "human") {
+    const av = resolvePipelineAttentionVerdict(p);
+    if (av && latest.verdict !== av) {
+      latest = p.steps.find((s) => s.verdict === av) ?? latest;
+    }
+  }
+  const stepLbl = formatStepLabel(latest, locale), stateLbl = pipelineStateLabel(p.state, latest, locale, p.steps);
   if (p.state === "running") return m.timeline_brief_running({ step: stepLbl }, o);
   if (p.state === "human") return `${stateLbl} · ${stepLbl}`;
   const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);

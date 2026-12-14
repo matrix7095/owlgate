@@ -1,4 +1,5 @@
 import type { OrcaApiVersion, OrcaStatusBarUpdateParams } from "orca/worker";
+import { classifyPipelineAttention } from "../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, formatLocalHostLabel, m, type SupportedLocale } from "./i18n/index.js";
 import type { PipelineStepView, V1PanelSnapshot, WorktreePipelineView } from "./v1-panel-service.js";
 import { normalizeWorktreePath } from "./worktree-path.js";
@@ -72,16 +73,28 @@ export function deriveStatusBarUpdate(
   if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
 
   let humanCount = 0;
+  let errorCount = 0;
   const runningPipelines: WorktreePipelineView[] = [];
   for (const p of snap.pipelines ?? []) {
-    if (p.state === "human") humanCount += 1;
+    const attention = classifyPipelineAttention(p);
+    if (attention === "human") humanCount += 1;
+    else if (attention === "error") errorCount += 1;
     else if (p.state === "running") runningPipelines.push(p);
   }
   if (humanCount > 0) {
     return mk(
       humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
       "danger",
-      m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
+      errorCount > 0
+        ? m.statusbar_tip_human_and_error({ host: hostLabel, resting: restingSuffix, human: humanCount, error: errorCount }, o)
+        : m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o),
+    );
+  }
+  if (errorCount > 0) {
+    return mk(
+      errorCount > 1 ? m.statusbar_error_many({ count: errorCount }, o) : m.statusbar_error_one({}, o),
+      "danger",
+      m.statusbar_tip_error({ host: hostLabel, resting: restingSuffix, count: errorCount }, o),
     );
   }
 
