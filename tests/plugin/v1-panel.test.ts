@@ -12,7 +12,7 @@ import { handleV1Report, handleV1Status } from "../../src/apps/cli/commands/stat
 import { parseCliArgs } from "../../src/apps/cli/args.js";
 import { resolveEffectivePrimaryRoot, readRegisteredLinkedWorktreePaths, runGit } from "../../src/adapters/git/index.js";
 import { buildProjectQualityReportViews, canonicalProjectPathKey } from "../../src/apps/shared/project-report.js";
-import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli } from "../../src/apps/plugin/orca-env.js";
+import { buildPairedEnvCommand, extractMarkedCliJson, formatModelCatalogWarning, jumpPairedEnvViaCli, PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
 import { formatPolicyRule } from "../../src/apps/plugin/policy-format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildPairedEnvSnapshot } from "../../src/apps/plugin/remote-host-service.js";
@@ -1492,7 +1492,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const midText = collectText(midTree);
     expect(midText).toContain("feat/cached-gcp");
     expect(midText).not.toContain("连接中…");
-    expect(midText).toContain("运行中");
+    expect(midText).toContain("已离线");
+    expect(midText).not.toContain("运行中");
 
     resolveLiveGcp!({ ...cachedGcpSnap, dataStale: true, hostError: "ssh timeout" });
     await Promise.resolve();
@@ -2151,7 +2152,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(findNodes(hInit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
     expect(collectText(hInit.Panel())).not.toContain("连接中…");
-    expect(collectText(hInit.Panel())).toContain("运行中");
+    expect(collectText(hInit.Panel())).toContain("已离线");
     resolveInitLive!(gcpSnap);
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     expect(collectText(hInit.Panel())).toContain("运行中");
@@ -2663,10 +2664,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flushMicrotasks();
       expect(findNodes(hHit.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
       expect(collectText(hHit.Panel())).not.toContain("连接中…");
+      expect(collectText(hHit.Panel())).toContain("已离线");
+      expect(releaseHitLive).not.toBeNull();
+      releaseHitLive!();
+      await flushMicrotasks();
       expect(collectText(hHit.Panel())).toContain("运行中");
-      expect(releaseHitLive).toBeNull();
+      expect(workerHit.liveRepoRequests).toEqual(["/B"]);
+
+      workerHit.liveRepoRequests.length = 0;
+      const hWarmReopen = loadV1PanelHarness(
+        {
+          "v1.workspaceHost": () => workerHit.handlers.get("v1.workspaceHost")!(),
+          "v1.snapshot": (p) => workerHit.handlers.get("v1.snapshot")!(p),
+        },
+        { initialStorage: { followWorkspace: true } },
+      );
+      hWarmReopen.setup({ subscriptions: [] });
+      await flushMicrotasks();
+      expect(collectText(hWarmReopen.Panel())).toContain("运行中");
       expect(workerHit.liveRepoRequests).toEqual([]);
-      expect(collectText(hHit.Panel())).toContain("运行中");
 
       const wSeedA2 = startWorker({ activeWorkspaceId: "ws-a", activeRepoRoot: "/A" });
       await wSeedA2.handlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/A" });
@@ -4180,8 +4196,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         { path: "/repos/other", name: "other", hasOverride: true },
       ],
       repoRoot: "/repos/other",
-      pluginVersion: "1.9.1",
-      cliVersion: "1.9.1",
+      pluginVersion: PLUGIN_VERSION,
+      cliVersion: PLUGIN_VERSION,
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
@@ -4454,7 +4470,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     resolveCheckUpdate!({
       ok: true,
       message: "已是最新",
-      snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false },
+      snapshot: { ...gcpSnap, cliVersion: PLUGIN_VERSION, cliUpdateAvailable: false },
     });
     await flush();
     expect(collectText(h.Panel())).toContain("同步中…");
@@ -4465,13 +4481,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     selectHost("env:Gcp");
     await flush();
     expect(liveSnapCalls).toHaveLength(0);
-    expect(collectText(h.Panel())).toContain("v1.9.1");
+    expect(collectText(h.Panel())).toContain(`v${PLUGIN_VERSION}`);
     expect(collectText(h.Panel())).not.toContain("升级");
 
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "托管")[0]!.props["onPress"] as () => void)();
     expect(collectText(h.Panel())).toContain("签发托管租约");
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "签发租约")[0]!.props["onPress"] as () => void)();
-    presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: "1.9.1", cliUpdateAvailable: false, presence: "resting" } });
+    presenceResolvers[0]!({ ok: true, snapshot: { ...gcpSnap, cliVersion: PLUGIN_VERSION, cliUpdateAvailable: false, presence: "resting" } });
     await flush();
     expect(collectText(h.Panel())).toContain("托管中");
     (findNodes(h.Panel(), (n) => n.type === "Button" && (collectText(n) === "撤销租约" || collectText(n) === "切回在线"))[0]!.props["onPress"] as () => void)();
@@ -6582,17 +6598,23 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
             return { ok: true, policy: mkPol("repo", "/gcp/repoA/.owlgate/policy.yaml", "GH1", "RH2", "prefer_cross", 14, "repo") };
           },
         },
-        { initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" } },
+        {
+          initialStorage: { activeHost: "env:Gcp", panelTab: "settings", settingsTab: "review", settingsScope: "/gcp/repoA" },
+          pluginStore: new Map<string, unknown>([
+            ["panel.scopedPolicyCache", { "env:Gcp\0/gcp/repoA": { policy: rPol, fetchedAtMs: Date.now() - 60_000 } }],
+          ]),
+        },
       );
       h.setup({ subscriptions: [] });
       await flush(6);
-      expect(getMaxRounds(h.Panel).props["disabled"]).toBeFalsy();
-      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("14");
-      await flush();
+      expect(getMaxRounds(h.Panel).props["disabled"]).toBe(true);
 
       resolveLiveSnap!(mkSnap(rPol, gPol));
       await flush(6);
       expect(resolveScopedShow).not.toBeNull();
+      expect(getMaxRounds(h.Panel).props["disabled"]).toBeFalsy();
+      (getMaxRounds(h.Panel).props["onChange"] as (v: string) => void)("14");
+      await flush();
       resolveScopedShow!({ ok: true, scope: "repo", policy: rPol });
       await flush();
       expect(getMaxRounds(h.Panel).props["value"]).toBe("14");
@@ -7751,8 +7773,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       ],
       repos: [{ path: "/gcp/app", name: "app" }],
       repoRoot: "/gcp/app",
-      pluginVersion: "1.10.2",
-      cliVersion: "1.10.2",
+      pluginVersion: PLUGIN_VERSION,
+      cliVersion: PLUGIN_VERSION,
       cliMissing: false,
       cliUpdateAvailable: false,
       presence: "online",
@@ -7881,12 +7903,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(snapCalls).toBe(1);
     expect(modelCalls).toBe(1);
 
+    let liveSnapCalls = 0;
     snapCalls = 0;
     modelCalls = 0;
     const hReopenFresh = loadV1PanelHarness(
       {
-        "v1.snapshot": () => {
+        "v1.snapshot": (req) => {
+          const r = (req ?? {}) as { cachedOnly?: boolean };
           snapCalls += 1;
+          if (!r.cachedOnly) liveSnapCalls += 1;
           return gcpSnap;
         },
         "v1.models.list": () => {
@@ -7897,11 +7922,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       { pluginStore, storageStore },
     );
     const frame0FreshText = collectText(hReopenFresh.Panel());
-    expect(frame0FreshText).toContain("运行中");
     expect(frame0FreshText).not.toContain("连接中…");
+    expect(frame0FreshText).toContain("已离线");
     hReopenFresh.setup({ subscriptions: [] });
     await flush();
-    expect(snapCalls).toBe(0);
+    expect(collectText(hReopenFresh.Panel())).toContain("运行中");
+    expect(liveSnapCalls).toBe(0);
     expect(modelCalls).toBe(0);
 
     const staleAt = Date.now() - 60_000;
@@ -7911,11 +7937,15 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     pluginStore.set("panel.hostCache", { "env:Gcp": { snapshot: staleSnap, liveAtMs: staleAt } });
     let resolveStaleRefresh: ((v: V1PanelSnapshot) => void) | null = null;
     snapCalls = 0;
+    liveSnapCalls = 0;
     modelCalls = 0;
     const hReopenStale = loadV1PanelHarness(
       {
-        "v1.snapshot": () => {
+        "v1.snapshot": (req) => {
+          const r = (req ?? {}) as { cachedOnly?: boolean };
+          if (r.cachedOnly) return null;
           snapCalls += 1;
+          liveSnapCalls += 1;
           return new Promise<V1PanelSnapshot>((r) => { resolveStaleRefresh = r; });
         },
         "v1.models.list": () => {
@@ -7927,10 +7957,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     hReopenStale.setup({ subscriptions: [] });
     await flush(4);
-    expect(collectText(hReopenStale.Panel())).toContain("运行中");
+    expect(collectText(hReopenStale.Panel())).toContain("已离线");
+    expect(collectText(hReopenStale.Panel())).not.toContain("运行中");
     expect(collectText(hReopenStale.Panel())).not.toContain("连接中…");
     expect(findNodes(hReopenStale.Panel(), (n) => n.type === "Spinner")).toHaveLength(0);
-    expect(snapCalls).toBe(1);
+    expect(liveSnapCalls).toBe(1);
+    expect(pluginStore.get("panel.hostCache")).toEqual({});
     resolveStaleRefresh!(gcpSnap);
     await flush();
     expect(modelCalls).toBe(0);
@@ -8217,8 +8249,8 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           { path: "/gcp/B", name: "repoB", hasOverride: true },
         ],
         repoRoot: "/gcp/A",
-        pluginVersion: "1.10.2",
-        cliVersion: "1.10.2",
+        pluginVersion: PLUGIN_VERSION,
+        cliVersion: PLUGIN_VERSION,
         cliMissing: false,
         cliUpdateAvailable: false,
         presence: "online",
@@ -8267,7 +8299,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           {
             "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/B", repoRoot: "/gcp/B", worktreePath: "/gcp/B" }),
             "v1.activeHost.set": () => ({ ok: true, hostId: "env:Gcp" }),
-            "v1.snapshot": () => new Promise<V1PanelSnapshot>(() => {}),
+            "v1.snapshot": (req) => {
+              const r = (req ?? {}) as { cachedOnly?: boolean };
+              if (r.cachedOnly && !isStale) return cachedA;
+              return new Promise<V1PanelSnapshot>(() => {});
+            },
             "v1.presence.set": () => new Promise(() => {}),
             "v1.pause.set": () => new Promise(() => {}),
             "v1.guidance.status": () => ({ ok: true, hostId: "env:Gcp", status: { enabled: true, agents: [] } }),
@@ -8294,36 +8330,34 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         await flush(4);
         expect(copiedTexts.some((t) => t.includes("/gcp/A"))).toBe(false);
 
-        const presenceBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
-        (presenceBtn.props["onPress"] as () => void)();
-        const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
-        (pauseBtn.props["onPress"] as () => void)();
-        await flush(4);
+        if (!isStale) {
+          const presenceBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n) === "托管")[0]!;
+          (presenceBtn.props["onPress"] as () => void)();
+          const pauseBtn = findNodes(hOverlay.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "暂停派发")[0]!;
+          (pauseBtn.props["onPress"] as () => void)();
+          await flush(4);
+        } else {
+          expect(text).toContain("已离线");
+        }
 
         const persistedSnapAfter = pStore.get("panel.snapshot") as V1PanelSnapshot;
-        const persistedCacheAfter = pStore.get("panel.hostCache") as Record<string, { snapshot: V1PanelSnapshot }>;
         expect(persistedSnapAfter.repoRoot).toBe("/gcp/A");
         expect(persistedSnapAfter.overlay).toBeUndefined();
-        expect(persistedCacheAfter["env:Gcp"]!.snapshot.repoRoot).toBe("/gcp/A");
-        expect(persistedCacheAfter["env:Gcp"]!.snapshot.overlay).toBeUndefined();
+        expect(pStore.get("panel.hostCache")).toEqual({});
 
         const hRebuilt = loadV1PanelHarness({}, { pluginStore: pStore, storageStore: sStore });
         expect((hRebuilt.atoms.get("panel.snapshot")?.value as V1PanelSnapshot)?.repoRoot).toBe("/gcp/A");
-        expect(
-          ((hRebuilt.atoms.get("panel.hostCache")?.value as Record<string, { snapshot: V1PanelSnapshot }>)?.["env:Gcp"])?.snapshot
-            .repoRoot,
-        ).toBe("/gcp/A");
       }
 
-      for (const cacheSource of ["panel-host-cache", "worker-cached-only"] as const) {
+      for (const cacheSource of ["panel-snapshot-reopen", "worker-cached-only"] as const) {
         const policyTestRepos: string[] = [];
         const activeHostSetPayloads: Array<{ hostId?: string; repoRoot?: string | null }> = [];
         const manualWorkerStorage = new Map<string, unknown>([
           ["activeHost", "env:Gcp"],
-          ["snapshotCache:v1", { "env:Gcp": exactSnapA }],
         ]);
         const manualHandlers = new Map<string, (req?: unknown) => Promise<unknown>>();
         let manualLiveRemoteCalls = 0;
+        let allowInitialSeed = true;
         createPluginWorker({
           v1DbPath: dbPath,
           discoverHosts: async () => ({
@@ -8348,6 +8382,25 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
                   },
                 };
               }
+              if (allowInitialSeed && args[0] === "status") {
+                return {
+                  ok: true,
+                  output: {
+                    schema_version: 1,
+                    ok: true,
+                    command: "status",
+                    protocol_version: 1,
+                    data: {
+                      cliVersion: PLUGIN_VERSION,
+                      presence: "online",
+                      paused: false,
+                      delegation: { presence: "online", route: "default_online", enabled: true, activeLease: null, pendingDecisions: [] },
+                      pipelines: [],
+                      policy: { ok: true, source: "repo", path: gcpRepoAPol.path, policy: { version: 1, cross_family: gcpRepoAPol.crossFamily, review: gcpRepoAPol.review, roles: { oracle: gcpRepoAPol.oracleCandidates, reviewer: gcpRepoAPol.reviewerCandidates }, rules: [] } },
+                    },
+                  },
+                };
+              }
               manualLiveRemoteCalls += 1;
               return { ok: false, output: null, error: `unexpected live call ${args.join(" ")}` };
             },
@@ -8367,14 +8420,14 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           },
         });
         await flush(12);
+        await manualHandlers.get("v1.snapshot")!({ hostId: "env:Gcp", repoRoot: "/gcp/A" });
+        allowInitialSeed = false;
+        manualLiveRemoteCalls = 0;
         await manualHandlers.get("v1.activeHost.set")!({ hostId: "env:Gcp", repoRoot: "/gcp/B" });
 
         const manualPluginStore = new Map<string, unknown>(
-          cacheSource === "panel-host-cache"
-            ? [
-                ["panel.snapshot", exactSnapA],
-                ["panel.hostCache", { "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() } }],
-              ]
+          cacheSource === "panel-snapshot-reopen"
+            ? [["panel.snapshot", exactSnapA]]
             : [],
         );
         const manualStorageStore = new Map<string, unknown>([

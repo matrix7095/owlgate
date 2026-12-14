@@ -2,6 +2,7 @@ import { atom, env, plugin, read, set, type Atom, type ReadonlyAtom } from "orca
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { isLocalePreference, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
 import { isValidPanelSnap as isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
+import { calibrateCachedSnapshot, isPluginVersionMismatched, pruneSnapshotForPersistence } from "../snapshot-persist.js";
 import type {
   GuidanceStatusPayload, HostOptionView, ModelOptionView, PolicySavePatch,
   PolicySummaryView, PolicyTestView, V1PanelSnapshot, WorktreeBadgeConfig,
@@ -73,7 +74,9 @@ export const scopedLoadingAtom = atom<boolean>(false);
 export const scopedPolicyAtom = atom<ScopedPolicyEntry | null>(null);
 export const selectedRepoAtom = atom<string>("");
 export const knownHostsAtom = atom<readonly HostOptionView[]>(DEFAULT_HOSTS);
-export const snapshotAtom = atom<V1PanelSnapshot | null>("panel.snapshot", null, { persist: "plugin" });
+export const persistedSnapshotAtom = atom<V1PanelSnapshot | null>("panel.snapshot", null, { persist: "plugin" });
+export const snapshotAtom = atom<V1PanelSnapshot | null>(null);
+const memorySnapshotWrittenAtom = atom<boolean>(false);
 export const displayOverlaySnapshotAtom = atom<V1PanelSnapshot | null>(null);
 export const loadingAtom = atom<boolean>(false);
 export const refreshingAtom = atom<boolean>(false);
@@ -108,7 +111,8 @@ export const diagStateAtom = atom<DiagHostState>({ hostId: null, loading: false,
 export const guidanceStateAtom = atom<GuidanceHostState>({ hostId: null, loading: false, status: null, error: null });
 export const draftAtom = atom<DraftState>(EMPTY_DRAFT);
 export const pickerAtom = atom<PickerState>(CLOSED_PICKER);
-const panelHostCacheAtom = atom<Record<string, PanelHostCacheEntry>>("panel.hostCache", {}, { persist: "plugin" });
+const legacyPersistedHostCacheAtom = atom<Record<string, unknown>>("panel.hostCache", {}, { persist: "plugin" });
+const panelHostCacheAtom = atom<Record<string, PanelHostCacheEntry>>({});
 const guidanceCacheAtom = atom<Record<string, CachedGuidanceEntry>>("panel.guidanceCache", {}, { persist: "plugin" });
 export const scopedPolicyCacheAtom = atom<Record<string, CachedScopedPolicy>>("panel.scopedPolicyCache", {}, { persist: "plugin" });
 const modelsCacheAtom = atom<Record<string, CachedModelsEntry>>("panel.modelsCache", {}, { persist: "plugin" });
@@ -135,9 +139,30 @@ export const hostCache = {
   ...rawHostCache,
   get: (k: string): PanelHostCacheEntry | undefined => {
     const entry = rawHostCache.get(k);
-    return entry && isValidCachedSnap(entry.snapshot) ? entry : undefined;
+    if (!entry || !isValidCachedSnap(entry.snapshot)) return undefined;
+    return entry;
   },
 };
+export function purgeLegacyPersistedHostCache(): void {
+  const raw = read(legacyPersistedHostCacheAtom);
+  if (raw && typeof raw === "object" && Object.keys(raw).length > 0) {
+    set(legacyPersistedHostCacheAtom, {});
+  }
+}
+export function readPersistedSnapshot(): V1PanelSnapshot | null {
+  const raw = read(persistedSnapshotAtom);
+  if (!isValidCachedSnap(raw) || isPluginVersionMismatched(raw)) return null;
+  return { ...calibrateCachedSnapshot(raw), persistPruned: true };
+}
+export function writeSnapshotAtoms(snap: V1PanelSnapshot | null): void {
+  set(memorySnapshotWrittenAtom, true);
+  set(snapshotAtom, snap);
+  set(persistedSnapshotAtom, snap ? pruneSnapshotForPersistence(snap) : null);
+}
+export function clearMemorySnapshotAtom(): void {
+  set(memorySnapshotWrittenAtom, true);
+  set(snapshotAtom, null);
+}
 export const guidanceCache = mkCache(guidanceCacheAtom, PANEL_HOST_CACHE_MAX);
 export const modelsCache = mkCache(modelsCacheAtom, PANEL_HOST_CACHE_MAX);
 export const quotasCache = mkCache(quotasCacheAtom, PANEL_HOST_CACHE_MAX);
@@ -212,7 +237,12 @@ export const readDisplayedSnapshot = (): V1PanelSnapshot | null => {
   const ov = read(displayOverlaySnapshotAtom);
   if (isValidCachedSnap(ov)) return ov;
   const sn = read(snapshotAtom);
-  return isValidCachedSnap(sn) ? sn : null;
+  if (isValidCachedSnap(sn)) return sn;
+  if (!read(memorySnapshotWrittenAtom)) {
+    const persisted = readPersistedSnapshot();
+    if (isHostSnap(persisted, curHost())) return persisted;
+  }
+  return null;
 };
 export const clearTransientReceipt = (): void => {
   const cur = read(noticeAtom);
@@ -258,7 +288,13 @@ export function patchHostSnapshotsInPlace(
     const ov = read(displayOverlaySnapshotAtom);
     if (isHostSnap(ov, targetHost)) set(displayOverlaySnapshotAtom, patchFn(ov));
     const sn = read(snapshotAtom);
-    if (isHostSnap(sn, targetHost)) set(snapshotAtom, patchFn(sn));
+    if (isHostSnap(sn, targetHost)) writeSnapshotAtoms(patchFn(sn));
+    else if (!read(memorySnapshotWrittenAtom)) {
+      const persisted = read(persistedSnapshotAtom);
+      if (isHostSnap(persisted, targetHost) && !isPluginVersionMismatched(persisted)) {
+        set(persistedSnapshotAtom, pruneSnapshotForPersistence(patchFn(calibrateCachedSnapshot(persisted))));
+      }
+    }
   }
   const prevCache = hostCache.get(targetHost);
   if (prevCache) hostCache.set(targetHost, { ...prevCache, snapshot: patchFn(prevCache.snapshot) });

@@ -20,7 +20,8 @@ import type {
 } from "./cli-auto-update.js";
 
 export const STORAGE = {
-  activeHost: "activeHost", locale: "locale:v1", diagLogs: "diagnosticLogs", snapshot: "snapshotCache:v1",
+  activeHost: "activeHost", locale: "locale:v1", diagLogs: "diagnosticLogs",
+  snapshot: "snapshotCache:v1", snapshotIndex: "snapshotCache:index:v1", snapshotHostPrefix: "snapshotCache:v1:",
   model: "modelCache:v1", scopedPolicy: "scopedPolicyCache:v1", guidance: "guidanceCache:v1", wtIndex: "worktreeHostIndex:v1",
   cliAutoUpdate: "cliAutoUpdate:v1", latestReleaseCache: "latestReleaseCache:v1",
 } as const;
@@ -117,7 +118,7 @@ export interface WorkerStorageHelpers {
   readonly setActiveHost: (hostId?: string, repoRoot?: string | null) => string;
   readonly enqueuePersist: (key: string, buildPayload: () => unknown) => void;
   readonly flushPendingPersists: () => Promise<void>;
-  readonly persistSnapshotCache: () => void;
+  readonly persistSnapshotCache: (hostId?: string) => void;
   readonly persistModelCache: () => void;
   readonly persistGuidanceCache: () => void;
   readonly persistScopedPolicyCache: () => void;

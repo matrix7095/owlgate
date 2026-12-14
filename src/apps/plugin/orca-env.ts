@@ -1,7 +1,7 @@
+import { DEFAULT_RELEASE_TAG, PLUGIN_VERSION } from "./plugin-version.js";
 import { setRuntimePluginVersion } from "./orca-env/state.js";
 
-export const DEFAULT_RELEASE_TAG = "v4.3.0";
-export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+export { DEFAULT_RELEASE_TAG, PLUGIN_VERSION };
 setRuntimePluginVersion(PLUGIN_VERSION);
 
 export { decodeEncodedCliJson, extractChunkedManifest, extractChunkSlice, extractMarkedCliJson, type RemoteChunkManifest } from "./terminal-frames.js";

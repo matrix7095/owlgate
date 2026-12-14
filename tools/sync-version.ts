@@ -69,17 +69,23 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
     updatedFiles.push("src/apps/cli/dispatch.ts");
   }
 
+  const pluginVersionFile = join(root, "src/apps/plugin/plugin-version.ts");
   const orcaEnvFile = join(root, "src/apps/plugin/orca-env.ts");
+  const versionTargetRel = existsSync(pluginVersionFile)
+    ? "src/apps/plugin/plugin-version.ts"
+    : existsSync(orcaEnvFile)
+      ? "src/apps/plugin/orca-env.ts"
+      : null;
   if (
-    existsSync(orcaEnvFile) &&
+    versionTargetRel &&
     replaceExactlyOne(
-      orcaEnvFile,
+      join(root, versionTargetRel),
       /export const DEFAULT_RELEASE_TAG = "v[^"]+";/,
       `export const DEFAULT_RELEASE_TAG = "${tag}";`,
       "DEFAULT_RELEASE_TAG",
     )
   ) {
-    updatedFiles.push("src/apps/plugin/orca-env.ts");
+    updatedFiles.push(versionTargetRel);
   }
 
   const goldenTest = join(root, "tests/contract/cli-golden.test.ts");

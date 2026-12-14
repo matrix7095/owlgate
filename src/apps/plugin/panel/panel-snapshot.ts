@@ -1,5 +1,6 @@
 import { read, set } from "orca";
 import { isValidPolicySummary } from "../policy-utils.js";
+import { calibrateCachedSnapshot } from "../snapshot-persist.js";
 import type { V1PanelSnapshot } from "../v1-panel-service.js";
 import {
   clearRepoFallbackInvalidated, getOptimisticLanePolicy, hasOptimisticLanePolicy,
@@ -14,28 +15,29 @@ import {
   pauseTrack, pendingScopeAtom, readDisplayedSnapshot, rememberScopedPolicy,
   resolveActiveScope, scheduleStaleDeadline, scopedLoadingAtom, scopedMatches,
   scopedPolicyAtom, scopedPolicyCacheAtom, selectedRepoAtom, settingsScopeAtom,
-  snapshotAtom, staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
-  syncKeepAliveTimer, timerRuntime, worktreeBadgeTrack,
+  staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
+  syncKeepAliveTimer, timerRuntime, worktreeBadgeTrack, writeSnapshotAtoms,
 } from "./panel-store.js";
 import { canonicalizeScopeKey, GLOBAL_SCOPE, sameScopePath } from "./policy-draft.js";
 
 export function applySnapshot(
   next: V1PanelSnapshot,
   fromPush = false,
-  opts: { readonly stale?: boolean; readonly fromCache?: boolean } = {},
+  opts: { readonly stale?: boolean; readonly fromCache?: boolean; readonly fromWorkerCache?: boolean } = {},
 ): void {
-  const nextHost = next.hostId || "local", hostEntry = next.hosts?.find((h) => h.hostId === nextHost);
-  const isStale = opts.stale ?? Boolean(!next.cliMissing && (next.dataStale || hostEntry?.stale));
+  let effectiveNext = opts.fromCache && !opts.fromWorkerCache ? calibrateCachedSnapshot(next) : next;
+  const nextHost = effectiveNext.hostId || "local", hostEntry = effectiveNext.hosts?.find((h) => h.hostId === nextHost);
+  const isPruned = Boolean(effectiveNext.persistPruned);
+  const isStale = isPruned || (opts.stale ?? Boolean(!effectiveNext.cliMissing && (effectiveNext.dataStale || hostEntry?.stale)));
   const optGlobalPol = getOptimisticLanePolicy(scopedCacheKey(nextHost, GLOBAL_SCOPE));
-  const optRepoPol = next.repoRoot ? getOptimisticLanePolicy(scopedCacheKey(nextHost, next.repoRoot)) : undefined;
-  let effectiveNext = next;
-  if (fromPush && !isStale && isSnapValid(next)) {
+  const optRepoPol = effectiveNext.repoRoot ? getOptimisticLanePolicy(scopedCacheKey(nextHost, effectiveNext.repoRoot)) : undefined;
+  if (fromPush && !isStale && isSnapValid(effectiveNext)) {
     const pu = pauseTrack.optimistic.get(nextHost), pb = worktreeBadgeTrack.optimistic.get(nextHost);
-    if (pu !== undefined) pauseTrack.rollback.set(nextHost, next.paused);
-    if (pb !== undefined) worktreeBadgeTrack.rollback.set(nextHost, next.worktreeBadge ?? DEFAULT_BADGE_CFG);
+    if (pu !== undefined) pauseTrack.rollback.set(nextHost, effectiveNext.paused);
+    if (pb !== undefined) worktreeBadgeTrack.rollback.set(nextHost, effectiveNext.worktreeBadge ?? DEFAULT_BADGE_CFG);
     if (pu !== undefined || pb !== undefined || optGlobalPol || optRepoPol) {
       effectiveNext = {
-        ...next, ...(pu !== undefined ? { paused: pu } : {}),
+        ...effectiveNext, ...(pu !== undefined ? { paused: pu } : {}),
         ...(pb !== undefined ? { worktreeBadge: pb } : {}),
         ...(optGlobalPol ? { globalPolicy: optGlobalPol } : {}), ...(optRepoPol ? { policy: optRepoPol } : {}),
       };
@@ -60,9 +62,12 @@ export function applySnapshot(
   }
   const prevCache = hostCache.get(nextHost);
   if (!isOverlaySnap) {
-    if (!opts.fromCache && snapIsValid) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
+    if (!opts.fromCache && snapIsValid && !isPruned) hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: Date.now() });
     else if (!prevCache || prevCache.liveAtMs === null) {
-      hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: prevCache?.liveAtMs ?? (opts.fromCache && snapIsValid && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null) });
+      const nextLiveAt = prevCache?.liveAtMs ?? (opts.fromCache && snapIsValid && !isPruned && Number.isFinite(parsedSnapAtMs) ? parsedSnapAtMs : null);
+      if (!prevCache || !isPruned || prevCache.snapshot.persistPruned) {
+        hostCache.set(nextHost, { snapshot: effectiveNext, liveAtMs: nextLiveAt });
+      }
     }
   }
   if (fromPush && nextHost !== curHost()) return;
@@ -70,9 +75,9 @@ export function applySnapshot(
   const prevSnap = readDisplayedSnapshot(), hostChanged = !prevSnap || prevSnap.hostId !== nextHost;
   const contextChanged = hostChanged || prevSnap.repoRoot !== effectiveNext.repoRoot;
   if (isOverlaySnap) set(displayOverlaySnapshotAtom, effectiveNext);
-  else { set(displayOverlaySnapshotAtom, null); set(snapshotAtom, effectiveNext); }
+  else { set(displayOverlaySnapshotAtom, null); writeSnapshotAtoms(effectiveNext); }
   set(staleSnapshotAtom, isStale);
-  set(liveSnapshotAtom, !isStale && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
+  set(liveSnapshotAtom, !isStale && !isPruned && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
   if (!isStale) set(lastFetchErrorAtom, null);
   scheduleStaleDeadline(effectiveNext, isStale);
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
