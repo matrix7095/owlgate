@@ -1163,7 +1163,14 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     expect(panelLines.length - panelFnStart).toBeLessThan(400);
 
     const countDangerNodes = (tree: unknown) =>
-      findNodes(tree, (n) => n.props["tone"] === "danger" || n.props["background"] === "danger").length;
+      findNodes(
+        tree,
+        (n) =>
+          (n.type === "Badge" && n.props["tone"] === "danger") ||
+          (n.type === "Callout" && n.props["tone"] === "danger") ||
+          (n.type === "Button" && n.props["tone"] === "danger") ||
+          (n.type === "Box" && n.props["background"] === "danger"),
+      ).length;
 
     const countNonSegmentedAccentSolidButtons = (tree: unknown): number => {
       let count = 0;

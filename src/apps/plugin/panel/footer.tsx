@@ -132,7 +132,7 @@ export function PanelFooter(p: {
               <Muted truncate>{`v${snap.pluginVersion}`}</Muted>
             ) : cliIsOutdated ? (
               <HRow>
-                <Muted truncate>{snap?.cliVersion ? `v${snap.pluginVersion} · CLI ${snap.cliVersion}` : `v${snap?.pluginVersion ?? "—"}`}</Muted>
+                <Muted truncate>{snap?.cliVersion ? `v${snap.pluginVersion} · CLI ${snap.cliVersion}` : snap?.pluginVersion ? `v${snap.pluginVersion}` : "—"}</Muted>
                 <Btn
                   v={upgradeOwnsAccent ? "solid" : "outline"}
                   {...(upgradeOwnsAccent ? { tone: "accent" as const } : {})}
@@ -163,7 +163,7 @@ export function PanelFooter(p: {
                   ? `v${snap.pluginVersion}`
                   : snap?.cliVersion
                     ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo)
-                    : `v${snap?.pluginVersion ?? "—"}`}
+                    : snap?.pluginVersion ? `v${snap.pluginVersion}` : "—"}
               </Muted>
             )}
           </HRow>

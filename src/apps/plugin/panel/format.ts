@@ -148,8 +148,11 @@ export function stepVerdictLabel(verdict: StepVerdict, conclusion?: string | nul
     : m.status_decided({}, { locale });
 }
 
-export const pipelineStateTone = (state: PipelineGroupState): PanelTone =>
-  state === "pass" ? "success" : state === "human" ? "danger" : "neutral";
+export const pipelineStateTone = (
+  state: PipelineGroupState,
+  latestStep?: Pick<PipelineStepView, "verdict"> | null,
+): PanelTone =>
+  state === "pass" ? (latestStep?.verdict === "skipped" ? "warning" : "success") : state === "human" ? "danger" : "neutral";
 
 export function pipelineStateLabel(
   state: PipelineGroupState,

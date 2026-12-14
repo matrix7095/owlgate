@@ -603,7 +603,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                     Text[tone="success" weight="semibold" truncate] "3 fixed"
         Row
           Text[muted] "1 running"
+          Text[muted] "·"
           Text[tone="success" weight="medium"] "1 passed"
+        Separator
         Stack
           Collapsible[defaultOpen title="owlgate"]
             List[label="Project owlgate"]
@@ -719,6 +721,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Row
                   Spinner[label="进行中"]
                   Text[tone="neutral" weight="semibold"] "进行中"
+                Text[muted] "·"
                 Box[background="card" border radius="full"]
                   Text[tone="neutral" weight="medium"] "R3 进行中"
                 Box[background="card" border radius="full"]
@@ -741,6 +744,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Text[muted] "8分钟前"
               Row
                 Text[tone="success" weight="semibold"] "放行"
+                Text[muted] "·"
                 Text[tone="success" weight="medium"] "R3 放行"
               Text[muted truncate] "14m09s · 7.4M tok · 修 2"
         Separator
@@ -856,12 +860,12 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Row
             Text[muted] "改动"
             Text[muted] "未提交 · 12 个文件 ·"
-            Text[muted] "+4,889"
-            Text[muted] "-1,659"
+            Text[tone="success" weight="semibold"] "+4,889"
+            Text[tone="danger" weight="semibold"] "-1,659"
         Separator
         Stack
           Stack
-            Box[background="card" radius="sm"]
+            Box[background="muted" border radius="sm"]
               List[label="步骤 审查 R3"]
                 ListItem
                   Stack
