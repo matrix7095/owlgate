@@ -45,12 +45,13 @@ export interface OrcaCliHostEntry { readonly hostId: string; readonly label: str
 export interface RepoOptionView { readonly path: string; readonly name: string; readonly hasOverride?: boolean; readonly aliasPaths?: readonly string[] }
 export interface PairedEnvWorktreeEntry { readonly id: string; readonly repoId: string | null; readonly path: string; readonly displayName?: string; readonly branch?: string | null }
 export interface ModelOptionView { readonly id: string; readonly agent: string; readonly model: string; readonly family: string; readonly label?: string; readonly efforts?: readonly ("low" | "medium" | "high" | "xhigh")[] }
-export interface RemoteCliResult { readonly ok: boolean; readonly output: CliOutput | null; readonly error?: string; readonly cliMissing?: boolean; readonly statusSessionMs?: number }
+export interface RemoteCliResult { readonly forwarded?: boolean; readonly ok: boolean; readonly output: CliOutput | null; readonly error?: string; readonly cliMissing?: boolean; readonly statusSessionMs?: number }
 export type RunOrcaJsonFn = (bin: string, args: readonly string[], timeoutMs: number) => Promise<Record<string, unknown>>;
 export type EnvCommandPriority = "high" | "low";
 export interface HostApiBridge { readonly call: (method: string, params?: Record<string, unknown>) => Promise<unknown>; readonly has?: (method: string) => boolean; readonly api?: { readonly major: number; readonly minor: number } }
 export interface HostApiRemoteContext { readonly hostApi?: HostApiBridge; readonly envId?: string | null; readonly runtimeId?: string | null; readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void }
 export interface RemoteExecDiag {
+  readonly bytes?: number; readonly computeMs?: number; readonly delta?: boolean;
   readonly envName: string; readonly command: string; readonly transport: "host_api" | "orca_subprocess" | "forward"; readonly queueMs?: number; readonly mode: "create" | "send" | "recreate";
   readonly stageMs: number; readonly readPolls: number; readonly readMs: number; readonly totalMs: number; readonly spawns: number; readonly ok: boolean; readonly error?: string;
 }

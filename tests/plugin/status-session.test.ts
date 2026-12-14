@@ -4,14 +4,31 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { Readable } from "node:stream";
-import { servePanelStatus } from "../../src/apps/cli/panel-status.js";
-import { PANEL_STATUS_ARGS, STATUS_SESSION_FLAG } from "../../src/apps/shared/panel-status.js";
+import { gzipSync } from "node:zlib";
+import { encodePanelStatusFrame, servePanelStatus } from "../../src/apps/cli/panel-status.js";
+import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_FLAG } from "../../src/apps/shared/panel-status.js";
 import {
   activateSyncTerminals, classifyRemoteCommandPriority, clearSyncTerminals, extractMarkedCliJson,
   PLUGIN_VERSION, runCliOnPairedEnv, type HostApiBridge, type RemoteExecDiag, type RunOrcaJsonFn,
 } from "../../src/apps/plugin/orca-env.js";
 
 describe("Paired status session", () => {
+  it("uses a bounded Brotli frame only for otherwise oversized status responses", () => {
+    const nonce = "123456789abcdef0";
+    const json = JSON.stringify({ data: { pipelines: Array.from({ length: 12000 }, (_, i) => ({
+      repoId: i, worktreePath: "/project/checkout-" + i, step: "review-" + i % 9, tokens: i * 5,
+    })) } });
+    expect(gzipSync(json).toString("base64").length).toBeGreaterThan(STATUS_FRAME_LIMIT);
+    const lines = encodePanelStatusFrame(json, nonce, 0)!.trim().split("\n");
+    expect(lines[0]).toBe("@@OG-BEGIN-BRB64:" + nonce);
+    expect(lines.slice(1, -1).join("").length).toBeLessThanOrEqual(STATUS_FRAME_LIMIT);
+    expect(extractMarkedCliJson(lines, { nonce }).ok).toBe(false);
+    const result = extractMarkedCliJson(lines, { nonce, panelSession: true });
+    expect(result.ok && result.jsonText === json).toBe(true);
+    expect(extractMarkedCliJson([lines[0]!, "broken", lines.at(-1)!], { nonce, panelSession: true }).ok).toBe(false);
+    expect(encodePanelStatusFrame("{}", nonce, 0)).toContain("BEGIN-GZB64");
+  });
+
   it("accepts only bounded refresh tokens in a fixed-scope status process and rereads the store", async () => {
     const dir = mkdtempSync(join(tmpdir(), "owlgate-session-"));
     const oldPath = process.env["OWLGATE_V1_DB_PATH"];
@@ -63,7 +80,10 @@ describe("Paired status session", () => {
     const read = (id: string) => {
       const text = terminals.get(id)!;
       const token = text.trim().startsWith(": og-status-");
-      if (expired && token) return [];
+      if (expired && token) {
+        const tag = text.trim().slice(12);
+        return transport === "host" ? [`@@OG-BEGIN-BRB64:${tag}`, "broken", `@@OG-END:${tag} 0`] : [`@@OG-END:${tag} 97`];
+      }
       const nonce = token ? text.trim().slice(12) : text.includes(STATUS_SESSION_FLAG)
         ? text.split(STATUS_SESSION_FLAG + " ")[1]!.split(" ")[0] : /-END:([0-9a-f]+)/.exec(text)?.[1];
       const payload = { schema_version: 1, protocol_version: 1, ok: true, command: "status", data: { cliVersion: PLUGIN_VERSION, panelStatusSession: 1 } };

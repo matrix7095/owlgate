@@ -11,7 +11,7 @@ import {
   normalizeProjectListToRepos, toWorktreeEntries,
 } from "./projects.js";
 import {
-  envProjectSetupsCache, envReposStale, envState, envWorktreeCache, hostApiNoPairedProjects,
+  coalesceObjKey, envProjectSetupsCache, envReposStale, envState, envWorktreeCache, hostApiNoPairedProjects,
   hostApiNoPairedWorkspaces, hostApiProjectCache, hostApiWorkspaceCache, pathSegments, withCallTimeout,
 } from "./state.js";
 import {
@@ -59,22 +59,38 @@ function parsePairedEnvWorktrees(
   };
 }
 
+const discoveryReads = new Map<string, Promise<Record<string, unknown>>>();
+
+function discover(orcaBin: string, envName: string, run: RunOrcaJsonFn, kind: "worktree" | "project", stamp: string | null) {
+  const key = JSON.stringify([orcaBin, envName, coalesceObjKey(run), stamp, envState.hostApiWorkspaceCacheEpoch, kind]);
+  let pending = discoveryReads.get(key);
+  if (!pending) {
+    pending = run(orcaBin, [kind, kind === "worktree" ? "list" : "setups", "--environment", envName], 10_000)
+      .finally(() => discoveryReads.delete(key));
+    discoveryReads.set(key, pending);
+  }
+  return pending;
+}
+
 export async function resolvePairedEnvWorktreeAsync(
   orcaBin: string, envName: string, runJson: RunOrcaJsonFn = runOrcaJsonAsync, refreshRepos = false, onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void,
 ): Promise<PersistedEnvWorktree | null> {
   const [stamp, cached] = [environmentsConfigFingerprint(), envWorktreeCache.get(envName)];
+  const epoch = envState.hostApiWorkspaceCacheEpoch;
   if (!refreshRepos && cached?.selector && (stamp === null || cached.stamp === stamp)) { if (cached.worktrees.length > 0) onWorktrees?.(envName, cached.worktrees); return cached; }
   try {
-    const raw = (await runJson(orcaBin, ["worktree", "list", "--environment", envName], 10_000)) as Parameters<typeof parsePairedEnvWorktrees>[0] & { readonly ok?: boolean };
+    const raw = (await discover(orcaBin, envName, runJson, "worktree", stamp)) as Parameters<typeof parsePairedEnvWorktrees>[0] & { readonly ok?: boolean };
+    if (stamp !== environmentsConfigFingerprint()) return null;
     const info = parsePairedEnvWorktrees(raw, stamp);
     if (info) {
       const keepSel = Boolean(cached && refreshRepos && (raw?.result?.worktrees ?? []).some((w) => w?.id && `id:${w.id}` === cached.selector));
       const next = keepSel ? { ...info, selector: cached!.selector, isWindows: cached!.isWindows } : info;
+      if (epoch !== envState.hostApiWorkspaceCacheEpoch) return next;
       envWorktreeCache.set(envName, next);
       if (next.worktrees.length > 0) onWorktrees?.(envName, next.worktrees);
       return next;
     }
-    if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) { envWorktreeCache.delete(envName); return null; }
+    if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) { if (epoch === envState.hostApiWorkspaceCacheEpoch) envWorktreeCache.delete(envName); return null; }
     return refreshRepos ? (cached ?? null) : null;
   } catch { return refreshRepos ? (cached ?? null) : null; }
 }
@@ -305,8 +321,11 @@ export async function listPairedEnvReposWithMetaAsync(
     if (cachedWt && cachedWt.worktrees.length > 0) hostCtx.onWorktrees?.(envName, cachedWt.worktrees);
     return { repos: cachedMeta.repos, hiddenPaths: cachedMeta.hiddenPaths, ambiguousNames: cachedMeta.ambiguousNames, fromWorkspaceFallback: cachedMeta.fromWorkspaceFallback };
   }
+  const epoch = envState.hostApiWorkspaceCacheEpoch;
+  const canStore = () => epoch === envState.hostApiWorkspaceCacheEpoch && environmentsConfigFingerprint() === stamp;
+  const worktrees = resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
   try {
-    const setupRaw = (await runJson(orcaBin, ["project", "setups", "--environment", envName], 10_000)) as {
+    const setupRaw = (await discover(orcaBin, envName, runJson, "project", stamp)) as {
       readonly result?: {
         readonly setups?: ReadonlyArray<{
           readonly id?: string; readonly projectId?: string; readonly hostId?: string | null; readonly path?: string;
@@ -316,7 +335,7 @@ export async function listPairedEnvReposWithMetaAsync(
     };
     const setups = (setupRaw?.result?.setups ?? []).filter((s) => Boolean(s?.path) && (!s.hostId || s.hostId === "local") && s.setupState !== "missing");
     if (setups.length > 0) {
-      const wtInfo = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
+      const wtInfo = await worktrees;
       const { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(
         setups.map((s) => ({
           ...(s.projectId || s.id ? { id: s.projectId ?? s.id! } : {}),
@@ -329,13 +348,13 @@ export async function listPairedEnvReposWithMetaAsync(
         { extraHiddenPaths: wtInfo?.hiddenPaths ?? [] },
       );
       const setupsMeta = { repos, hiddenPaths, ambiguousNames, fromWorkspaceFallback: false };
-      envProjectSetupsCache.set(envName, { ...setupsMeta, stamp });
+      if (canStore()) envProjectSetupsCache.set(envName, { ...setupsMeta, stamp });
       return setupsMeta;
     }
   } catch {}
-  const wtFallback = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
+  const wtFallback = await worktrees;
   const fallbackMeta = { repos: wtFallback?.repos ?? [], hiddenPaths: wtFallback?.hiddenPaths ?? [], ambiguousNames: [] as readonly string[], fromWorkspaceFallback: true };
-  if (wtFallback) envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp });
+  if (wtFallback && canStore()) envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp });
   return fallbackMeta;
 }
 

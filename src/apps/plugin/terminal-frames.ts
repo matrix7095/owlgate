@@ -1,4 +1,6 @@
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { STATUS_FRAME_LIMIT } from "../shared/panel-status.js";
+import { MAX_STATUS_BYTES } from "../shared/status-forward.js";
 
 const ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 export const CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/;
@@ -64,7 +66,7 @@ export function decodeEncodedCliJson(
 }
 
 export function extractMarkedCliJson(
-  rawLines: readonly string[], opts: { readonly nonce?: string; readonly truncated?: boolean } = {},
+  rawLines: readonly string[], opts: { readonly nonce?: string; readonly truncated?: boolean; readonly panelSession?: boolean } = {},
 ):
   | { readonly ok: true; readonly jsonText: string; readonly exitCode: number }
   | { readonly ok: false; readonly cliMissing?: boolean; readonly reinitRequired?: boolean; readonly truncated?: boolean; readonly error: string } {
@@ -83,10 +85,22 @@ export function extractMarkedCliJson(
     const notFound = lines.some((l) => /command not found|not recognized/i.test(l));
     return { ok: false, ...(notFound ? { cliMissing: true } : {}), error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
   }
+  const brotliMarker = opts.panelSession && opts.nonce ? `@@OG-BEGIN-BRB64${suffix}` : null;
   let beginIdx = -1;
   let mode: "gzb64" | "b64" | "plain" = "plain";
   for (let i = endIdx - 1; i >= 0; i -= 1) {
     const t = lines[i]!.trim();
+    if (t === brotliMarker) {
+      const encoded = lines.slice(i + 1, endIdx).join("").replace(/\s/g, "");
+      try {
+        if (encoded.length > STATUS_FRAME_LIMIT) throw new Error("Oversize frame");
+        const buf = Buffer.from(encoded, "base64");
+        if (buf.toString("base64") !== encoded) throw new Error("Invalid base64");
+        const jsonText = brotliDecompressSync(buf, { maxOutputLength: MAX_STATUS_BYTES }).toString("utf8");
+        JSON.parse(jsonText);
+        return { ok: true, jsonText, exitCode };
+      } catch { return { ok: false, error: "Invalid Brotli panel frame." }; }
+    }
     if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
       beginIdx = i;
       mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";

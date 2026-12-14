@@ -162,7 +162,7 @@ export interface WorkerSnapshotHelpers {
   readonly matchCachedRepoSnap: (targetHost: string, base: V1PanelSnapshot, repo: string | null) => V1PanelSnapshot | undefined;
   readonly applyCachedRepoOverlay: (targetHost: string, base: V1PanelSnapshot, requestedRepo: string | null, opts?: { readonly maxPolicyAgeMs?: number }) => { readonly exact: boolean; readonly snapshot: V1PanelSnapshot };
   readonly loadScopedPolicyForHost: (parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) => Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView }>;
-  readonly buildSnapshotForHost: (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }) => Promise<V1PanelSnapshot>;
+  readonly buildSnapshotForHost: (req: { readonly previewId?: number; readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }) => Promise<V1PanelSnapshot>;
   readonly refreshAndPost: (hostId: string, repoRoot?: string | null, opts?: { readonly skipAutoSync?: boolean }) => Promise<V1PanelSnapshot>;
   readonly findInFlightSnapshotForHost: (targetHost: string) => Promise<V1PanelSnapshot> | null;
   readonly schedulePairedBackgroundStatusRefresh: (targetHost: string) => void;

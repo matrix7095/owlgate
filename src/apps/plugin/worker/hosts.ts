@@ -18,6 +18,23 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
     resolveRuntimeId: ctx.deps.remoteOps?.resolveRuntimeId ?? ((e) => ctx.runtimeIdByName.get(e.toLowerCase()) ?? null),
     onDiag: (level, event, hostId, detail) => { ctx.deps.remoteOps?.onDiag?.(level, event, hostId, detail); ctx.storage.logDiag({ level, event, hostId, detail }); },
     onWorktrees: (envName, worktrees) => { ctx.deps.remoteOps?.onWorktrees?.(envName, worktrees); ctx.wtIdx.recordPairedWorktrees(toHostKey(`env:${envName}`), worktrees); },
+    watch: (name, root) => {
+      const host = toHostKey(`env:${name}`);
+      const current = () => !ctx.state.workerDisposed && ctx.state.activeHostId === host &&
+        (ctx.selectedRepoByHost.get(host) ?? ctx.activeWorkspaceByHost.get(host) ?? root) === root;
+      if (!current()) return undefined;
+      return () => {
+        if (!current()) return;
+        ctx.hostBackoff.delete(host);
+        const cached = ctx.goodHostSnap.get(host);
+        if (cached) ctx.goodHostSnap.set(host, { snap: cached.snap });
+        for (const [key, entry] of ctx.goodRepoSnap) {
+          if (key.startsWith(host + "\0")) ctx.goodRepoSnap.set(key, { snap: entry.snap });
+        }
+        ctx.storage.logDiag({ level: "info", event: "status.changed", hostId: host, detail: "transport=forward" });
+        ctx.orca.panels.post("v1.status.changed", { hostId: host });
+      };
+    },
     onExecDiag: (diag) => {
       ctx.deps.remoteOps?.onExecDiag?.(diag);
       const diagHostId = toHostKey(`env:${diag.envName}`);
@@ -25,14 +42,15 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       ctx.timingTracker.record(diagHostId, { durationMs: diag.totalMs, spawns: diag.spawns, ok: diag.ok, atMs: ctx.nowFn(), transport: diag.transport, ...(diag.error ? { error: diag.error } : {}) });
       ctx.storage.logDiag({
         level: diag.ok ? "info" : "warn", event: "remote.exec", hostId: diagHostId, durationMs: diag.totalMs,
-        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
+        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns}${diag.bytes === undefined ? "" : ` bytes=${diag.bytes} computeMs=${diag.computeMs} delta=${diag.delta}`} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`,
       });
     },
   };
 
   const remoteOpsFor = (locale: SupportedLocale): RemoteHostOps => ({ ...effectiveRemoteOps, locale });
 
-  const discoverHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
+  let discovering: Promise<readonly OrcaCliHostEntry[]> | undefined;
+  const fetchHostEntries = async (force = false, logErr = false): Promise<readonly OrcaCliHostEntry[]> => {
     try {
       const { hosts } = await ctx.discoverHostsFn({ force });
       ctx.state.cachedHostEntries = hosts;
@@ -50,6 +68,15 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       if (logErr) ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: errText(err) });
       return [];
     }
+  };
+
+  const discoverHostEntries = (force = false, logErr = false) => {
+    if (!force && discovering) return discovering;
+    const pending = fetchHostEntries(force, logErr);
+    discovering = pending;
+    const clear = () => { if (discovering === pending) discovering = undefined; };
+    void pending.then(clear, clear);
+    return pending;
   };
 
   const loadHostsWithEntries = async (force = false) => {

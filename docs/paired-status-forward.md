@@ -47,7 +47,17 @@ Desktop:
 ```
 
 4. On the host start `owlgate --owlgate-status-forward-v1` in the foreground with the same account and ledger as your normal CLI. This internal entry point is version-matched to the plugin. No service is installed. In the paired workspace's **Ports** panel forward the host's `127.0.0.1:18765` to the desktop's `127.0.0.1:18765`. If the local port changes, verify the destination and update only the desktop port. The CLI's `orca ports` lists ports but does not create this rule.
-5. Refresh a configured remote checkout. Look for `cmd=status forward` and `spawns=0` in the worker's `remote.exec` diagnostics. Workspace discovery and other commands can still start processes. A failed request uses the normal paired terminal, with a 30-second cooldown before another forward attempt. The plugin still uses its existing refresh schedule and agent events. A forward cannot restore connectivity while the underlying Orca connection is down.
+5. Refresh a configured remote checkout. Look for `cmd=status forward` and `spawns=0` in the worker's `remote.exec` diagnostics. Workspace discovery and other commands can still start processes. Connection failures back off from one second up to 30 seconds. A denied checkout falls back for 30 seconds without putting other checkouts on cooldown. The plugin retains its regular refresh schedule and agent events. A forward cannot restore connectivity while the underlying Orca connection is down.
+
+## How updates arrive
+
+The worker keeps one response base per authenticated connection identity and selected checkout. The server recomputes status before confirming an unchanged response (HTTP 304). Otherwise it sends current metadata, changed worktrees and updated timers and token counts. The worker checks the complete reconstructed response against its SHA-256 digest and validates the CLI output. A missing base, changed credentials or failed validation requires a complete read. Older clients still get a regular gzip response.
+
+The active checkout can wait for a change hint through a separate authenticated connection. Each wait lasts up to 20 seconds. The server compares SQLite data versions on the same read-only connection, with a new generation after reopening the database. A hint carries no timeline data. The visible panel requests current data and coalesces bursts. Hidden panels defer refreshing until visible. Watches expire without ongoing reads. Git, policy, transcript and clock changes still rely on regular refreshes. No write uses this protocol.
+
+The diagnostics counters `bytes`, `computeMs` and `delta` show compressed response body size, server status computation time and whether the previous snapshot was reused. Zero bytes means that the server validated unchanged content. It excludes HTTP headers, TLS and tunnel overhead. An early `snapshot.preview` is read-only and only contains the requested worktree. The final `v1.snapshot` includes project discovery and is a separate timing.
+
+For a repeatable comparison, use the same checkout and CLI version, start with one complete status response and collect at least 20 more reads. Compare the median and 95th percentile separately for cold and reused connections. For the transport-only comparison, alternate one client that sends no validators with one that sends its previous validators. Include request and response headers when comparing traffic. Check the returned worktree IDs, state, timestamps and row counts. Report failures and fallbacks separately.
 
 ## Removal and rotation
 

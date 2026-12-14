@@ -80,6 +80,7 @@ export const snapshotAtom = atom<V1PanelSnapshot | null>(null);
 const memorySnapshotWrittenAtom = atom<boolean>(false);
 export const displayOverlaySnapshotAtom = atom<V1PanelSnapshot | null>(null);
 export const loadingAtom = atom<boolean>(false);
+export const previewAtom = atom<{ id: number; preview: V1PanelSnapshot } | null>(null);
 export const refreshingAtom = atom<boolean>(false);
 export const staleSnapshotAtom = atom<boolean>(false);
 export const liveSnapshotAtom = atom<boolean>(false);
@@ -185,6 +186,8 @@ export const timerRuntime = {
   lastRemoteRefreshAtMs: 0,
   snapshotReceivedAtMs: 0,
   agentRefreshDeferred: false,
+  statusChangeDeferred: false,
+  dirtyHost: null as string | null,
   emptyPreviewInFlightKey: "",
   onKeepAliveTick: null as (() => void) | null,
 };
@@ -206,7 +209,7 @@ export function setTimer(key: TimerKey, fn: () => void, ms: number, interval = f
 }
 
 export const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); timerRuntime.pendingAutoFollowRefresh = null; };
-export const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); timerRuntime.agentRefreshDeferred = false; };
+export const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); timerRuntime.agentRefreshDeferred = false; timerRuntime.statusChangeDeferred = false; };
 export const clearAllTimers = () => {
   ++seqs.snapshot; ++seqs.hostSwitch; ++seqs.hostSwitchApplied; ++seqs.workspaceLookup; ++seqs.scoped; ++seqs.diag;
   clearTimer("loading"); clearAutoFollowRefresh();
@@ -274,6 +277,10 @@ export function syncKeepAliveTimer(visible: boolean): void {
     return isSettingsTabActive() ? VISIBLE_KEEPALIVE_MS : VISIBLE_REMOTE_TIMELINE_POLL_MS;
   })();
   if (desiredMs === null) { clearTimer("keepAlive"); return; }
+  if (timerRuntime.dirtyHost === curHost()) {
+    timerRuntime.dirtyHost = null;
+    setTimer("agentRefresh", () => { if (isPanelVisible()) timerRuntime.onKeepAliveTick?.(); }, 100);
+  }
   if (timers.keepAlive !== undefined && timerRuntime.keepAliveIntervalMs === desiredMs) return;
   setTimer("keepAlive", () => {
     if (!isPanelVisible()) { clearTimer("keepAlive"); return; }

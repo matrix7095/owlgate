@@ -33,6 +33,7 @@ export interface RemoteHostOps {
   readonly installCli?: (envName: string) => Promise<{ readonly ok: boolean; readonly message: string }>;
   readonly orcaBin?: string;
   readonly hostApi?: HostApiBridge; readonly resolveEnvId?: (envName: string) => string | null; readonly resolveRuntimeId?: (envName: string) => string | null;
+  readonly watch?: (name: string, root: string) => (() => void) | undefined;
   readonly onExecDiag?: (diag: RemoteExecDiag) => void;
   readonly onDiag?: (level: "info" | "warn" | "error", event: string, hostId: string, detail: string) => void;
   readonly onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void;
@@ -49,6 +50,7 @@ export function clearRemoteRootProbeCache(): void { remoteRootProbeCache.clear()
 
 export function defaultRunRemote(ops?: RemoteHostOps): (envName: string, args: readonly string[]) => Promise<RemoteCliResult> {
   return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, {
+    ...(ops?.watch ? { watch: ops.watch } : {}),
     ...(ops?.hostApi ? { hostApi: ops.hostApi } : {}), ...(ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {}),
     ...(ops?.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(e) } : {}), ...(ops?.onExecDiag ? { onExecDiag: ops.onExecDiag } : {}),
     ...(ops?.onDiag ? { onDiag: (level, detail) => ops.onDiag!(level, "remote.transport", `env:${e}`, detail) } : {}),
@@ -343,6 +345,7 @@ export async function buildPairedEnvSnapshot(
     readonly repoRoot?: string | null;
     readonly activeWorkspaceRepo?: string | null;
     readonly knownCliVersion?: string | null;
+    readonly onPreview?: (preview: V1PanelSnapshot) => void;
     readonly cachedActiveWorkspacePolicy?: PolicySummaryView | null;
     readonly onActiveWorkspacePolicy?: (repoRoot: string, policy: PolicySummaryView) => void;
     readonly ops?: RemoteHostOps;
@@ -361,10 +364,26 @@ export async function buildPairedEnvSnapshot(
     : listPairedEnvReposWithMetaAsync(envName, undefined, undefined, hostCtx)
   ).catch((err) => { options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`); return emptyDiscovery; });
   const readStatus = (repo: string | null) => runRemote(envName, [...PANEL_STATUS_ARGS, ...(repo ? ["--repo-root", repo] : [])]);
-  const [repoDiscovery, statusRes] = await Promise.all([
-    discovery,
-    overlap && selected ? readStatus(selected) : discovery.then(({ repos }) => readStatus(selected ?? repos[0]?.path ?? null)),
-  ]);
+  const status = overlap && selected ? readStatus(selected) : discovery.then(({ repos }) => readStatus(selected ?? repos[0]?.path ?? null));
+  if (options.onPreview && selected && overlap) {
+    let discovering = true;
+    void discovery.then(() => { discovering = false; });
+    void status.then((result) => {
+      const data = result.output?.data;
+      if (!discovering || !result.forwarded || !result.ok || data?.["repoRoot"] !== selected ||
+          data["cliVersion"] !== PLUGIN_VERSION || !Array.isArray(data["pipelines"])) return;
+      const row = data["pipelines"].find((r: unknown) => isPlainObj(r) && r["worktreePath"] === selected);
+      const pipeline = isPlainObj(row) ? mapRemotePipeline(row) : null;
+      if (!pipeline) return;
+      options.onPreview?.({
+        hostId: options.hostId, repoRoot: selected, hosts: [], repos: [], pipelines: [pipeline],
+        pluginVersion: PLUGIN_VERSION, cliVersion: PLUGIN_VERSION, cliMissing: false, cliUpdateAvailable: false,
+        presence: "online", paused: false, policy: emptyPolicySummary("default", ""), policyPlaceholder: true,
+        dataStale: true, overlay: true, refreshedAt: new Date().toISOString(),
+      });
+    }).catch(() => {});
+  }
+  const [repoDiscovery, statusRes] = await Promise.all([discovery, status]);
   const { repos, hiddenPaths: hiddenPathsRaw } = repoDiscovery;
   const hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean));
   const ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase()));

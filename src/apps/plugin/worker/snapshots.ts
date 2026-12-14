@@ -163,7 +163,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   const fetchSnapshotForHost = async (
     targetHost: string,
     parsed: ReturnType<typeof parseHostKey>,
-    req: { readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number; readonly skipAutoSync?: boolean },
+    req: { readonly previewId?: number; readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number; readonly skipAutoSync?: boolean },
     fetchSeq: number,
   ): Promise<V1PanelSnapshot> => {
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
@@ -204,6 +204,13 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       repoRoot,
       activeWorkspaceRepo,
       knownCliVersion: knownCliVersionFor(targetHost),
+      ...(req.previewId !== undefined && req.repoRoot ? { onPreview: (preview: V1PanelSnapshot) => {
+        if (!isLatest() || ctx.state.workerDisposed || ctx.state.activeHostId !== targetHost ||
+            ctx.selectedRepoByHost.get(targetHost) !== preview.repoRoot) return;
+        ctx.storage.logDiag({ level: "info", event: "snapshot.preview", hostId: targetHost,
+          durationMs: ctx.nowFn() - startedAt, detail: `seq=${fetchSeq} transport=forward` });
+        ctx.orca.panels.post("v1.snapshot.preview", { id: req.previewId, preview });
+      } } : {}),
       cachedActiveWorkspacePolicy,
       onActiveWorkspacePolicy: (wsRepo, pol) => {
         if (!ctx.storage.isRepoFamilyWriteInFlight(targetHost, wsRepo)) {
@@ -234,7 +241,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     return snap;
   };
 
-  const buildSnapshotForHost = async (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
+  const buildSnapshotForHost = async (req: { readonly previewId?: number; readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
     if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     const entryLocalWsSeq = ctx.state.localWorkspaceSeq;
     const targetHost = req.updateActiveHost ? ctx.storage.setActiveHost(req.hostId, req.repoRoot) : ctx.resolveTargetHost(req.hostId);

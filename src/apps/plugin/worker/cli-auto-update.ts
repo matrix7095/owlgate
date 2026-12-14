@@ -491,6 +491,7 @@ export function createCliAutoUpdateController(
         for (const hostId of targets) {
           if (ctx.state.workerDisposed || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) break;
           try {
+            if (ctx.snapshots.findInFlightSnapshotForHost(hostId)) continue;
             await ctx.snapshots.buildSnapshotForHost({
               hostId,
               force: true,

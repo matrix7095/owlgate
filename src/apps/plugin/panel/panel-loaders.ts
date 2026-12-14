@@ -18,7 +18,7 @@ import {
   lookupCachedScopedPolicy, modelsAtom, modelsCache, modelsStateAtom,
   normalizeSettingsTab, PANEL_GUIDANCE_TTL_MS, PANEL_MODEL_TTL_MS,
   PANEL_QUOTA_TTL_MS, quotasCache, quotasStateAtom, readDisplayedSnapshot,
-  refreshingAtom, rememberScopedPolicy, REMOTE_AGENT_DEBOUNCE_MS,
+  previewAtom, refreshingAtom, rememberScopedPolicy, REMOTE_AGENT_DEBOUNCE_MS,
   REMOTE_AGENT_MIN_INTERVAL_MS, REQ_TIMEOUT_MS,
   scopedLoadingAtom, scopedMatches, scopedPolicyAtom, selectedRepoAtom, seqs,
   setTimer, settingsTabAtom, SNAPSHOT_FRESHNESS_TTL_MS, staleSnapshotAtom,
@@ -38,17 +38,17 @@ export function syncWorkerActiveHost(hostId: string, repoRoot?: string | null): 
   void plugin.request("v1.activeHost.set", { hostId, ...(repoRoot ? { repoRoot } : {}) }, { timeoutMs: 3_000 }).catch(() => {});
 }
 
-export function scheduleRemoteAgentRefresh(expectedHostId?: string): void {
+export function scheduleRemoteAgentRefresh(expectedHostId?: string, changed = false): void {
   if (!isPanelVisible()) return;
   const host = curHost();
-  if (host === "local" || (expectedHostId && expectedHostId !== host) || timers.agentRefresh !== undefined) return;
+  if (host === "local" || (expectedHostId && expectedHostId !== host) || (!changed && timers.agentRefresh !== undefined)) return;
   const waitForCooldown = timerRuntime.lastRemoteRefreshAtMs > 0
     ? Math.max(0, timerRuntime.lastRemoteRefreshAtMs + REMOTE_AGENT_MIN_INTERVAL_MS - Date.now())
     : 0;
-  const delayMs = Math.max(REMOTE_AGENT_DEBOUNCE_MS, waitForCooldown);
+  const delayMs = changed ? Math.max(150, timerRuntime.lastRemoteRefreshAtMs + 1000 - Date.now()) : Math.max(REMOTE_AGENT_DEBOUNCE_MS, waitForCooldown);
   setTimer("agentRefresh", () => {
     if (!isPanelVisible() || curHost() !== host) return;
-    if (read(refreshingAtom)) { timerRuntime.agentRefreshDeferred = true; return; }
+    if (read(refreshingAtom)) { timerRuntime.agentRefreshDeferred = true; timerRuntime.statusChangeDeferred ||= changed; return; }
     void refreshSnapshot(undefined, false, { silent: true });
   }, delayMs);
 }
@@ -272,6 +272,7 @@ export async function refreshSnapshot(
       "v1.snapshot",
       {
         hostId, ...(repoRoot ? { repoRoot } : {}), ...(force ? { force: true } : {}),
+        ...(hostId !== "local" && repoRoot && !isHostSnap(readDisplayedSnapshot(), hostId) ? { previewId: seq } : {}),
         ...(!force && typeof opts.maxAgeMs === "number" && opts.maxAgeMs > 0 ? { maxAgeMs: opts.maxAgeMs } : {}),
       },
       { timeoutMs: REQ_TIMEOUT_MS },
@@ -303,8 +304,12 @@ export async function refreshSnapshot(
     return null;
   } finally {
     if (seq === seqs.snapshot) {
-      clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false);
-      if (timerRuntime.agentRefreshDeferred) { timerRuntime.agentRefreshDeferred = false; scheduleRemoteAgentRefresh(hostId); }
+      clearTimer("loading"); set(loadingAtom, false); set(refreshingAtom, false); set(previewAtom, null);
+      if (timerRuntime.agentRefreshDeferred) {
+        const changed = timerRuntime.statusChangeDeferred;
+        clearRemoteAgentRefresh();
+        scheduleRemoteAgentRefresh(hostId, changed);
+      }
     }
   }
 }
