@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.4.1
+
+### Patch Changes
+
+- 5669bc0: Fix 7 bounded delegation defects across lease isolation, online override, PEP guards, and panel UI:
+  
+  - **Repo lease isolation & global lease protection**: Stop `getActiveDelegationLease(nowIso, null)` from leaking unrelated repo-scoped leases into global or other-repo snapshots (`status --all`, forwarded status, and local panel snapshots); restrict `--repo` lease grant/revoke to `scope_type = 'repo' AND repo = ?` so global leases are preserved; reject `--repo` outside a Git repository with exit `2`. Global grant (`--global`) and global `presence online`/`revoke` continue revoking all active host leases.
+  - **Time-bounded online override**: `owlgate presence online [--repo] [--for | --until]` and panel 「切回在线」 / 「撤销租约」 now set a time-bounded online override (stored in `settings` with zero schema migration) when inside `quiet_window` or `script_resting`, reflected in the status bar and guarded atomically in `settleDelegatedDecisionTx`. `owlgate presence revoke` revokes active leases only and truthfully reports resulting effective presence/route.
+  - **Fail-closed PEP & pause priority**: Deny empty `affected_paths` when `delegation.allowed_paths` is configured (exit `3`); block granting leases when effective policy has `delegation.enabled: false` (exit `2`) and reflect disabled state in the panel lease drawer/footer; check `paused` before PEP in `owlgate oracle decide` (exit `2`, zero ledger writes).
+  - **Decision round fidelity & panel polish**: Write `effective_result: "ESCALATE_HUMAN"` and `escalated_reason` into `rounds.result` on forced escalation or failed settlement; add live minute-aligned header pill countdown for both leases and `quiet_window`; refresh remote `snap.delegation` on paired `delegation.*` config saves; keep `compensationJson` valid JSON during persistence pruning; align default script timezone to `Asia/Shanghai` with `--timezone` support in `presence test-script`; clear stale script probe status when editing the script path; surface scoped pending decisions in `worktree`/`project` timeline scopes and reviewed (`accepted`/`rolled_back`) states in step details.
+- 90f5078: Keep cached worktree results visible during refresh without false offline warnings, isolate failed forwarding scopes, and copy recent, privacy-filtered sync diagnostics from the panel.
+
 ## 4.4.0
 
 ### Minor Changes
