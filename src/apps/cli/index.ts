@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseCliArgs, requestsHelp } from "./args.js";
 import { STATUS_SESSION_FLAG } from "../shared/panel-status.js";
+import { FORWARD_FLAG } from "../shared/status-forward.js";
+import { startStatusForward } from "./status-forward.js";
 import { servePanelStatus } from "./panel-status.js";
 import {
   CLI_COMMAND_GROUPS, CLI_COMMAND_SPECS, getCommandKnownFlags,
@@ -34,6 +36,10 @@ async function readOptionalStdin(argv: readonly string[]): Promise<string | unde
 
 export async function runCliMain(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv.length === 1 && argv[0] === FORWARD_FLAG) {
+    startStatusForward(CLI_VERSION);
+    return;
+  }
   if (argv[0] === STATUS_SESSION_FLAG && !requestsHelp(argv)) {
     const exitCode = await servePanelStatus(argv.slice(1), process.stdin, (frame) =>
       new Promise<void>((done) => { process.stdout.write(frame, () => done()); }));

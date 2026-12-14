@@ -12,7 +12,8 @@ import {
   buildPairedEnvCommand, buildPairedEnvSendCommands, chunkBatchConfigPathPaths,
   parseBatchConfigPathResults, wrapWindowsHostApiCommand,
 } from "./commands.js";
-import { environmentsConfigFingerprint } from "./hosts.js";
+import { forwardDirectory, readForwardedStatus } from "./status-forward.js";
+import { environmentsConfigFingerprint, readOrcaEnvironmentsFile } from "./hosts.js";
 import { runOrcaJsonAsync } from "./local-cli.js";
 import {
   classifyRemoteCommandPriority, clearReadOnlyCoalesceForEnv, closeStatusSession, closeSyncTerminalForEnv,
@@ -211,6 +212,20 @@ export async function runCliOnPairedEnv(
     const cmdLabel = args.slice(0, 2).join(" ") || "cli";
     const panelStatus = isPanelStatus(args);
     const [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync];
+    const directory = panelStatus && args[5] && opts.envId && forwardDirectory(opts.runtimeId);
+    if (directory && opts.envId && opts.runtimeId && args[5]) {
+      const output = await readForwardedStatus(directory, {
+        name: envName, envId: opts.envId, runtimeId: opts.runtimeId, root: args[5],
+        version: getRuntimePluginVersion(), environments: readOrcaEnvironmentsFile,
+      }, opts.timeoutMs ?? 6000, (detail) => opts.onDiag?.("warn", detail));
+      if (isSyncAborted(startEpoch)) return { ok: false, output: null, error: "Plugin unloaded; cancelled status." };
+      if (output) {
+        const totalMs = Date.now() - tTotal;
+        emitExecDiag({ envName, command: "status forward", transport: "in_process", mode: "send",
+          stageMs: 0, readPolls: 0, readMs: totalMs, totalMs, spawns: 0, ok: true });
+        return { ok: true, output };
+      }
+    }
     const observeStatus = (result: RemoteCliResult) => {
       if (panelStatus && !isSyncAborted(startEpoch) && result.ok) {
         const data = result.output?.data;
