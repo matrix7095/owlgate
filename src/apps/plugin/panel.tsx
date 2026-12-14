@@ -132,12 +132,14 @@ export default function Panel() {
   const activeLease = snap?.delegation?.activeLease ?? null;
   const remainingLeaseText = formatRemainingLeaseMs(snap?.delegation?.remainingLeaseMs);
   const headerStatus: { readonly tone: Tone; readonly text: string; readonly countdown?: boolean } = !snap
-    ? { tone: "neutral", text: isLoading ? m.header_status_connecting({}, lo) : "—" }
+    ? (isLoading
+      ? { tone: "neutral", text: m.header_status_connecting({}, lo) }
+      : { tone: "warning", text: m.header_status_offline({}, lo) })
     : snap.cliMissing ? { tone: "warning", text: m.header_status_disconnected({}, lo) }
       : isStaleSnapshot ? { tone: "warning", text: m.header_status_offline({}, lo) }
         : snap.paused ? { tone: "warning", text: m.header_status_paused({}, lo) }
           : effectivePresence === "resting"
-            ? { tone: "neutral", countdown: Boolean(remainingLeaseText), text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
+            ? { tone: "success", countdown: Boolean(remainingLeaseText), text: remainingLeaseText ? m.header_status_delegated_rem({ rem: remainingLeaseText }, lo) : m.header_status_delegated({}, lo) }
             : { tone: "success", text: m.header_status_active({}, lo) };
 
   const draftCheck = validateConfigDraft(draft, activePol, locale);

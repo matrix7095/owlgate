@@ -135,9 +135,9 @@ const TotalsGrid = ({
           ? <Text size="sm" weight="semibold" tone="success" truncate>{m.common_none({}, o)}</Text>
           : <Text size="sm" weight="semibold">—</Text>;
   return (
-    <Row gap="md" align="start">
-      <NoShrink><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_time({}, o)}</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack></NoShrink>
-      <NoShrink><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_tokens({}, o)}</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack></NoShrink>
+    <Row gap="sm" align="start">
+      <Box width="27%" shrink={false}><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_time({}, o)}</Text><Text size="sm" weight="semibold" truncate>{formatDurationCompact(totals.durationMs)}</Text></Stack></Box>
+      <Box width="28%" shrink={false}><Stack gap="none"><Text size="xs" muted>{m.timeline_totals_tokens({}, o)}</Text><Text size="sm" weight="semibold" truncate>{totals.tokens !== null ? `${formatTokensCompact(totals.tokens)} tok` : "—"}</Text></Stack></Box>
       <Grow>
         <Stack gap="none">
           <Text size="xs" muted>{m.timeline_totals_issues({}, o)}</Text>
@@ -175,7 +175,7 @@ const WorktreeBriefList = ({ label, items, onSelect, locale, localePref }: {
     {items.map((wt) => (
       <ListItem key={wt.worktreePath} onPress={() => onSelect(wt.worktreePath)}>
         <HRow gap="sm">
-          <Text size="xs" tone={pipelineStateTone(wt.state)}>●</Text>
+          <Text size="xs" tone={pipelineStateTone(wt.state, wt.steps[0] ?? null)}>●</Text>
           <NoShrink><Text size="xs" weight="medium">{worktreeLeafLabel(wt.worktreePath)}</Text></NoShrink>
           <Grow><Text size="xs" muted truncate>{formatWorktreeBriefSummary(wt, locale)}</Text></Grow>
           <NoShrink><RelTime at={wt.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
@@ -186,14 +186,17 @@ const WorktreeBriefList = ({ label, items, onSelect, locale, localePref }: {
 );
 
 function countStates(items: readonly WorktreePipelineView[]) {
-  let human = 0, running = 0, blocked = 0, pass = 0;
+  let human = 0, running = 0, blocked = 0, pass = 0, skipped = 0;
   for (const p of items) {
     if (p.state === "human") human += 1;
     else if (p.state === "running") running += 1;
     else if (p.state === "blocked") blocked += 1;
-    else if (p.state === "pass") pass += 1;
+    else if (p.state === "pass") {
+      if (p.steps[0]?.verdict === "skipped") skipped += 1;
+      else pass += 1;
+    }
   }
-  return { human, running, blocked, pass };
+  return { human, running, blocked, pass, skipped };
 }
 
 const isVerifiedSlug = (repo: string | null | undefined): boolean =>
@@ -546,8 +549,8 @@ export function TimelineView({
       <HRow wrap>
         <Text size="xs" muted>{m.timeline_diff_label({}, o)}</Text>
         <Text size="xs" muted>{m.timeline_diff_files({ scope: diff.scope === "working" ? m.timeline_diff_working({}, o) : m.timeline_diff_branch({}, o), files: diff.files }, o)}</Text>
-        <Text size="xs" muted>{`+${diff.added.toLocaleString("en-US")}`}</Text>
-        <Text size="xs" muted>{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" weight="semibold" tone="success">{`+${diff.added.toLocaleString("en-US")}`}</Text>
+        <Text size="xs" weight="semibold" tone="danger">{`-${diff.deleted.toLocaleString("en-US")}`}</Text>
       </HRow>
     );
 
@@ -557,6 +560,7 @@ export function TimelineView({
     if (c.running > 0) return <StateIndicator running tone="neutral" label={m.timeline_count_running({ count: c.running }, o)} />;
     if (c.blocked > 0) return <Text size="xs" tone="neutral" weight="semibold">{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>;
     if (c.pass > 0) return <Text size="xs" tone="success" weight="semibold">{m.status_pass({}, o)}</Text>;
+    if (c.skipped > 0) return <Text size="xs" tone="warning" weight="semibold">{m.status_skipped({}, o)}</Text>;
     return <Text size="xs" muted>{m.status_idle({}, o)}</Text>;
   };
 
@@ -564,7 +568,7 @@ export function TimelineView({
     const hasSteps = Boolean(currentPipeline && currentPipeline.steps.length > 0);
     const wtState = currentPipeline?.state ?? "idle";
     const rightBadge = hasSteps
-      ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale)} pillForDanger />
+      ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale)} pillForDanger />
       : <Text size="xs" muted>{m.status_idle({}, o)}</Text>;
     const previewActionText = emptyPreview?.action === "skip"
       ? m.timeline_empty_preview_skip({}, o)
@@ -655,7 +659,7 @@ export function TimelineView({
             const stepLbl = formatStepLabel(step, locale);
             blocks.push(
               <Stack key={step.key} gap="xs">
-                <Box direction="column" gap="xs" background={highlightRunning ? "card" : "none"} radius="sm" paddingX={highlightRunning ? "xs" : "none"} paddingY={highlightRunning ? "xs" : "none"}>
+                <Box direction="column" gap="xs" background={highlightRunning ? "muted" : "none"} {...(highlightRunning ? { border: true } : {})} radius="sm" paddingX={highlightRunning ? "xs" : "none"} paddingY={highlightRunning ? "xs" : "none"}>
                   <List label={m.timeline_list_step_aria({ label: stepLbl }, o)}>
                     {renderStepItem(step)}
                   </List>
@@ -679,6 +683,7 @@ export function TimelineView({
                     </Box>
                   ) : null}
                 </Box>
+                {!isExpanded && !highlightRunning && (needsHuman || showCollapsedWhy || showInlineJump) && index < currentPipeline!.steps.length - 1 ? <Separator /> : null}
                 {isExpanded ? (
                   <StepDetailBox
                     step={step}
@@ -766,7 +771,7 @@ export function TimelineView({
           <List label={m.timeline_list_project_aria({ name: currentProjectInfo.name }, o)}>
             {projectPipelines.map((p) => {
               const isCurrent = Boolean(targetNorm && normalizeWorktreePath(p.worktreePath) === targetNorm);
-              const pTone = pipelineStateTone(p.state), br = shortBranchLabel(p.branch);
+              const pTone = pipelineStateTone(p.state, p.steps[0] ?? null), br = shortBranchLabel(p.branch);
               return (
                 <ListItem key={p.worktreePath} current={isCurrent} onPress={() => onSelectWorktree(p.worktreePath)}>
                   <Stack gap="xs">
@@ -783,6 +788,7 @@ export function TimelineView({
                     </SplitRow>
                     <HRow wrap>
                       <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
+                      {p.steps.length > 0 ? <Text size="xs" muted>·</Text> : null}
                       {p.steps.slice(0, 4).map((st, pi) => {
                         const pill = formatCompactStepPill(st, locale);
                         return pill.tone === "neutral"
@@ -869,9 +875,14 @@ export function TimelineView({
       .sort((a, b) => b.latestMs - a.latestMs || a.name.localeCompare(b.name));
     const c = countStates(pipelines);
     const hostCountItems: OrcaNode[] = [];
-    if (c.running > 0) hostCountItems.push(<Text key="running" size="xs" muted>{m.timeline_count_running({ count: c.running }, o)}</Text>);
-    if (c.blocked > 0) hostCountItems.push(<Text key="blocked" size="xs" muted>{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>);
-    if (c.pass > 0) hostCountItems.push(<Text key="pass" size="xs" weight="medium" tone="success">{m.timeline_count_passed({ count: c.pass }, o)}</Text>);
+    const pushCountItem = (node: OrcaNode) => {
+      if (hostCountItems.length > 0) hostCountItems.push(<Text key={`sep-${hostCountItems.length}`} size="xs" muted>·</Text>);
+      hostCountItems.push(node);
+    };
+    if (c.running > 0) pushCountItem(<Text key="running" size="xs" muted>{m.timeline_count_running({ count: c.running }, o)}</Text>);
+    if (c.blocked > 0) pushCountItem(<Text key="blocked" size="xs" muted>{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>);
+    if (c.pass > 0) pushCountItem(<Text key="pass" size="xs" weight="medium" tone="success">{m.timeline_count_passed({ count: c.pass }, o)}</Text>);
+    if (c.skipped > 0) pushCountItem(<Text key="skipped" size="xs" weight="medium" tone="warning">{m.status_skipped({}, o)}</Text>);
     return (
       <Stack gap="sm">
         <Stack gap="sm">
@@ -879,7 +890,8 @@ export function TimelineView({
           <TotalsGrid totals={computeTodayTotals(pipelines)} locale={locale} />
           {staleLine}
         </Stack>
-        {hostCountItems.length > 0 ? <Row gap="sm" wrap>{hostCountItems}</Row> : null}
+        {hostCountItems.length > 0 ? <Row gap="xs" wrap>{hostCountItems}</Row> : null}
+        {pendingDecisions.length === 0 ? <Separator /> : null}
         {pendingDecisions.length > 0 ? (
           <Stack gap="xs">
             <Separator />
@@ -893,7 +905,7 @@ export function TimelineView({
                 <Stack key={d.caseId} gap="xs">
                   {idx > 0 ? <Separator /> : null}
                   <SplitRow>
-                    <Grow><Text size="xs" weight="semibold" truncate>{d.optionId ? m.status_decided_opt({ option: d.optionId }, o) : d.route}</Text></Grow>
+                    <Grow><Text size="xs" weight="semibold" tone="success" truncate>{d.optionId ? m.status_decided_opt({ option: d.optionId }, o) : d.route}</Text></Grow>
                     <NoShrink><RelTime at={d.createdAt} locale={locale} localePref={localePref} /></NoShrink>
                   </SplitRow>
                   {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
@@ -918,7 +930,8 @@ export function TimelineView({
               const gSummary = [
                 `${grp.items.length}`, g.running > 0 ? m.timeline_count_running({ count: g.running }, o) : null, g.human > 0 ? m.timeline_count_human({ count: g.human }, o) : null,
                 g.blocked > 0 ? m.timeline_count_blocked({ count: g.blocked }, o) : null,
-                g.running === 0 && g.human === 0 && g.blocked === 0 && grp.items.length > 0 && grp.items.every((i) => i.state === "pass") ? m.timeline_all_pass({}, o) : null,
+                g.running === 0 && g.human === 0 && g.blocked === 0 && grp.items.length > 0 && g.pass === grp.items.length ? m.timeline_all_pass({}, o)
+                  : g.running === 0 && g.human === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
               ].filter(Boolean).join(" · ");
               return (
                 <Collapsible key={grp.key} title={grp.name} description={gSummary} defaultOpen={gIdx < 2}>
