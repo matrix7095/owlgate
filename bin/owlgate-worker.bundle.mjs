@@ -7474,38 +7474,33 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   status_skipped: ["Skipped", "\u8DF3\u8FC7"],
   status_tampered: ["Tampered", "\u88AB\u7BE1\u6539"],
   statusbar_delegated: ["OwlGate \xB7 Delegated", "OwlGate \xB7 \u6258\u7BA1\u4E2D"],
+  statusbar_delegated_rem: ["OwlGate \xB7 Delegated \xB7 {rem}", "OwlGate \xB7 \u6258\u7BA1\u4E2D \xB7 \u5269 {rem}"],
+  statusbar_delegation_off: ["OwlGate \xB7 Delegation off", "OwlGate \xB7 \u6258\u7BA1\u5DF2\u5173"],
   statusbar_disconnected: ["OwlGate \xB7 Disconnected", "OwlGate \xB7 \u672A\u8FDE\u63A5"],
-  statusbar_error_many: ["OwlGate \xB7 {count} Error", "OwlGate \xB7 {count} \u51FA\u9519"],
-  statusbar_error_one: ["OwlGate \xB7 Error", "OwlGate \xB7 \u51FA\u9519"],
-  statusbar_human_many: ["OwlGate \xB7 {count} Human", "OwlGate \xB7 {count} \u9700\u4EBA\u5DE5"],
-  statusbar_human_one: ["OwlGate \xB7 Human", "OwlGate \xB7 \u9700\u4EBA\u5DE5"],
   statusbar_offline: ["OwlGate \xB7 Offline", "OwlGate \xB7 \u5DF2\u79BB\u7EBF"],
+  statusbar_online: ["OwlGate \xB7 Online", "OwlGate \xB7 \u5728\u7EBF"],
+  statusbar_online_next: ["OwlGate \xB7 Online \xB7 next {start}", "OwlGate \xB7 \u5728\u7EBF \xB7 {start} \u6258\u7BA1"],
   statusbar_paused: ["OwlGate \xB7 Paused", "OwlGate \xB7 \u5DF2\u6682\u505C"],
-  statusbar_resting_pill: [" \xB7 Delegated", " \xB7 \u6258\u7BA1\u4E2D"],
-  statusbar_resting_suffix: [" \xB7 Delegated", " \xB7 \u6258\u7BA1\u4E2D"],
-  statusbar_running_many: ["OwlGate \xB7 {count} running{resting}", "OwlGate \xB7 {count} \u8FDB\u884C\u4E2D{resting}"],
-  statusbar_running_more: ["\xB7 +{count} more running", "\xB7 \u53E6\u6709 {count} \u4E2A\u8FDB\u884C\u4E2D"],
-  statusbar_running_one: ["OwlGate \xB7 {stage}{resting}", "OwlGate \xB7 {stage}{resting}"],
-  statusbar_running_primary_plus: ["OwlGate \xB7 {stage} (+{extra}){resting}", "OwlGate \xB7 {stage} (+{extra}){resting}"],
-  statusbar_stage_arbitrate: ["Arbitrating", "\u4EF2\u88C1\u4E2D"],
-  statusbar_stage_decide: ["Deciding", "\u51B3\u7B56\u4E2D"],
-  statusbar_stage_plan: ["Planning", "\u65B9\u6848\u4E2D"],
-  statusbar_stage_plan_round: ["Planning R{round}", "\u65B9\u6848\u4E2D R{round}"],
-  statusbar_stage_review: ["Reviewing R{round}", "\u5BA1\u67E5\u4E2D R{round}"],
-  statusbar_stage_running: ["Running", "\u8FDB\u884C\u4E2D"],
-  statusbar_tip_active: ["OwlGate ({host}): Active \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u8FD0\u884C\u4E2D \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_cli_missing: ["OwlGate ({host}): CLI not installed \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1ACLI \u672A\u5B89\u88C5 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
+  statusbar_tip_click_footer: ["Click to toggle sidebar", "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_default: ["OwlGate: click to toggle sidebar", "OwlGate\uFF1A\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_delegated: ["OwlGate ({host}): Delegated{rem} \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u6258\u7BA1\u4E2D{rem} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
+  statusbar_tip_delegated: ["OwlGate ({host}): Delegated{detail}", "OwlGate\uFF08{host}\uFF09\uFF1A\u6258\u7BA1\u4E2D{detail}"],
+  statusbar_tip_delegated_lease: [" ({rem} left, {remaining}/{max} decisions left)", "\uFF08\u5269 {rem}\uFF0C\u79DF\u7EA6\u5269\u4F59 {remaining}/{max} \u6B21\uFF09"],
+  statusbar_tip_delegated_lease_exhausted: [" ({rem} left, decision limit reached)", "\uFF08\u5269 {rem}\uFF0C\u79DF\u7EA6\u6B21\u6570\u5DF2\u7528\u5C3D\uFF09"],
   statusbar_tip_delegated_rem: [" ({rem} left)", "\uFF08\u5269 {rem}\uFF09"],
-  statusbar_tip_error: ["OwlGate ({host}{resting}): {count} worktree(s) errored \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A worktree \u8FD0\u884C\u51FA\u9519 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_human: ["OwlGate ({host}{resting}): {count} worktree(s) need human attention \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A worktree \u9700\u4EBA\u5DE5\u5904\u7406 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_human_and_error: ["OwlGate ({host}{resting}): {human} worktree(s) need human attention, {error} errored \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{human} \u4E2A worktree \u9700\u4EBA\u5DE5\u5904\u7406\uFF0C{error} \u4E2A\u8FD0\u884C\u51FA\u9519 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
+  statusbar_tip_delegated_script: [" (custom script)", "\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
+  statusbar_tip_delegated_window: [" ({rem} left, quiet window {start}-{end})", "\uFF08\u5269 {rem}\uFF0C\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
+  statusbar_tip_delegation_off: ["OwlGate ({host}): Delegation disabled in this repo", "OwlGate\uFF08{host}\uFF09\uFF1A\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1"],
+  statusbar_tip_gates_error: ["{count} error", "{count} \u51FA\u9519"],
+  statusbar_tip_gates_human: ["{count} human", "{count} \u9700\u4EBA\u5DE5"],
+  statusbar_tip_gates_running: ["{count} running", "{count} \u8FDB\u884C\u4E2D"],
+  statusbar_tip_gates_summary: ["Gates: {parts}", "\u95E8\u7981\uFF1A{parts}"],
+  statusbar_tip_inline_toggle: ["{head} \u2014 click to toggle sidebar", "{head} \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
   statusbar_tip_offline: ["OwlGate ({host}): Host offline \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u4E3B\u673A\u5DF2\u79BB\u7EBF \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_paused: ["OwlGate ({host}): Dispatch paused \u2014 click to toggle sidebar", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1 \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_running_footer: ["Click to toggle sidebar", "\u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
-  statusbar_tip_running_head: ["OwlGate ({host}{resting}): {count} gate(s) running", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C"],
-  statusbar_tip_running_inline: ["OwlGate ({host}{resting}): {count} gate(s) running \u2014 click to toggle sidebar", "OwlGate\uFF08{host}{resting}\uFF09\uFF1A{count} \u4E2A\u95E8\u7981\u6B63\u5728\u8FD0\u884C \u2014 \u70B9\u51FB\u5207\u6362\u4FA7\u8FB9\u680F"],
+  statusbar_tip_online: ["OwlGate ({host}): Online", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF"],
+  statusbar_tip_online_script: ["OwlGate ({host}): Online (custom script)", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u81EA\u5B9A\u4E49\u811A\u672C\uFF09"],
+  statusbar_tip_online_window: ["OwlGate ({host}): Online (quiet window {start}-{end})", "OwlGate\uFF08{host}\uFF09\uFF1A\u5728\u7EBF\uFF08\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5 {start}-{end}\uFF09"],
+  statusbar_tip_paused: ["OwlGate ({host}): Dispatch paused", "OwlGate\uFF08{host}\uFF09\uFF1A\u5DF2\u6682\u505C\u65B0\u7684\u6D3E\u53D1"],
   step_arbitrate: ["Arbitrate", "\u4EF2\u88C1"],
   step_decide: ["Decide", "\u51B3\u7B56"],
   step_plan: ["Plan", "\u65B9\u6848"],
@@ -7871,7 +7866,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.3.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.3.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -9573,6 +9568,7 @@ function getCachedClockFormatter(timezone) {
   }
 }
 function formatMinutesWith(fmt2, ms) {
+  if (!Number.isFinite(ms)) return 0;
   let hour = 0, minute = 0;
   for (let p of fmt2.formatToParts(new Date(ms)))
     p.type === "hour" ? hour = Number.parseInt(p.value, 10) % 24 : p.type === "minute" && (minute = Number.parseInt(p.value, 10));
@@ -9589,12 +9585,14 @@ var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== nu
   return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
 }, getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
 function isWithinQuietWindow(nowMs, window) {
+  if (!Number.isFinite(nowMs)) return !1;
   let s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
   if (!window || s === null || e === null || s === e) return !1;
   let cur = getMinutesInTimezone(nowMs, window.timezone);
   return s < e ? cur >= s && cur < e : cur >= s || cur < e;
 }
 function parseUntilMs(hhmm, timezone, nowMs) {
+  if (!Number.isFinite(nowMs)) return null;
   let targetMin = parseClockMinutes(hhmm), fmt2 = targetMin !== null ? getCachedClockFormatter(timezone) : null;
   if (targetMin === null || !fmt2) return null;
   let baseMin = formatMinutesWith(fmt2, nowMs), approxMs = Math.floor(nowMs / 6e4) * 6e4 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 6e4;
@@ -9603,6 +9601,25 @@ function parseUntilMs(hhmm, timezone, nowMs) {
     if (cand > nowMs && formatMinutesWith(fmt2, cand) === targetMin) return cand;
   }
   return approxMs > nowMs ? approxMs : nowMs + 6e4;
+}
+function computeQuietWindowRemainingMs(nowMs, window) {
+  if (!Number.isFinite(nowMs) || !window || !isWithinQuietWindow(nowMs, window)) return null;
+  let endMs = parseUntilMs(window.end, window.timezone, nowMs);
+  return endMs !== null && endMs > nowMs ? endMs - nowMs : null;
+}
+function computeMsUntilQuietWindowStart(nowMs, window) {
+  if (!Number.isFinite(nowMs) || !window) return null;
+  let s = parseClockMinutes(window.start), e = parseClockMinutes(window.end);
+  if (s === null || e === null || s === e || !isValidIanaTimezone(window.timezone) || isWithinQuietWindow(nowMs, window)) return null;
+  let startMs = parseUntilMs(window.start, window.timezone, nowMs);
+  return startMs !== null && startMs > nowMs ? startMs - nowMs : null;
+}
+function formatCompactRemainingMs(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
+  let totalMinutes = Math.max(1, Math.ceil(ms / 6e4));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  let hours = Math.floor(totalMinutes / 60), mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h${String(mins).padStart(2, "0")}m`;
 }
 function parseAvailabilityScriptOutput(stdout) {
   let last = stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean).at(-1);
@@ -14978,7 +14995,7 @@ function mapRemoteDelegation(raw) {
     reviewStatus: d.reviewStatus === "accepted" || d.reviewStatus === "rolled_back" ? d.reviewStatus : "pending",
     reviewedAt: asStr(d.reviewedAt),
     createdAt: asStr(d.createdAt) ?? ""
-  })).filter((d) => !!d.caseId) : [], rawReasonParams = isPlainObject(raw.reasonParams) ? Object.fromEntries(Object.entries(raw.reasonParams).filter(([, v]) => typeof v == "string" || typeof v == "number")) : null;
+  })).filter((d) => !!d.caseId) : [], rawReasonParams = isPlainObject(raw.reasonParams) ? Object.fromEntries(Object.entries(raw.reasonParams).filter(([, v]) => typeof v == "string" || typeof v == "number")) : null, rawQw = isPlainObject(raw.quietWindow) ? raw.quietWindow : null, qwStart = rawQw ? asStr(rawQw.start) : null, qwEnd = rawQw ? asStr(rawQw.end) : null, qwTz = rawQw ? asStr(rawQw.timezone) : null, quietWindow = qwStart && qwEnd && qwTz ? { start: qwStart, end: qwEnd, timezone: qwTz } : null;
   return {
     presence,
     route,
@@ -14989,6 +15006,7 @@ function mapRemoteDelegation(raw) {
     activeLease,
     remainingLeaseMs: asNumOrNull(raw.remainingLeaseMs),
     remainingBudget: asNumOrNull(raw.remainingBudget),
+    ...quietWindow ? { quietWindow } : {},
     scriptProbe,
     pendingDecisions
   };
@@ -16289,24 +16307,95 @@ function hasHostMethod(host, method, opts = {}) {
 function supportsHostApiMinor(api, minMinor) {
   return api ? api.major > 1 || api.major === 1 && api.minor >= minMinor : !0;
 }
-function formatRunningStageLabel(step, locale) {
+var STATUSBAR_TICK_SAFETY_MS = 50, MAX_STATUSBAR_PRE_WINDOW_TICK_MS = 3e5;
+function normalizeValidQuietWindow(raw) {
+  if (!raw) return null;
+  let start = typeof raw.start == "string" ? raw.start.trim() : "", end = typeof raw.end == "string" ? raw.end.trim() : "", timezone = typeof raw.timezone == "string" ? raw.timezone.trim() : "";
+  return !start || !end || !timezone || start === end || parseClockMinutes(start) === null || parseClockMinutes(end) === null || !isValidIanaTimezone(timezone) ? null : { start, end, timezone };
+}
+function extractQuietWindow(snap) {
+  let fromDelegation = normalizeValidQuietWindow(snap.delegation?.quietWindow);
+  if (fromDelegation) return fromDelegation;
+  let fromPolicy = normalizeValidQuietWindow(snap.policy?.delegation?.quiet_window);
+  if (fromPolicy) return fromPolicy;
+  let fromGlobal = normalizeValidQuietWindow(snap.globalPolicy?.delegation?.quiet_window);
+  if (fromGlobal) return fromGlobal;
+  let rp = snap.delegation?.reasonParams;
+  return rp && typeof rp.start == "string" && typeof rp.end == "string" && typeof rp.timezone == "string" ? normalizeValidQuietWindow({ start: rp.start, end: rp.end, timezone: rp.timezone }) : null;
+}
+function resolveEffectiveNowMs(snap, nowMs) {
+  if (typeof nowMs == "number" && Number.isFinite(nowMs)) return { nowMs, live: !0 };
+  let parsedRef = typeof snap.refreshedAt == "string" ? Date.parse(snap.refreshedAt) : Number.NaN;
+  return { nowMs: Number.isFinite(parsedRef) ? parsedRef : Date.now(), live: !1 };
+}
+function resolveStatusBarDelegation(snap, nowMs) {
+  let { nowMs: effectiveNowMs, live } = resolveEffectiveNowMs(snap, nowMs), del = snap.delegation, route = del?.route, quietWindow = extractQuietWindow(snap);
+  if (del && (del.enabled === !1 || del.reasonCode === "disabled_in_repo"))
+    return { kind: "disabled_in_repo" };
+  if (del?.activeLease || route === "lease") {
+    let lease = del?.activeLease ?? null;
+    if (lease?.expiresAt) {
+      let expMs = Date.parse(lease.expiresAt);
+      if (Number.isFinite(expMs)) {
+        let remMs = expMs - effectiveNowMs;
+        if (remMs > 0) {
+          let remainingBudget = typeof del?.remainingBudget == "number" ? Math.max(0, del.remainingBudget) : Math.max(0, lease.maxDecisions - lease.usedDecisions);
+          return { kind: "delegated_lease", remainingMs: remMs, activeLease: lease, remainingBudget };
+        }
+      }
+    } else if (typeof del?.remainingLeaseMs == "number" && Number.isFinite(del.remainingLeaseMs) && del.remainingLeaseMs > 0) {
+      let refMs = typeof snap.refreshedAt == "string" ? Date.parse(snap.refreshedAt) : Number.NaN, elapsed = live && Number.isFinite(refMs) ? Math.max(0, effectiveNowMs - refMs) : 0, remMs = del.remainingLeaseMs - elapsed;
+      if (remMs > 0)
+        return {
+          kind: "delegated_lease",
+          remainingMs: remMs,
+          activeLease: null,
+          remainingBudget: typeof del.remainingBudget == "number" ? Math.max(0, del.remainingBudget) : null
+        };
+    }
+  }
+  if (route === "script_resting") return { kind: "delegated_script" };
+  if (route === "script_online") return { kind: "online_script" };
+  if (del && quietWindow) {
+    let qwRem = computeQuietWindowRemainingMs(effectiveNowMs, quietWindow);
+    return qwRem !== null && qwRem > 0 ? { kind: "delegated_quiet_window", remainingMs: qwRem, quietWindow } : {
+      kind: "online_scheduled",
+      quietWindow,
+      msUntilStart: computeMsUntilQuietWindowStart(effectiveNowMs, quietWindow)
+    };
+  }
+  return route !== "lease" && route !== "quiet_window" && (del?.presence ?? snap.presence) === "resting" ? { kind: "delegated_other" } : { kind: "online" };
+}
+function formatGateSummary(snap, locale) {
+  let runningCount = 0, humanCount = 0, errorCount = 0;
+  for (let p of snap.pipelines ?? []) {
+    let attention = classifyPipelineAttention(p);
+    attention === "human" ? humanCount += 1 : attention === "error" ? errorCount += 1 : p.state === "running" && (runningCount += 1);
+  }
+  let o = { locale }, parts = [];
+  return runningCount > 0 && parts.push(m.statusbar_tip_gates_running({ count: runningCount }, o)), humanCount > 0 && parts.push(m.statusbar_tip_gates_human({ count: humanCount }, o)), errorCount > 0 && parts.push(m.statusbar_tip_gates_error({ count: errorCount }, o)), parts.length > 0 ? m.statusbar_tip_gates_summary({ parts: parts.join(" \xB7 ") }, o) : null;
+}
+function buildStatusTooltip(head, gateSummary, locale) {
   let o = { locale };
-  if (!step) return { label: m.statusbar_stage_running({}, o), concrete: !1 };
-  let round = Math.max(1, Math.floor(step.round || 1));
-  return step.kind === "plan" ? { label: round > 1 ? m.statusbar_stage_plan_round({ round }, o) : m.statusbar_stage_plan({}, o), concrete: !0 } : step.role === "reviewer" || step.kind === "review" ? { label: m.statusbar_stage_review({ round }, o), concrete: !0 } : step.kind === "decide" ? { label: m.statusbar_stage_decide({}, o), concrete: !0 } : step.kind === "arbitrate" ? { label: m.statusbar_stage_arbitrate({}, o), concrete: !0 } : { label: m.statusbar_stage_running({}, o), concrete: !1 };
+  return gateSummary ? [head, gateSummary, m.statusbar_tip_click_footer({}, o)].join(`
+`) : m.statusbar_tip_inline_toggle({ head }, o);
 }
-function formatCompactElapsed(ms) {
-  if (ms === null || !Number.isFinite(ms) || ms < 0) return "";
-  let totalSec = Math.floor(ms / 1e3);
-  if (totalSec < 60) return `${totalSec}s`;
-  let totalMin = Math.floor(totalSec / 60), sec = totalSec % 60;
-  return totalMin < 60 ? `${totalMin}m${String(sec).padStart(2, "0")}s` : `${Math.floor(totalMin / 60)}h${String(totalMin % 60).padStart(2, "0")}m`;
+function computeNextStatusBarTick(snap, nowMs) {
+  if (!snap || !Number.isFinite(nowMs)) return { kind: null, delayMs: null };
+  let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
+  if (snap.cliMissing || snap.dataStale || currentHost?.stale || snap.paused)
+    return { kind: null, delayMs: null };
+  let resolved = resolveStatusBarDelegation(snap, nowMs);
+  if (resolved.kind === "delegated_lease" || resolved.kind === "delegated_quiet_window") {
+    let mod = resolved.remainingMs % 6e4, untilChange = mod === 0 ? 6e4 : mod;
+    return { kind: resolved.kind, delayMs: Math.min(6e4, untilChange) + STATUSBAR_TICK_SAFETY_MS };
+  }
+  return resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0 ? {
+    kind: resolved.kind,
+    delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS)
+  } : { kind: resolved.kind, delayMs: null };
 }
-function worktreeShortName(worktreePath) {
-  let parts = worktreePath.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? worktreePath;
-}
-function deriveStatusBarUpdate(snap, activeWorktreePath, locale = DEFAULT_LOCALE) {
+function deriveStatusBarUpdate(snap, _activeWorktreePath, locale = DEFAULT_LOCALE, nowMs) {
   let o = { locale }, mk = (text, tone, tooltip) => ({
     id: "owlgate",
     icon: "gauge",
@@ -16315,41 +16404,83 @@ function deriveStatusBarUpdate(snap, activeWorktreePath, locale = DEFAULT_LOCALE
     tooltip
   });
   if (!snap) return mk("OwlGate", "neutral", m.statusbar_tip_default({}, o));
-  let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId), hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale), restingSuffix = snap.presence === "resting" ? m.statusbar_resting_suffix({}, o) : "";
+  let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId), hostLabel = formatLocalHostLabel(snap.hostId, currentHost?.label, locale);
   if (snap.cliMissing) return mk(m.statusbar_disconnected({}, o), "danger", m.statusbar_tip_cli_missing({ host: hostLabel }, o));
   if (snap.dataStale || currentHost?.stale) return mk(m.statusbar_offline({}, o), "warning", m.statusbar_tip_offline({ host: hostLabel }, o));
-  let humanCount = 0, errorCount = 0, runningPipelines = [];
-  for (let p of snap.pipelines ?? []) {
-    let attention = classifyPipelineAttention(p);
-    attention === "human" ? humanCount += 1 : attention === "error" ? errorCount += 1 : p.state === "running" && runningPipelines.push(p);
-  }
-  if (humanCount > 0)
+  let gateSummary = formatGateSummary(snap, locale);
+  if (snap.paused)
     return mk(
-      humanCount > 1 ? m.statusbar_human_many({ count: humanCount }, o) : m.statusbar_human_one({}, o),
-      "danger",
-      errorCount > 0 ? m.statusbar_tip_human_and_error({ host: hostLabel, resting: restingSuffix, human: humanCount, error: errorCount }, o) : m.statusbar_tip_human({ host: hostLabel, resting: restingSuffix, count: humanCount }, o)
+      m.statusbar_paused({}, o),
+      "warning",
+      buildStatusTooltip(m.statusbar_tip_paused({ host: hostLabel }, o), gateSummary, locale)
     );
-  if (errorCount > 0)
-    return mk(
-      errorCount > 1 ? m.statusbar_error_many({ count: errorCount }, o) : m.statusbar_error_one({}, o),
-      "danger",
-      m.statusbar_tip_error({ host: hostLabel, resting: restingSuffix, count: errorCount }, o)
-    );
-  let runningCount = runningPipelines.length;
-  if (runningCount > 0) {
-    let normActive = activeWorktreePath ? normalizeWorktreePath2(activeWorktreePath) : "", matchedActive = normActive ? runningPipelines.find((p) => normalizeWorktreePath2(p.worktreePath) === normActive) ?? null : null, ordered = matchedActive ? [matchedActive, ...runningPipelines.filter((p) => p !== matchedActive)] : runningPipelines, primaryStage = formatRunningStageLabel(ordered[0].steps?.find((s) => s.verdict === "running"), locale), restingPill = snap.presence === "resting" ? m.statusbar_resting_pill({}, o) : "", text = runningCount === 1 ? m.statusbar_running_one({ stage: primaryStage.label, resting: restingPill }, o) : matchedActive && primaryStage.concrete ? m.statusbar_running_primary_plus({ stage: primaryStage.label, extra: runningCount - 1, resting: restingPill }, o) : m.statusbar_running_many({ count: runningCount, resting: restingPill }, o), details = ordered.slice(0, 4).map((p) => {
-      let st = p.steps?.find((s) => s.verdict === "running"), stage = formatRunningStageLabel(st, locale), elapsed = formatCompactElapsed(st?.durationMs ?? p.totals?.durationMs ?? null);
-      return `\xB7 ${worktreeShortName(p.worktreePath || p.branch || p.repo)} \xB7 ${stage.label}${elapsed ? ` \xB7 ${elapsed}` : ""}`;
-    }), more = ordered.length > 4 ? [m.statusbar_running_more({ count: ordered.length - 4 }, o)] : [], tooltip = primaryStage.concrete ? [m.statusbar_tip_running_head({ host: hostLabel, resting: restingSuffix, count: runningCount }, o), ...details, ...more, m.statusbar_tip_running_footer({}, o)].join(`
-`) : m.statusbar_tip_running_inline({ host: hostLabel, resting: restingSuffix, count: runningCount }, o);
-    return mk(text, "neutral", tooltip);
+  let resolved = resolveStatusBarDelegation(snap, nowMs);
+  switch (resolved.kind) {
+    case "delegated_lease": {
+      let rem = formatCompactRemainingMs(resolved.remainingMs), detail = rem ? resolved.activeLease ? resolved.remainingBudget === 0 ? m.statusbar_tip_delegated_lease_exhausted({ rem }, o) : m.statusbar_tip_delegated_lease({
+        rem,
+        remaining: resolved.remainingBudget ?? Math.max(0, resolved.activeLease.maxDecisions - resolved.activeLease.usedDecisions),
+        max: resolved.activeLease.maxDecisions
+      }, o) : m.statusbar_tip_delegated_rem({ rem }, o) : "";
+      return mk(
+        rem ? m.statusbar_delegated_rem({ rem }, o) : m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail }, o), gateSummary, locale)
+      );
+    }
+    case "delegated_quiet_window": {
+      let rem = formatCompactRemainingMs(resolved.remainingMs), detail = rem ? m.statusbar_tip_delegated_window({ rem, start: resolved.quietWindow.start, end: resolved.quietWindow.end }, o) : "";
+      return mk(
+        rem ? m.statusbar_delegated_rem({ rem }, o) : m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail }, o), gateSummary, locale)
+      );
+    }
+    case "delegated_script":
+      return mk(
+        m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(
+          m.statusbar_tip_delegated({ host: hostLabel, detail: m.statusbar_tip_delegated_script({}, o) }, o),
+          gateSummary,
+          locale
+        )
+      );
+    case "delegated_other":
+      return mk(
+        m.statusbar_delegated({}, o),
+        "success",
+        buildStatusTooltip(m.statusbar_tip_delegated({ host: hostLabel, detail: "" }, o), gateSummary, locale)
+      );
+    case "disabled_in_repo":
+      return mk(
+        m.statusbar_delegation_off({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_delegation_off({ host: hostLabel }, o), gateSummary, locale)
+      );
+    case "online_scheduled":
+      return mk(
+        m.statusbar_online_next({ start: resolved.quietWindow.start }, o),
+        "neutral",
+        buildStatusTooltip(
+          m.statusbar_tip_online_window({ host: hostLabel, start: resolved.quietWindow.start, end: resolved.quietWindow.end }, o),
+          gateSummary,
+          locale
+        )
+      );
+    case "online_script":
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_online_script({ host: hostLabel }, o), gateSummary, locale)
+      );
+    case "online":
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(m.statusbar_tip_online({ host: hostLabel }, o), gateSummary, locale)
+      );
   }
-  if (snap.paused) return mk(m.statusbar_paused({}, o), "warning", m.statusbar_tip_paused({ host: hostLabel }, o));
-  if ((snap.delegation?.presence ?? snap.presence) === "resting") {
-    let remMs = snap.delegation?.remainingLeaseMs ?? null, remStr = remMs && remMs > 0 ? remMs >= 36e5 ? `${Math.floor(remMs / 36e5)}h${Math.floor(remMs % 36e5 / 6e4)}m` : `${Math.max(1, Math.ceil(remMs / 6e4))}m` : "";
-    return mk(m.statusbar_delegated({}, o), "neutral", m.statusbar_tip_delegated({ host: hostLabel, rem: remStr ? m.statusbar_tip_delegated_rem({ rem: remStr }, o) : "" }, o));
-  }
-  return mk("OwlGate", "neutral", m.statusbar_tip_active({ host: hostLabel }, o));
 }
 function isWindowsDriveRelativePath(path) {
   return /^[A-Za-z]:(?!\/)/.test(path);
@@ -21385,11 +21516,25 @@ function calibrateCachedSnapshot(snap, currentPluginVersion = PLUGIN_VERSION) {
 // src/apps/plugin/worker/storage.ts
 var SKIP_PERSIST = /* @__PURE__ */ Symbol("SKIP_PERSIST"), CLEAR_PERSIST = /* @__PURE__ */ Symbol("CLEAR_PERSIST"), snapshotHostStorageKey = (hostId) => `${STORAGE.snapshotHostPrefix}${hostId}`;
 function createStorageHelpers(ctx) {
-  let legacySnapshotBlobPresent = !1, migratedLegacyHosts = /* @__PURE__ */ new Set(), persistedHostIndex = [], syncStatusBar = (snap) => {
-    if (!ctx.orca.host.has?.("statusBar.update")) return;
-    let activeWtPath = snap ? ctx.activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null, payload = deriveStatusBarUpdate(snap, activeWtPath, ctx.state.currentLocale), key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
-    key !== ctx.state.lastStatusBarKey && (ctx.state.lastStatusBarKey = key, callHost(ctx.orca.host, "statusBar.update", payload).catch(() => {
-    }));
+  let legacySnapshotBlobPresent = !1, migratedLegacyHosts = /* @__PURE__ */ new Set(), persistedHostIndex = [], clearStatusBarTickTimer = () => {
+    ctx.state.statusBarTickTimer !== null && (clearTimeout(ctx.state.statusBarTickTimer), ctx.state.statusBarTickTimer = null);
+  }, syncStatusBar = (snap) => {
+    if (clearStatusBarTickTimer(), !ctx.orca.host.has?.("statusBar.update")) return;
+    let nowMs = ctx.nowFn(), activeWtPath = snap ? ctx.activeWorkspaceByHost.get(snap.hostId) ?? snap.repoRoot : null, payload = deriveStatusBarUpdate(snap, activeWtPath, ctx.state.currentLocale, nowMs), key = `${payload.text ?? ""}\0${payload.tone ?? ""}\0${payload.tooltip ?? ""}\0${payload.icon ?? ""}\0${payload.visible ?? ""}`;
+    if (key !== ctx.state.lastStatusBarKey && (ctx.state.lastStatusBarKey = key, callHost(ctx.orca.host, "statusBar.update", payload).catch(() => {
+    })), ctx.state.workerDisposed) return;
+    let tick = computeNextStatusBarTick(snap, nowMs);
+    if (tick.delayMs !== null) {
+      let scheduledKind = tick.kind, scheduledHostId = snap?.hostId ?? ctx.state.activeHostId;
+      ctx.state.statusBarTickTimer = setTimeout(() => {
+        if (ctx.state.statusBarTickTimer = null, ctx.state.workerDisposed) return;
+        let tickNowMs = ctx.nowFn();
+        if (tickNowMs <= nowMs || ctx.state.activeHostId !== scheduledHostId) return;
+        let curSnap = ctx.lastSnapshotByHost.get(scheduledHostId) ?? ctx.goodHostSnap.get(scheduledHostId)?.snap ?? null, nextKind = computeNextStatusBarTick(curSnap, tickNowMs).kind;
+        syncStatusBar(curSnap), curSnap?.hostId === "local" && scheduledKind !== null && nextKind !== scheduledKind && ctx.snapshots.pushSnapshotUpdate().catch(() => {
+        });
+      }, tick.delayMs), unrefTimer(ctx.state.statusBarTickTimer);
+    }
   }, setActiveHost = (hostId, repoRoot) => {
     let targetHost = ctx.resolveTargetHost(hostId);
     if (hostId !== void 0 && (ctx.state.activeHostExplicitlySet = !0), targetHost !== ctx.state.activeHostId) {
@@ -21720,6 +21865,7 @@ function createPluginWorker(deps = {}) {
       diagFlushTimer: null,
       agentStatusTimer: null,
       wsIndexRefreshTimer: null,
+      statusBarTickTimer: null,
       localAgentsCache: null,
       cacheHydratePromise: null,
       latestRemoteVersion: null,
@@ -21838,7 +21984,7 @@ function createPluginWorker(deps = {}) {
       }
     };
     storage = createStorageHelpers(ctx), hosts = createHostHelpers(ctx), snapshots = createSnapshotHelpers(ctx), fetchHostQuotas = createQuotaFetcher(ctx), cliAutoUpdateCtrl = createCliAutoUpdateController(ctx), activeWorkerCleanups.add(async () => {
-      state.agentStatusTimer !== null && (clearTimeout(state.agentStatusTimer), state.agentStatusTimer = null), state.wsIndexRefreshTimer !== null && (clearTimeout(state.wsIndexRefreshTimer), state.wsIndexRefreshTimer = null);
+      state.agentStatusTimer !== null && (clearTimeout(state.agentStatusTimer), state.agentStatusTimer = null), state.wsIndexRefreshTimer !== null && (clearTimeout(state.wsIndexRefreshTimer), state.wsIndexRefreshTimer = null), state.statusBarTickTimer !== null && (clearTimeout(state.statusBarTickTimer), state.statusBarTickTimer = null);
       for (let timer of ctx.remoteBgRefreshTimers.values()) clearTimeout(timer);
       for (ctx.remoteBgRefreshTimers.clear(), ctx.pendingRemoteBgRefreshHosts.clear(); workerDisposables.length > 0; )
         try {
