@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { inferModelFamily, isSupportedGateAgent } from "../../kernel/model-family.js";
+import { inferModelFamily } from "../../kernel/model-family.js";
 import { computeRemainingPctFromUsed } from "../../kernel/quota.js";
 import { isPlainObject } from "../../kernel/utils.js";
-import type { OrcaAgentQuotaSnapshot, OrcaModelInfo, OrcaQuotaPool, OrcaQuotaWindow, OrcaWorktreeAgent } from "../../ports/orca.js";
+import type { OrcaAgentQuotaSnapshot, OrcaModelInfo, OrcaModelListOutcome, OrcaQuotaPool, OrcaQuotaWindow, OrcaWorktreeAgent } from "../../ports/orca.js";
 
 export type ModelCatalogEntry = OrcaModelInfo;
 export const MIN_ORCA_VERSION = "1.4.290";
@@ -66,8 +66,25 @@ export function parseInstalledAgents(jsonRaw: string): readonly { readonly id: s
 const SUPPORTED_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh"]);
 
 export function parseAgentModels(agentId: string, jsonRaw: string): readonly ModelCatalogEntry[] {
-  const parsed = JSON.parse(jsonRaw) as { ok?: boolean; result?: { models?: Array<{ id?: string; resolvedModel?: string; efforts?: Array<{ value?: unknown }> }> } };
-  if (!parsed.ok || !Array.isArray(parsed.result?.models)) return [];
+  const res = parseAgentModelsOutcome(agentId, jsonRaw);
+  return res.ok ? res.models : [];
+}
+
+export function parseAgentModelsOutcome(agentId: string, jsonRaw: string, fallbackError?: string): OrcaModelListOutcome {
+  let parsed: { ok?: boolean; error?: string | { message?: string }; result?: { models?: Array<{ id?: string; resolvedModel?: string; efforts?: Array<{ value?: unknown }> }> } };
+  try {
+    parsed = JSON.parse(jsonRaw) as typeof parsed;
+  } catch (err) {
+    return { ok: false, models: [], errorMessage: fallbackError?.trim() || (err instanceof Error ? err.message : "invalid JSON from orca agent models") };
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.ok !== true || !Array.isArray(parsed.result?.models)) {
+    const rawErr = typeof parsed?.error === "string"
+      ? parsed.error
+      : parsed?.error && typeof parsed.error === "object" && typeof parsed.error.message === "string"
+        ? parsed.error.message
+        : undefined;
+    return { ok: false, models: [], errorMessage: rawErr?.trim() || fallbackError?.trim() || "orca agent models failed" };
+  }
   const entries: ModelCatalogEntry[] = [];
   for (const m of parsed.result.models) {
     const id = m.id ?? m.resolvedModel;
@@ -77,23 +94,13 @@ export function parseAgentModels(agentId: string, jsonRaw: string): readonly Mod
       : undefined;
     entries.push({ agent: agentId, model: id, family: inferModelFamily(id), ...(efforts !== undefined ? { efforts } : {}) });
   }
-  return entries;
+  return { ok: true, models: entries };
 }
 
 export function listInstalledOrcaAgents(environment?: string, execFn: OrcaExecFn = defaultOrcaExec): readonly { readonly id: string; readonly name: string }[] {
   const raw = execFn(["agent", "installed", ...(environment ? ["--environment", environment] : []), "--json"]);
   if (!raw) return [];
   try { return parseInstalledAgents(raw); } catch { return []; }
-}
-
-export function discoverOrcaModelCatalog(environment?: string, execFn: OrcaExecFn = defaultOrcaExec): readonly ModelCatalogEntry[] {
-  const envArgs = environment ? ["--environment", environment] : [], catalog: ModelCatalogEntry[] = [];
-  for (const agent of listInstalledOrcaAgents(environment, execFn)) {
-    if (!isSupportedGateAgent(agent.id)) continue;
-    const raw = execFn(["agent", "models", "--agent", agent.id, ...envArgs, "--json"]);
-    if (raw) { try { catalog.push(...parseAgentModels(agent.id, raw)); } catch {} }
-  }
-  return catalog;
 }
 
 export function parseWorktreeAgents(jsonRaw: string): readonly OrcaWorktreeAgent[] {

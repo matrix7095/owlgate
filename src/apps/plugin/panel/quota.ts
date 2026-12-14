@@ -1,4 +1,7 @@
 import {
+  CATALOG_CLI_MISSING_RE, CATALOG_RENEWAL_DUE_RE, CATALOG_SIGNED_OUT_RE,
+} from "../../../kernel/model-catalog.js";
+import {
   clampPct, classifyModelQuota, computeRemainingPctFromUsed, getAgentQuotaThreshold, isWindowActive,
   resolveModelQuotaFromSnapshots, resolveQuotaConfig, type AgentQuotaThreshold,
 } from "../../../kernel/quota.js";
@@ -159,8 +162,7 @@ function formatWindowPairLine(
 
 export type AgentCatalogIssue = "stale_token" | "not_signed_in" | "cli_missing" | "catalog_unavailable" | null;
 
-export const CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
-const CATALOG_SIGNED_OUT_RE = /account is signed out|not signed in|\bnotSignedIn\b/i;
+export { CATALOG_CLI_MISSING_RE };
 
 export function classifyAgentCatalogIssue(
   agent: string,
@@ -175,6 +177,7 @@ export function classifyAgentCatalogIssue(
   if (agentWarn) {
     if (CATALOG_CLI_MISSING_RE.test(agentWarn)) return "cli_missing";
     if (CATALOG_SIGNED_OUT_RE.test(agentWarn)) return "not_signed_in";
+    if (CATALOG_RENEWAL_DUE_RE.test(agentWarn)) return "stale_token";
   }
   const snap = snapshots.find((s) => s.agent.trim().toLowerCase() === norm);
   if (snap?.status === "error" && snap.failureKind === "stale-token") return "stale_token";

@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
+import {
+  MODEL_CATALOG_FALLBACK_MAX_AGE_MS, readModelCatalogCache, writeModelCatalogCache, type CachedAgentCatalog,
+} from "../../../adapters/fs/model-catalog-cache.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import {
   loadPolicy, parsePolicyOverlayFile,
@@ -13,16 +16,18 @@ import {
   parseNumstatZ, parseRepoSlugFromUrl, resolveCurrentBranch,
   resolveHeadSha, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGitRaw,
 } from "../../../adapters/git/index.js";
-import { deriveRetryRequestUUID, discoverOrcaModelCatalog, fetchOrcaRateLimits, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
-import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { deriveRetryRequestUUID, listOrcaWorktreeAgents, OrcaCliPort } from "../../../adapters/orca-cli/index.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { canFallbackToCachedCatalog, classifyCatalogProbeError, formatCatalogFailureShort } from "../../../kernel/model-catalog.js";
+import { isSupportedGateAgent } from "../../../kernel/model-family.js";
 import {
   formatOrcaSessionHandle, isOrcaSessionHandle, matchesOrcaSessionAgent, parseOrcaSessionHandle,
 } from "../../../kernel/orca-handle.js";
 import { inferAuthorFamily, type AvailableModel, type ChangedFileStat, type ModelPick } from "../../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots } from "../../../kernel/quota.js";
 import type { CommitStatusState, ForgeKind, ForgePort } from "../../../ports/forge.js";
-import type { OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
+import type { OrcaModelListOutcome, OrcaPort, OrcaWorkerReadResult, OrcaWorkerStartRequest, OrcaWorkerStartResult, OrcaWorktreeAgent } from "../../../ports/orca.js";
 import type { CaseRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import type { CliRuntimeContext } from "../context.js";
 
@@ -184,7 +189,7 @@ export const hashPromptTemplate = (template: string): string => createHash("sha2
 export const loadReviewerPromptTemplate = (repoRoot: string): string =>
   loadPromptTemplate(repoRoot, "reviewer.md", "# OwlGate Reviewer\nInspect base..head without modifying repository files, write JSON conclusion, then send worker_done.");
 
-const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "workerKeepOpen", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
+const FAKE_OPTIONAL_ORCA_METHODS = new Set(["checkMessages", "listModelsDetailed", "workerKeepOpen", "workerRelease", "workerStop", "listRateLimits", "renameTerminal", "getWorktreeInfo", "setWorktreeDisplay"]);
 
 export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { readonly orca: OrcaPort; readonly isFake: boolean } {
   const fallback = new OrcaCliPort({ defaultCwd: repoRoot });
@@ -203,41 +208,120 @@ export function resolveOrcaPort(ctx: CliRuntimeContext, repoRoot: string): { rea
   };
 }
 
-export async function listAvailableModels(orca: Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listRateLimits">): Promise<AvailableModel[]> {
-  const [agents, quotas] = await Promise.all([
+export interface ModelDiscoveryResult {
+  readonly available: readonly AvailableModel[];
+  readonly unavailableAgents: Readonly<Record<string, string>>;
+  readonly cachedFallbackAgents: Readonly<Record<string, string>>;
+}
+
+export function resolveModelCatalogStateDir(ctx: CliRuntimeContext): string | undefined {
+  if (!ctx.orca) return resolveV1StateDir(ctx);
+  if (ctx.stateDir || ctx.env?.["OWLGATE_STATE_DIR"]?.trim()) return resolveV1StateDir(ctx);
+  const db = ctx.v1DbPath?.trim();
+  return db && db !== ":memory:" && db !== ctx.env?.["OWLGATE_V1_DB_PATH"]?.trim() ? resolveV1StateDir(ctx) : undefined;
+}
+
+export async function discoverAvailableModels(
+  orca: Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listModelsDetailed" | "listRateLimits">,
+  opts?: { readonly stateDir?: string | undefined; readonly nowMs?: number; readonly supportedOnly?: boolean },
+): Promise<ModelDiscoveryResult> {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const [rawAgents, quotas] = await Promise.all([
     orca.listInstalledAgents(),
     orca.listRateLimits ? orca.listRateLimits().catch(() => []) : Promise.resolve([]),
   ]);
-  const perAgent = await Promise.all(agents.map((a) => orca.listModels(a.id)));
-  const nowMs = Date.now(), out: AvailableModel[] = [];
-  for (const models of perAgent) {
-    for (const m of models) {
-      const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
-      out.push({ agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) });
+  const agents = opts?.supportedOnly
+    ? rawAgents.filter((a) => isSupportedGateAgent(a.id.trim().toLowerCase()))
+    : rawAgents;
+  const cachedByAgent = opts?.stateDir ? readModelCatalogCache(opts.stateDir) : {};
+  const nextCache: Record<string, CachedAgentCatalog> = { ...cachedByAgent };
+  let cacheDirty = false;
+  const probeAgent = async (agentId: string): Promise<OrcaModelListOutcome> => {
+    if (orca.listModelsDetailed) {
+      try { return await orca.listModelsDetailed(agentId); }
+      catch (err) { return { ok: false, models: [], errorMessage: err instanceof Error ? err.message : String(err) }; }
+    }
+    try { return { ok: true, models: await orca.listModels(agentId) }; }
+    catch (err) { return { ok: false, models: [], errorMessage: err instanceof Error ? err.message : String(err) }; }
+  };
+  const outcomes = await Promise.all(agents.map(async (a) => ({ agent: a.id, outcome: await probeAgent(a.id) })));
+  const available: AvailableModel[] = [];
+  const unavailableAgents: Record<string, string> = {};
+  const cachedFallbackAgents: Record<string, string> = {};
+  const installedNorm = new Set(agents.map((a) => a.id.trim().toLowerCase()).filter(Boolean));
+  for (const { agent, outcome } of outcomes) {
+    const normAgent = agent.trim().toLowerCase();
+    if (outcome.ok) {
+      if (outcome.models.length > 0) {
+        nextCache[normAgent] = { atMs: nowMs, models: outcome.models };
+        cacheDirty = true;
+      } else if (normAgent in nextCache) {
+        delete nextCache[normAgent];
+        cacheDirty = true;
+      }
+      for (const m of outcome.models) {
+        const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+        available.push({ agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) });
+      }
+      continue;
+    }
+    const rawErr = outcome.errorMessage?.trim() || "model discovery failed";
+    const shortErr = formatCatalogFailureShort(rawErr, agent);
+    const cachedEntry = cachedByAgent[normAgent];
+    const cacheFresh = Boolean(
+      cachedEntry && cachedEntry.models.length > 0 && nowMs - cachedEntry.atMs <= MODEL_CATALOG_FALLBACK_MAX_AGE_MS,
+    );
+    if (canFallbackToCachedCatalog(rawErr) && cacheFresh && cachedEntry) {
+      cachedFallbackAgents[normAgent] = shortErr;
+      for (const m of cachedEntry.models) {
+        const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
+        available.push({ agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}), catalogFallbackReason: shortErr });
+      }
+    } else {
+      if (classifyCatalogProbeError(rawErr) === "cli_missing" && normAgent in nextCache) {
+        delete nextCache[normAgent];
+        cacheDirty = true;
+      }
+      unavailableAgents[normAgent] = shortErr;
     }
   }
-  return out;
+  if (installedNorm.size > 0) {
+    for (const key of Object.keys(nextCache)) {
+      if (!installedNorm.has(key)) { delete nextCache[key]; cacheDirty = true; }
+    }
+  }
+  if (opts?.stateDir && cacheDirty) writeModelCatalogCache(opts.stateDir, nextCache, nowMs);
+  return { available, unavailableAgents, cachedFallbackAgents };
+}
+
+export async function listAvailableModels(
+  orca: Pick<OrcaPort, "listInstalledAgents" | "listModels" | "listModelsDetailed" | "listRateLimits">,
+  opts?: { readonly stateDir?: string | undefined; readonly nowMs?: number; readonly supportedOnly?: boolean },
+): Promise<AvailableModel[]> {
+  return [...(await discoverAvailableModels(orca, opts)).available];
+}
+
+export async function discoverAvailableModelsFromCtx(ctx: CliRuntimeContext): Promise<ModelDiscoveryResult> {
+  const stateDir = resolveModelCatalogStateDir(ctx);
+  try {
+    if (ctx.orca?.listInstalledAgents && (ctx.orca?.listModels || ctx.orca?.listModelsDetailed)) {
+      return await discoverAvailableModels({
+        listInstalledAgents: ctx.orca.listInstalledAgents.bind(ctx.orca),
+        listModels: ctx.orca.listModels
+          ? ctx.orca.listModels.bind(ctx.orca)
+          : async (a, e) => (await ctx.orca!.listModelsDetailed!(a, e)).models,
+        ...(ctx.orca.listModelsDetailed ? { listModelsDetailed: ctx.orca.listModelsDetailed.bind(ctx.orca) } : {}),
+        ...(ctx.orca.listRateLimits ? { listRateLimits: ctx.orca.listRateLimits.bind(ctx.orca) } : {}),
+      }, { stateDir });
+    }
+    return await discoverAvailableModels(new OrcaCliPort({ defaultCwd: ctx.cwd }), { stateDir, supportedOnly: true });
+  } catch {
+    return { available: [], unavailableAgents: {}, cachedFallbackAgents: {} };
+  }
 }
 
 export async function resolveAvailableModelsFromCtx(ctx: CliRuntimeContext): Promise<AvailableModel[]> {
-  try {
-    if (ctx.orca?.listInstalledAgents && ctx.orca?.listModels) {
-      return await listAvailableModels({
-        listInstalledAgents: ctx.orca.listInstalledAgents.bind(ctx.orca),
-        listModels: ctx.orca.listModels.bind(ctx.orca),
-        ...(ctx.orca.listRateLimits ? { listRateLimits: ctx.orca.listRateLimits.bind(ctx.orca) } : {}),
-      });
-    }
-    const [catalog, quotas] = await Promise.all([
-      Promise.resolve(discoverOrcaModelCatalog()),
-      new OrcaCliPort({ defaultCwd: ctx.cwd }).listRateLimits().catch(() => fetchOrcaRateLimits()),
-    ]);
-    const nowMs = Date.now();
-    return catalog.map((m) => {
-      const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
-      return { agent: m.agent, model: m.model, family: m.family, ...(quota ? { quota } : {}) };
-    });
-  } catch { return []; }
+  return [...(await discoverAvailableModelsFromCtx(ctx)).available];
 }
 
 export function detectRedundantRepoKeys(

@@ -142,6 +142,10 @@ describe("panel quota helpers & remote quota transport", () => {
     }
     expect(classifyAgentCatalogIssue("claude", ["claude: model not found"], [])).toBe("catalog_unavailable");
     expect(classifyAgentCatalogIssue("claude", ["claude: timeout"], [])).toBe("catalog_unavailable");
+    expect(classifyAgentCatalogIssue("claude", ["claude: Claude login renewal is due"], [])).toBe("stale_token");
+    expect(classifyAgentCatalogIssue("claude", ["claude: Claude models are listed again after its sign-in renews."], [])).toBe("stale_token");
+    expect(classifyAgentCatalogIssue("claude", ["claude: The agent CLI is not installed; login renewal is due"], [])).toBe("cli_missing");
+    expect(classifyAgentCatalogIssue("claude", ["claude: The provider account is signed out (stale-token)"], [])).toBe("not_signed_in");
   });
 
   it("diffs only changed agents in PolicySavePatch", () => {

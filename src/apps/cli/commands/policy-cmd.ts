@@ -3,6 +3,7 @@ import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
 import { loadRubricCatalog } from "../../../adapters/fs/rubrics.js";
 import { getMergeBase, resolveHeadSha, resolveDefaultBranchAndTarget, resolveRepoRoot, runGitRaw } from "../../../adapters/git/index.js";
+import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kernel/model-catalog.js";
 import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
@@ -15,7 +16,7 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { formatQuotaWindows, isPlainRecord, sanitizeTerminalLine } from "../text-format.js";
 import {
-  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, parseNumstatZ, resolveAuthor, resolveAvailableModelsFromCtx, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
+  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, discoverAvailableModelsFromCtx, parseNumstatZ, resolveAuthor, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
 } from "./review-helpers.js";
 
 const isPolicyEvent = (raw: string): raw is PolicyEvent =>
@@ -52,6 +53,7 @@ function decisionFields(d: PolicyDecision): Record<string, unknown> {
     return {
       action: d.action, role: d.role, ruleIndex: d.action === "review" ? d.ruleIndex : null, reason: d.reason,
       agent: d.pick.agent, model: d.pick.model, effort: d.pick.effort, family: d.pick.family, crossFamily: d.pick.crossFamily,
+      ...(d.pick.catalogNote ? { catalogNote: d.pick.catalogNote } : {}),
       ...(d.pick.quotaNote ? { quotaNote: d.pick.quotaNote } : {}),
       ...(d.pick.quotaFallback ? { quotaFallback: true } : {}),
       ...(d.action === "review" ? { reuseSession: d.reuseSession } : {}),
@@ -101,19 +103,28 @@ async function evaluatePolicyForRepo(
   }
   const changedPaths = changedFiles.map((f) => f.path);
   const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
-  const available = await resolveAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
-  const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, reviewState: null }, glob);
-  const oPick = pickOracleModel(loaded.policy, available, { authorFamily });
+  const discovery = await discoverAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
+  const { available, unavailableAgents } = discovery;
+  const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, unavailableAgents, reviewState: null }, glob);
+  const oPick = pickOracleModel(loaded.policy, available, { authorFamily, unavailableAgents });
+  const oracleUnavailNote = !oPick
+    ? formatUnavailableCandidatesNote(
+      loaded.policy.roles.oracle, unavailableAgents,
+      resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" ? authorFamily : null,
+    )
+    : undefined;
   const oracle = oPick
     ? {
         agent: oPick.agent, model: oPick.model, effort: oPick.effort, family: oPick.family, crossFamily: oPick.crossFamily,
+        ...(oPick.catalogNote ? { catalogNote: oPick.catalogNote } : {}),
         ...(oPick.quotaFallback ? { quotaFallback: true } : {}),
         ...(oPick.quotaNote ? { quotaNote: oPick.quotaNote } : {}),
       }
     : {
         action: "no_model", role: "oracle",
-        reason: resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily
-          ? `cross_family.oracle=require_cross; no available cross-family Oracle model (author family: ${authorFamily})` : "No available Oracle model in candidate list",
+        reason: `${resolveCrossFamilyConfig(loaded.policy).oracle === "require_cross" && authorFamily
+          ? `cross_family.oracle=require_cross; no available cross-family Oracle model (author family: ${authorFamily})`
+          : "No available Oracle model in candidate list"}${oracleUnavailNote ? ` (${oracleUnavailNote})` : ""}`,
       };
   const stage: RubricStage = opts?.stage ?? "review";
   const role: RubricRole = stage === "review" ? "reviewer" : "oracle";
@@ -186,7 +197,7 @@ async function evaluatePolicyForRepo(
     `Risk ${risk.tier}${risk.matchedRuleIds.length ? " · " + risk.matchedRuleIds.join(", ") : ""}`,
     "Reviewer policy · " + buildHumanSummary(data),
     ...(selected ? [`Quota: ${formatQuotaWindows(quota)}`] : []),
-    oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${formatQuotaWindows(oracleQuota)}${oPick.quotaNote ? " · " + oPick.quotaNote : ""}` : `Oracle: ${oracle.reason}`,
+    oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${formatQuotaWindows(oracleQuota)}${formatPickNotes(oPick) ? " · " + formatPickNotes(oPick) : ""}` : `Oracle: ${oracle.reason}`,
     `Rubrics (${role}/${stage}): ${rubrics.active.length} active · estimated ${rubrics.totalTokens}/${rubrics.maxTokensPerStage} tokens`,
     ...(unknown ? ["Warning: No reliable comparison base. Check the default branch before relying on this preview."] : []),
     ...warnings.map((message) => `Warning: ${message}`),

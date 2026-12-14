@@ -12,7 +12,7 @@ import { evaluateLocalReviewGate } from "../../shared/review-gate.js";
 import { errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
-import { detectRedundantRepoKeys, resolveAvailableModelsFromCtx, tryResolveRepoRoot } from "./review-helpers.js";
+import { detectRedundantRepoKeys, discoverAvailableModelsFromCtx, tryResolveRepoRoot } from "./review-helpers.js";
 import { SKIP_ESCAPE_COMMAND } from "./review-output.js";
 
 const ZERO_SHA = "0000000000000000000000000000000000000000";
@@ -146,20 +146,31 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
     if (redundant.length) warnings.push(`Repo policy duplicates lower-layer keys (${redundant.join(", ")}); run \`owlgate config unset --scope repo ${redundant.join(" ")}\` to inherit.`);
   }
 
-  const available = await resolveAvailableModelsFromCtx(ctx);
+  const discovery = await discoverAvailableModelsFromCtx(ctx);
+  const { available, unavailableAgents, cachedFallbackAgents } = discovery;
   if (loaded.ok) {
     const quotaCfg = resolveQuotaConfig(loaded.policy);
-    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh", undefined, quotaCfg);
-    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high", undefined, quotaCfg);
+    const oraclePick = pickModel(loaded.policy.roles.oracle, available, null, "xhigh", undefined, quotaCfg, unavailableAgents);
+    const reviewerPick = pickModel(loaded.policy.roles.reviewer, available, null, "high", undefined, quotaCfg, unavailableAgents);
     checks["models"] = {
       availableCount: available.length,
       oracleAvailable: Boolean(oraclePick),
       reviewerAvailable: Boolean(reviewerPick),
+      ...(oraclePick?.catalogNote ? { oracleCatalogNote: oraclePick.catalogNote } : {}),
+      ...(reviewerPick?.catalogNote ? { reviewerCatalogNote: reviewerPick.catalogNote } : {}),
       ...(oraclePick?.quotaNote ? { oracleQuotaNote: oraclePick.quotaNote } : {}),
       ...(reviewerPick?.quotaNote ? { reviewerQuotaNote: reviewerPick.quotaNote } : {}),
+      ...(Object.keys(cachedFallbackAgents).length ? { cachedFallbackAgents } : {}),
+      ...(Object.keys(unavailableAgents).length ? { unavailableAgents } : {}),
     };
     if (!oraclePick) warnings.push("No available model matches `roles.oracle` candidates.");
     if (!reviewerPick) warnings.push("No available model matches `roles.reviewer` candidates.");
+    for (const [ag, reason] of Object.entries(cachedFallbackAgents)) {
+      warnings.push(`Model discovery for ${ag} failed (${reason}); using cached model catalog.`);
+    }
+    for (const [ag, reason] of Object.entries(unavailableAgents)) {
+      warnings.push(`Model discovery for ${ag} failed (${reason}); no cached model catalog available.`);
+    }
     const primaryEffort = loaded.policy.roles.reviewer.find((c) => c.enabled !== false)?.effort ?? "high";
     const overrides = loaded.policy.rules.map((r, i) => (r.then.action === "review" && r.then.effort && r.then.effort !== primaryEffort ? `#${i}(${r.then.effort})` : null)).filter(Boolean);
     if (overrides.length) warnings.push(`Policy rules ${overrides.join(", ")} in ${loaded.path} override Reviewer candidate effort (${primaryEffort}); remove rule-level \`effort\` to follow the model effort setting.`);
