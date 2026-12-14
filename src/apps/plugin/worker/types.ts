@@ -103,6 +103,7 @@ export interface WorkerMutableState {
   cliAutoUpdateEnabled: boolean;
   cliAutoUpdateExplicitlySet: boolean;
   cliAutoUpdateEnvDisabled: boolean;
+  localShimRepairPending: boolean;
   activeHostId: string;
   lastStatusBarKey: string;
   lastFocusedWorkspaceId: string | null;
@@ -248,4 +249,6 @@ export interface WorkerContext {
     snap: V1PanelSnapshot,
     opts?: { readonly reachable?: boolean },
   ) => void;
+  readonly maybeRepairLocalCliShim: (opts?: { readonly liveSnap?: V1PanelSnapshot }) => Promise<void>;
+  readonly schedulePairedAutoUpdateChecks: (entries: readonly OrcaCliHostEntry[]) => void;
 }

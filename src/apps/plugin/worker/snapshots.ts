@@ -183,6 +183,9 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       const canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo));
       const snap = decorateSnapshot(rawLocal, canCommitLocal);
       ctx.storage.logDiag({ level: snap.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `pipelines=${snap.pipelines.length} repo=${snap.repoRoot ?? "none"}${snap.policy.error ? ` policyErr=${snap.policy.error}` : ""}` });
+      if (canCommitLocal && !req.skipAutoSync && ctx.state.localShimRepairPending) {
+        void ctx.maybeRepairLocalCliShim({ liveSnap: snap }).catch(() => {});
+      }
       return snap;
     }
     const activeWsWriting = ctx.storage.isRepoFamilyWriteInFlight(targetHost, activeWorkspaceRepo);

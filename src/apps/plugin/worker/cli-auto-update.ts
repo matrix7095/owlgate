@@ -247,7 +247,12 @@ export function parsePluginUpdateOutcome(
   return { status: "error", pluginKey, command, detail: firstErrLine };
 }
 
-export function createCliAutoUpdateController(ctx: WorkerContext): Pick<WorkerContext, "runInstallCliSingleflight" | "maybeTriggerCliAutoUpdate"> {
+export function createCliAutoUpdateController(
+  ctx: WorkerContext,
+): Pick<WorkerContext, "runInstallCliSingleflight" | "maybeTriggerCliAutoUpdate" | "maybeRepairLocalCliShim" | "schedulePairedAutoUpdateChecks"> {
+  const MAX_BOOT_PAIRED_CHECKS = 8;
+  let localShimRepairInFlight: Promise<void> | null = null;
+  const pairedBootCheckInFlight = new Set<string>();
   const postHostDecoratedIfActive = (targetHost: string): void => {
     if (ctx.state.workerDisposed || ctx.state.activeHostId !== targetHost) return;
     const base = ctx.lastSnapshotByHost.get(targetHost) ?? ctx.goodHostSnap.get(targetHost)?.snap;
@@ -410,5 +415,95 @@ export function createCliAutoUpdateController(ctx: WorkerContext): Pick<WorkerCo
     });
   };
 
-  return { runInstallCliSingleflight, maybeTriggerCliAutoUpdate };
+  const maybeRepairLocalCliShim: WorkerContext["maybeRepairLocalCliShim"] = async (opts = {}) => {
+    if (!ctx.repairLocalCliShimFn) return;
+    if (ctx.state.workerDisposed || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) {
+      ctx.state.localShimRepairPending = false;
+      if (ctx.cliAutoUpdateDeferredHosts.delete("local")) postHostDecoratedIfActive("local");
+      return;
+    }
+    if (localShimRepairInFlight) {
+      ctx.state.localShimRepairPending = true;
+      return;
+    }
+    const run = (async () => {
+      let snap = opts.liveSnap;
+      if (!snap) {
+        try {
+          snap = await ctx.snapshots.buildSnapshotForHost({
+            hostId: "local",
+            force: true,
+            updateActiveHost: false,
+            rememberRepo: false,
+            skipAutoSync: true,
+          });
+        } catch (err) {
+          ctx.state.localShimRepairPending = true;
+          ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) });
+          return;
+        }
+      }
+      if (ctx.state.workerDisposed || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) {
+        ctx.state.localShimRepairPending = false;
+        if (ctx.cliAutoUpdateDeferredHosts.delete("local")) postHostDecoratedIfActive("local");
+        return;
+      }
+      const hasRunningPipeline = snap.pipelines.some((p) => p.state === "running");
+      if (hasRunningPipeline) {
+        ctx.state.localShimRepairPending = true;
+        if (!ctx.cliAutoUpdateDeferredHosts.has("local")) {
+          ctx.cliAutoUpdateDeferredHosts.add("local");
+          ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: "deferred local shim repair while pipeline is running" });
+          postHostDecoratedIfActive("local");
+        }
+        return;
+      }
+      ctx.state.localShimRepairPending = false;
+      const wasDeferred = ctx.cliAutoUpdateDeferredHosts.delete("local");
+      try {
+        const res = ctx.repairLocalCliShimFn!();
+        if (res.repaired) ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: `repaired stale managed shim at ${res.installedPath ?? "default"}` });
+        else if (res.reason === "error" && res.error) ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: res.error });
+      } catch (err) {
+        ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) });
+      }
+      if (wasDeferred) postHostDecoratedIfActive("local");
+    })();
+    localShimRepairInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (localShimRepairInFlight === run) localShimRepairInFlight = null;
+    }
+  };
+
+  const schedulePairedAutoUpdateChecks: WorkerContext["schedulePairedAutoUpdateChecks"] = (entries) => {
+    if (ctx.state.workerDisposed || !ctx.deps.autoSyncCli || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) return;
+    const targets = entries
+      .filter((h) => h.kind === "environment" && h.hostId !== "local" && Boolean(h.envName))
+      .slice(0, MAX_BOOT_PAIRED_CHECKS)
+      .map((h) => h.hostId)
+      .filter((hostId) => !pairedBootCheckInFlight.has(hostId));
+    if (targets.length === 0) return;
+    for (const hostId of targets) pairedBootCheckInFlight.add(hostId);
+    void (async () => {
+      try {
+        for (const hostId of targets) {
+          if (ctx.state.workerDisposed || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) break;
+          try {
+            await ctx.snapshots.buildSnapshotForHost({
+              hostId,
+              force: true,
+              updateActiveHost: false,
+              rememberRepo: false,
+            });
+          } catch {}
+        }
+      } finally {
+        for (const hostId of targets) pairedBootCheckInFlight.delete(hostId);
+      }
+    })();
+  };
+
+  return { runInstallCliSingleflight, maybeTriggerCliAutoUpdate, maybeRepairLocalCliShim, schedulePairedAutoUpdateChecks };
 }

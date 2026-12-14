@@ -65,6 +65,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       cliAutoUpdateEnabled: true,
       cliAutoUpdateExplicitlySet: false,
       cliAutoUpdateEnvDisabled: isEnvCliAutoUpdateDisabled(deps.env ?? process.env),
+      localShimRepairPending: false,
       activeHostId: "local",
       lastStatusBarKey: "",
       lastFocusedWorkspaceId: null,
@@ -77,7 +78,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
     let hosts!: WorkerHostHelpers;
     let snapshots!: WorkerSnapshotHelpers;
     let fetchHostQuotas!: WorkerContext["fetchHostQuotas"];
-    let cliAutoUpdateCtrl!: Pick<WorkerContext, "runInstallCliSingleflight" | "maybeTriggerCliAutoUpdate">;
+    let cliAutoUpdateCtrl!: Pick<WorkerContext, "runInstallCliSingleflight" | "maybeTriggerCliAutoUpdate" | "maybeRepairLocalCliShim" | "schedulePairedAutoUpdateChecks">;
 
     const ctx: WorkerContext = {
       orca,
@@ -159,6 +160,8 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       get fetchHostQuotas() { return fetchHostQuotas; },
       get runInstallCliSingleflight() { return cliAutoUpdateCtrl.runInstallCliSingleflight; },
       get maybeTriggerCliAutoUpdate() { return cliAutoUpdateCtrl.maybeTriggerCliAutoUpdate; },
+      get maybeRepairLocalCliShim() { return cliAutoUpdateCtrl.maybeRepairLocalCliShim; },
+      get schedulePairedAutoUpdateChecks() { return cliAutoUpdateCtrl.schedulePairedAutoUpdateChecks; },
     };
 
     // Attach all helpers synchronously before registering cleanups, boot tasks, hooks, handlers, or events.
@@ -181,8 +184,6 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       state.workerDisposed = true;
     });
 
-    void ctx.hosts.refreshWorkspaceIndex();
-    void ctx.storage.ensureCacheHydrated().then(async () => ctx.hosts.warmUnindexedPairedHosts(await ctx.hosts.discoverHostEntries(false)));
     const cliAutoUpdateReady = orca.storage.get(STORAGE.cliAutoUpdate).then((saved) => {
       if (!state.cliAutoUpdateExplicitlySet && typeof saved === "boolean") state.cliAutoUpdateEnabled = saved;
     }).catch(() => {});
@@ -194,12 +195,20 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
         if (checkedAt !== null && state.latestRemoteCheckedAtMs === null) state.latestRemoteCheckedAtMs = checkedAt;
       }
     }).catch(() => {});
+    void ctx.hosts.refreshWorkspaceIndex();
+    void Promise.all([ctx.storage.ensureCacheHydrated(), cliAutoUpdateReady]).then(async () => {
+      if (state.workerDisposed) return;
+      const entries = await ctx.hosts.discoverHostEntries(false);
+      if (state.workerDisposed) return;
+      void ctx.hosts.warmUnindexedPairedHosts(entries);
+      if (deps.autoSyncCli && !state.cliAutoUpdateEnvDisabled && state.cliAutoUpdateEnabled) {
+        ctx.schedulePairedAutoUpdateChecks(entries);
+      }
+    }).catch(() => {});
     if (ctx.repairLocalCliShimFn) {
       void cliAutoUpdateReady.then(() => {
         if (state.workerDisposed || state.cliAutoUpdateEnvDisabled || !state.cliAutoUpdateEnabled) return;
-        const res = ctx.repairLocalCliShimFn!();
-        if (res.repaired) ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: `repaired stale managed shim at ${res.installedPath ?? "default"}` });
-        else if (res.reason === "error" && res.error) ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: res.error });
+        return ctx.maybeRepairLocalCliShim();
       }).catch((err) => ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) }));
     }
     if (deps.autoCheckLatestRelease) {

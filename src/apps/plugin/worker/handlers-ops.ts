@@ -226,23 +226,22 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
       for (const [h, b] of ctx.cliAutoUpdateBreakerByHost) {
         if (b.targetVersion === PLUGIN_VERSION) ctx.cliAutoUpdateBreakerByHost.delete(h);
       }
-      if (ctx.repairLocalCliShimFn) {
-        try {
-          const res = ctx.repairLocalCliShimFn();
-          if (res.repaired) ctx.storage.logDiag({ level: "info", event: "localCli.repair", hostId: "local", detail: `repaired stale managed shim at ${res.installedPath ?? "default"}` });
-        } catch (err) {
-          ctx.storage.logDiag({ level: "warn", event: "localCli.repair", hostId: "local", detail: errText(err) });
-        }
-      }
+      if (ctx.repairLocalCliShimFn) void ctx.maybeRepairLocalCliShim().catch(() => {});
     } else {
+      ctx.state.localShimRepairPending = false;
       ctx.cliAutoUpdateDeferredHosts.clear();
     }
     ctx.storage.logDiag({ level: "info", event: "v1.cliAutoUpdate.set", hostId: targetHost, detail: `enabled=${String(enabled)}` });
     const prevSnap = ctx.lastSnapshotByHost.get(targetHost) ?? ctx.goodHostSnap.get(targetHost)?.snap ?? null;
     const snapshot = prevSnap ? ctx.snapshots.decorateSnapshot(prevSnap, false, false) : undefined;
-    if (snapshot) {
-      if (ctx.state.activeHostId === targetHost) ctx.orca.panels.post("v1.snapshot.updated", snapshot);
-      if (enabled && targetHost !== "local") ctx.maybeTriggerCliAutoUpdate(targetHost, snapshot);
+    if (snapshot && ctx.state.activeHostId === targetHost) ctx.orca.panels.post("v1.snapshot.updated", snapshot);
+    if (enabled && ctx.deps.autoSyncCli && targetHost !== "local") {
+      void ctx.snapshots.buildSnapshotForHost({
+        hostId: targetHost,
+        force: true,
+        updateActiveHost: false,
+        rememberRepo: false,
+      }).catch(() => {});
     }
     return {
       ok: true,

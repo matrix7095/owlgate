@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OrcaWorkerApi } from "orca/worker";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/orca-env.js";
 import type { V1ActionResult, V1PanelSnapshot, V1UpdatePluginResult } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
@@ -70,7 +71,64 @@ function makeRemoteStatusResult(cliVersion: string, running = false) {
   };
 }
 
-const flush = () => new Promise<void>((r) => setTimeout(r, 25));
+const flush = () => new Promise<void>((r) => setTimeout(r, 40));
+
+function setLocalCaseStatus(dbPath: string, status: "running" | "pass"): void {
+  const store = new SqliteV1Store(dbPath);
+  try {
+    const nowIso = new Date().toISOString();
+    store.upsertCase({
+      caseId: "rev-local-busy",
+      role: "reviewer",
+      kind: "review",
+      repo: "local/repo",
+      branch: "main",
+      worktreePath: "/tmp/local-repo",
+      status,
+      round: 1,
+      baseSha: null,
+      lastReviewedSha: null,
+      planPath: null,
+      planHash: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  } finally {
+    store.close();
+  }
+}
+
+function makeRestoredStaleSnapshot(hostId: string, cliVersion: string): V1PanelSnapshot {
+  const nowIso = new Date().toISOString();
+  return {
+    hostId,
+    hosts: [
+      { hostId: "local", label: "Local", kind: "local", reachable: true, stale: false },
+      { hostId, label: hostId.replace(/^env:/, ""), kind: "environment", reachable: true, stale: false },
+    ],
+    repos: [{ path: "/srv/repo", name: "repo" }],
+    repoRoot: "/srv/repo",
+    pluginVersion: PLUGIN_VERSION,
+    cliVersion,
+    cliMissing: false,
+    cliUpdateAvailable: true,
+    presence: "online",
+    paused: false,
+    pipelines: [],
+    policy: {
+      source: "default",
+      path: "",
+      crossFamily: { reviewer: "prefer_cross", oracle: "prefer_cross" },
+      review: { arbitrate_after: 3, max_rounds: 6, rotate_after_rounds: 3, rotate_after_tokens: 400_000, timeout_minutes: 30 },
+      quota: { agents: {} },
+      oracleCandidates: [],
+      reviewerCandidates: [],
+      rules: [],
+    },
+    refreshedAt: nowIso,
+    lastSuccessAt: nowIso,
+  };
+}
 
 describe("worker CLI auto-update & assisted plugin upgrade", () => {
   const dirs: string[] = [];
@@ -109,6 +167,7 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     const toggleRes = await h.call<V1ActionResult>("v1.cliAutoUpdate.set", { hostId: "local", enabled: true });
     expect(toggleRes.ok).toBe(true);
     expect(h.store.get(STORAGE.cliAutoUpdate)).toBe(true);
+    await flush();
     expect(repairCalls).toBe(1);
     expect(toggleRes.snapshot?.cliAutoUpdate?.enabled).toBe(true);
   });
@@ -280,5 +339,242 @@ describe("worker CLI auto-update & assisted plugin upgrade", () => {
     const devRes = await h.call<V1UpdatePluginResult>("v1.updatePlugin", { hostId: "local" });
     expect(devRes.ok).toBe(false);
     expect(devRes.status).toBe("dev_install");
+  });
+
+  it("[F1] re-enabling auto-update revalidates live paired state before installing (both in-memory and disk-restored stale snapshots)", async () => {
+    const cases: Array<{
+      readonly name: string;
+      readonly restored: boolean;
+      readonly liveOutcome: "newer" | "missing" | "busy" | "unreachable" | "still_older";
+      readonly expectedInstalls: number;
+    }> = [
+      { name: "in-memory stale -> live newer", restored: false, liveOutcome: "newer", expectedInstalls: 0 },
+      { name: "in-memory stale -> live missing", restored: false, liveOutcome: "missing", expectedInstalls: 0 },
+      { name: "in-memory stale -> live busy", restored: false, liveOutcome: "busy", expectedInstalls: 0 },
+      { name: "in-memory stale -> live unreachable", restored: false, liveOutcome: "unreachable", expectedInstalls: 0 },
+      { name: "in-memory stale -> live still older", restored: false, liveOutcome: "still_older", expectedInstalls: 1 },
+      { name: "restored disk stale -> live newer", restored: true, liveOutcome: "newer", expectedInstalls: 0 },
+      { name: "restored disk stale -> live still older", restored: true, liveOutcome: "still_older", expectedInstalls: 1 },
+    ];
+
+    for (const tc of cases) {
+      let phase: "stale" | "live" = tc.restored ? "live" : "stale";
+      let installCalls = 0;
+      let installedVer = "4.0.0";
+      const initStore: Record<string, unknown> = { [STORAGE.cliAutoUpdate]: false };
+      if (tc.restored) {
+        initStore[STORAGE.snapshot] = { "env:Prod": makeRestoredStaleSnapshot("env:Prod", "4.0.0") };
+      }
+
+      const h = createHarness(initStore);
+      createPluginWorker({
+        v1DbPath: mkDb(),
+        autoSyncCli: true,
+        discoverHosts: async () => ({
+          hosts: [
+            { hostId: "local", label: "Local", kind: "local" },
+            { hostId: "env:Prod", label: "Prod", kind: "environment", envName: "Prod" },
+          ],
+        }),
+        remoteOps: {
+          listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
+          runRemote: async () => {
+            if (phase === "stale") return makeRemoteStatusResult("4.0.0", false);
+            if (tc.liveOutcome === "newer") return makeRemoteStatusResult("99.0.0", false);
+            if (tc.liveOutcome === "missing") return { ok: false, output: null, error: "owlgate: command not found", cliMissing: true };
+            if (tc.liveOutcome === "busy") return makeRemoteStatusResult("4.0.0", true);
+            if (tc.liveOutcome === "unreachable") return { ok: false, output: null, error: "ssh connection refused" };
+            return makeRemoteStatusResult(installedVer, false);
+          },
+          installCli: async () => {
+            installCalls += 1;
+            installedVer = PLUGIN_VERSION;
+            return { ok: true, message: `Synced OwlGate CLI v${PLUGIN_VERSION}` };
+          },
+        },
+      })(h.orca);
+
+      if (!tc.restored) {
+        const staleSnap = await h.call<V1PanelSnapshot>("v1.snapshot", { hostId: "env:Prod", force: true });
+        expect(staleSnap.cliVersion).toBe("4.0.0");
+        phase = "live";
+      } else {
+        await flush();
+      }
+      expect(installCalls).toBe(0);
+
+      const toggleRes = await h.call<V1ActionResult>("v1.cliAutoUpdate.set", { hostId: "env:Prod", enabled: true });
+      expect(toggleRes.ok).toBe(true);
+      await flush();
+      expect(installCalls, tc.name).toBe(tc.expectedInstalls);
+      await deactivate();
+    }
+  });
+
+  it("[F2] defers local shim repair while a local review is running on boot or toggle from any host, retries once on idle, and honors opt-out before idle", async () => {
+    const dbPath = mkDb();
+    setLocalCaseStatus(dbPath, "running");
+    let repairCalls = 0;
+
+    const h = createHarness();
+    createPluginWorker({
+      v1DbPath: dbPath,
+      autoRepairLocalCliShim: true,
+      autoSyncCli: true,
+      repairLocalCliShim: () => {
+        repairCalls += 1;
+        return { repaired: true, installedPath: "/tmp/owlgate", reason: "repaired" };
+      },
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "Local", kind: "local" },
+          { hostId: "env:Prod", label: "Prod", kind: "environment", envName: "Prod" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [],
+        runRemote: async () => makeRemoteStatusResult(PLUGIN_VERSION, false),
+      },
+    })(h.orca);
+
+    // Boot while local pipeline is running must defer
+    await flush();
+    expect(repairCalls).toBe(0);
+
+    // Re-enabling from local or paired host while still running must also defer
+    await h.call("v1.cliAutoUpdate.set", { hostId: "local", enabled: false });
+    await h.call("v1.cliAutoUpdate.set", { hostId: "local", enabled: true });
+    await flush();
+    expect(repairCalls).toBe(0);
+
+    await h.call("v1.cliAutoUpdate.set", { hostId: "env:Prod", enabled: false });
+    await h.call("v1.cliAutoUpdate.set", { hostId: "env:Prod", enabled: true });
+    await flush();
+    expect(repairCalls).toBe(0);
+
+    // Once local review completes, the next live idle local snapshot runs repair once
+    setLocalCaseStatus(dbPath, "pass");
+    await h.call<V1PanelSnapshot>("v1.snapshot", { hostId: "local", force: true });
+    await flush();
+    expect(repairCalls).toBe(1);
+
+    // Subsequent idle snapshots do not re-trigger pending repair
+    await h.call<V1PanelSnapshot>("v1.snapshot", { hostId: "local", force: true });
+    await flush();
+    expect(repairCalls).toBe(1);
+    await deactivate();
+
+    // Disabling auto-update before local work completes cancels the deferred repair
+    const dbPath2 = mkDb();
+    setLocalCaseStatus(dbPath2, "running");
+    let repairCalls2 = 0;
+    const h2 = createHarness();
+    createPluginWorker({
+      v1DbPath: dbPath2,
+      autoRepairLocalCliShim: true,
+      repairLocalCliShim: () => {
+        repairCalls2 += 1;
+        return { repaired: true, installedPath: "/tmp/owlgate", reason: "repaired" };
+      },
+      discoverHosts: async () => ({ hosts: [{ hostId: "local", label: "Local", kind: "local" }] }),
+    })(h2.orca);
+
+    await flush();
+    expect(repairCalls2).toBe(0);
+    await h2.call("v1.cliAutoUpdate.set", { hostId: "local", enabled: false });
+    setLocalCaseStatus(dbPath2, "pass");
+    await h2.call<V1PanelSnapshot>("v1.snapshot", { hostId: "local", force: true });
+    await flush();
+    expect(repairCalls2).toBe(0);
+  });
+
+  it("[F3] checks unselected paired hosts on startup without changing active host and respects opt-out and env disable", async () => {
+    const installed: string[] = [];
+    const versions = new Map<string, string>([
+      ["Old", "4.0.0"],
+      ["Newer", "99.0.0"],
+    ]);
+
+    const h = createHarness();
+    createPluginWorker({
+      v1DbPath: mkDb(),
+      autoSyncCli: true,
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "Local", kind: "local" },
+          { hostId: "env:Old", label: "Old", kind: "environment", envName: "Old" },
+          { hostId: "env:Newer", label: "Newer", kind: "environment", envName: "Newer" },
+          { hostId: "env:Missing", label: "Missing", kind: "environment", envName: "Missing" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
+        runRemote: async (envName) => {
+          if (envName === "Missing") return { ok: false, output: null, error: "owlgate: command not found", cliMissing: true };
+          return makeRemoteStatusResult(versions.get(envName) ?? PLUGIN_VERSION, false);
+        },
+        installCli: async (envName) => {
+          installed.push(envName);
+          versions.set(envName, PLUGIN_VERSION);
+          return { ok: true, message: `Synced OwlGate CLI v${PLUGIN_VERSION}` };
+        },
+      },
+    })(h.orca);
+
+    // No panel request at all: only the older idle paired host installs once
+    await flush();
+    expect(installed).toEqual(["Old"]);
+    expect(h.store.get(STORAGE.activeHost)).toBeUndefined();
+    await deactivate();
+
+    // Persisted opt-out prevents startup paired installation
+    const optOutInstalled: string[] = [];
+    const hOptOut = createHarness({ [STORAGE.cliAutoUpdate]: false });
+    createPluginWorker({
+      v1DbPath: mkDb(),
+      autoSyncCli: true,
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "Local", kind: "local" },
+          { hostId: "env:Old", label: "Old", kind: "environment", envName: "Old" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
+        runRemote: async () => makeRemoteStatusResult("4.0.0", false),
+        installCli: async (envName) => {
+          optOutInstalled.push(envName);
+          return { ok: true, message: `Synced OwlGate CLI v${PLUGIN_VERSION}` };
+        },
+      },
+    })(hOptOut.orca);
+    await flush();
+    expect(optOutInstalled).toEqual([]);
+    await deactivate();
+
+    // Environment disable prevents startup paired installation
+    const envInstalled: string[] = [];
+    const hEnv = createHarness();
+    createPluginWorker({
+      v1DbPath: mkDb(),
+      autoSyncCli: true,
+      env: { OWLGATE_AUTO_UPDATE_CLI: "0" },
+      discoverHosts: async () => ({
+        hosts: [
+          { hostId: "local", label: "Local", kind: "local" },
+          { hostId: "env:Old", label: "Old", kind: "environment", envName: "Old" },
+        ],
+      }),
+      remoteOps: {
+        listRepos: async () => [{ path: "/srv/repo", name: "repo" }],
+        runRemote: async () => makeRemoteStatusResult("4.0.0", false),
+        installCli: async (envName) => {
+          envInstalled.push(envName);
+          return { ok: true, message: `Synced OwlGate CLI v${PLUGIN_VERSION}` };
+        },
+      },
+    })(hEnv.orca);
+    await flush();
+    expect(envInstalled).toEqual([]);
   });
 });
