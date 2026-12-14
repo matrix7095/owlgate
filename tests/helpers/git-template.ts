@@ -1,5 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -87,6 +90,23 @@ export function createGitRepoTemplate(options: GitRepoTemplateOptions = {}): Git
   };
 }
 
+export function copyDirectoryRecursiveSync(srcDir: string, destDir: string): void {
+  mkdirSync(destDir, { recursive: true });
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = join(srcDir, entry.name);
+    const destPath = join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirectoryRecursiveSync(srcPath, destPath);
+    } else if (entry.isSymbolicLink()) {
+      symlinkSync(readlinkSync(srcPath), destPath);
+    } else if (entry.isFile()) {
+      copyFileSync(srcPath, destPath);
+    } else {
+      throw new Error(`Unsupported directory entry type while copying "${srcPath}".`);
+    }
+  }
+}
+
 export function cloneGitRepoTemplate(
   template: GitRepoTemplate,
   targetOrOptions?: string | { readonly prefix?: string },
@@ -94,7 +114,7 @@ export function cloneGitRepoTemplate(
   const dir = typeof targetOrOptions === "string"
     ? (mkdirSync(dirname(targetOrOptions), { recursive: true }), targetOrOptions)
     : mkdtempSync(join(tmpdir(), targetOrOptions?.prefix ?? "owlgate-git-clone-"));
-  cpSync(template.dir, dir, { recursive: true });
+  copyDirectoryRecursiveSync(template.dir, dir);
   return dir;
 }
 
