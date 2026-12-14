@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.3.1
+
+### Patch Changes
+
+- 553bbd8: Split and prune persisted multi-host plugin snapshot caches per host, log storage write failures to diagnostics, calibrate cached plugin versions on panel restore, and mark aged or display-only pruned caches as stale with Worker cache fallback.
+- 5a00084: Restore diff line-count success/danger colors, fix full-row proportional `TotalsGrid` layout, unify `托管中` header pill tone with active state, align `skipped` worktree and scope states to `warning`, and fix WinNAS visual audit findings across timeline and error views.
+
 ## 4.3.0
 
 ### Minor Changes
