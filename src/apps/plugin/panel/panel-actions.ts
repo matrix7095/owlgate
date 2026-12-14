@@ -15,7 +15,7 @@ import {
   curLocale, curScopeRaw, deleteRecordKey, displayOverlaySnapshotAtom, draftAtom, errMsg,
   hostCache, INSTALL_TIMEOUT_MS, invalidateHostRepoScopedCache, isHostSnap,
   isSettingsTabActive, jumpingStepKeyAtom, lastFetchErrorAtom, leaseDrawerOpenAtom,
-  leaseScopeAtom, leaseSyncRemoteAtom, leaseTtlPresetAtom, liveSnapshotAtom, localePrefAtom,
+  leaseScopeAtom, leaseTtlPresetAtom, liveSnapshotAtom, localePrefAtom,
   normalizeSettingsTab, noticeAtom, patchHostSnapshotsInPlace, pauseTrack, pendingActionAtom,
   pendingScopeAtom, pickerAtom, pingingAtom, readDisplayedSnapshot, rememberScopedPolicy,
   REQ_TIMEOUT_MS, reviewingCaseIdAtom, scopedPolicyAtom, scopedPolicyCacheAtom,
@@ -296,16 +296,13 @@ export function grantDelegationLease(leasePresets: readonly LeaseTtlPreset[], re
       ...(repoPath ? { repoRoot: repoPath } : {}), scopeType: chosenScope,
       ...(preset.forDuration ? { forDuration: preset.forDuration } : {}),
       ...(preset.untilClock ? { untilClock: preset.untilClock } : {}),
-      ...(read(leaseSyncRemoteAtom) ? { syncRemoteHosts: true } : {}),
     },
     m.delegation_granted({}, lo),
     {
       failText: m.delegation_grant_failed({}, lo),
-      onSuccess: (res) => {
+      onSuccess: () => {
         set(leaseDrawerOpenAtom, false);
-        return res.skippedHosts && res.skippedHosts.length > 0
-          ? { tone: "warning", title: m.delegation_granted_partial_title({ count: String(res.skippedHosts.length) }, lo), text: res.skippedHosts.map((s) => `${s.label}: ${s.reason}`).join("; ") }
-          : undefined;
+        return undefined;
       },
     },
   );

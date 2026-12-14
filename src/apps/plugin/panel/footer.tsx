@@ -1,4 +1,4 @@
-import { Box, IconButton, Separator, Switch, Text } from "orca";
+import { Box, IconButton, Separator, Text } from "orca";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import type { V1PanelSnapshot } from "../v1-panel-service.js";
 import type { LeaseTtlPreset, LeaseTtlPresetId } from "./delegation.js";
@@ -17,12 +17,10 @@ export function PanelFooter(p: {
   readonly effectivePresence: "online" | "resting";
   readonly activeLease: NonNullable<V1PanelSnapshot["delegation"]>["activeLease"];
   readonly repoPath: string;
-  readonly hasPairedRemotes: boolean;
   readonly leaseDrawerOpen: boolean;
   readonly leasePreset: LeaseTtlPresetId;
   readonly leasePresets: readonly LeaseTtlPreset[];
   readonly leaseScope: "repo" | "global";
-  readonly leaseSyncRemote: boolean;
   readonly showSaveBar: boolean;
   readonly canSave: boolean;
   readonly draftOk: boolean;
@@ -37,16 +35,15 @@ export function PanelFooter(p: {
   readonly onCloseLeaseDrawer: () => void;
   readonly onSelectLeasePreset: (id: LeaseTtlPresetId) => void;
   readonly onSelectLeaseScope: (scope: "repo" | "global") => void;
-  readonly onChangeLeaseSyncRemote: (checked: boolean) => void;
   readonly onGrantLease: () => void;
   readonly onRevokeLease: () => void;
 }) {
   const {
     snap, hostReady, locale, isBusy, pendingAction, cliIsOutdated, cliActionLocked, targetCliVersion,
-    effectivePresence, activeLease, repoPath, hasPairedRemotes, leaseDrawerOpen, leasePreset, leasePresets,
-    leaseScope, leaseSyncRemote, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
+    effectivePresence, activeLease, repoPath, leaseDrawerOpen, leasePreset, leasePresets,
+    leaseScope, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
     onSaveConfig, onDiscardConfig, onInstallCli, onUpdatePlugin, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
-    onSelectLeasePreset, onSelectLeaseScope, onChangeLeaseSyncRemote, onGrantLease, onRevokeLease,
+    onSelectLeasePreset, onSelectLeaseScope, onGrantLease, onRevokeLease,
   } = p;
   const lo = { locale };
   const drawerActive = hostReady && leaseDrawerOpen;
@@ -102,14 +99,6 @@ export function PanelFooter(p: {
               },
             ]}
           />
-          {hasPairedRemotes ? (
-            <Switch
-              label={m.delegation_sync_remote({}, lo)}
-              checked={leaseSyncRemote}
-              disabled={isBusy}
-              onChange={onChangeLeaseSyncRemote}
-            />
-          ) : null}
           <Muted>{m.delegation_drawer_hint({}, lo)}</Muted>
           <HRow>
             <Btn

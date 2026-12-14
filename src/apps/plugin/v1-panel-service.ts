@@ -87,7 +87,6 @@ export interface V1DelegationTestScriptResponse {
 }
 export interface V1DelegationLeaseActionResult extends V1ActionResult {
   readonly lease?: ActiveDelegationLeaseView | null;
-  readonly skippedHosts?: readonly { readonly hostId: string; readonly label: string; readonly reason: string }[];
 }
 export interface PolicyRubricItemView {
   readonly enforcement?: RubricEnforcement;
