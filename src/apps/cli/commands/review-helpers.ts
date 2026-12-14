@@ -739,7 +739,7 @@ export function resolveProviderSessionIdForRound(
     if (primarySid) return primarySid;
     const altWt = workerWorktreePath?.trim();
     if (altWt && normalizeWorktreePath(altWt) !== normalizeWorktreePath(repoRoot)) {
-      const fallback = resolver.resolveCaseRoundTranscripts(altWt, rounds);
+      const fallback = resolver.resolveCaseRoundTranscripts(altWt, rounds, { requireVerifiedMatch: true });
       return fallback.roundSessionIds[fallback.roundSessionIds.length - 1] ?? null;
     }
     return null;

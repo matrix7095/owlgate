@@ -301,6 +301,7 @@ export class LocalTranscriptTokenResolver {
     startMs: number,
     endMs: number,
     accept: (f: IndexedFile) => boolean,
+    requireVerifiedMatch = false,
   ): { readonly file: IndexedFile | null; readonly verifiedSessionId: string | null } {
     const stored = r.sessionId?.trim() || "";
     if (stored) {
@@ -329,6 +330,7 @@ export class LocalTranscriptTokenResolver {
         }
       }
     }
+    if (requireVerifiedMatch) return { file: null, verifiedSessionId: null };
     const closest = pickClosest(files, startMs, accept);
     if (!closest) return { file: null, verifiedSessionId: null };
     const allowUnverifiedSession = !stored && inWindow.length === 1 && closest.startMs >= startMs - 15_000;
@@ -338,6 +340,7 @@ export class LocalTranscriptTokenResolver {
   resolveCaseRoundTranscripts(
     worktreePath: string,
     rounds: readonly TranscriptRoundInput[],
+    opts?: { readonly requireVerifiedMatch?: boolean },
   ): { readonly caseTokens: number | null; readonly roundTokens: readonly (number | null)[]; readonly roundSessionIds: readonly (string | null)[] } {
     if (!worktreePath || rounds.length === 0) {
       return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
@@ -378,10 +381,11 @@ export class LocalTranscriptTokenResolver {
         : ag === "pi"
           ? (f: IndexedFile) => (f.requireCwdMatch ? f.cwdNorm === targetNorm : (f.cwdNorm ? f.cwdNorm === targetNorm : true)) && f.mtimeMs >= startMs - 60_000 && (!Number.isFinite(endMs) || f.startMs <= endMs + 60_000)
           : (f: IndexedFile) => f.cwdNorm === targetNorm;
+      const requireVerified = opts?.requireVerifiedMatch === true;
       const scanState: DirScanState = { force: false, usedCache: false };
-      let { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles(scanState), r, startMs, endMs, accept);
+      let { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles(scanState), r, startMs, endMs, accept, requireVerified);
       if (!matched && scanState.usedCache) {
-        ({ file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles({ force: true, usedCache: false }), r, startMs, endMs, accept));
+        ({ file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles({ force: true, usedCache: false }), r, startMs, endMs, accept, requireVerified));
       }
       const resolvedSid = verifiedSessionId;
       if (resolvedSid && handle) sessionByTerminal.set(handle, resolvedSid);

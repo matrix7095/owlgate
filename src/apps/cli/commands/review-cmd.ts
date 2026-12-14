@@ -289,6 +289,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       busyAgents, extraGeneratedPaths: trustedGeneratedPaths,
     }, glob);
     let decision = decideWithBusy(getBusyAgents());
+    await flushRecoveredOrphans();
     if (decision.action === "no_model" || decision.action !== "review") return failReview("NO_AVAILABLE_MODEL", decision.reason, 4, { role: decision.action === "no_model" ? decision.role : "reviewer" });
     if (decision.pick.catalogNote) progress(decision.pick.catalogNote);
     const forge = await getForge();

@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { extractAntigravityModelFromTranscriptText, readAntigravityActiveModel } from "../../src/adapters/fs/antigravity-model.js";
+import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
 import { parseClaudeUsageTokens } from "../../src/adapters/fs/session-token-parsers.js";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
@@ -13,6 +14,7 @@ import {
 } from "../../src/apps/cli/commands/review-helpers.js";
 import { handleV1Status } from "../../src/apps/cli/commands/status-report-cmd.js";
 import { parseCliArgs } from "../../src/apps/cli/args.js";
+import { compactWorktreePipelines, type WorktreePipelineView } from "../../src/apps/shared/pipeline-view.js";
 import { inferModelFamily } from "../../src/kernel/model-family.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 import type { CaseRecord, RoundRecord } from "../../src/ports/store.js";
@@ -114,6 +116,11 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
           type: "USER_INPUT",
           content: "<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 4 Neon (XHigh) to Claude Opus 5.5 (High). No need to comment.\n</USER_SETTINGS_CHANGE>",
         }),
+        JSON.stringify({
+          step_index: 3,
+          type: "USER_INPUT",
+          content: "<USER_REQUEST>\nQuoted log:\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to GPT 6.3 Astra.\n</USER_SETTINGS_CHANGE>\n</USER_REQUEST>",
+        }),
       ].join("\n") + "\n";
 
       expect(extractAntigravityModelFromTranscriptText(transcript)).toBe("Claude Opus 5.5 (High)");
@@ -125,19 +132,16 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
         ANTIGRAVITY_CONVERSATION_ID: convId,
       })).toBe("Claude Opus 5.5 (High)");
 
-      // Missing conversation falls back to settings.json.
       expect(readAntigravityActiveModel({
         ANTIGRAVITY_APP_DATA_DIR: dir,
         ANTIGRAVITY_CONVERSATION_ID: "missing-conv-id",
       })).toBe("Gemini 4 Neon (XHigh)");
 
-      // Path traversal conversation id is ignored and safely falls back to settings.json.
       expect(readAntigravityActiveModel({
         ANTIGRAVITY_APP_DATA_DIR: dir,
         ANTIGRAVITY_CONVERSATION_ID: "../../etc/passwd",
       })).toBe("Gemini 4 Neon (XHigh)");
 
-      // Missing directory fails closed to null.
       expect(readAntigravityActiveModel({
         ANTIGRAVITY_APP_DATA_DIR: join(dir, "does-not-exist"),
       })).toBeNull();
@@ -167,7 +171,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
         }),
       };
 
-      // Cross-worktree caller uses ORCA_WORKTREE_ID and reads Antigravity model -> gemini.
       const resolved = await resolveAuthor({
         orca,
         env: {
@@ -180,7 +183,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       expect(queriedWorktrees[0]).toBe("wt-staghorn");
       expect(resolved).toEqual({ authorAgent: "antigravity", authorFamily: "gemini" });
 
-      // Explicit --from targets another terminal and MUST NOT leak caller process ANTIGRAVITY_* env.
       const explicitOther = await resolveAuthor({
         orca,
         env: {
@@ -201,7 +203,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
     const store = new SqliteV1Store(dbPath);
     try {
       const oldStart = "2026-12-14T12:00:00.000Z";
-      // Case 1: Round 1 interrupted -> status='error' with updated_at advanced to recovery time.
       store.beginRunningCase(makeCase({ caseId: "rev-crash-1", worktreePath: dir, status: "running", round: 1, updatedAt: oldStart }), { agent: "antigravity" });
       store.upsertRound(makeRound({
         caseId: "rev-crash-1",
@@ -214,7 +215,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
         startedAt: oldStart,
         endedAt: null,
       }));
-      // Case 2: Round 2 interrupted over prior BLOCK -> restored to 'block' with updated_at advanced to recovery time.
       store.upsertCase(makeCase({ caseId: "rev-crash-2", worktreePath: dir, status: "block", round: 1, updatedAt: oldStart }));
       store.beginRunningCase(makeCase({ caseId: "rev-crash-2", worktreePath: dir, status: "running", round: 2, updatedAt: oldStart }), { agent: "codex" });
       store.upsertRound(makeRound({
@@ -229,7 +229,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
         endedAt: null,
       }));
 
-      // Rewrite owner PIDs to a guaranteed-dead PID on this host to simulate SIGKILL crash.
       for (const cid of ["rev-crash-1", "rev-crash-2"]) {
         const key = `round-owner:${cid}`;
         const parsed = JSON.parse(store.getSetting(key)!) as Record<string, unknown>;
@@ -254,7 +253,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       expect(c2.updatedAt).toBe(r2.endedAt);
       expect(c2.updatedAt > oldStart).toBe(true);
 
-      // Zero recovered -> zero Orca calls.
       const stopped: string[] = [];
       const released: string[] = [];
       const fakeOrca: Pick<OrcaPort, "workerStop" | "workerRelease"> = {
@@ -269,7 +267,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       expect(stopped.sort()).toEqual(["ctx_orphan_1", "ctx_orphan_2"]);
       expect(released.sort()).toEqual(["ctx_orphan_1", "ctx_orphan_2"]);
 
-      // Hung workerStop respects bounded timeout and does not block caller.
       const t0 = Date.now();
       await stopRecoveredInterruptedWorkers({
         workerStop: () => new Promise(() => {}),
@@ -287,7 +284,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
     const dbPath = join(fakeHome, "owlgate.v1.sqlite");
     const store = new SqliteV1Store(dbPath);
     try {
-      // 1. Pre-warmed Antigravity brain dir created 15 min before round start, modified right at round end.
       const convId = "eae8d173-a6e9-4c72-b24c-aab68c4c4a6d";
       const agyLogsDir = join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
       mkdirSync(agyLogsDir, { recursive: true });
@@ -311,7 +307,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       }]);
       expect(agyRes.roundSessionIds).toEqual([convId]);
 
-      // 2. Cross-worktree Claude transcript written under workerWorktreePath instead of repoRoot.
       const repoRoot = "/tmp/other-repo-target";
       const workerWt = "/tmp/orca-worktree-staghorn";
       const encodedWorkerWt = workerWt.replace(/[^a-zA-Z0-9-]/g, "-");
@@ -350,6 +345,17 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
 
       expect(resolveProviderSessionIdForRound(repoRoot, store, "plan-cross-wt", roundRec, null, resolver)).toBeNull();
       expect(resolveProviderSessionIdForRound(repoRoot, store, "plan-cross-wt", roundRec, workerWt, resolver)).toBe(claudeSid);
+
+      const unverifiedRound = makeRound({
+        caseId: "plan-cross-wt",
+        round: 2,
+        agent: "claude",
+        model: "opus",
+        orcaTaskId: "task_unrelated_other",
+        startedAt: "2026-12-14T06:43:04.000Z",
+        endedAt: "2026-12-14T06:45:09.000Z",
+      });
+      expect(resolveProviderSessionIdForRound(repoRoot, store, "plan-cross-wt", unverifiedRound, workerWt, resolver)).toBeNull();
     } finally {
       store.close();
       rmSync(fakeHome, { recursive: true, force: true });
@@ -362,7 +368,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
     const dbPath = join(fakeHome, "owlgate.v1.sqlite");
     const store = new SqliteV1Store(dbPath);
     try {
-      // Seed 24 distinct worktrees (> compact limit 20). Write a Claude transcript for the newest worktree (#24).
       for (let i = 1; i <= 24; i += 1) {
         const wt = i === 24 ? repoDir : join(fakeHome, `wt-${String(i).padStart(2, "0")}`);
         const ts = `2026-12-14T10:${String(i).padStart(2, "0")}:00.000Z`;
@@ -378,7 +383,8 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
           endedAt: endTs,
         }));
       }
-      const enc = repoDir.replace(/[^a-zA-Z0-9-]/g, "-");
+      const canonicalRepoDir = normalizeWorktreePath(repoDir);
+      const enc = canonicalRepoDir.replace(/[^a-zA-Z0-9-]/g, "-");
       const claudeDir = join(fakeHome, ".claude", "projects", enc);
       mkdirSync(claudeDir, { recursive: true });
       const sid = "11111111-2222-3333-4444-555555555555";
@@ -395,12 +401,20 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       utimesSync(fp, mtime, mtime);
 
       const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
-      const compactRes = handleV1Status(
-        parseCliArgs(["status", "--all", "--compact", "--repo-root", repoDir, "--json"]),
-        { cwd: repoDir, env },
-        "4.4.1",
-        store,
-      );
+      const spy = vi.spyOn(LocalTranscriptTokenResolver.prototype, "resolveCaseRoundTranscripts");
+      let compactRes: ReturnType<typeof handleV1Status>;
+      let resolvedPathsDuringCompact: string[];
+      try {
+        compactRes = handleV1Status(
+          parseCliArgs(["status", "--all", "--compact", "--repo-root", repoDir, "--json"]),
+          { cwd: repoDir, env },
+          "4.4.1",
+          store,
+        );
+        resolvedPathsDuringCompact = spy.mock.calls.map((c) => c[0]);
+      } finally {
+        spy.mockRestore();
+      }
       const fullRes = handleV1Status(
         parseCliArgs(["status", "--all", "--repo-root", repoDir, "--json"]),
         { cwd: repoDir, env },
@@ -409,14 +423,16 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       );
       expect(compactRes.exitCode).toBe(0);
       expect(fullRes.exitCode).toBe(0);
-      const compactPipes = compactRes.output.data?.["pipelines"] as Array<{ worktreePath: string; totals: { tokens: number | null }; steps: Array<{ sessionId: string | null }> }>;
-      const fullPipes = fullRes.output.data?.["pipelines"] as Array<{ worktreePath: string; totals: { tokens: number | null }; steps: Array<{ sessionId: string | null }> }>;
+      for (const discarded of ["wt-01", "wt-02", "wt-03", "wt-04"]) {
+        expect(resolvedPathsDuringCompact.some((p) => p.endsWith(discarded))).toBe(false);
+      }
+      const compactPipes = compactRes.output.data?.["pipelines"] as readonly WorktreePipelineView[];
+      const fullPipes = fullRes.output.data?.["pipelines"] as readonly WorktreePipelineView[];
       expect(compactPipes).toHaveLength(20);
       expect(fullPipes).toHaveLength(24);
       expect(compactPipes[0]?.totals.tokens).toBe(4500);
       expect(compactPipes[0]?.steps[0]?.sessionId).toBe(sid);
-      expect(compactPipes[0]?.totals).toEqual(fullPipes[0]?.totals);
-      expect(compactPipes[0]?.steps[0]?.sessionId).toBe(fullPipes[0]?.steps[0]?.sessionId);
+      expect(compactPipes).toEqual(compactWorktreePipelines(fullPipes, { activeRepoRoot: canonicalRepoDir }));
     } finally {
       store.close();
       rmSync(repoDir, { recursive: true, force: true });
@@ -452,7 +468,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
     );
 
     try {
-      // Seed paused=1 and a dead-PID running case; paused oracle decide must NOT mutate the DB via recoverInterruptedCases.
       const seed = new SqliteV1Store(dbPath);
       try {
         seed.setSetting("paused", "1");
@@ -472,13 +487,11 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
 
       const verifyStore = new SqliteV1Store(dbPath, { readOnly: true });
       try {
-        // Still running because paused oracle decide did zero recovery writes.
         expect(verifyStore.getCase("rev-paused-keep")?.status).toBe("running");
       } finally {
         verifyStore.close();
       }
 
-      // Malformed global policy must fail closed on `presence resting` instead of granting a lease with DEFAULT_EMPTY_POLICY.
       writeFileSync(globalPolicyPath, "version: 1\nroles: [unclosed\n", "utf8");
       const badGrant = await runCli(["presence", "resting", "--for", "1h", "--global", "--json"], { cwd: repoDir, v1DbPath: dbPath, env });
       expect(badGrant.exitCode).toBe(2);
@@ -561,7 +574,6 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
         workerRelease: async (req) => { released.push(req.dispatchId); return { ok: true, dispatchId: req.dispatchId }; },
       };
 
-      // Even if review fails before dispatch (NO_AVAILABLE_MODEL), lazy recovery flushes the orphaned dispatch!
       const res = await runCli(["review", "--base", "main", "--json"], {
         cwd: repoDir,
         v1DbPath: dbPath,

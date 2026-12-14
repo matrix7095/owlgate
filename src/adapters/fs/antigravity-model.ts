@@ -1,24 +1,15 @@
-import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readSliceUtf8 } from "./session-token-parsers.js";
 
 const MAX_FULL_READ_BYTES = 4 * 1024 * 1024;
 const HEAD_SCAN_BYTES = 128 * 1024;
 const TAIL_SCAN_BYTES = 1024 * 1024;
 const SAFE_CONV_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const USER_REQUEST_BLOCK_RE = /<USER_REQUEST>[\s\S]*?<\/USER_REQUEST>/g;
 const SETTINGS_BLOCK_RE = /<USER_SETTINGS_CHANGE>([\s\S]*?)<\/USER_SETTINGS_CHANGE>/g;
 const MODEL_CHANGE_RE = /The user changed setting `Model Selection` from [^\r\n]+? to ([^\r\n]+?)(?:\.(?:\s|$)|\r?$)/gm;
-
-function readSlice(filePath: string, offset: number, length: number): string {
-  if (length <= 0) return "";
-  const fd = openSync(filePath, "r");
-  try {
-    const buf = Buffer.alloc(length);
-    return buf.toString("utf8", 0, readSync(fd, buf, 0, length, offset));
-  } finally {
-    closeSync(fd);
-  }
-}
 
 export function extractAntigravityModelFromTranscriptText(text: string): string | null {
   let latest: string | null = null;
@@ -29,9 +20,10 @@ export function extractAntigravityModelFromTranscriptText(text: string): string 
     catch { continue; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     if (parsed.type !== "USER_INPUT" || typeof parsed.content !== "string") continue;
+    const metadataContent = parsed.content.replace(USER_REQUEST_BLOCK_RE, "");
     SETTINGS_BLOCK_RE.lastIndex = 0;
     let blockMatch: RegExpExecArray | null;
-    while ((blockMatch = SETTINGS_BLOCK_RE.exec(parsed.content)) !== null) {
+    while ((blockMatch = SETTINGS_BLOCK_RE.exec(metadataContent)) !== null) {
       const block = blockMatch[1] ?? "";
       MODEL_CHANGE_RE.lastIndex = 0;
       let modelMatch: RegExpExecArray | null;
@@ -51,11 +43,11 @@ function readModelFromTranscriptFile(transcriptPath: string): string | null {
     if (st.size <= MAX_FULL_READ_BYTES) {
       return extractAntigravityModelFromTranscriptText(readFileSync(transcriptPath, "utf8"));
     }
-    const tailRaw = readSlice(transcriptPath, st.size - TAIL_SCAN_BYTES, TAIL_SCAN_BYTES);
+    const tailRaw = readSliceUtf8(transcriptPath, st.size - TAIL_SCAN_BYTES, TAIL_SCAN_BYTES);
     const tailNl = tailRaw.indexOf("\n");
     const fromTail = extractAntigravityModelFromTranscriptText(tailNl >= 0 ? tailRaw.slice(tailNl + 1) : tailRaw);
     if (fromTail) return fromTail;
-    const headRaw = readSlice(transcriptPath, 0, Math.min(st.size, HEAD_SCAN_BYTES));
+    const headRaw = readSliceUtf8(transcriptPath, 0, Math.min(st.size, HEAD_SCAN_BYTES));
     const headNl = headRaw.lastIndexOf("\n");
     return extractAntigravityModelFromTranscriptText(headNl > 0 ? headRaw.slice(0, headNl) : headRaw);
   } catch {
