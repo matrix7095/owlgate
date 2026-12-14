@@ -31,13 +31,13 @@ import { callHost } from "./host-rpc.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { loadCachedGlobalScopedPolicy } from "./policy-scope-store.js";
-import { buildWorktreePipelines, type FindingView, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
+import { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict, type FindingView, type PipelineAttentionKind, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
 import { buildProjectQualityReportViews, canonicalProjectPathKey, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
 
-export { buildWorktreePipelines };
+export { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict };
 export type {
   HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView, GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload,
-  FindingView, HotspotFileStat, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, ProjectQualityReportView, ProjectRubricBriefStat, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
+  FindingView, HotspotFileStat, PipelineAttentionKind, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, ProjectQualityReportView, ProjectRubricBriefStat, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
 };
 
 export type PolicyFieldSource = "default" | "global" | "repo";

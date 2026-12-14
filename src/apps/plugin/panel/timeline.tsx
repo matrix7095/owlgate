@@ -2,7 +2,7 @@ import {
   Badge, Box, Button, Code, Collapsible, env, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
   type OrcaNode,
 } from "orca";
-import { resolveBlockerCounts } from "../../shared/pipeline-view.js";
+import { classifyPipelineAttention, resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type { DelegationDecisionRecord } from "../../../ports/store.js";
 import {
   DEFAULT_LOCALE, formatRelativeTimeCompact, m, shouldUseNativeRelativeTime,
@@ -186,9 +186,11 @@ const WorktreeBriefList = ({ label, items, onSelect, locale, localePref }: {
 );
 
 function countStates(items: readonly WorktreePipelineView[]) {
-  let human = 0, running = 0, blocked = 0, pass = 0, skipped = 0;
+  let human = 0, error = 0, running = 0, blocked = 0, pass = 0, skipped = 0;
   for (const p of items) {
-    if (p.state === "human") human += 1;
+    const attention = classifyPipelineAttention(p);
+    if (attention === "human") human += 1;
+    else if (attention === "error") error += 1;
     else if (p.state === "running") running += 1;
     else if (p.state === "blocked") blocked += 1;
     else if (p.state === "pass") {
@@ -196,7 +198,7 @@ function countStates(items: readonly WorktreePipelineView[]) {
       else pass += 1;
     }
   }
-  return { human, running, blocked, pass, skipped };
+  return { human, error, running, blocked, pass, skipped };
 }
 
 const isVerifiedSlug = (repo: string | null | undefined): boolean =>
@@ -557,6 +559,7 @@ export function TimelineView({
   const renderScopeHeadlineBadge = (items: readonly WorktreePipelineView[]) => {
     const c = countStates(items);
     if (c.human > 0) return <Badge tone="danger">{m.timeline_count_human({ count: c.human }, o)}</Badge>;
+    if (c.error > 0) return <Badge tone="danger">{m.timeline_count_error({ count: c.error }, o)}</Badge>;
     if (c.running > 0) return <StateIndicator running tone="neutral" label={m.timeline_count_running({ count: c.running }, o)} />;
     if (c.blocked > 0) return <Text size="xs" tone="neutral" weight="semibold">{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>;
     if (c.pass > 0) return <Text size="xs" tone="success" weight="semibold">{m.status_pass({}, o)}</Text>;
@@ -568,7 +571,7 @@ export function TimelineView({
     const hasSteps = Boolean(currentPipeline && currentPipeline.steps.length > 0);
     const wtState = currentPipeline?.state ?? "idle";
     const rightBadge = hasSteps
-      ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale)} pillForDanger />
+      ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale, currentPipeline!.steps)} pillForDanger />
       : <Text size="xs" muted>{m.status_idle({}, o)}</Text>;
     const previewActionText = emptyPreview?.action === "skip"
       ? m.timeline_empty_preview_skip({}, o)
@@ -787,7 +790,7 @@ export function TimelineView({
                       <NoShrink><RelTime at={p.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
                     </SplitRow>
                     <HRow wrap>
-                      <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale)} pillForDanger />
+                      <StateIndicator running={p.state === "running"} tone={pTone} label={pipelineStateLabel(p.state, p.steps[0] ?? null, locale, p.steps)} pillForDanger />
                       {p.steps.length > 0 ? <Text size="xs" muted>·</Text> : null}
                       {p.steps.slice(0, 4).map((st, pi) => {
                         const pill = formatCompactStepPill(st, locale);
@@ -879,6 +882,7 @@ export function TimelineView({
       if (hostCountItems.length > 0) hostCountItems.push(<Text key={`sep-${hostCountItems.length}`} size="xs" muted>·</Text>);
       hostCountItems.push(node);
     };
+    if (c.human > 0 && c.error > 0) pushCountItem(<Text key="error" size="xs" muted>{m.timeline_count_error({ count: c.error }, o)}</Text>);
     if (c.running > 0) pushCountItem(<Text key="running" size="xs" muted>{m.timeline_count_running({ count: c.running }, o)}</Text>);
     if (c.blocked > 0) pushCountItem(<Text key="blocked" size="xs" muted>{m.timeline_count_blocked({ count: c.blocked }, o)}</Text>);
     if (c.pass > 0) pushCountItem(<Text key="pass" size="xs" weight="medium" tone="success">{m.timeline_count_passed({ count: c.pass }, o)}</Text>);
@@ -928,10 +932,12 @@ export function TimelineView({
             {projectGroups.map((grp, gIdx) => {
               const g = countStates(grp.items);
               const gSummary = [
-                `${grp.items.length}`, g.running > 0 ? m.timeline_count_running({ count: g.running }, o) : null, g.human > 0 ? m.timeline_count_human({ count: g.human }, o) : null,
+                `${grp.items.length}`, g.running > 0 ? m.timeline_count_running({ count: g.running }, o) : null,
+                g.human > 0 ? m.timeline_count_human({ count: g.human }, o) : null,
+                g.error > 0 ? m.timeline_count_error({ count: g.error }, o) : null,
                 g.blocked > 0 ? m.timeline_count_blocked({ count: g.blocked }, o) : null,
-                g.running === 0 && g.human === 0 && g.blocked === 0 && grp.items.length > 0 && g.pass === grp.items.length ? m.timeline_all_pass({}, o)
-                  : g.running === 0 && g.human === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
+                g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && grp.items.length > 0 && g.pass === grp.items.length ? m.timeline_all_pass({}, o)
+                  : g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
               ].filter(Boolean).join(" · ");
               return (
                 <Collapsible key={grp.key} title={grp.name} description={gSummary} defaultOpen={gIdx < 2}>

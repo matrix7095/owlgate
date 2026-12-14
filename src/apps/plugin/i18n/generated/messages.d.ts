@@ -466,6 +466,8 @@ export declare const m: {
   readonly status_tampered: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_delegated: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_disconnected: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly statusbar_error_many: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly statusbar_error_one: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_human_many: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_human_one: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_offline: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -487,7 +489,9 @@ export declare const m: {
   readonly statusbar_tip_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated: (params: { readonly host: string | number; readonly rem: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_delegated_rem: (params: { readonly rem: string | number }, opts?: I18nOptions) => string;
+  readonly statusbar_tip_error: (params: { readonly count: string | number; readonly host: string | number; readonly resting: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_human: (params: { readonly count: string | number; readonly host: string | number; readonly resting: string | number }, opts?: I18nOptions) => string;
+  readonly statusbar_tip_human_and_error: (params: { readonly error: string | number; readonly host: string | number; readonly human: string | number; readonly resting: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_offline: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_paused: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly statusbar_tip_running_footer: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -603,6 +607,7 @@ export declare const m: {
   readonly timeline_btn_resume: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_btn_resuming: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_count_blocked: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_count_error: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_human: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_passed: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_count_running: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
