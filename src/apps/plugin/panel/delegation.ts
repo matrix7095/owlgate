@@ -1,4 +1,4 @@
-import { formatCompactRemainingMs, isValidIanaTimezone } from "../../../kernel/delegation.js";
+import { DEFAULT_DELEGATION_TIMEZONE, formatCompactRemainingMs, isValidIanaTimezone } from "../../../kernel/delegation.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type {
   DelegationSnapshotView,
@@ -33,7 +33,7 @@ export function getLeaseTtlPresets(locale: SupportedLocale = DEFAULT_LOCALE): re
   ];
 }
 
-export const DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai";
+export { DEFAULT_DELEGATION_TIMEZONE };
 
 export const CUSTOM_TIMEZONE_OPTION = "__custom__";
 

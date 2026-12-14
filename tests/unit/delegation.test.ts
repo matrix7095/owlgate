@@ -579,7 +579,8 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
     );
     const env = { ...process.env, OWLGATE_GLOBAL_POLICY_PATH: globalPolicyPath };
     try {
-      await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "1"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const repoGrantRes = await runCli(["presence", "resting", "--for", "2h", "--repo", "--max-decisions", "1"], { cwd: repoDir, v1DbPath: dbPath, env });
+      const grantedRepoSlug = (repoGrantRes.output.data?.["lease"] as { repo?: string | null } | undefined)?.repo ?? null;
       let started = 0;
       const gates: Array<() => void> = [];
       const overlapOrca: Partial<OrcaPort> = {
@@ -618,7 +619,7 @@ describe("Bounded delegation kernel, probe, mirror hygiene, and CLI lifecycle", 
       const s1 = new SqliteV1Store(dbPath);
       const allDecs = s1.listDelegationDecisions();
       expect(allDecs).toHaveLength(1);
-      const activeLease = s1.getActiveDelegationLease(new Date().toISOString());
+      const activeLease = s1.getActiveDelegationLease(new Date().toISOString(), grantedRepoSlug);
       expect(activeLease?.usedDecisions).toBe(1);
       s1.close();
 

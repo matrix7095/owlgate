@@ -221,20 +221,23 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
       ...(typeof rawProbe["durationMs"] === "number" ? { durationMs: rawProbe["durationMs"] } : {}),
     }
     : null;
-  const pendingDecisions: DelegationDecisionRecord[] = Array.isArray(raw["pendingDecisions"])
-    ? raw["pendingDecisions"].filter(isPlainObj).map((d) => ({
-      caseId: asStr(d["caseId"]) ?? "",
-      leaseId: asStr(d["leaseId"]),
-      route: asStr(d["route"]) ?? "lease",
-      optionId: asStr(d["optionId"]),
-      confidence: asStr(d["confidence"]),
-      rationale: asStr(d["rationale"]),
-      compensationJson: asStr(d["compensationJson"]),
-      reviewStatus: (d["reviewStatus"] === "accepted" || d["reviewStatus"] === "rolled_back" ? d["reviewStatus"] : "pending") as DelegationDecisionRecord["reviewStatus"],
-      reviewedAt: asStr(d["reviewedAt"]),
-      createdAt: asStr(d["createdAt"]) ?? "",
-    })).filter((d) => Boolean(d.caseId))
-    : [];
+  const mapDecisionList = (rawList: unknown): DelegationDecisionRecord[] =>
+    Array.isArray(rawList)
+      ? rawList.filter(isPlainObj).map((d) => ({
+        caseId: asStr(d["caseId"]) ?? "",
+        leaseId: asStr(d["leaseId"]),
+        route: asStr(d["route"]) ?? "lease",
+        optionId: asStr(d["optionId"]),
+        confidence: asStr(d["confidence"]),
+        rationale: asStr(d["rationale"]),
+        compensationJson: asStr(d["compensationJson"]),
+        reviewStatus: (d["reviewStatus"] === "accepted" || d["reviewStatus"] === "rolled_back" ? d["reviewStatus"] : "pending") as DelegationDecisionRecord["reviewStatus"],
+        reviewedAt: asStr(d["reviewedAt"]),
+        createdAt: asStr(d["createdAt"]) ?? "",
+      })).filter((d) => Boolean(d.caseId))
+      : [];
+  const pendingDecisions = mapDecisionList(raw["pendingDecisions"]);
+  const recentDecisions = Array.isArray(raw["recentDecisions"]) ? mapDecisionList(raw["recentDecisions"]) : undefined;
   const rawReasonParams = isPlainObj(raw["reasonParams"])
     ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) as Record<string, string | number>
     : null;
@@ -243,6 +246,9 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
   const qwEnd = rawQw ? asStr(rawQw["end"]) : null;
   const qwTz = rawQw ? asStr(rawQw["timezone"]) : null;
   const quietWindow = qwStart && qwEnd && qwTz ? { start: qwStart, end: qwEnd, timezone: qwTz } : null;
+  const onlineOverrideUntil = asStr(raw["onlineOverrideUntil"]);
+  const hasScriptField = raw["script"] === null || typeof raw["script"] === "string";
+  const script = hasScriptField ? (raw["script"] === null ? null : asStr(raw["script"])) : undefined;
   return {
     presence,
     route,
@@ -253,9 +259,12 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
     activeLease,
     remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
     remainingBudget: asNumOrNull(raw["remainingBudget"]),
+    ...(onlineOverrideUntil ? { onlineOverrideUntil } : {}),
     ...(quietWindow ? { quietWindow } : {}),
+    ...(script !== undefined ? { script } : {}),
     scriptProbe,
     pendingDecisions,
+    ...(recentDecisions ? { recentDecisions } : {}),
   };
 }
 
@@ -645,8 +654,13 @@ export async function testRemoteDelegationScript(
   envName: string,
   script: string | null | undefined,
   ops: RemoteHostOps = {},
+  timezone?: string | null,
 ): Promise<V1DelegationTestScriptResponse> {
-  const args = ["presence", "test-script", ...(script?.trim() ? ["--script", script.trim()] : [])];
+  const args = [
+    "presence", "test-script",
+    ...(script?.trim() ? ["--script", script.trim()] : []),
+    ...(timezone?.trim() ? ["--timezone", timezone.trim()] : []),
+  ];
   const res = await defaultRunRemote(ops)(envName, args);
   const d = res.output?.data;
   if (!d) return { ok: false, error: res.error ?? `Script test failed on remote ${envName}` };

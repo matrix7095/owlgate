@@ -43,6 +43,7 @@ export type StatusBarDelegationKind =
   | "delegated_quiet_window"
   | "delegated_script"
   | "delegated_other"
+  | "online_override"
   | "online_scheduled"
   | "online_script"
   | "online";
@@ -62,6 +63,11 @@ type ResolvedStatusBarDelegation =
   }
   | { readonly kind: "delegated_script" }
   | { readonly kind: "delegated_other" }
+  | {
+    readonly kind: "online_override";
+    readonly remainingMs: number;
+    readonly expiresAt: string;
+  }
   | {
     readonly kind: "online_scheduled";
     readonly quietWindow: PolicyDelegationQuietWindowView;
@@ -150,6 +156,17 @@ function resolveStatusBarDelegation(
   if (route === "script_resting") return { kind: "delegated_script" };
   if (route === "script_online") return { kind: "online_script" };
 
+  const overrideUntil = del?.onlineOverrideUntil
+    ?? (del?.reasonCode === "online_override" && typeof del.reasonParams?.["expiresAt"] === "string"
+      ? del.reasonParams["expiresAt"]
+      : null);
+  if (overrideUntil) {
+    const ovMs = Date.parse(overrideUntil);
+    if (Number.isFinite(ovMs) && ovMs > effectiveNowMs) {
+      return { kind: "online_override", remainingMs: ovMs - effectiveNowMs, expiresAt: overrideUntil };
+    }
+  }
+
   if (del && quietWindow) {
     const qwRem = computeQuietWindowRemainingMs(effectiveNowMs, quietWindow);
     if (qwRem !== null && qwRem > 0) {
@@ -206,6 +223,12 @@ export function computeNextStatusBarTick(
     const mod = resolved.remainingMs % 60_000;
     const untilChange = mod === 0 ? 60_000 : mod;
     return { kind: resolved.kind, delayMs: Math.min(60_000, untilChange) + STATUSBAR_TICK_SAFETY_MS };
+  }
+  if (resolved.kind === "online_override" && resolved.remainingMs > 0) {
+    return {
+      kind: resolved.kind,
+      delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.remainingMs + STATUSBAR_TICK_SAFETY_MS),
+    };
   }
   if (resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0) {
     return {
@@ -301,6 +324,20 @@ export function deriveStatusBarUpdate(
         "neutral",
         buildStatusTooltip(m.statusbar_tip_delegation_off({ host: hostLabel }, o), gateSummary, locale),
       );
+    case "online_override": {
+      const rem = formatCompactRemainingMs(resolved.remainingMs);
+      return mk(
+        m.statusbar_online({}, o),
+        "neutral",
+        buildStatusTooltip(
+          rem
+            ? m.statusbar_tip_online_override({ host: hostLabel, rem }, o)
+            : m.statusbar_tip_online({ host: hostLabel }, o),
+          gateSummary,
+          locale,
+        ),
+      );
+    }
     case "online_scheduled":
       return mk(
         m.statusbar_online_next({ start: resolved.quietWindow.start }, o),

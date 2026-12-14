@@ -63,8 +63,11 @@ export interface ReportSummaryData {
 
 function oracleConclusion(c: CaseRecord, last: RoundRecord | null): string {
   const p = parseRoundResultJson(last?.result);
-  if (p?.["result"] === "DECIDE" && typeof p["option_id"] === "string" && p["option_id"]) return `DECIDE ${p["option_id"]}`;
-  return typeof p?.["result"] === "string" && p["result"] ? p["result"] : c.status.toUpperCase();
+  const eff = typeof p?.["effective_result"] === "string" && p["effective_result"]
+    ? p["effective_result"]
+    : (typeof p?.["result"] === "string" && p["result"] ? p["result"] : null);
+  if (eff === "DECIDE" && typeof p?.["option_id"] === "string" && p["option_id"]) return `DECIDE ${p["option_id"]}`;
+  return eff ?? c.status.toUpperCase();
 }
 
 export function buildStatusRows(

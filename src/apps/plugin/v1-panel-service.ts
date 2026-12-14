@@ -9,7 +9,10 @@ import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy, resolveEffectiveRepoPolicyPath } from "../../adapters/fs/policy.js";
 import { formatRubricCatalogViews, loadRubricCatalog } from "../../adapters/fs/rubrics.js";
 import { LocalTranscriptTokenResolver } from "../../adapters/fs/session-tokens.js";
-import { detectDefaultBranch, parseNumstatZ, readRegisteredLinkedWorktreePaths, resolveEffectivePrimaryRoot, resolvePrimaryRepoRoot, resolveRepoRoot } from "../../adapters/git/index.js";
+import {
+  detectDefaultBranch, parseNumstatZ, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths,
+  resolveEffectivePrimaryRoot, resolveOriginUrl, resolvePrimaryRepoName, resolvePrimaryRepoRoot, resolveRepoRoot,
+} from "../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import type { OwlGatePolicy } from "../../contracts/index.js";
 import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } from "../../kernel/guidance.js";
@@ -73,9 +76,12 @@ export interface DelegationSnapshotView {
   readonly activeLease?: ActiveDelegationLeaseView | null;
   readonly remainingLeaseMs?: number | null;
   readonly remainingBudget?: number | null;
+  readonly onlineOverrideUntil?: string | null;
   readonly quietWindow?: PolicyDelegationQuietWindowView | null;
+  readonly script?: string | null;
   readonly scriptProbe?: DelegationScriptProbeResult | null;
   readonly pendingDecisions?: readonly DelegationDecisionRecord[];
+  readonly recentDecisions?: readonly DelegationDecisionRecord[];
 }
 export interface V1DelegationTestScriptResponse {
   readonly ok: boolean;
@@ -388,6 +394,32 @@ function getSharedTranscriptResolver(nowMs: number, homeOverride?: string): { re
   return { envKey, resolver: sharedTokenResolverState.resolver };
 }
 
+const REPO_SLUG_CACHE_TTL_MS = 30_000, REPO_SLUG_CACHE_MAX = 64;
+const localRepoSlugCache = new Map<string, { readonly slug: string | null; readonly atMs: number }>();
+
+function resolveCachedLocalRepoSlug(repoRoot: string, nowMs = Date.now()): string | null {
+  const key = canonicalLocalPathKey(repoRoot);
+  if (!key) return null;
+  const cached = localRepoSlugCache.get(key);
+  if (cached && nowMs >= cached.atMs && nowMs - cached.atMs < REPO_SLUG_CACHE_TTL_MS) {
+    return cached.slug;
+  }
+  let slug: string | null = null;
+  try {
+    const root = resolveRepoRoot(repoRoot);
+    const originUrl = resolveOriginUrl(root);
+    slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(root));
+  } catch {
+    slug = null;
+  }
+  if (localRepoSlugCache.size >= REPO_SLUG_CACHE_MAX) {
+    const firstKey = localRepoSlugCache.keys().next().value;
+    if (firstKey !== undefined) localRepoSlugCache.delete(firstKey);
+  }
+  localRepoSlugCache.set(key, { slug, atMs: nowMs });
+  return slug;
+}
+
 const EMPTY_WS_SCAN: LocalWorkspacesScan = { pathsById: new Map(), repos: [], coveredPaths: new Set(), hiddenPaths: new Set(), hiddenRawPaths: [], ambiguousNames: new Set() };
 
 const buildPolicySummary = (loaded: ReturnType<typeof loadPolicy>, locale: SupportedLocale): PolicySummaryView =>
@@ -492,7 +524,11 @@ export async function buildV1PanelSnapshot(
     const loadedPolicyForDelegation = repoRoot
       ? loadPolicy(resolvedPolicyRepo)
       : loadPolicy(resolvedPolicyRepo, { repoPolicyOverride: null });
-    const repoSlugForDelegation = repoRoot ? (history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo ?? null) : null;
+    const repoSlugForDelegation = repoRoot
+      ? (resolveCachedLocalRepoSlug(resolvedPolicyRepo)
+        ?? history.find(({ c }) => canonicalLocalPathKey(c.worktreePath) === canonicalLocalPathKey(repoRoot))?.c.repo
+        ?? null)
+      : null;
     const delegation = syncAndResolveDelegationSync({
       store,
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,

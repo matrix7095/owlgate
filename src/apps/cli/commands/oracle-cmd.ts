@@ -623,6 +623,9 @@ export async function handleOracle(
         return failOracle("oracle decide", "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2);
       }
       const store = getStore(true), glob = new PicomatchGlobMatcher(), nowMs = Date.now();
+      if (store.getSetting("paused") === "1") {
+        return failOracle("oracle decide", "PAUSED", "owlgate dispatches are paused; run `owlgate resume`.", 2);
+      }
       const preRoute = await syncAndResolveDelegation({ store, policy: loadedPol.policy, repo, nowMs, ...(ctx.env ? { env: ctx.env } : {}) });
       const pep = evaluateDelegationPep({
         policy: loadedPol.policy,
@@ -720,12 +723,23 @@ export async function handleOracle(
       } else {
         store.upsertCase({ ...caseRec, status: "human", updatedAt: endIso });
       }
-      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1 }).catch(() => {});
       const effectiveResult = decided ? "DECIDE" : "ESCALATE_HUMAN";
       const escReason = staleAuthReason
         ?? (forcedEscalate
           ? (compCmdHit ? `Compensation command blocked by ${compCmdHit.id}` : "Oracle confidence is low; forced escalation to human")
           : undefined);
+      if (!decided && c.result === "DECIDE") {
+        store.upsertRound({
+          ...dispatched.roundRecord,
+          endedAt: endIso,
+          result: JSON.stringify({
+            ...c,
+            effective_result: "ESCALATE_HUMAN",
+            ...(escReason ? { escalated_reason: escReason } : {}),
+          }),
+        });
+      }
+      await settleWorktreeBadge(store, orca, { repoRoot, worktreePath, caseId, outcome: decided ? "clear" : "human", round: 1 }).catch(() => {});
       return {
         exitCode: decided ? 0 : 3,
         output: okOutput("oracle decide", {

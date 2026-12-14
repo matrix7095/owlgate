@@ -1,4 +1,5 @@
 import { atom, env, plugin, read, set, type Atom, type ReadonlyAtom } from "orca";
+import { computeQuietWindowRemainingMs } from "../../../kernel/delegation.js";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
 import { isLocalePreference, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
 import { isValidPanelSnap as isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
@@ -82,6 +83,7 @@ export const loadingAtom = atom<boolean>(false);
 export const refreshingAtom = atom<boolean>(false);
 export const staleSnapshotAtom = atom<boolean>(false);
 export const liveSnapshotAtom = atom<boolean>(false);
+export const delegationClockTickAtom = atom<number>(0);
 export const lastFetchErrorAtom = atom<string | null>(null);
 export const pendingActionAtom = atom<string | null>(null);
 export const jumpingStepKeyAtom = atom<string | null>(null);
@@ -174,13 +176,14 @@ export const cliAutoUpdateTrack = mkSwitchTrack<boolean>();
 export const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 export const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
-export type TimerKey = "loading" | "autoFollow" | "keepAlive" | "agentRefresh";
+export type TimerKey = "loading" | "autoFollow" | "keepAlive" | "agentRefresh" | "delegationTick";
 export const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 export const timerRuntime = {
   pendingAutoFollowRefresh: null as { readonly hostId: string; readonly switchSeq: number; repoRoot: string | null; readonly silent: boolean; awaitingCache: boolean } | null,
   panelVisibleAtom: null as ReadonlyAtom<boolean> | null,
   keepAliveIntervalMs: null as number | null,
   lastRemoteRefreshAtMs: 0,
+  snapshotReceivedAtMs: 0,
   agentRefreshDeferred: false,
   emptyPreviewInFlightKey: "",
   onKeepAliveTick: null as (() => void) | null,
@@ -207,8 +210,8 @@ export const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); timer
 export const clearAllTimers = () => {
   ++seqs.snapshot; ++seqs.hostSwitch; ++seqs.hostSwitchApplied; ++seqs.workspaceLookup; ++seqs.scoped; ++seqs.diag;
   clearTimer("loading"); clearAutoFollowRefresh();
-  clearTimer("keepAlive"); clearRemoteAgentRefresh();
-  timerRuntime.lastRemoteRefreshAtMs = 0; timerRuntime.emptyPreviewInFlightKey = "";
+  clearTimer("keepAlive"); clearRemoteAgentRefresh(); clearTimer("delegationTick");
+  timerRuntime.lastRemoteRefreshAtMs = 0; timerRuntime.snapshotReceivedAtMs = 0; timerRuntime.emptyPreviewInFlightKey = "";
 };
 
 export const curHost = (): string => read(selectedHostAtom) || "local";
@@ -340,6 +343,57 @@ export function overlayHostCacheForRepo(hostId: string, base: V1PanelSnapshot, r
     ? { ...base, repoRoot: requestedRepo, policy: hit.policy, overlay: true }
     : { ...base, repoRoot: requestedRepo, policy: PLACEHOLDER_REPO_POLICY, overlay: true, policyPlaceholder: true };
 }
+
+export function computeDelegationHeaderRemainingMs(
+  snap: V1PanelSnapshot | null,
+  nowMs: number,
+  receivedAtMs: number,
+): number | null {
+  const del = snap?.delegation;
+  if (!snap || !del || del.presence !== "resting") return null;
+  const elapsedMs = receivedAtMs > 0 && Number.isFinite(nowMs) ? Math.max(0, nowMs - receivedAtMs) : 0;
+  if (del.route === "lease" || del.activeLease) {
+    if (typeof del.remainingLeaseMs === "number" && Number.isFinite(del.remainingLeaseMs)) {
+      const rem = del.remainingLeaseMs - elapsedMs;
+      return rem > 0 ? rem : null;
+    }
+    if (del.activeLease?.expiresAt) {
+      const expMs = Date.parse(del.activeLease.expiresAt);
+      const refMs = parseSnapMs(snap);
+      const effectiveNow = Number.isFinite(refMs) ? refMs + elapsedMs : nowMs;
+      if (Number.isFinite(expMs) && Number.isFinite(effectiveNow)) {
+        const rem = expMs - effectiveNow;
+        return rem > 0 ? rem : null;
+      }
+    }
+    return null;
+  }
+  if (del.route === "quiet_window") {
+    const rp = del.reasonParams;
+    const fromParams = rp && typeof rp["start"] === "string" && typeof rp["end"] === "string" && typeof rp["timezone"] === "string"
+      ? { start: rp["start"], end: rp["end"], timezone: rp["timezone"] }
+      : null;
+    const qw = del.quietWindow ?? snap.policy?.delegation?.quiet_window ?? snap.globalPolicy?.delegation?.quiet_window ?? fromParams;
+    const refMs = parseSnapMs(snap);
+    const effectiveNow = Number.isFinite(refMs) ? refMs + elapsedMs : nowMs;
+    return computeQuietWindowRemainingMs(effectiveNow, qw);
+  }
+  return null;
+}
+
+export function scheduleDelegationCountdownTick(snap: V1PanelSnapshot | null, isStale: boolean): void {
+  clearTimer("delegationTick");
+  if (!snap || isStale || snap.cliMissing || snap.paused || snap.delegation?.presence !== "resting") return;
+  const remMs = computeDelegationHeaderRemainingMs(snap, Date.now(), timerRuntime.snapshotReceivedAtMs);
+  if (remMs === null || remMs <= 0) return;
+  const mod = remMs % 60_000;
+  const waitMs = Math.min(60_000, mod === 0 ? 60_000 : mod) + 50;
+  setTimer("delegationTick", () => {
+    set(delegationClockTickAtom, read(delegationClockTickAtom) + 1);
+    scheduleDelegationCountdownTick(readDisplayedSnapshot(), read(staleSnapshotAtom));
+  }, waitMs);
+}
+
 
 export function resolveActiveScope(rawScope: string, snap: V1PanelSnapshot | null, hostId: string, hostChanged: boolean) {
   const draft = read(draftAtom);

@@ -79,18 +79,19 @@ export function handleV1Status(
     if (args.flags.has("repo-root") && !requestedRepoRoot?.trim()) {
       return errorOutput("status", "INVALID_REPO_ROOT", "Expected a path after --repo-root.", 2);
     }
-    let resolvedRepoRoot: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
+    let resolvedRepoRoot: string | null = null, resolvedRepoSlug: string | null = null, repoFilter: string | null = null, verifiedOriginRepo: string | null = null;
     try {
       if (requestedRepoRoot && !statSync(requestedRepoRoot).isDirectory()) throw new Error("Expected a directory");
       resolvedRepoRoot = resolveRepoRoot(requestedRepoRoot ?? ctx.cwd);
       const originUrl = resolveOriginUrl(resolvedRepoRoot);
       const slug = parseRepoSlugFromUrl(originUrl, resolvePrimaryRepoName(resolvedRepoRoot));
+      resolvedRepoSlug = slug;
       if (!includeAll) repoFilter = slug;
       if (originUrl && /^[^/\s]+\/[^/\s]+$/.test(slug) && !/^local\//i.test(slug)) {
         verifiedOriginRepo = slug;
       }
     } catch {
-      resolvedRepoRoot = null; repoFilter = null; verifiedOriginRepo = null;
+      resolvedRepoRoot = null; resolvedRepoSlug = null; repoFilter = null; verifiedOriginRepo = null;
       if (requestedRepoRoot) {
         const msg = `Cannot resolve repository at "${requestedRepoRoot}".`;
         if (!includeAll) return errorOutput("status", "INVALID_REPO_ROOT", msg, 2);
@@ -115,12 +116,14 @@ export function handleV1Status(
     const loadedForDelegation = targetRootForPolicy
       ? loadPolicy(targetRootForPolicy, ctx.env ? { env: ctx.env } : undefined)
       : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
-    const delegation = forwarded ? readForwardedDelegation(store, loadedForDelegation.ok ? loadedForDelegation.policy : null) : syncAndResolveDelegationSync({
-      store,
-      policy: loadedForDelegation.ok ? loadedForDelegation.policy : null,
-      repo: repoFilter,
-      ...(ctx.env ? { env: ctx.env } : {}),
-    });
+    const delegation = forwarded
+      ? readForwardedDelegation(store, loadedForDelegation.ok ? loadedForDelegation.policy : null, resolvedRepoSlug)
+      : syncAndResolveDelegationSync({
+        store,
+        policy: loadedForDelegation.ok ? loadedForDelegation.policy : null,
+        repo: resolvedRepoSlug,
+        ...(ctx.env ? { env: ctx.env } : {}),
+      });
     const presence = delegation.presence, paused = store.getSetting("paused") === "1";
     const worktreeBadge = loadWorktreeBadgeConfig(store);
     let policyPayload: Record<string, unknown> | undefined, globalPolicyPayload: Record<string, unknown> | undefined;

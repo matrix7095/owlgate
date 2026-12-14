@@ -476,7 +476,10 @@ export function TimelineView({
   const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
   const pipelines = snap.pipelines ?? [], repos = snap.repos ?? [];
   const pendingDecisions = snap.delegation?.pendingDecisions ?? [];
-  const decisionByCaseId = new Map<string, DelegationDecisionRecord>(pendingDecisions.map((d) => [d.caseId, d]));
+  const recentDecisions = snap.delegation?.recentDecisions ?? [];
+  const decisionByCaseId = new Map<string, DelegationDecisionRecord>();
+  for (const d of recentDecisions) decisionByCaseId.set(d.caseId, d);
+  for (const d of pendingDecisions) decisionByCaseId.set(d.caseId, d);
   const targetWorktreePath = selectedWorktreePath || (hostMatchesActiveWt ? activeWt!.path : (pipelines[0]?.worktreePath ?? null));
   const targetNorm = normalizeWorktreePath(targetWorktreePath);
   const currentPipeline = targetNorm ? (pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === targetNorm) ?? null) : null;
@@ -567,8 +570,42 @@ export function TimelineView({
     return <Text size="xs" muted>{m.status_idle({}, o)}</Text>;
   };
 
+  const renderPendingDecisionsBlock = (items: readonly DelegationDecisionRecord[], leadingSeparator: boolean) => (
+    <Stack gap="xs">
+      {leadingSeparator ? <Separator /> : null}
+      <SplitRow>
+        <Text size="sm" weight="semibold">{m.delegation_pending_title({}, o)}</Text>
+        <Badge tone="warning">{m.delegation_pending_count({ count: items.length }, o)}</Badge>
+      </SplitRow>
+      {items.map((d, idx) => {
+        const comp = parseCompensationSummary(d.compensationJson, locale);
+        return (
+          <Stack key={d.caseId} gap="xs">
+            {idx > 0 ? <Separator /> : null}
+            <SplitRow>
+              <Grow><Text size="xs" weight="semibold" tone="success" truncate>{d.optionId ? m.status_decided_opt({ option: d.optionId }, o) : d.route}</Text></Grow>
+              <NoShrink><RelTime at={d.createdAt} locale={locale} localePref={localePref} /></NoShrink>
+            </SplitRow>
+            {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
+            {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : <Text size="xs" muted>{m.delegation_rollback_tip({}, o)}</Text>}
+            <DecisionReviewActions
+              caseId={d.caseId}
+              reviewingCaseId={reviewingCaseId}
+              consequenceTip={comp ? `${comp.label} ${comp.detail}` : undefined}
+              locale={locale}
+              {...(onReviewDecision ? { onReviewDecision } : {})}
+            />
+          </Stack>
+        );
+      })}
+      <Separator />
+    </Stack>
+  );
+
   const renderWorktreeScope = () => {
     const hasSteps = Boolean(currentPipeline && currentPipeline.steps.length > 0);
+    const wtCaseIds = new Set((currentPipeline?.steps ?? []).map((s) => s.caseId));
+    const wtPendingDecisions = pendingDecisions.filter((d) => wtCaseIds.has(d.caseId));
     const wtState = currentPipeline?.state ?? "idle";
     const rightBadge = hasSteps
       ? <StateIndicator running={wtState === "running"} tone={pipelineStateTone(wtState, currentPipeline!.steps[0] ?? null)} label={pipelineStateLabel(wtState, currentPipeline!.steps[0] ?? null, locale, currentPipeline!.steps)} pillForDanger />
@@ -586,6 +623,7 @@ export function TimelineView({
           {diffLine}{syncLine}{staleLine}
         </Stack>
         <Separator />
+        {wtPendingDecisions.length > 0 ? renderPendingDecisionsBlock(wtPendingDecisions, false) : null}
         {!hasSteps ? (
           <Stack gap="sm">
             <Text size="sm" weight="semibold">{m.timeline_empty_title({}, o)}</Text>
@@ -762,6 +800,9 @@ export function TimelineView({
       return false;
     }) ?? null;
 
+    const projectCaseIds = new Set(projectPipelines.flatMap((p) => p.steps.map((s) => s.caseId)));
+    const projectPendingDecisions = pendingDecisions.filter((d) => projectCaseIds.has(d.caseId));
+
     return (
       <Stack gap="sm">
         <Stack gap="sm">
@@ -770,6 +811,7 @@ export function TimelineView({
           {staleLine}
         </Stack>
         <Separator />
+        {projectPendingDecisions.length > 0 ? renderPendingDecisionsBlock(projectPendingDecisions, false) : null}
         {projectPipelines.length === 0 ? <Text size="xs" muted>{m.timeline_project_empty({}, o)}</Text> : (
           <List label={m.timeline_list_project_aria({ name: currentProjectInfo.name }, o)}>
             {projectPipelines.map((p) => {
@@ -896,37 +938,7 @@ export function TimelineView({
         </Stack>
         {hostCountItems.length > 0 ? <Row gap="xs" wrap>{hostCountItems}</Row> : null}
         {pendingDecisions.length === 0 ? <Separator /> : null}
-        {pendingDecisions.length > 0 ? (
-          <Stack gap="xs">
-            <Separator />
-            <SplitRow>
-              <Text size="sm" weight="semibold">{m.delegation_pending_title({}, o)}</Text>
-              <Badge tone="warning">{m.delegation_pending_count({ count: pendingDecisions.length }, o)}</Badge>
-            </SplitRow>
-            {pendingDecisions.map((d, idx) => {
-              const comp = parseCompensationSummary(d.compensationJson, locale);
-              return (
-                <Stack key={d.caseId} gap="xs">
-                  {idx > 0 ? <Separator /> : null}
-                  <SplitRow>
-                    <Grow><Text size="xs" weight="semibold" tone="success" truncate>{d.optionId ? m.status_decided_opt({ option: d.optionId }, o) : d.route}</Text></Grow>
-                    <NoShrink><RelTime at={d.createdAt} locale={locale} localePref={localePref} /></NoShrink>
-                  </SplitRow>
-                  {d.rationale ? <Text size="xs" muted>{d.rationale}</Text> : null}
-                  {comp ? <HRow wrap><Text size="xs" muted>{comp.label}</Text><Code>{comp.detail}</Code></HRow> : <Text size="xs" muted>{m.delegation_rollback_tip({}, o)}</Text>}
-                  <DecisionReviewActions
-                    caseId={d.caseId}
-                    reviewingCaseId={reviewingCaseId}
-                    consequenceTip={comp ? `${comp.label} ${comp.detail}` : undefined}
-                    locale={locale}
-                    {...(onReviewDecision ? { onReviewDecision } : {})}
-                  />
-                </Stack>
-              );
-            })}
-            <Separator />
-          </Stack>
-        ) : null}
+        {pendingDecisions.length > 0 ? renderPendingDecisionsBlock(pendingDecisions, true) : null}
         {projectGroups.length === 0 ? <Text size="xs" muted>{m.timeline_host_empty({}, o)}</Text> : (
           <Stack gap="xs">
             {projectGroups.map((grp, gIdx) => {

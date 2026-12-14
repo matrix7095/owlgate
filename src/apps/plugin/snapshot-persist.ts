@@ -106,20 +106,55 @@ function buildPrunedPipelines(
   return hardCapped.map((p) => prunePipelineForPersistence(p, maxStepsPerPipeline, stripStepText));
 }
 
+function pruneCompensationJson(raw: string | null, maxChars: number): string | null {
+  if (!raw || raw.length <= maxChars) return raw;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      const preserved: Record<string, unknown> = {};
+      for (const k of ["kind", "base_sha", "baseSha", "commit_sha", "commitSha", "branch"]) {
+        if (typeof obj[k] === "string" && obj[k]) preserved[k] = obj[k];
+      }
+      const textBudget = Math.max(16, maxChars - JSON.stringify(preserved).length - 24);
+      for (const k of ["summary", "command", "manualNote", "note"]) {
+        if (typeof obj[k] === "string" && obj[k]) {
+          preserved[k] = truncateStr(obj[k] as string, textBudget) ?? "";
+        }
+      }
+      const serialized = JSON.stringify(preserved);
+      if (serialized.length <= maxChars) return serialized;
+      const minimal: Record<string, unknown> = {};
+      for (const k of ["kind", "base_sha", "baseSha"]) {
+        if (typeof preserved[k] === "string") minimal[k] = preserved[k];
+      }
+      return Object.keys(minimal).length > 0 ? JSON.stringify(minimal) : JSON.stringify({ kind: "manual_steps" });
+    }
+  } catch {}
+  return truncateStr(raw, maxChars) ?? raw;
+}
+
 function pruneDelegationForPersistence(
   delegation: V1PanelSnapshot["delegation"],
   maxDecisions: number,
   maxRationaleChars: number,
 ): V1PanelSnapshot["delegation"] {
   if (!delegation) return undefined;
-  const pending = delegation.pendingDecisions;
-  if (!pending || pending.length === 0) return delegation;
-  const trimmed = pending.slice(0, maxDecisions).map((d) => ({
-    ...d,
-    rationale: truncateStr(d.rationale, maxRationaleChars) ?? "",
-    compensationJson: truncateStr(d.compensationJson, maxRationaleChars) ?? d.compensationJson,
-  }));
-  return { ...delegation, pendingDecisions: trimmed };
+  const trimList = (list: readonly NonNullable<typeof delegation.pendingDecisions>[number][] | undefined) => {
+    if (!list || list.length === 0) return list;
+    return list.slice(0, maxDecisions).map((d) => ({
+      ...d,
+      rationale: truncateStr(d.rationale, maxRationaleChars) ?? "",
+      compensationJson: pruneCompensationJson(d.compensationJson, maxRationaleChars),
+    }));
+  };
+  const pending = trimList(delegation.pendingDecisions);
+  const recent = trimList(delegation.recentDecisions);
+  return {
+    ...delegation,
+    ...(pending ? { pendingDecisions: pending } : {}),
+    ...(recent ? { recentDecisions: recent } : {}),
+  };
 }
 
 function pruneReposForPersistence(

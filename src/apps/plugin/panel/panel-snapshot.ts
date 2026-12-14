@@ -13,7 +13,7 @@ import {
   isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy, parseSnapMs,
   pauseTrack, pendingScopeAtom, readDisplayedSnapshot, rememberScopedPolicy,
-  resolveActiveScope, scopedLoadingAtom, scopedMatches,
+  resolveActiveScope, scheduleDelegationCountdownTick, scopedLoadingAtom, scopedMatches,
   scopedPolicyAtom, scopedPolicyCacheAtom, selectedRepoAtom, settingsScopeAtom,
   staleSnapshotAtom, syncDraftFromPolicy, syncEmptyWorktreePreview,
   syncKeepAliveTimer, timerRuntime, worktreeBadgeTrack, writeSnapshotAtoms,
@@ -81,6 +81,8 @@ export function applySnapshot(
   set(staleSnapshotAtom, isStale);
   set(liveSnapshotAtom, !isStale && !isPruned && opts.fromCache !== true && !effectiveNext.policyPlaceholder);
   if (!opts.fromCache || !isStale) set(lastFetchErrorAtom, null);
+  timerRuntime.snapshotReceivedAtMs = Date.now();
+  scheduleDelegationCountdownTick(effectiveNext, isStale);
   if (Array.isArray(effectiveNext.hosts) && effectiveNext.hosts.length > 0) set(knownHostsAtom, effectiveNext.hosts);
   if (effectiveNext.repoRoot) set(selectedRepoAtom, effectiveNext.repoRoot); else if (hostChanged) set(selectedRepoAtom, "");
   set(loadingAtom, false);
