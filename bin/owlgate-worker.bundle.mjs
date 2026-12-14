@@ -6952,7 +6952,7 @@ var redactSecrets = (raw) => applySecretPatterns(redactStructuredJsonStrings(raw
   }
 };
 function diagnosticDetail(raw) {
-  let detail = sanitizeLogDetail(raw), fields = detail.match(/\b(?:stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [], labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [], reason = /timed?\s*out|timeout|超时/i.test(detail) ? "timeout" : /unreachable|offline|unavailable|不可达|离线/i.test(detail) ? "unavailable" : /permission denied|access denied|拒绝访问/i.test(detail) ? "permission" : null;
+  let detail = sanitizeLogDetail(raw), fields = detail.match(/\b(?:bytes|computeMs|stageMs|readMs|readPolls|spawns|queueMs|retryMs|failures|pipelines|models|warnings|ageMs|seq|discoverMs|workspaceMs|statusMs|cacheMs|code)=\d+\b/g) ?? [], labels = detail.match(/\b(?:transport=(?:forward|host_api|orca_subprocess|in_process)|mode=(?:send|create|recreate)|(?:delta|ok|force|stale|pruned|cachedOnly|resolved|hostChanged|repoChanged)=(?:true|false)|cmd=(?:status(?: forward| session| --all)?|version|config|models|policy)|fallback=(?:handshake|timeout|identity|config|certificate|scope|version|connection|response|cooldown)|source=(?:host|repo|worker|disk|backoff|inflight|live)|model_catalog_unavailable|stale_token|relay_disconnected|ENETUNREACH|ECONNRESET|ECONNREFUSED|ETIMEDOUT)\b/g) ?? [], reason = /timed?\s*out|timeout|超时/i.test(detail) ? "timeout" : /unreachable|offline|unavailable|不可达|离线/i.test(detail) ? "unavailable" : /permission denied|access denied|拒绝访问/i.test(detail) ? "permission" : null;
   return [.../* @__PURE__ */ new Set([...labels, ...fields, ...reason ? [`reason=${reason}`] : []])].join(" ") || "-";
 }
 function formatDiagnosticReport(meta) {
@@ -7869,7 +7869,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.4.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.4.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -7879,7 +7879,7 @@ import { fileURLToPath } from "node:url";
 
 // src/apps/plugin/orca-env/status-forward.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 import { existsSync } from "node:fs";
 import { Agent, request } from "node:https";
 import { join as join2 } from "node:path";
@@ -8017,6 +8017,10 @@ function validateOwlGatePolicy2(input) {
   return runValidator(validateOwlGatePolicy, input);
 }
 
+// src/apps/shared/forward-delta.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { createHash } from "node:crypto";
+
 // src/apps/shared/status-forward.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { X509Certificate } from "node:crypto";
@@ -8044,30 +8048,111 @@ function readForwardCredentials(dir) {
   };
 }
 
+// src/apps/shared/forward-delta.ts
+var HAVE = "x-owlgate-have", DELTA = "x-owlgate-delta", REVISION = "x-owlgate-revision", WAIT = "x-owlgate-wait", hash = (json) => createHash("sha256").update(json).digest("base64url"), maxSlots = 64;
+function isCounter(key, value) {
+  return (key === "durationMs" || key === "tokens") && (value === null || typeof value == "number");
+}
+function summarize(row) {
+  let counters = [];
+  return { signature: hash(JSON.stringify(row, (key, value) => isCounter(key, value) ? (counters.push(value), null) : value)), counters };
+}
+function pipelineBase(root, output) {
+  let pipelines = output.data?.pipelines;
+  if (!Array.isArray(pipelines) || !pipelines.length || pipelines.length > maxSlots) return;
+  let rows = pipelines.map((row) => JSON.stringify(row)), body = JSON.stringify(output);
+  return { root, rows, have: pipelines.map((row) => summarize(row).signature).join(","), body, etag: `"${hash(body)}"` };
+}
+function restoreStatus(value, digest, base) {
+  if (!base || !isPlainObject(value) || !isPlainObject(value.data)) throw new Error("Missing status base");
+  let refs = value.data.pipelines;
+  if (!Array.isArray(refs) || refs.length > maxSlots) throw new Error("Invalid status delta");
+  let used = /* @__PURE__ */ new Set();
+  value.data.pipelines = refs.map((entry) => {
+    if (isPlainObject(entry)) return entry;
+    if (!Array.isArray(entry)) throw new Error("Invalid status reference");
+    let index = entry[0];
+    if (typeof index != "number" || !Number.isInteger(index) || used.has(index) || !base.rows[index]) throw new Error("Invalid status reference");
+    used.add(index);
+    let cursor = 1, row = JSON.parse(base.rows[index], (key, value2) => {
+      if (!isCounter(key, value2)) return value2;
+      let next = entry[cursor++];
+      if (!isCounter(key, next)) throw new Error("Invalid status counter");
+      return next;
+    });
+    if (cursor !== entry.length) throw new Error("Unused status counters");
+    return row;
+  });
+  let full = JSON.stringify(value);
+  if (Buffer.byteLength(full) > MAX_STATUS_BYTES || hash(full) !== digest) throw new Error("Status digest mismatch");
+  return value;
+}
+
 // src/apps/plugin/orca-env/status-forward.ts
-var channels = /* @__PURE__ */ new Map(), configRetryAt = /* @__PURE__ */ new Map();
+var channels = /* @__PURE__ */ new Map(), configRetryAt = /* @__PURE__ */ new Map(), watch;
+function stopStatusWatch() {
+  let old = watch;
+  watch = void 0, old?.cancel();
+}
 function dropChannel(dir) {
-  channels.get(dir)?.agent.destroy(), channels.delete(dir);
+  let entry = channels.get(dir);
+  entry && watch?.channel === entry && stopStatusWatch(), entry?.watchAgent.destroy(), entry?.agent.destroy(), channels.delete(dir);
 }
 function clearStatusForwards() {
-  for (let entry of channels.values()) entry.agent.destroy();
-  channels.clear(), configRetryAt.clear();
+  for (let dir of channels.keys()) dropChannel(dir);
+  configRetryAt.clear();
 }
 function forwardDirectory(runtimeId) {
   if (!runtimeId || !/^[a-zA-Z0-9_-]{1,128}$/.test(runtimeId)) return null;
   let dir = join2(forwardDir(), runtimeId);
   return existsSync(join2(dir, "config.json")) ? Math.max(configRetryAt.get(dir) ?? 0, channels.get(dir)?.retryAt ?? 0) > Date.now() ? null : dir : (dropChannel(dir), configRetryAt.delete(dir), null);
 }
-function query(agent, port, root, budget) {
+var statusPath = (root) => STATUS_PATH + Buffer.from(root).toString("base64url");
+function waitForChange(channel, port, root, revision, notify, until = Date.now() + 65e3) {
+  if (channel.watchRetryAt > Date.now()) return;
+  if (watch?.channel === channel && watch.root === root && watch.revision === revision) {
+    watch.until = until;
+    return;
+  }
+  stopStatusWatch();
+  let req = request({
+    agent: channel.watchAgent,
+    hostname: LOOPBACK,
+    port,
+    path: statusPath(root),
+    headers: { [WAIT]: revision },
+    signal: AbortSignal.timeout(25e3)
+  }), started = Date.now(), active = watch = { channel, root, revision, until, cancel: () => req.destroy() }, finish = (refresh) => {
+    watch === active && (watch = void 0, refresh && notify());
+  };
+  req.once("response", (res) => {
+    if (res.on("error", () => finish(!0)), res.resume(), watch === active) {
+      if (res.statusCode !== 204) return finish(!1);
+      if (res.headers[REVISION] !== revision) return finish(!0);
+      finish(!1), Date.now() < active.until && Date.now() - started >= 15e3 && waitForChange(channel, port, root, revision, notify, active.until);
+    }
+  }), req.once("error", () => {
+    watch === active && (channel.watchRetryAt = Date.now() + 5e3, finish(!0));
+  }), req.end();
+}
+function query(channel, port, root, budget) {
+  let base = channel.base?.root === root ? channel.base : void 0;
   return new Promise((resolve11, reject) => {
     let req = request({
-      agent,
+      agent: channel.agent,
       hostname: LOOPBACK,
       port,
-      path: STATUS_PATH + Buffer.from(root).toString("base64url"),
+      path: statusPath(root),
+      headers: base ? { [HAVE]: base.have, "if-none-match": base.etag } : {},
       signal: AbortSignal.timeout(budget)
     }, (res) => {
-      if (res.on("error", reject), res.statusCode !== 200 || res.headers["content-encoding"] !== "gzip") {
+      res.on("error", reject);
+      let current = res.headers[REVISION], ms = Number(res.headers["x-owlgate-compute-ms"]), revision = typeof current == "string" ? current : void 0, computeMs = Number.isSafeInteger(ms) && ms >= 0 ? ms : 0;
+      if (res.statusCode === 304 && base && res.headers.etag === base.etag) {
+        res.resume(), resolve11({ value: JSON.parse(base.body), revision, metrics: { bytes: 0, computeMs, delta: !0 } });
+        return;
+      }
+      if (res.statusCode !== 200 || res.headers["content-encoding"] !== "gzip") {
         res.destroy(), reject(new Error("Forward refused status", { cause: res.statusCode }));
         return;
       }
@@ -8076,8 +8161,10 @@ function query(agent, port, root, budget) {
         bytes += chunk.length, bytes > MAX_STATUS_BYTES ? res.destroy(new Error("Forward result too large")) : chunks.push(chunk);
       }), res.on("end", () => {
         try {
-          let json = gunzipSync(Buffer.concat(chunks), { maxOutputLength: MAX_STATUS_BYTES });
-          resolve11(JSON.parse(json.toString("utf8")));
+          let json = gunzipSync(Buffer.concat(chunks), { maxOutputLength: MAX_STATUS_BYTES }), result = JSON.parse(json.toString("utf8")), digest = res.headers[DELTA];
+          if (digest !== void 0 && typeof digest != "string") throw new Error("Invalid status digest");
+          let value = digest === void 0 ? result : restoreStatus(result, digest, base);
+          resolve11({ value, revision, metrics: { bytes, computeMs, delta: digest !== void 0 } });
         } catch (err) {
           reject(err);
         }
@@ -8099,10 +8186,10 @@ async function readForwardedStatus(dir, target, timeoutMs, warn) {
     let { config, port } = readForwardConfig(dir);
     if (config.name !== name || config.envId !== envId || config.runtimeId !== runtimeId || !matches())
       return dropChannel(dir), warn("fallback=identity"), null;
-    let { tls, peer } = readForwardCredentials(dir), stamp = createHash("sha256").update(JSON.stringify([name, envId, runtimeId, port, peer])).update(tls.cert).update(tls.key).digest("hex");
+    let { tls, peer } = readForwardCredentials(dir), stamp = createHash2("sha256").update(JSON.stringify([name, envId, runtimeId, version, port, peer])).update(tls.cert).update(tls.key).digest("hex");
     if (channel = channels.get(dir), channel?.stamp !== stamp) {
-      channel?.agent.destroy();
-      let agent = new Agent({
+      dropChannel(dir);
+      let createAgent = () => new Agent({
         ...tls,
         keepAlive: !0,
         maxSockets: 1,
@@ -8111,16 +8198,32 @@ async function readForwardedStatus(dir, target, timeoutMs, warn) {
         timeout: 4e4,
         checkServerIdentity: (host, cert) => checkServerIdentity(host, cert) ?? (cert.fingerprint256 === peer ? void 0 : new Error("Unexpected forward peer"))
       });
-      channel = { stamp, agent, retryAt: 0, refused: /* @__PURE__ */ new Map() }, channels.set(dir, channel);
+      channel = { stamp, agent: createAgent(), watchAgent: createAgent(), base: void 0, failures: 0, watchRetryAt: 0, retryAt: 0, refused: /* @__PURE__ */ new Map() }, channels.set(dir, channel);
     }
     if (Math.max(channel.retryAt, channel.refused.get(root) ?? 0) > Date.now()) return null;
     reason = "connection";
-    let parsed = validateCliOutput2(await query(channel.agent, port, root, Math.min(6e3, timeoutMs)));
+    let budget = Math.min(6e3, timeoutMs), response;
+    try {
+      response = await query(channel, port, root, budget);
+    } catch (err) {
+      let remaining = budget - (Date.now() - started);
+      if (channels.get(dir) !== channel || !matches() || remaining < 1200 || !(err instanceof Error) || !["ECONNREFUSED", "ECONNRESET", "EPIPE"].includes(err.code ?? "")) throw err;
+      if (channel.agent.destroy(), await new Promise((resolve11) => setTimeout(resolve11, 250)), channels.get(dir) !== channel || !matches()) return null;
+      response = await query(channel, port, root, remaining - 250);
+    }
+    let parsed = validateCliOutput2(response.value);
     if (reason = parsed.ok && parsed.value.data?.cliVersion !== version ? "version" : "response", !parsed.ok || !parsed.value.ok || parsed.value.command !== "status" || parsed.value.data?.cliVersion !== version || parsed.value.data.repoRoot !== root || !Array.isArray(parsed.value.data.pipelines)) throw new Error("Unexpected status");
-    return channels.get(dir) !== channel ? null : matches() ? (channel.refused.delete(root), parsed.value) : (dropChannel(dir), warn("fallback=identity"), null);
+    if (channels.get(dir) !== channel) return null;
+    if (!matches())
+      return dropChannel(dir), warn("fallback=identity"), null;
+    channel.refused.delete(root), channel.failures = 0, response.metrics.bytes !== 0 && (channel.base = pipelineBase(root, parsed.value)), target.onMetrics?.(response.metrics);
+    let notify = target.watch?.(name, root);
+    return notify && response.revision && /^[0-9a-f-]{36}\.\d+$/.test(response.revision) && waitForChange(channel, port, root, response.revision, () => {
+      channels.get(dir) === channel && matches() && notify();
+    }), parsed.value;
   } catch (err) {
-    let code = err instanceof Error && typeof err.cause == "number" ? err.cause : 0, retryAt = Date.now() + 3e4;
-    return channel ? [403, 404, 409, 413, 503].includes(code) ? (reason = "scope", channel.refused.size >= 32 && channel.refused.delete(channel.refused.keys().next().value), channel.refused.set(root, retryAt)) : (err instanceof Error && (err.message.includes("handshake") ? reason = "handshake" : err.name === "TimeoutError" || err.name === "AbortError" ? reason = "timeout" : /certificate|peer/i.test(err.message) && (reason = "certificate")), channel.agent.destroy(), channel.retryAt = retryAt) : (dropChannel(dir), configRetryAt.set(dir, retryAt)), warn(`fallback=${reason} code=${code} retryMs=30000 stageMs=${Date.now() - started}`), null;
+    let code = err instanceof Error && typeof err.cause == "number" ? err.cause : 0, delay = 3e4, retryAt = Date.now() + delay;
+    return channel ? [403, 404, 409, 413, 503].includes(code) ? (reason = "scope", channel.refused.size >= 32 && channel.refused.delete(channel.refused.keys().next().value), channel.refused.set(root, retryAt)) : (err instanceof Error && (err.message.includes("handshake") ? reason = "handshake" : err.name === "TimeoutError" || err.name === "AbortError" ? reason = "timeout" : /certificate|peer/i.test(err.message) && (reason = "certificate")), watch?.channel === channel && stopStatusWatch(), channel.agent.destroy(), channel.base = void 0, (reason === "connection" || reason === "timeout" || reason === "handshake") && (delay = Math.min(3e4, 1e3 * 2 ** Math.min(5, channel.failures++))), channel.retryAt = Date.now() + delay) : (dropChannel(dir), configRetryAt.set(dir, retryAt)), warn(`fallback=${reason} code=${code} retryMs=${delay} stageMs=${Date.now() - started}`), null;
   }
 }
 
@@ -8319,7 +8422,7 @@ function enqueueEnvCommand(envName, fn, priority = "high", opts = {}) {
 
 // src/apps/plugin/terminal-frames.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { gunzipSync as gunzipSync2 } from "node:zlib";
+import { brotliDecompressSync, gunzipSync as gunzipSync2 } from "node:zlib";
 var ANSI_ESCAPE_RE = /\x1B(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g, CHUNK_TOKEN_RE = /^[a-f0-9]{16,32}$/, cleanTerminalLine = (line) => line.replace(ANSI_ESCAPE_RE, "").replace(/\r/g, ""), escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function tryExtractJsonObject(rawText) {
   let [start, end] = [rawText.indexOf("{"), rawText.lastIndexOf("}")];
@@ -8402,9 +8505,21 @@ function extractMarkedCliJson(rawLines, opts = {}) {
     let notFound = lines.some((l) => /command not found|not recognized/i.test(l));
     return { ok: !1, ...notFound ? { cliMissing: !0 } : {}, error: notFound ? "owlgate CLI is not installed on the remote host." : "Remote CLI end marker not received." };
   }
-  let beginIdx = -1, mode = "plain";
+  let brotliMarker = opts.panelSession && opts.nonce ? `@@OG-BEGIN-BRB64${suffix}` : null, beginIdx = -1, mode = "plain";
   for (let i = endIdx - 1; i >= 0; i -= 1) {
     let t = lines[i].trim();
+    if (t === brotliMarker) {
+      let encoded = lines.slice(i + 1, endIdx).join("").replace(/\s/g, "");
+      try {
+        if (encoded.length > 1e5) throw new Error("Oversize frame");
+        let buf = Buffer.from(encoded, "base64");
+        if (buf.toString("base64") !== encoded) throw new Error("Invalid base64");
+        let jsonText = brotliDecompressSync(buf, { maxOutputLength: MAX_STATUS_BYTES }).toString("utf8");
+        return JSON.parse(jsonText), { ok: !0, jsonText, exitCode };
+      } catch {
+        return { ok: !1, error: "Invalid Brotli panel frame." };
+      }
+    }
     if (t === beginGzB64 || t === beginB64 || t === beginPlain) {
       beginIdx = i, mode = t === beginGzB64 ? "gzb64" : t === beginB64 ? "b64" : "plain";
       break;
@@ -8521,7 +8636,9 @@ function inferModelFamily(modelId) {
   if (!withoutVariant) return "unknown";
   let segments = withoutVariant.split("/").filter(Boolean);
   if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
-  let leaf = segments[segments.length - 1], subTokens = leaf.split(".").filter(Boolean);
+  let leaf = segments[segments.length - 1].replace(/(?:\s*\([^)]*\))+\s*$/, "").trim().replace(/\s+/g, "-");
+  if (!leaf || OPAQUE_ROUTER_SEGMENTS.has(leaf)) return "unknown";
+  let subTokens = leaf.split(".").filter(Boolean);
   for (let j = subTokens.length - 1; j >= 0; j -= 1)
     for (let [prefix, family] of FAMILY_PREFIXES) if (subTokens[j].startsWith(prefix)) return family;
   for (let [prefix, family] of FAMILY_PREFIXES) if (leaf.startsWith(prefix)) return family;
@@ -8639,7 +8756,7 @@ import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 var REQUIRED_IDS = ["runId", "taskId", "dispatchId"], nonEmpty = (v) => typeof v == "string" && v.trim() !== "", isPlainObject2 = (v) => {
   if (v === null || typeof v != "object") return !1;
   let proto = Object.getPrototypeOf(v);
@@ -8982,7 +9099,15 @@ var OrcaCliPort = class {
     let r = await this.runJsonOk(["terminal", "show", "--terminal", terminal, "--json"]);
     if (!r) return null;
     let t = r.terminal ?? r, paneKey = t.tabId && t.leafId ? `${t.tabId}:${t.leafId}` : void 0;
-    return { handle: t.handle ?? terminal, ...t.tabId ? { tabId: t.tabId } : {}, ...t.leafId ? { leafId: t.leafId } : {}, ...paneKey ? { paneKey } : {}, ...t.worktreeId ? { worktreeId: t.worktreeId } : {}, status: t.orphaned === !0 || t.connected === !1 ? "closed" : t.status ?? "running" };
+    return {
+      handle: t.handle ?? terminal,
+      ...t.tabId ? { tabId: t.tabId } : {},
+      ...t.leafId ? { leafId: t.leafId } : {},
+      ...paneKey ? { paneKey } : {},
+      ...t.worktreeId ? { worktreeId: t.worktreeId } : {},
+      ...t.worktreePath ? { worktreePath: t.worktreePath } : {},
+      status: t.orphaned === !0 || t.connected === !1 ? "closed" : t.status ?? "running"
+    };
   }
   async closeTerminal(terminal, options) {
     let outcome = this.parseMessageOutcome(await this.run(["terminal", "close", "--terminal", terminal, ...options?.tab !== !1 ? ["--tab"] : [], "--json"]));
@@ -10305,7 +10430,7 @@ import { join as join18 } from "node:path";
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml2 = __toESM(require_dist(), 1);
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 import { existsSync as existsSync8, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join8, posix, win32 } from "node:path";
@@ -11230,7 +11355,7 @@ function readYaml(filePath, source) {
     return { ok: !1, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
   }
   let parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
-  return parsed.ok ? { ok: !0, parsed: parsed.parsed, sha256: createHash3("sha256").update(buf).digest("hex") } : parsed;
+  return parsed.ok ? { ok: !0, parsed: parsed.parsed, sha256: createHash4("sha256").update(buf).digest("hex") } : parsed;
 }
 var validateParsedOverlay = (parsed, sha256, filePath, source) => {
   let checked = validateOwlGatePolicyOverlay2(parsed);
@@ -11250,7 +11375,7 @@ var validateParsedOverlay = (parsed, sha256, filePath, source) => {
   return { ok: !0, overlay: checked.value, sha256 };
 }, parseOverlayRaw = (raw, filePath, source) => {
   let y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(y.parsed, createHash3("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+  return y.ok ? validateParsedOverlay(y.parsed, createHash4("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
 };
 function parsePolicyOverlayFile(filePath, source) {
   let y = readYaml(filePath, source);
@@ -11481,7 +11606,7 @@ function loadBundledL2Rules(repoRoot) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { createHash as createHash4, randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash5, randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync9, realpathSync as realpathSync2, renameSync, rmSync as rmSync2, statSync as statSync7, writeFileSync as writeFileSync2 } from "node:fs";
 import { basename as basename3, dirname as dirname6, join as join9, resolve as resolve6 } from "node:path";
 
@@ -11796,7 +11921,7 @@ function loadLayerForEdit(input, targetPath) {
   let parsed = parsePolicyOverlayFile(targetPath, input.scope);
   if (!parsed.ok) {
     if (input.expectHash !== void 0) {
-      let conflict2 = checkExpectedHashValue(targetPath, createHash4("sha256").update(readFileSync9(targetPath)).digest("hex"), input.expectHash);
+      let conflict2 = checkExpectedHashValue(targetPath, createHash5("sha256").update(readFileSync9(targetPath)).digest("hex"), input.expectHash);
       if (conflict2) return fail("POLICY_CONFLICT", conflict2);
     }
     return fail("POLICY_CONFIG_ERROR", parsed.err.error);
@@ -11816,7 +11941,7 @@ function prepareValidatedLayer(input, targetPath, nextObj) {
   if (input.scope === "global" && checked.value.rules !== void 0 && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules }))
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
   let yaml = (0, import_yaml3.stringify)(checked.value);
-  return { ok: !0, overlay: checked.value, yaml, hash: createHash4("sha256").update(yaml, "utf8").digest("hex") };
+  return { ok: !0, overlay: checked.value, yaml, hash: createHash5("sha256").update(yaml, "utf8").digest("hex") };
 }
 function commitPreparedLayer(input, targetPath, prepared, effectiveRepoRoot) {
   if (input.scope === "repo") {
@@ -12338,12 +12463,12 @@ function sumPiUsageObj(u) {
   let parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] == "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
   return parts > 0 ? Math.round(parts) : 0;
 }
-function sumJsonlUsageById(filePath, extract) {
+function sumJsonlUsageById(filePath, extract, lineFilter) {
   try {
     let byId = /* @__PURE__ */ new Map(), total = 0;
     for (let line of readFileSync11(filePath, "utf8").split(`
 `)) {
-      if (!line.includes('"usage"')) continue;
+      if (!line.includes('"usage"') || lineFilter && !lineFilter(line)) continue;
       let parsed;
       try {
         parsed = JSON.parse(line);
@@ -12371,7 +12496,7 @@ function parseClaudeUsageTokens(filePath) {
     if (!u) return null;
     let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] == "number" ? u[k] : 0), 0);
     return tokens > 0 ? { id: typeof msg?.id == "string" && msg.id ? msg.id : null, tokens } : null;
-  });
+  }, (line) => line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"'));
 }
 function parseCodexUsageTokens(filePath, size) {
   try {
@@ -12565,10 +12690,15 @@ var LocalTranscriptTokenResolver = class {
       if (existsSync11(directPath)) return stored;
     }
     if (needles.length === 0) return null;
-    let minMs = startMs - 12e4, maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY;
+    let minMs = startMs - 12e4, maxCreatedMs = Number.isFinite(endMs) ? endMs + 12e4 : Number.POSITIVE_INFINITY, targetMtimeMs = Number.isFinite(endMs) ? endMs : startMs;
     for (let force of [!1, !0]) {
-      let scanState = { force, usedCache: !1 }, candidates = this.listAgyBrainDirs(scanState).filter((d) => d.mtimeMs >= minMs && d.createdMs >= minMs && d.createdMs <= maxCreatedMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
-      for (let c of candidates) {
+      let scanState = { force, usedCache: !1 }, allActive = this.listAgyBrainDirs(scanState).filter((d) => d.mtimeMs >= minMs && d.createdMs <= maxCreatedMs), primary = allActive.filter((d) => d.createdMs >= minMs).sort((a, b) => Math.abs(a.createdMs - startMs) - Math.abs(b.createdMs - startMs)).slice(0, AGY_MAX_DIRS);
+      for (let c of primary) {
+        let prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
+        if (needles.some((n) => prefix.includes(n))) return c.convId;
+      }
+      let reused = allActive.filter((d) => d.createdMs < minMs).sort((a, b) => Math.abs(a.mtimeMs - targetMtimeMs) - Math.abs(b.mtimeMs - targetMtimeMs)).slice(0, AGY_MAX_DIRS);
+      for (let c of reused) {
         let prefix = this.readPrefixCached(c.transcriptPath, AGY_NEEDLE_BYTES);
         if (needles.some((n) => prefix.includes(n))) return c.convId;
       }
@@ -12584,7 +12714,7 @@ var LocalTranscriptTokenResolver = class {
     let val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, st.size) : parsePiUsageTokens(filePath);
     return setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val }), val;
   }
-  matchTranscriptFile(agent, files, r, startMs, endMs, accept) {
+  matchTranscriptFile(agent, files, r, startMs, endMs, accept, requireVerifiedMatch = !1) {
     let stored = r.sessionId?.trim() || "";
     if (stored) {
       let exact = files.find((f) => f.sessionId === stored && accept(f));
@@ -12600,12 +12730,13 @@ var LocalTranscriptTokenResolver = class {
         if (this.hasNeedle(cand.path, maxBytes, needles))
           return { file: cand, verifiedSessionId: cand.sessionId ?? null };
     }
+    if (requireVerifiedMatch) return { file: null, verifiedSessionId: null };
     let closest = pickClosest(files, startMs, accept);
     if (!closest) return { file: null, verifiedSessionId: null };
     let allowUnverifiedSession = !stored && inWindow.length === 1 && closest.startMs >= startMs - 15e3;
     return { file: closest, verifiedSessionId: allowUnverifiedSession ? closest.sessionId ?? null : null };
   }
-  resolveCaseRoundTranscripts(worktreePath, rounds) {
+  resolveCaseRoundTranscripts(worktreePath, rounds, opts) {
     if (!worktreePath || rounds.length === 0)
       return { caseTokens: null, roundTokens: rounds.map(() => null), roundSessionIds: rounds.map(() => null) };
     let targetNorm = canonicalSessionCwd(worktreePath), seen = /* @__PURE__ */ new Set(), sessionByTerminal = /* @__PURE__ */ new Map(), roundTokens = [], roundSessionIds = [], total = 0, found = !1;
@@ -12624,8 +12755,8 @@ var LocalTranscriptTokenResolver = class {
         roundTokens.push(null), roundSessionIds.push(null);
         continue;
       }
-      let listFiles = (st) => ag === "claude" ? this.listClaudeFiles(worktreePath, st) : ag === "pi" ? this.listPiFiles(worktreePath, st) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt), st)), accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : ag === "pi" ? (f) => (f.requireCwdMatch || f.cwdNorm ? f.cwdNorm === targetNorm : !0) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm, scanState = { force: !1, usedCache: !1 }, { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles(scanState), r, startMs, endMs, accept);
-      !matched && scanState.usedCache && ({ file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles({ force: !0, usedCache: !1 }), r, startMs, endMs, accept));
+      let listFiles = (st) => ag === "claude" ? this.listClaudeFiles(worktreePath, st) : ag === "pi" ? this.listPiFiles(worktreePath, st) : [0, -864e5, 864e5].flatMap((dt) => this.listCodexFilesForDate(new Date(startMs + dt), st)), accept = ag === "claude" ? (f) => f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : ag === "pi" ? (f) => (f.requireCwdMatch || f.cwdNorm ? f.cwdNorm === targetNorm : !0) && f.mtimeMs >= startMs - 6e4 && (!Number.isFinite(endMs) || f.startMs <= endMs + 6e4) : (f) => f.cwdNorm === targetNorm, requireVerified = opts?.requireVerifiedMatch === !0, scanState = { force: !1, usedCache: !1 }, { file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles(scanState), r, startMs, endMs, accept, requireVerified);
+      !matched && scanState.usedCache && ({ file: matched, verifiedSessionId } = this.matchTranscriptFile(ag, listFiles({ force: !0, usedCache: !1 }), r, startMs, endMs, accept, requireVerified));
       let resolvedSid = verifiedSessionId;
       if (resolvedSid && handle && sessionByTerminal.set(handle, resolvedSid), roundSessionIds.push(resolvedSid), !matched || seen.has(matched.path)) {
         roundTokens.push(null);
@@ -12641,7 +12772,7 @@ var LocalTranscriptTokenResolver = class {
 
 // src/adapters/sqlite/store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { mkdirSync as mkdirSync5 } from "node:fs";
 import { homedir as homedir6, hostname } from "node:os";
 import { dirname as dirname8, join as join13 } from "node:path";
@@ -12790,7 +12921,7 @@ CREATE INDEX IF NOT EXISTS idx_rounds_started_jd ON rounds(julianday(started_at)
 CREATE INDEX IF NOT EXISTS idx_leases_active ON delegation_leases(revoked_at, expires_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_review ON delegation_decisions(review_status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_decisions_created_jd ON delegation_decisions(julianday(created_at));
-CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(review_status, julianday(created_at));`, LEGACY_COLUMNS = [["rounds", "cli_version", "TEXT"], ["rounds", "prompt_hash", "TEXT"], ["findings", "acceptance_criteria", "TEXT"], ["findings", "rubric_id", "TEXT"]], SCHEMA_HASH_16 = createHash5("sha256").update(SCHEMA_SQL).update(JSON.stringify(LEGACY_COLUMNS)).digest().readUInt16BE(0) & 32767 || 1, computeSchemaUserVersion = (schemaVer) => SCHEMA_HASH_16 << 15 | schemaVer & 32767, optStr = (r, k) => r[k] == null ? null : String(r[k]), optNum = (r, k) => r[k] == null ? null : Number(r[k]), mapCaseRow = (r) => ({
+CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(review_status, julianday(created_at));`, LEGACY_COLUMNS = [["rounds", "cli_version", "TEXT"], ["rounds", "prompt_hash", "TEXT"], ["findings", "acceptance_criteria", "TEXT"], ["findings", "rubric_id", "TEXT"]], SCHEMA_HASH_16 = createHash6("sha256").update(SCHEMA_SQL).update(JSON.stringify(LEGACY_COLUMNS)).digest().readUInt16BE(0) & 32767 || 1, computeSchemaUserVersion = (schemaVer) => SCHEMA_HASH_16 << 15 | schemaVer & 32767, optStr = (r, k) => r[k] == null ? null : String(r[k]), optNum = (r, k) => r[k] == null ? null : Number(r[k]), mapCaseRow = (r) => ({
   caseId: String(r.case_id),
   role: r.role,
   kind: r.kind,
@@ -12934,16 +13065,29 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     this.ownedRounds.clear();
   };
   finishOwner(key, value) {
-    let { caseId, round, updatedAt, previous } = JSON.parse(value);
+    let { caseId, round, updatedAt, previous } = JSON.parse(value), endIso = (/* @__PURE__ */ new Date()).toISOString(), recovered = null;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.getSetting(key) === value && (this.db.prepare("UPDATE cases SET status='error' WHERE case_id=? AND round=? AND status='running' AND updated_at=?").run(caseId, round, updatedAt).changes && (previous?.caseId === caseId && previous.round === round - 1 && (previous.kind === "review" && previous.status === "block" || previous.kind === "plan" && previous.status === "revise") && this.upsertCase({ ...previous, updatedAt }), this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL").run((/* @__PURE__ */ new Date()).toISOString(), caseId, round)), this.deleteSetting(key)), this.db.exec("COMMIT");
+      if (this.getSetting(key) === value) {
+        if (this.db.prepare("UPDATE cases SET status='error', updated_at=? WHERE case_id=? AND round=? AND status='running' AND updated_at=?").run(endIso, caseId, round, updatedAt).changes) {
+          previous?.caseId === caseId && previous.round === round - 1 && (previous.kind === "review" && previous.status === "block" || previous.kind === "plan" && previous.status === "revise") && this.upsertCase({ ...previous, updatedAt: endIso }), this.db.prepare("UPDATE rounds SET ended_at=?, reason=reason || ' [coordinator interrupted]' WHERE case_id=? AND round=? AND ended_at IS NULL AND result IS NULL").run(endIso, caseId, round);
+          let roundRow = this.db.prepare("SELECT orca_dispatch_id, terminal_handle FROM rounds WHERE case_id=? AND round=?").get(caseId, round);
+          recovered = {
+            caseId,
+            round,
+            orcaDispatchId: roundRow ? optStr(roundRow, "orca_dispatch_id") : null,
+            terminalHandle: roundRow ? optStr(roundRow, "terminal_handle") : null
+          };
+        }
+        this.deleteSetting(key);
+      }
+      return this.db.exec("COMMIT"), recovered;
     } catch (error) {
       throw this.db.exec("ROLLBACK"), error;
     }
   }
   recoverInterruptedCases() {
-    let prefix = "round-owner:", host = hostname();
+    let prefix = "round-owner:", host = hostname(), recovered = [];
     for (let { key, value } of this.listSettingsByPrefix(prefix)) {
       let owner;
       try {
@@ -12955,9 +13099,13 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
         try {
           process.kill(owner.pid, 0);
         } catch (error) {
-          error.code === "ESRCH" && this.finishOwner(key, value);
+          if (error.code === "ESRCH") {
+            let item = this.finishOwner(key, value);
+            item && recovered.push(item);
+          }
         }
     }
+    return recovered;
   }
   beginRunningCase(record, opts) {
     let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts?.agent?.trim().toLowerCase() || null, value;
@@ -15134,6 +15282,7 @@ function promoteLocalPolicyKeys(opts) {
 var REMOTE_ROOT_PROBE_TTL_MS = 300 * 1e3, remoteTargetConflictMsg = (locale) => m.worker_target_conflict({}, { locale: locale ?? DEFAULT_LOCALE }), VALID_GUIDANCE_STATES = /* @__PURE__ */ new Set(["active", "paused_by_switch", "not_installed", "partial", "needs_trust", "disabled_by_user", "unsupported"]), VALID_STEP_VERDICTS = /* @__PURE__ */ new Set(["running", "block", "pass", "approve", "revise", "decided", "ruled", "skipped", "human", "error", "tampered"]), VALID_PIPELINE_STATES = /* @__PURE__ */ new Set(["running", "pass", "blocked", "human", "idle"]), remoteRootProbeCache = /* @__PURE__ */ new Map();
 function defaultRunRemote(ops) {
   return ops?.runRemote ?? ((e, a) => runCliOnPairedEnv(e, a, {
+    ...ops?.watch ? { watch: ops.watch } : {},
     ...ops?.hostApi ? { hostApi: ops.hostApi } : {},
     ...ops?.resolveEnvId ? { envId: ops.resolveEnvId(e) } : {},
     ...ops?.resolveRuntimeId ? { runtimeId: ops.resolveRuntimeId(e) } : {},
@@ -15381,10 +15530,37 @@ async function buildPairedEnvSnapshot(envName, options) {
     ...options.ops?.resolveEnvId ? { envId: options.ops.resolveEnvId(envName) } : {},
     ...options.ops?.resolveRuntimeId ? { runtimeId: options.ops.resolveRuntimeId(envName) } : {},
     ...options.ops?.onWorktrees ? { onWorktrees: options.ops.onWorktrees } : {}
-  }, overlap = selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, hostCtx)), discovery = (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, hostCtx)).catch((err) => (options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`), emptyDiscovery)), readStatus = (repo) => runRemote(envName, [...PANEL_STATUS_ARGS, ...repo ? ["--repo-root", repo] : []]), [repoDiscovery, statusRes] = await Promise.all([
-    discovery,
-    overlap && selected ? readStatus(selected) : discovery.then(({ repos: repos2 }) => readStatus(selected ?? repos2[0]?.path ?? null))
-  ]), { repos, hiddenPaths: hiddenPathsRaw } = repoDiscovery, hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean)), ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase())), targetRepo = selected ?? repos[0]?.path ?? null, nowIso = (/* @__PURE__ */ new Date()).toISOString(), baseSnap = (hostPatch) => ({
+  }, overlap = selected && (options.ops?.listRepos || options.ops?.runRemote || canOverlapPairedStatus(envName, hostCtx)), discovery = (options.ops?.listRepos ? options.ops.listRepos(envName).then((repos2) => ({ ...emptyDiscovery, repos: repos2 })) : listPairedEnvReposWithMetaAsync(envName, void 0, void 0, hostCtx)).catch((err) => (options.ops?.onDiag?.("warn", "remote.repos", options.hostId, `listRepos failed: ${err instanceof Error ? err.message : String(err)}`), emptyDiscovery)), readStatus = (repo) => runRemote(envName, [...PANEL_STATUS_ARGS, ...repo ? ["--repo-root", repo] : []]), status = overlap && selected ? readStatus(selected) : discovery.then(({ repos: repos2 }) => readStatus(selected ?? repos2[0]?.path ?? null));
+  if (options.onPreview && selected && overlap) {
+    let discovering = !0;
+    discovery.then(() => {
+      discovering = !1;
+    }), status.then((result) => {
+      let data2 = result.output?.data;
+      if (!discovering || !result.forwarded || !result.ok || data2?.repoRoot !== selected || data2.cliVersion !== PLUGIN_VERSION || !Array.isArray(data2.pipelines)) return;
+      let row = data2.pipelines.find((r) => isPlainObject(r) && r.worktreePath === selected), pipeline = isPlainObject(row) ? mapRemotePipeline(row) : null;
+      pipeline && options.onPreview?.({
+        hostId: options.hostId,
+        repoRoot: selected,
+        hosts: [],
+        repos: [],
+        pipelines: [pipeline],
+        pluginVersion: PLUGIN_VERSION,
+        cliVersion: PLUGIN_VERSION,
+        cliMissing: !1,
+        cliUpdateAvailable: !1,
+        presence: "online",
+        paused: !1,
+        policy: emptyPolicySummary("default", ""),
+        policyPlaceholder: !0,
+        dataStale: !0,
+        overlay: !0,
+        refreshedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }).catch(() => {
+    });
+  }
+  let [repoDiscovery, statusRes] = await Promise.all([discovery, status]), { repos, hiddenPaths: hiddenPathsRaw } = repoDiscovery, hiddenPathsSet = new Set(hiddenPathsRaw.map(normRepoPathKey).filter(Boolean)), ambiguousNamesSet = new Set(repoDiscovery.ambiguousNames.map((n) => n.toLowerCase())), targetRepo = selected ?? repos[0]?.path ?? null, nowIso = (/* @__PURE__ */ new Date()).toISOString(), baseSnap = (hostPatch) => ({
     hostId: options.hostId,
     hosts: options.hosts.map((h) => h.hostId === options.hostId ? { ...h, ...hostPatch } : h),
     pluginVersion: PLUGIN_VERSION,
@@ -16133,6 +16309,7 @@ function createCliAutoUpdateController(ctx) {
           for (let hostId of targets) {
             if (ctx.state.workerDisposed || ctx.state.cliAutoUpdateEnvDisabled || !ctx.state.cliAutoUpdateEnabled) break;
             try {
+              if (ctx.snapshots.findInFlightSnapshotForHost(hostId)) continue;
               await ctx.snapshots.buildSnapshotForHost({
                 hostId,
                 force: !0,
@@ -16385,7 +16562,7 @@ async function updateLocalOwlGatePluginAsync(pluginKey, orcaBin = resolveOrcaCli
 
 // src/apps/plugin/orca-env/hosts.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 import { join as join20 } from "node:path";
@@ -16405,7 +16582,7 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
       preferredEndpointId: str2(row.preferredEndpointId),
       endpoints: Array.isArray(row.endpoints) ? row.endpoints.map((e) => isPlainObject(e) ? str2(e.endpoint) : "").filter(Boolean).sort() : []
     })).sort((a, b) => a.id.localeCompare(b.id) || a.name.localeCompare(b.name));
-    return createHash6("sha256").update(JSON.stringify(normalized)).digest("hex");
+    return createHash7("sha256").update(JSON.stringify(normalized)).digest("hex");
   } catch {
     return null;
   }
@@ -16893,17 +17070,24 @@ function parsePairedEnvWorktrees(parsed, stamp) {
     stamp
   };
 }
+var discoveryReads = /* @__PURE__ */ new Map();
+function discover(orcaBin, envName, run, kind, stamp) {
+  let key = JSON.stringify([orcaBin, envName, coalesceObjKey(run), stamp, envState.hostApiWorkspaceCacheEpoch, kind]), pending = discoveryReads.get(key);
+  return pending || (pending = run(orcaBin, [kind, kind === "worktree" ? "list" : "setups", "--environment", envName], 1e4).finally(() => discoveryReads.delete(key)), discoveryReads.set(key, pending)), pending;
+}
 async function resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson = runOrcaJsonAsync, refreshRepos = !1, onWorktrees) {
-  let [stamp, cached] = [environmentsConfigFingerprint(), envWorktreeCache.get(envName)];
+  let [stamp, cached] = [environmentsConfigFingerprint(), envWorktreeCache.get(envName)], epoch = envState.hostApiWorkspaceCacheEpoch;
   if (!refreshRepos && cached?.selector && (stamp === null || cached.stamp === stamp))
     return cached.worktrees.length > 0 && onWorktrees?.(envName, cached.worktrees), cached;
   try {
-    let raw = await runJson(orcaBin, ["worktree", "list", "--environment", envName], 1e4), info = parsePairedEnvWorktrees(raw, stamp);
+    let raw = await discover(orcaBin, envName, runJson, "worktree", stamp);
+    if (stamp !== environmentsConfigFingerprint()) return null;
+    let info = parsePairedEnvWorktrees(raw, stamp);
     if (info) {
       let next = !!(cached && refreshRepos && (raw?.result?.worktrees ?? []).some((w) => w?.id && `id:${w.id}` === cached.selector)) ? { ...info, selector: cached.selector, isWindows: cached.isWindows } : info;
-      return envWorktreeCache.set(envName, next), next.worktrees.length > 0 && onWorktrees?.(envName, next.worktrees), next;
+      return epoch !== envState.hostApiWorkspaceCacheEpoch || (envWorktreeCache.set(envName, next), next.worktrees.length > 0 && onWorktrees?.(envName, next.worktrees)), next;
     }
-    return raw?.ok !== !1 && Array.isArray(raw?.result?.worktrees) ? (envWorktreeCache.delete(envName), null) : refreshRepos ? cached ?? null : null;
+    return raw?.ok !== !1 && Array.isArray(raw?.result?.worktrees) ? (epoch === envState.hostApiWorkspaceCacheEpoch && envWorktreeCache.delete(envName), null) : refreshRepos ? cached ?? null : null;
   } catch {
     return refreshRepos ? cached ?? null : null;
   }
@@ -17079,10 +17263,11 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
     let cachedWt = envWorktreeCache.get(envName);
     return cachedWt && cachedWt.worktrees.length > 0 && hostCtx.onWorktrees?.(envName, cachedWt.worktrees), { repos: cachedMeta.repos, hiddenPaths: cachedMeta.hiddenPaths, ambiguousNames: cachedMeta.ambiguousNames, fromWorkspaceFallback: cachedMeta.fromWorkspaceFallback };
   }
+  let epoch = envState.hostApiWorkspaceCacheEpoch, canStore = () => epoch === envState.hostApiWorkspaceCacheEpoch && environmentsConfigFingerprint() === stamp, worktrees = resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees);
   try {
-    let setups = ((await runJson(orcaBin, ["project", "setups", "--environment", envName], 1e4))?.result?.setups ?? []).filter((s) => !!s?.path && (!s.hostId || s.hostId === "local") && s.setupState !== "missing");
+    let setups = ((await discover(orcaBin, envName, runJson, "project", stamp))?.result?.setups ?? []).filter((s) => !!s?.path && (!s.hostId || s.hostId === "local") && s.setupState !== "missing");
     if (setups.length > 0) {
-      let wtInfo = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees), { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(
+      let wtInfo = await worktrees, { repos, hiddenPaths, ambiguousNames } = enrichProjectsWithWorktrees(
         setups.map((s) => ({
           ...s.projectId || s.id ? { id: s.projectId ?? s.id } : {},
           ...s.displayName ? { name: s.displayName } : {},
@@ -17093,12 +17278,12 @@ async function listPairedEnvReposWithMetaAsync(envName, orcaBin = resolveOrcaCli
         wtInfo?.projectWorktrees ?? [],
         { extraHiddenPaths: wtInfo?.hiddenPaths ?? [] }
       ), setupsMeta = { repos, hiddenPaths, ambiguousNames, fromWorkspaceFallback: !1 };
-      return envProjectSetupsCache.set(envName, { ...setupsMeta, stamp }), setupsMeta;
+      return canStore() && envProjectSetupsCache.set(envName, { ...setupsMeta, stamp }), setupsMeta;
     }
   } catch {
   }
-  let wtFallback = await resolvePairedEnvWorktreeAsync(orcaBin, envName, runJson, refresh, hostCtx.onWorktrees), fallbackMeta = { repos: wtFallback?.repos ?? [], hiddenPaths: wtFallback?.hiddenPaths ?? [], ambiguousNames: [], fromWorkspaceFallback: !0 };
-  return wtFallback && envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp }), fallbackMeta;
+  let wtFallback = await worktrees, fallbackMeta = { repos: wtFallback?.repos ?? [], hiddenPaths: wtFallback?.hiddenPaths ?? [], ambiguousNames: [], fromWorkspaceFallback: !0 };
+  return wtFallback && canStore() && envProjectSetupsCache.set(envName, { ...fallbackMeta, stamp }), fallbackMeta;
 }
 async function listWorktreeAgentsAsync(worktree = "current", orcaBin = resolveOrcaCliBin(), runJson = runOrcaJsonAsync) {
   try {
@@ -17110,7 +17295,7 @@ async function listWorktreeAgentsAsync(worktree = "current", orcaBin = resolveOr
 
 // src/apps/plugin/orca-env/commands.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 var MAX_POSIX_BATCH_ROOT_PATHS = 8, wrapWindowsHostApiCommand = (psScript) => {
   let cmd = `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(psScript, "utf16le").toString("base64")}`;
   return cmd.length <= MAX_WIN_ENCODED_CMD_CHARS ? cmd : null;
@@ -17230,7 +17415,7 @@ function buildPairedEnvSendCommands(args, isWindows, opts = {}) {
 `) && !inlineCmd.includes("\r") && Buffer.byteLength(inlineCmd, "utf8") <= POSIX_SEND_MAX_INLINE_BYTES)
     return [inlineCmd];
   let evalB64 = Buffer.from(`set -- ${shArgs}
-`, "utf8").toString("base64"), evalB64Len = evalB64.length, evalB64Sha = createHash7("sha256").update(evalB64, "utf8").digest("hex"), lines = [];
+`, "utf8").toString("base64"), evalB64Len = evalB64.length, evalB64Sha = createHash8("sha256").update(evalB64, "utf8").digest("hex"), lines = [];
   for (let off = 0; off < evalB64.length; off += POSIX_SEND_B64_CHUNK_CHARS) {
     let slice = evalB64.slice(off, off + POSIX_SEND_B64_CHUNK_CHARS);
     off === 0 ? lines.push(
@@ -17813,7 +17998,7 @@ async function runPanelStatusSession(envName, identity, args, wt, transport) {
     sweepOrphans: transport.sweepOrphans ?? !0
   });
   if (run.ok && !isSyncAborted(startEpoch)) {
-    let frame = extractMarkedCliJson(run.lines, { nonce, truncated: run.truncated });
+    let frame = extractMarkedCliJson(run.lines, { nonce, panelSession: !0, truncated: run.truncated });
     if (frame.ok) {
       let result = finalizeRemoteCliOutput(frame, () => {
       });
@@ -17845,7 +18030,11 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
     if (isSyncAborted(startEpoch)) return { ok: !1, output: null, error: `Plugin unloaded; cancelled remote command on ${envName}.` };
     let cmdLabel = args.slice(0, 2).join(" ") || "cli", panelStatus = isPanelStatus(args), [orcaBin, runJson] = [opts.orcaBin ?? resolveOrcaCliBin(), opts.runJson ?? runOrcaJsonAsync], directory = panelStatus && args[5] && opts.envId && forwardDirectory(opts.runtimeId);
     if (directory && opts.envId && opts.runtimeId && args[5]) {
-      let output = await readForwardedStatus(directory, {
+      let metrics, output = await readForwardedStatus(directory, {
+        onMetrics: (sample) => {
+          metrics = sample;
+        },
+        ...opts.watch ? { watch: opts.watch } : {},
         name: envName,
         envId: opts.envId,
         runtimeId: opts.runtimeId,
@@ -17861,13 +18050,14 @@ async function runCliOnPairedEnv(envName, args, opts = {}) {
           command: "status forward",
           transport: "forward",
           mode: "send",
+          ...metrics,
           stageMs: 0,
           readPolls: 0,
-          readMs: totalMs,
+          readMs: totalMs - queueMs,
           totalMs,
           spawns: 0,
           ok: !0
-        }), { ok: !0, output };
+        }), { ok: !0, output, forwarded: !0 };
       }
     }
     let observeStatus = (result) => {
@@ -18195,7 +18385,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
 
 // src/apps/plugin/orca-env/install-jump.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import { existsSync as existsSync18, readFileSync as readFileSync15 } from "node:fs";
 import { join as join21 } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -18251,7 +18441,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
       files[rel] = readFileSync15(abs, "utf8"), fileNames.push(rel);
     }
   let gz = gzipSync(Buffer.from(JSON.stringify({ installer: REMOTE_BUNDLED_INSTALLER_JS, files }), "utf8"), { level: 9 });
-  return { ok: !0, payload: { version: getRuntimePluginVersion(), sha256: createHash8("sha256").update(gz).digest("hex"), base64: gz.toString("base64"), fileNames } };
+  return { ok: !0, payload: { version: getRuntimePluginVersion(), sha256: createHash9("sha256").update(gz).digest("hex"), base64: gz.toString("base64"), fileNames } };
 }
 function buildCliInstallCommand(isWindows, expectedSha256) {
   let sha = expectedSha256.trim().toLowerCase();
@@ -19209,11 +19399,11 @@ import { dirname as dirname12, join as join23, resolve as resolve10 } from "node
 // src/adapters/fs/codex-hook-trust.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn3 } from "node:child_process";
-import { createHash as createHash9 } from "node:crypto";
+import { createHash as createHash10 } from "node:crypto";
 import { closeSync as closeSync3, existsSync as existsSync19, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync11 } from "node:fs";
 import { basename as basename5, delimiter, dirname as dirname11, isAbsolute as isAbsolute2, join as join22, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash9("sha256").update(identity).digest("hex")}`;
+var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash10("sha256").update(identity).digest("hex")}`;
 function canonicalCodexHooksJsonPath(hooksJsonPath) {
   try {
     return join22(realpathSync9(dirname11(hooksJsonPath)), basename5(hooksJsonPath));
@@ -19525,7 +19715,7 @@ async function grantCodexHookTrust(input) {
       let res = await session.request("config/batchWrite", {
         edits: [{ keyPath: "hooks.state", value: Object.fromEntries(toSend.map((e) => [e.key, { trusted_hash: e.hash }])), mergeStrategy: "upsert" }],
         reloadUserConfig: !0
-      }), relisted = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h])), { matched: confirmed, disabled: reDisabled, unresolved } = classify(relisted, (h) => h?.enabled === !1, (h, hash) => !!(h && h.currentHash === hash && h.trustStatus === "trusted"));
+      }), relisted = new Map((await listHooks(session, input.codexHome)).map((h) => [h.key, h])), { matched: confirmed, disabled: reDisabled, unresolved } = classify(relisted, (h) => h?.enabled === !1, (h, hash2) => !!(h && h.currentHash === hash2 && h.trustStatus === "trusted"));
       return {
         state: unresolved.length === 0 ? "granted" : "unconfirmed",
         ...unresolved.length > 0 ? { reason: "Some hooks were not trusted on re-check" } : {},
@@ -19545,7 +19735,7 @@ async function grantCodexHookTrust(input) {
       state = parseCodexHookTrustState(readFileSync16(configPath, "utf8"));
     } catch {
     }
-    let { matched: persistedOnly, disabled, unresolved } = classify(state, (st) => st?.enabled === !1, (st, hash) => st?.trustedHash === hash);
+    let { matched: persistedOnly, disabled, unresolved } = classify(state, (st) => st?.enabled === !1, (st, hash2) => st?.trustedHash === hash2);
     return { state: "unconfirmed", reason: msg, configPath, confirmed: [], disabled, unresolved, persistedOnly };
   } finally {
     session.close();
@@ -21214,6 +21404,19 @@ function createHostHelpers(ctx) {
     onWorktrees: (envName, worktrees) => {
       ctx.deps.remoteOps?.onWorktrees?.(envName, worktrees), ctx.wtIdx.recordPairedWorktrees(toHostKey(`env:${envName}`), worktrees);
     },
+    watch: (name, root) => {
+      let host = toHostKey(`env:${name}`), current = () => !ctx.state.workerDisposed && ctx.state.activeHostId === host && (ctx.selectedRepoByHost.get(host) ?? ctx.activeWorkspaceByHost.get(host) ?? root) === root;
+      if (current())
+        return () => {
+          if (!current()) return;
+          ctx.hostBackoff.delete(host);
+          let cached = ctx.goodHostSnap.get(host);
+          cached && ctx.goodHostSnap.set(host, { snap: cached.snap });
+          for (let [key, entry] of ctx.goodRepoSnap)
+            key.startsWith(host + "\0") && ctx.goodRepoSnap.set(key, { snap: entry.snap });
+          ctx.storage.logDiag({ level: "info", event: "status.changed", hostId: host, detail: "transport=forward" }), ctx.orca.panels.post("v1.status.changed", { hostId: host });
+        };
+    },
     onExecDiag: (diag) => {
       ctx.deps.remoteOps?.onExecDiag?.(diag);
       let diagHostId = toHostKey(`env:${diag.envName}`);
@@ -21222,10 +21425,10 @@ function createHostHelpers(ctx) {
         event: "remote.exec",
         hostId: diagHostId,
         durationMs: diag.totalMs,
-        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
+        detail: `cmd=${diag.command} transport=${diag.transport} mode=${diag.mode} queueMs=${diag.queueMs ?? 0} stageMs=${diag.stageMs} readPolls=${diag.readPolls} readMs=${diag.readMs} spawns=${diag.spawns}${diag.bytes === void 0 ? "" : ` bytes=${diag.bytes} computeMs=${diag.computeMs} delta=${diag.delta}`} ok=${diag.ok}${diag.error ? ` err=${diag.error}` : ""}`
       });
     }
-  }, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), discoverHostEntries = async (force = !1, logErr = !1) => {
+  }, remoteOpsFor = (locale) => ({ ...effectiveRemoteOps, locale }), discovering, fetchHostEntries = async (force = !1, logErr = !1) => {
     try {
       let { hosts } = await ctx.discoverHostsFn({ force });
       ctx.state.cachedHostEntries = hosts, hosts.length > 0 && ctx.knownHostEntryByKey.clear();
@@ -21238,6 +21441,14 @@ function createHostHelpers(ctx) {
     } catch (err) {
       return logErr && ctx.storage.logDiag({ level: "warn", event: "hosts.discover", hostId: "local", detail: errText(err) }), [];
     }
+  }, discoverHostEntries = (force = !1, logErr = !1) => {
+    if (!force && discovering) return discovering;
+    let pending = fetchHostEntries(force, logErr);
+    discovering = pending;
+    let clear = () => {
+      discovering === pending && (discovering = void 0);
+    };
+    return pending.then(clear, clear), pending;
   }, loadHostsWithEntries = async (force = !1) => {
     let entries = await discoverHostEntries(force, !0);
     return { hosts: buildHostOptions(entries, ctx.state.activeHostId, ctx.state.currentLocale), entries };
@@ -21506,6 +21717,15 @@ function createSnapshotHelpers(ctx) {
       repoRoot,
       activeWorkspaceRepo,
       knownCliVersion: knownCliVersionFor(targetHost),
+      ...req.previewId !== void 0 && req.repoRoot ? { onPreview: (preview) => {
+        !isLatest() || ctx.state.workerDisposed || ctx.state.activeHostId !== targetHost || ctx.selectedRepoByHost.get(targetHost) !== preview.repoRoot || (ctx.storage.logDiag({
+          level: "info",
+          event: "snapshot.preview",
+          hostId: targetHost,
+          durationMs: ctx.nowFn() - startedAt,
+          detail: `seq=${fetchSeq} transport=forward`
+        }), ctx.orca.panels.post("v1.snapshot.preview", { id: req.previewId, preview }));
+      } } : {},
       cachedActiveWorkspacePolicy,
       onActiveWorkspacePolicy: (wsRepo, pol) => {
         ctx.storage.isRepoFamilyWriteInFlight(targetHost, wsRepo) || ctx.storage.storeScopedPolicyCache(targetHost, "repo", wsRepo, pol, !1);
@@ -21897,6 +22117,7 @@ function createStorageHelpers(ctx) {
   }, setActiveHost = (hostId, repoRoot) => {
     let targetHost = ctx.resolveTargetHost(hostId);
     if (hostId !== void 0 && (ctx.state.activeHostExplicitlySet = !0), targetHost !== ctx.state.activeHostId) {
+      stopStatusWatch();
       let prevHost = ctx.state.activeHostId;
       ctx.state.activeHostId = targetHost, ctx.pendingRemoteBgRefreshHosts.delete(prevHost);
       let prevTimer = ctx.remoteBgRefreshTimers.get(prevHost);
