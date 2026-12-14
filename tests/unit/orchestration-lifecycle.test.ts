@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildCheckMessagesArgs,
   buildWorkerReleaseArgs,
@@ -877,6 +877,8 @@ describe("orchestration lifecycle & prompt loading", () => {
           }
           if (mode === "tamper") {
             writeFileSync(join(repo, "tamper.txt"), "dirty\n", "utf8");
+          } else {
+            vi.setSystemTime(Date.now() + 301);
           }
           return {
             ok: true,
@@ -895,22 +897,27 @@ describe("orchestration lifecycle & prompt loading", () => {
         checkMessages: async () => ({ ok: true, messages: [] }),
       };
 
-      const res = await dispatchCli(
-        ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.005", "--json"],
-        {
-          cwd: repo,
-          v1DbPath: dbPath,
-          stateDir,
-          pollIntervalMs: 5,
-          orca: fakeOrca,
-          env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_coord" },
-        },
-      );
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const res = await dispatchCli(
+          ["review", "--base", "main", "--from", "term_coord", "--timeout", "0.005", "--json"],
+          {
+            cwd: repo,
+            v1DbPath: dbPath,
+            stateDir,
+            pollIntervalMs: 5,
+            orca: fakeOrca,
+            env: { ...process.env, ORCA_TERMINAL_HANDLE: "term_coord" },
+          },
+        );
 
-      expect(attempt).toBe(2);
-      expect(res.exitCode).toBe(mode === "tamper" ? 5 : 10);
-      expect(res.output.error?.code).toBe(mode === "tamper" ? "WORKTREE_TAMPERED" : "REVIEW_TIMEOUT");
-      expect(stopCalls).toEqual(["ctx_retry"]);
+        expect(attempt).toBe(2);
+        expect(res.exitCode).toBe(mode === "tamper" ? 5 : 10);
+        expect(res.output.error?.code).toBe(mode === "tamper" ? "WORKTREE_TAMPERED" : "REVIEW_TIMEOUT");
+        expect(stopCalls).toEqual(["ctx_retry"]);
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
