@@ -109,13 +109,19 @@ export function decideFailedReleaseCiAction(input: {
 }
 
 export function rerunFailedWorkflowRun(
-  input: { readonly repo: string; readonly runId: number },
-  runGh: (args: readonly string[]) => void = (args) => {
-    execFileSync("gh", [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  input: { readonly repo: string; readonly runId: number; readonly token?: string | undefined },
+  runGh: (args: readonly string[], env?: NodeJS.ProcessEnv) => void = (args, env) => {
+    execFileSync("gh", [...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(env ? { env } : {}),
+    });
   },
 ): "requested" | "already_running" {
   try {
-    runGh(["run", "rerun", String(input.runId), "--failed", "--repo", input.repo]);
+    const token = input.token?.trim();
+    const env = token ? { ...process.env, GH_TOKEN: token } : undefined;
+    runGh(["run", "rerun", String(input.runId), "--failed", "--repo", input.repo], env);
     return "requested";
   } catch (err) {
     const msg = `${err instanceof Error ? err.message : String(err)} ${typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : ""}`;
@@ -124,6 +130,86 @@ export function rerunFailedWorkflowRun(
     }
     throw err;
   }
+}
+
+export interface HandleFailedReleaseCiResult {
+  readonly exitCode: 0 | 1;
+  readonly outcome: "wait" | "rerun_requested" | "already_running" | "exhausted" | "fail_non_ci" | "error";
+  readonly reason: string;
+  readonly runId?: number;
+  readonly error?: string;
+}
+
+export function handleFailedReleaseCiCheck(
+  input: {
+    readonly repo: string;
+    readonly prNumber: number;
+    readonly headRefOid: string;
+    readonly eventName?: string | undefined;
+    readonly rerunToken?: string | undefined;
+    readonly maxAttempts?: number | undefined;
+  },
+  deps: {
+    readonly listCiRuns: () => readonly ReleaseWorkflowRunSummary[];
+    readonly rerunFailed?: (opts: { readonly repo: string; readonly runId: number; readonly token?: string | undefined }) => "requested" | "already_running";
+  },
+): HandleFailedReleaseCiResult {
+  const isSchedule = (input.eventName ?? "").trim().toLowerCase() === "schedule";
+  const rerunFn = deps.rerunFailed ?? rerunFailedWorkflowRun;
+  let runs: readonly ReleaseWorkflowRunSummary[];
+  try {
+    runs = deps.listCiRuns();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      exitCode: isSchedule ? 0 : 1,
+      outcome: "error",
+      reason: `Failed to inspect ci.yml runs for Release PR #${input.prNumber} (${input.headRefOid.slice(0, 7)}): ${msg}`,
+      error: msg,
+    };
+  }
+  const retryDecision = decideFailedReleaseCiAction({
+    runs,
+    headRefOid: input.headRefOid,
+    maxAttempts: input.maxAttempts,
+    eventName: input.eventName,
+  });
+  if (retryDecision.action === "wait") {
+    return { exitCode: 0, outcome: "wait", reason: retryDecision.reason };
+  }
+  if (retryDecision.action === "rerun_failed") {
+    try {
+      const rerunStatus = rerunFn({ repo: input.repo, runId: retryDecision.runId, token: input.rerunToken });
+      return {
+        exitCode: 0,
+        outcome: rerunStatus === "requested" ? "rerun_requested" : "already_running",
+        runId: retryDecision.runId,
+        reason: retryDecision.reason,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        exitCode: isSchedule ? 0 : 1,
+        outcome: "error",
+        runId: retryDecision.runId,
+        reason: `Failed to rerun ci.yml run ${retryDecision.runId} for Release PR #${input.prNumber}: ${msg}`,
+        error: msg,
+      };
+    }
+  }
+  if (retryDecision.action === "exhausted") {
+    return {
+      exitCode: retryDecision.failWorkflow ? 1 : 0,
+      outcome: "exhausted",
+      runId: retryDecision.runId,
+      reason: retryDecision.reason,
+    };
+  }
+  return {
+    exitCode: retryDecision.failWorkflow ? 1 : 0,
+    outcome: "fail_non_ci",
+    reason: retryDecision.reason,
+  };
 }
 
 export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
@@ -507,25 +593,28 @@ if (isMain) {
   } else {
     writeGithubOutput("merged", "false");
     if (decision.code === "CHECK_FAILED" && pr && repo) {
-      const ciRunsRes = ghJson<{ workflow_runs?: readonly ReleaseWorkflowRunSummary[] }>([
-        "api",
-        `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${pr.headRefOid}&per_page=10`,
-      ]);
-      const retryDecision = decideFailedReleaseCiAction({
-        runs: ciRunsRes.workflow_runs ?? [],
-        headRefOid: pr.headRefOid,
-        eventName: process.env["GITHUB_EVENT_NAME"],
-      });
-      console.log(JSON.stringify({ releaseRetry: retryDecision }));
-      if (retryDecision.action === "rerun_failed") {
-        const rerunStatus = rerunFailedWorkflowRun({ repo, runId: retryDecision.runId });
-        console.log(JSON.stringify({ rerunStatus, runId: retryDecision.runId }));
-      } else if (
-        (retryDecision.action === "exhausted" || retryDecision.action === "fail_non_ci")
-        && retryDecision.failWorkflow
-      ) {
-        console.error(`Release PR #${pr.number} is blocked by failed CI: ${retryDecision.reason}`);
-        process.exit(1);
+      const retryResult = handleFailedReleaseCiCheck(
+        {
+          repo,
+          prNumber: pr.number,
+          headRefOid: pr.headRefOid,
+          eventName: process.env["GITHUB_EVENT_NAME"],
+          rerunToken: process.env["ACTIONS_RERUN_TOKEN"],
+        },
+        {
+          listCiRuns: () => {
+            const ciRunsRes = ghJson<{ workflow_runs?: readonly ReleaseWorkflowRunSummary[] }>([
+              "api",
+              `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${pr.headRefOid}&per_page=10`,
+            ]);
+            return ciRunsRes.workflow_runs ?? [];
+          },
+        },
+      );
+      console.log(JSON.stringify({ releaseRetry: retryResult }));
+      if (retryResult.exitCode !== 0) {
+        console.error(`Release PR #${pr.number} is blocked by failed CI: ${retryResult.reason}`);
+        process.exit(retryResult.exitCode);
       }
     }
   }

@@ -82,6 +82,7 @@ jobs:
         id: window
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
+          ACTIONS_RERUN_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HAS_RELEASE_PAT: ${{ secrets.RELEASE_PAT != '' }}
           RELEASE_QUIET_MINUTES: ${{ vars.RELEASE_QUIET_MINUTES || '20' }}
         run: |

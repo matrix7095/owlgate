@@ -15,6 +15,7 @@ import {
   decideFailedReleaseCiAction,
   DEFAULT_REQUIRED_CHECKS,
   evaluateQuietWindowMerge,
+  handleFailedReleaseCiCheck,
   rerunFailedWorkflowRun,
   type QuietWindowInput,
   type ReleasePullRequestInfo,
@@ -314,6 +315,65 @@ describe("evaluateQuietWindowMerge", () => {
         throw new Error("HTTP 403: workflow run is already in progress and cannot be rerun");
       }),
     ).toBe("already_running");
+
+    const envSeen: Array<string | undefined> = [];
+    expect(
+      rerunFailedWorkflowRun({ repo: "matrix7095/owlgate", runId: 100, token: "ghs_actions_write" }, (_args, env) => {
+        envSeen.push(env?.["GH_TOKEN"]);
+      }),
+    ).toBe("requested");
+    expect(envSeen).toEqual(["ghs_actions_write"]);
+
+    const attempt1Runs = [{ id: 100, head_sha: sha, status: "completed", conclusion: "failure", run_attempt: 1 }];
+    const deny403 = () => {
+      throw new Error("HTTP 403: Resource not accessible by personal access token");
+    };
+    const sched1 = handleFailedReleaseCiCheck(
+      { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "schedule" },
+      { listCiRuns: () => attempt1Runs, rerunFailed: deny403 },
+    );
+    const sched2 = handleFailedReleaseCiCheck(
+      { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "schedule" },
+      { listCiRuns: () => attempt1Runs, rerunFailed: deny403 },
+    );
+    expect(sched1).toMatchObject({ exitCode: 0, outcome: "error", runId: 100 });
+    expect(sched2).toMatchObject({ exitCode: 0, outcome: "error", runId: 100 });
+    expect(sched1.reason).toContain("403");
+
+    expect(
+      handleFailedReleaseCiCheck(
+        { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "workflow_run" },
+        { listCiRuns: () => attempt1Runs, rerunFailed: deny403 },
+      ),
+    ).toMatchObject({ exitCode: 1, outcome: "error", runId: 100 });
+
+    expect(
+      handleFailedReleaseCiCheck(
+        { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "workflow_dispatch" },
+        { listCiRuns: () => { throw new Error("HTTP 403: API lookup denied"); } },
+      ),
+    ).toMatchObject({ exitCode: 1, outcome: "error" });
+
+    expect(
+      handleFailedReleaseCiCheck(
+        { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "schedule" },
+        { listCiRuns: () => { throw new Error("HTTP 403: API lookup denied"); } },
+      ),
+    ).toMatchObject({ exitCode: 0, outcome: "error" });
+
+    expect(
+      handleFailedReleaseCiCheck(
+        { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "workflow_run" },
+        { listCiRuns: () => attempt1Runs, rerunFailed: () => "requested" },
+      ),
+    ).toMatchObject({ exitCode: 0, outcome: "rerun_requested", runId: 100 });
+
+    expect(
+      handleFailedReleaseCiCheck(
+        { repo: "matrix7095/owlgate", prNumber: 208, headRefOid: sha, eventName: "workflow_run" },
+        { listCiRuns: () => attempt1Runs, rerunFailed: () => "already_running" },
+      ),
+    ).toMatchObject({ exitCode: 0, outcome: "already_running", runId: 100 });
   });
 
   it("clones git repo templates with nested read-only .git/objects via copyDirectoryRecursiveSync", () => {
@@ -378,6 +438,7 @@ describe("release workflow wiring", () => {
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'failure'");
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'timed_out'");
     expect(autoMergeDoc.jobs?.["auto-merge-release"]?.if).toContain("conclusion == 'cancelled'");
+    expect(autoMergeYml).toContain("ACTIONS_RERUN_TOKEN: ${{ secrets.GITHUB_TOKEN }}");
 
     const ciDoc = YAML.parse(ciYml) as {
       jobs?: {
