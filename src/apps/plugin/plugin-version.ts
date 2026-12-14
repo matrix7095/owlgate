@@ -1,2 +1,2 @@
-export const DEFAULT_RELEASE_TAG = "v4.3.2";
+export const DEFAULT_RELEASE_TAG = "v4.3.3";
 export const PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");

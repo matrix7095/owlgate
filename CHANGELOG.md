@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.3.3
+
+### Patch Changes
+
+- a980509: Show delegation status and live remaining time in the Orca status bar (with quiet-window schedule cues when online), keeping worktree gate summaries in the hover tooltip.
+
 ## 4.3.2
 
 ### Patch Changes
