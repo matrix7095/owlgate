@@ -238,6 +238,11 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
   const rawReasonParams = isPlainObj(raw["reasonParams"])
     ? Object.fromEntries(Object.entries(raw["reasonParams"]).filter(([, v]) => typeof v === "string" || typeof v === "number")) as Record<string, string | number>
     : null;
+  const rawQw = isPlainObj(raw["quietWindow"]) ? raw["quietWindow"] : null;
+  const qwStart = rawQw ? asStr(rawQw["start"]) : null;
+  const qwEnd = rawQw ? asStr(rawQw["end"]) : null;
+  const qwTz = rawQw ? asStr(rawQw["timezone"]) : null;
+  const quietWindow = qwStart && qwEnd && qwTz ? { start: qwStart, end: qwEnd, timezone: qwTz } : null;
   return {
     presence,
     route,
@@ -248,6 +253,7 @@ function mapRemoteDelegation(raw: unknown): DelegationSnapshotView | null {
     activeLease,
     remainingLeaseMs: asNumOrNull(raw["remainingLeaseMs"]),
     remainingBudget: asNumOrNull(raw["remainingBudget"]),
+    ...(quietWindow ? { quietWindow } : {}),
     scriptProbe,
     pendingDecisions,
   };

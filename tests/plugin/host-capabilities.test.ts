@@ -169,7 +169,7 @@ describe("host-capabilities pure helpers", () => {
     expect(supportsHostApiMinor({ major: 2, minor: 0 }, 10)).toBe(true);
   });
 
-  it("maps snapshot states to statusBar.update payloads with design-system tones and strict priority", () => {
+  it("maps snapshot states to statusBar.update payloads with delegation priority and tooltip gate summaries", () => {
     expect(deriveStatusBarUpdate(null)).toEqual({
       id: "owlgate",
       icon: "gauge",
@@ -221,85 +221,67 @@ describe("host-capabilities pure helpers", () => {
           pipelines: [makePipe("/repo/a", "human"), makePipe("/repo/b", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · Human", tone: "danger" });
+    ).toMatchObject({
+      text: "OwlGate · Paused",
+      tone: "warning",
+      tooltip: expect.stringContaining("1 running · 1 human"),
+    });
+
     expect(
       deriveStatusBarUpdate(
         makeSnap({
           pipelines: [makePipe("/repo/a", "human"), makePipe("/repo/b", "human")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · 2 Human", tone: "danger" });
+    ).toMatchObject({
+      text: "OwlGate · Online",
+      tone: "neutral",
+      tooltip: expect.stringContaining("2 human"),
+    });
 
     expect(
       deriveStatusBarUpdate(
         makeSnap({
-          paused: true,
           presence: "resting",
           pipelines: [makePipe("/repo/a", "running")],
         }),
       ),
-    ).toMatchObject({ text: "OwlGate · Running · Delegated", tone: "neutral" });
-    expect(
-      deriveStatusBarUpdate(
-        makeSnap({
-          pipelines: [makePipe("/repo/a", "running"), makePipe("/repo/b", "running")],
-        }),
-      ),
-    ).toMatchObject({ text: "OwlGate · 2 running", tone: "neutral" });
-
-    const mkStep = (kind: string, role: "oracle" | "reviewer", round: number, durationMs: number | null) => ({
-      key: `${kind}#${round}`, caseId: `${kind}-1`, role, kind, label: kind, round,
-      agent: "claude", model: "claude-opus", effort: "high", family: "anthropic",
-      startedAt: "2026-12-09T00:00:00.000Z", endedAt: null, durationMs, tokens: null,
-      verdict: "running" as const, conclusion: "RUNNING", summary: null,
-      trigger: { kind: "manual", ruleIndex: null, reason: "", headSha: null },
-      findings: [], raised: [], resolved: [], resolvedCount: 0, rulings: [], sessionId: null, terminalHandle: null,
-      sessionAlive: true, sessionResumable: false,
-    });
-    expect(
-      deriveStatusBarUpdate(
-        makeSnap({
-          pipelines: [{ ...makePipe("/repo/handfish", "running"), steps: [mkStep("plan", "oracle", 1, 18_000)] }],
-        }),
-      ),
     ).toMatchObject({
-      text: "OwlGate · Planning",
-      tone: "neutral",
-      tooltip: expect.stringContaining("handfish · Planning · 18s"),
-    });
-    expect(
-      deriveStatusBarUpdate(
-        makeSnap({
-          presence: "resting",
-          pipelines: [
-            { ...makePipe("/repo/api-auth", "running"), steps: [mkStep("plan", "oracle", 1, 24_000)] },
-            { ...makePipe("/repo/handfish", "running"), steps: [mkStep("review", "reviewer", 2, 72_000)] },
-          ],
-        }),
-        "/repo/handfish",
-      ),
-    ).toMatchObject({
-      text: "OwlGate · Reviewing R2 (+1) · Delegated",
-      tone: "neutral",
-      tooltip: expect.stringContaining("Delegated"),
+      text: "OwlGate · Delegated",
+      tone: "success",
+      tooltip: expect.stringContaining("1 running"),
     });
 
     expect(
       deriveStatusBarUpdate(
         makeSnap({
           presence: "resting",
-          pipelines: [
-            { ...makePipe("/repo/api-auth", "running"), steps: [mkStep("plan", "oracle", 1, 24_000)] },
-            { ...makePipe("/repo/handfish", "running"), steps: [mkStep("review", "reviewer", 2, 72_000)] },
-          ],
+          refreshedAt: "2026-12-09T00:00:00.000Z",
+          delegation: {
+            presence: "resting",
+            route: "lease",
+            enabled: true,
+            activeLease: {
+              leaseId: "lease-1",
+              scopeType: "global",
+              repo: null,
+              maxDecisions: 5,
+              usedDecisions: 1,
+              grantedAt: "2026-12-09T00:00:00.000Z",
+              expiresAt: "2026-12-09T02:30:00.000Z",
+            },
+            remainingLeaseMs: 2.5 * 3_600_000,
+            remainingBudget: 4,
+          },
+          pipelines: [makePipe("/repo/handfish", "running")],
         }),
         "/repo/handfish",
         "zh-CN",
       ),
     ).toMatchObject({
-      text: m.statusbar_running_primary_plus({ stage: m.statusbar_stage_review({ round: 2 }, { locale: "zh-CN" }), extra: 1, resting: m.statusbar_resting_pill({}, { locale: "zh-CN" }) }, { locale: "zh-CN" }),
-      tone: "neutral",
-      tooltip: expect.stringContaining(m.statusbar_resting_suffix({}, { locale: "zh-CN" }).replace(/^\s*·\s*/, "").trim()),
+      text: m.statusbar_delegated_rem({ rem: "2h30m" }, { locale: "zh-CN" }),
+      tone: "success",
+      tooltip: expect.stringContaining("租约剩余 4/5 次"),
     });
 
     expect(
@@ -308,10 +290,10 @@ describe("host-capabilities pure helpers", () => {
 
     expect(
       deriveStatusBarUpdate(makeSnap({ presence: "resting" })),
-    ).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
+    ).toMatchObject({ text: "OwlGate · Delegated", tone: "success" });
 
     expect(deriveStatusBarUpdate(makeSnap())).toMatchObject({
-      text: "OwlGate",
+      text: "OwlGate · Online",
       tone: "neutral",
     });
   });
@@ -360,7 +342,7 @@ describe("worker Host API 1.10 integrations", () => {
 
       const statusCalls = () => mock.hostCalls.filter((c) => c.method === "statusBar.update");
       expect(statusCalls().length).toBeGreaterThanOrEqual(1);
-      expect(statusCalls().at(-1)?.params).toMatchObject({ id: "owlgate", text: "OwlGate", tone: "neutral" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ id: "owlgate", text: "OwlGate · Online", tone: "neutral" });
 
       const countBefore = statusCalls().length;
       await mock.handlers.get("v1.snapshot")!({ hostId: "local", repoRoot: tmpDir, force: true });
@@ -373,7 +355,7 @@ describe("worker Host API 1.10 integrations", () => {
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Paused", tone: "warning" });
 
       await mock.handlers.get("v1.pause.set")!({ hostId: "local", paused: false });
-      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Delegated", tone: "neutral" });
+      expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate · Delegated · 2h", tone: "success" });
 
       await mock.handlers.get("v1.activeHost.set")!({ hostId: "env:Gcp" });
       expect(statusCalls().at(-1)?.params).toMatchObject({ text: "OwlGate", tone: "neutral" });
@@ -853,7 +835,7 @@ describe("worker Host API 1.10 integrations", () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
       const lastSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
-      expect(lastSb).toMatchObject({ text: "OwlGate · Reviewing R2 · Delegated", tone: "neutral" });
+      expect(lastSb).toMatchObject({ text: "OwlGate · Delegated", tone: "success", tooltip: expect.stringContaining("1 running") });
 
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
@@ -944,7 +926,11 @@ describe("worker Host API 1.10 integrations", () => {
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "working", sessionId: "s1", terminalId: "t1" });
       await vi.advanceTimersByTimeAsync(600);
       expect(runRemote).toHaveBeenCalledTimes(1);
-      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · Reviewing R2" });
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({
+        text: "OwlGate · Online",
+        tone: "neutral",
+        tooltip: expect.stringContaining("1 running"),
+      });
 
       remoteStage = "idle";
       await vi.advanceTimersByTimeAsync(2_000);
@@ -954,7 +940,9 @@ describe("worker Host API 1.10 integrations", () => {
 
       await vi.advanceTimersByTimeAsync(3_000);
       expect(runRemote).toHaveBeenCalledTimes(2);
-      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate" });
+      const idleSb = mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params;
+      expect(idleSb).toMatchObject({ text: "OwlGate · Online", tone: "neutral" });
+      expect(String(idleSb?.["tooltip"] ?? "")).not.toContain("Gates:");
 
       await vi.advanceTimersByTimeAsync(6_000);
       remoteStage = "running";
@@ -971,7 +959,11 @@ describe("worker Host API 1.10 integrations", () => {
       releaseBlockedFetch!();
       await vi.advanceTimersByTimeAsync(5_500);
       expect(runRemote).toHaveBeenCalledTimes(4);
-      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({ text: "OwlGate · Human" });
+      expect(mock.hostCalls.filter((c) => c.method === "statusBar.update").at(-1)?.params).toMatchObject({
+        text: "OwlGate · Online",
+        tone: "neutral",
+        tooltip: expect.stringContaining("1 human"),
+      });
 
       mock.events.get("agent.status.changed")!({ workspaceId: "ws::gcp", state: "done", sessionId: "s2", terminalId: "t2" });
       await vi.advanceTimersByTimeAsync(600);

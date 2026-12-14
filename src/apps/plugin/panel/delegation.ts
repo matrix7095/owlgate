@@ -1,4 +1,4 @@
-import { isValidIanaTimezone } from "../../../kernel/delegation.js";
+import { formatCompactRemainingMs, isValidIanaTimezone } from "../../../kernel/delegation.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import type {
   DelegationSnapshotView,
@@ -271,14 +271,7 @@ export function formatDelegationSectionSummary(
   return parts.join(" · ");
 }
 
-export function formatRemainingLeaseMs(ms: number | null | undefined): string {
-  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
-  const totalMinutes = Math.max(1, Math.ceil(ms / 60_000));
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins === 0 ? `${hours}h` : `${hours}h${String(mins).padStart(2, "0")}m`;
-}
+export const formatRemainingLeaseMs = formatCompactRemainingMs;
 
 export interface CompensationSummaryView {
   readonly kind: string;

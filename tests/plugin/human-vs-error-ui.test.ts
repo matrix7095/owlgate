@@ -48,31 +48,31 @@ describe("human vs error UI separation across status bar, panel scopes, and head
   const baseScenarios = loadPanelCheckScenarios();
   const baseHostSnap = baseScenarios["timeline_host"]!.requests!["v1.snapshot"] as V1PanelSnapshot;
 
-  it("reports Error instead of Human in status bar when only errored worktrees exist, and reports both when mixed", () => {
+  it("keeps status bar calm on delegation state while separating Error and Human counts in tooltip", () => {
     const errPipe1 = mkPipeline("/repo/pollock-2", "human", [mkStep({ key: "rev-1#1", caseId: "rev-1", verdict: "error" })]);
     const errPipe2 = mkPipeline("/repo/aspidochelone", "human", [mkStep({ key: "rev-2#1", caseId: "rev-2", verdict: "error" })]);
     const humanPipe = mkPipeline("/repo/krill", "human", [mkStep({ key: "rev-3#3", caseId: "rev-3", round: 3, verdict: "human" })]);
 
     const oneErrZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1] }, null, "zh-CN");
-    expect(oneErrZh).toMatchObject({ text: "OwlGate · 出错", tone: "danger" });
-    expect(oneErrZh.tooltip).toContain("1 个 worktree 运行出错");
+    expect(oneErrZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(oneErrZh.tooltip).toContain("1 出错");
     expect(oneErrZh.tooltip).not.toContain("需人工");
 
     const twoErrZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1, errPipe2] }, null, "zh-CN");
-    expect(twoErrZh).toMatchObject({ text: "OwlGate · 2 出错", tone: "danger" });
-    expect(twoErrZh.tooltip).toContain("2 个 worktree 运行出错");
+    expect(twoErrZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(twoErrZh.tooltip).toContain("2 出错");
 
     const twoErrEn = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [errPipe1, errPipe2] }, null, "en");
-    expect(twoErrEn).toMatchObject({ text: "OwlGate · 2 Error", tone: "danger" });
-    expect(twoErrEn.tooltip).toContain("2 worktree(s) errored");
+    expect(twoErrEn).toMatchObject({ text: "OwlGate · Online · next 23:00", tone: "neutral" });
+    expect(twoErrEn.tooltip).toContain("2 error");
 
     const mixedZh = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [humanPipe, errPipe1] }, null, "zh-CN");
-    expect(mixedZh).toMatchObject({ text: "OwlGate · 需人工", tone: "danger" });
-    expect(mixedZh.tooltip).toContain("1 个 worktree 需人工处理，1 个运行出错");
+    expect(mixedZh).toMatchObject({ text: "OwlGate · 在线 · 23:00 托管", tone: "neutral" });
+    expect(mixedZh.tooltip).toContain("1 需人工 · 1 出错");
 
     const mixedEn = deriveStatusBarUpdate({ ...baseHostSnap, pipelines: [humanPipe, errPipe1] }, null, "en");
-    expect(mixedEn).toMatchObject({ text: "OwlGate · Human", tone: "danger" });
-    expect(mixedEn.tooltip).toContain("1 worktree(s) need human attention, 1 errored");
+    expect(mixedEn).toMatchObject({ text: "OwlGate · Online · next 23:00", tone: "neutral" });
+    expect(mixedEn.tooltip).toContain("1 human · 1 error");
   });
 
   it("keeps worktree header and brief summary aligned for oracle-error-behind-review and superseded duplicate errors", () => {

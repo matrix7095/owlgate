@@ -95,6 +95,7 @@ export interface WorkerMutableState {
   diagFlushTimer: ReturnType<typeof setTimeout> | null;
   agentStatusTimer: ReturnType<typeof setTimeout> | null;
   wsIndexRefreshTimer: ReturnType<typeof setTimeout> | null;
+  statusBarTickTimer: ReturnType<typeof setTimeout> | null;
   localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[]; readonly fromModelCatalog: boolean } | null;
   cacheHydratePromise: Promise<void> | null;
   latestRemoteVersion: string | null;
