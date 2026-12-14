@@ -31,8 +31,8 @@ import { failReview, FIX_BLOCKERS, reviewProgress, SKIP_ESCAPE_COMMAND, withSkip
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
-  resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, listAvailableModels, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
-  makeRoundRecord, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveOrcaPort, resolvePolicyDiffForRange,
+  discoverAvailableModels, resolveApprovedPlanPath, hashPromptTemplate, isWorkerHandleAlive, isWorktreeTampered, loadPolicyForRef, loadReviewerPromptTemplate, makeCaseRecord,
+  makeRoundRecord, parseTimeoutFlag, resolveAuthor, resolveForgeSafe, resolveModelCatalogStateDir, resolveOrcaPort, resolvePolicyDiffForRange,
   resolveReviewBaseDetails, runWorkerSessionLoop, teardownAndDrainWorker, teardownWorker, tryResolveRepoContext, writeCommitStatusSafe,
 } from "./review-helpers.js";
 
@@ -258,7 +258,10 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const store = ensureRecoveredStore();
     if (latestBranchCase?.status === "block" && !reusableCase) await closeCaseTerminals(store, orca, latestBranchCase.caseId);
     progress(`Checking models for ${changedPaths.length} changed file(s) at ${headSha.slice(0, 7)}`);
-    const [available, { authorAgent, authorFamily }] = await Promise.all([listAvailableModels(orca), resolveAuthor({ ...ctx, orca }, explicitFrom)]);
+    const [discovery, { authorAgent, authorFamily }] = await Promise.all([
+      discoverAvailableModels(orca, { stateDir: resolveModelCatalogStateDir(ctx), supportedOnly: !isFake }),
+      resolveAuthor({ ...ctx, orca }, explicitFrom),
+    ]);
     const lastRound = reusableCase ? (store.listRounds(reusableCase.caseId).at(-1) ?? null) : null;
     const prevTerminalHandle = lastRound?.terminalHandle ?? null;
     const reviewerAlive = prevTerminalHandle ? await isWorkerHandleAlive(orca, prevTerminalHandle) : false;
@@ -273,12 +276,14 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       return busy;
     };
     const decideWithBusy = (busyAgents: ReadonlySet<string>) => decide(policy, {
-      event: "manual", changedFiles, risk: risk.tier, authorAgent, authorFamily, available,
+      event: "manual", changedFiles, risk: risk.tier, authorAgent, authorFamily, available: discovery.available,
+      unavailableAgents: discovery.unavailableAgents,
       reviewState: reusableCase ? { round: reusableCase.round, reviewerAlive, totalTokens: null, agent: lastRound?.agent ?? null, model: lastRound?.model ?? null } : null,
       busyAgents, extraGeneratedPaths: trustedGeneratedPaths,
     }, glob);
     let decision = decideWithBusy(getBusyAgents());
     if (decision.action === "no_model" || decision.action !== "review") return failReview("NO_AVAILABLE_MODEL", decision.reason, 4, { role: decision.action === "no_model" ? decision.role : "reviewer" });
+    if (decision.pick.catalogNote) progress(decision.pick.catalogNote);
     const forge = await getForge();
 
     const allReusable = reusableCase ? store.listFindings(reusableCase.caseId) : [];
