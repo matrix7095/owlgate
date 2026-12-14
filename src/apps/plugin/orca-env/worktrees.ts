@@ -3,6 +3,7 @@ import type { OrcaWorktreeAgent } from "../../../ports/orca.js";
 import { hasHostMethod } from "../host-capabilities.js";
 import { callHost } from "../host-rpc.js";
 import { normRepoPathKey } from "../policy-utils.js";
+import { forwardDirectory } from "./status-forward.js";
 import { environmentsConfigFingerprint } from "./hosts.js";
 import { extractExecErrorDetail, runOrcaJsonAsync } from "./local-cli.js";
 import {
@@ -267,6 +268,7 @@ export async function listPairedEnvWorktreesAsync(
 
 export function canOverlapPairedStatus(envName: string, ctx: HostApiRemoteContext): boolean {
   const { hostApi, envId, runtimeId } = ctx;
+  if (envId && forwardDirectory(runtimeId)) return true;
   if (hostApi && hasHostMethod(hostApi, "workspace.list") && hostApiNoPairedWorkspaces.get(hostApi)?.epoch !== envState.hostApiWorkspaceCacheEpoch) {
     const cached = hostApiWorkspaceCache.get(hostApi);
     if (!cached || cached.epoch !== envState.hostApiWorkspaceCacheEpoch || Date.now() - cached.atMs >= HOST_API_WORKSPACES_TTL_MS) return false;

@@ -16,7 +16,7 @@ import {
 import { actionList, buildReportOracleSummary, computeReportPlanCoverage, summarizeActivity } from "./report-activity.js";
 import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
-import { syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
+import { readForwardedDelegation, syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -69,7 +69,7 @@ function buildGlobalPolicyPayload(globalPath: string, targetRoot: string | null)
 }
 
 export function handleV1Status(
-  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store,
+  args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string, existingStore?: SqliteV1Store, forwarded = false,
 ): CliExecutionResult {
   const run = (store: SqliteV1Store): CliExecutionResult => {
     const includeAll = boolFlag(args.flags, "all"), includePolicy = boolFlag(args.flags, "include-policy"), compact = boolFlag(args.flags, "compact");
@@ -115,7 +115,7 @@ export function handleV1Status(
     const loadedForDelegation = targetRootForPolicy
       ? loadPolicy(targetRootForPolicy, ctx.env ? { env: ctx.env } : undefined)
       : loadPolicy(ctx.cwd, { ...(ctx.env ? { env: ctx.env } : {}), repoPolicyOverride: null });
-    const delegation = syncAndResolveDelegationSync({
+    const delegation = forwarded ? readForwardedDelegation(store, loadedForDelegation.ok ? loadedForDelegation.policy : null) : syncAndResolveDelegationSync({
       store,
       policy: loadedForDelegation.ok ? loadedForDelegation.policy : null,
       repo: repoFilter,

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clearStatusForwards } from "./status-forward.js";
 import { isPanelStatus } from "../../shared/panel-status.js";
 import { callHost } from "../host-rpc.js";
 import type {
@@ -128,6 +129,7 @@ export function activateSyncTerminals(): void { envState.syncTransportDeactivate
 export async function clearSyncTerminals(opts: { readonly close?: boolean; readonly deactivate?: boolean; readonly timeoutMs?: number } = {}): Promise<void> {
   const prevEpoch = envState.syncTerminalEpoch;
   envState.syncTerminalEpoch += 1;
+  clearStatusForwards();
   inFlightReadOnlyEnvCommands.clear();
   for (const session of statusSessions.values()) clearTimeout(session.expiry);
   statusSessions.clear();

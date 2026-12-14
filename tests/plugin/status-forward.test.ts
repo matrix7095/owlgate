@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:https";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { expect, it, vi } from "vitest";
+import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { createStatusForward } from "../../src/apps/cli/status-forward.js";
+import { dispatchCli } from "../../src/apps/cli/dispatch.js";
+import { LOOPBACK, readForwardCredentials, STATUS_PATH } from "../../src/apps/shared/status-forward.js";
+import { PANEL_STATUS_ARGS } from "../../src/apps/shared/panel-status.js";
+import { activateSyncTerminals, clearSyncTerminals, PLUGIN_VERSION, runCliOnPairedEnv } from "../../src/apps/plugin/orca-env.js";
+import { readForwardedStatus } from "../../src/apps/plugin/orca-env/status-forward.js";
+
+const gitOpenSSL = "C:/Program Files/Git/usr/bin/openssl.exe";
+function issue(dir: string, role: "client" | "server") {
+  mkdirSync(dir, { recursive: true });
+  execFileSync(process.platform === "win32" && existsSync(gitOpenSSL) ? gitOpenSSL : "openssl", [
+    "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+    "-subj", "/CN=" + role, "-days", "1", "-keyout", "key.pem", "-out", "cert.pem",
+    "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=" + role + "Auth",
+    "-addext", "subjectAltName=IP:127.0.0.1",
+  ], { cwd: dir, stdio: "pipe" });
+  chmodSync(join(dir, "key.pem"), 0o600);
+}
+
+it("forwards only pinned, scoped status, preserving large snapshots and recovering from failures", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "owlgate-forward-")));
+  const root = join(home, "repo"), dbPath = join(home, "store.sqlite");
+  const dir = join(home, ".config", "owlgate", "forward"), client = join(dir, "runtime"), remote = join(dir, "server");
+  const identity = { name: "test-host", envId: "paired-id", runtimeId: "runtime" };
+  const environments = () => [{ name: identity.name, id: identity.envId, runtimeId: identity.runtimeId }];
+  const target = { ...identity, root, version: PLUGIN_VERSION, environments };
+  const warn = vi.fn(), read = () => readForwardedStatus(client, target, 5000, warn);
+  const config = (path: string, data: object) => writeFileSync(join(path, "config.json"), JSON.stringify(data));
+  const argv = [...PANEL_STATUS_ARGS, "--repo-root", root];
+  let server: ReturnType<typeof createStatusForward>["server"] | undefined;
+  try {
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("ORCA_USER_DATA_PATH", home);
+    vi.stubEnv("OWLGATE_V1_DB_PATH", dbPath);
+    writeFileSync(join(home, "orca-environments.json"), JSON.stringify({ environments: environments() }));
+    mkdirSync(root);
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    issue(client, "client");
+    issue(remote, "server");
+    copyFileSync(join(client, "cert.pem"), join(remote, "peer.pem"));
+    copyFileSync(join(remote, "cert.pem"), join(client, "peer.pem"));
+    config(remote, { port: 18765, roots: [root] });
+    const store = new SqliteV1Store(dbPath);
+    const ts = new Date().toISOString();
+    try {
+      store.upsertCase({ caseId: "test", role: "reviewer", kind: "review", repo: "x", branch: "main",
+        worktreePath: root, status: "block", round: 1, baseSha: null, lastReviewedSha: null, planPath: null,
+        planHash: null, createdAt: ts, updatedAt: ts });
+      const insert = store.db.prepare("INSERT INTO findings(case_id,finding_id,first_round,last_round,severity,claim,status) VALUES('test',?,1,1,'major',?,'open')");
+      for (let i = 0; i < 500; i++) insert.run(String(i), randomBytes(240).toString("base64"));
+    } finally { store.close(); }
+    const normal = await dispatchCli([...argv, "--json"], { cwd: root, v1DbPath: dbPath });
+    const before = readFileSync(dbPath);
+    server = createStatusForward(PLUGIN_VERSION, remote, dbPath).server;
+    server.listen(0, LOOPBACK);
+    await once(server, "listening");
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP");
+    expect(addr.address).toBe(LOOPBACK);
+    config(client, { ...identity, port: addr.port });
+    const tls = readForwardCredentials(client).tls;
+    const check = (method: string, path: string, auth: boolean) => new Promise<number | undefined>((resolve, reject) => {
+      const req = request({ hostname: LOOPBACK, port: addr.port, agent: false, method, path, ...(auth ? tls : { ca: tls.ca }) },
+        (res) => { res.resume(); resolve(res.statusCode); });
+      req.on("error", reject);
+      req.end();
+    });
+    const url = STATUS_PATH + Buffer.from(root).toString("base64url");
+    await expect(check("GET", url, false)).rejects.toThrow();
+    expect(await check("POST", url, true)).toBe(404);
+    expect(await check("GET", url + "x", true)).toBe(404);
+    expect(await readForwardedStatus(client, { ...target, envId: "another" }, 1000, warn)).toBeNull();
+    const status = await read();
+    expect(warn).not.toHaveBeenCalled();
+    expect(JSON.stringify(status).length).toBeGreaterThan(100000);
+    expect(status).toEqual(normal.output);
+    expect(readFileSync(dbPath)).toEqual(before);
+    activateSyncTerminals();
+    const onExecDiag = vi.fn(), runJson = vi.fn().mockResolvedValue({});
+    const probe = () => runCliOnPairedEnv(identity.name, argv, { ...identity, onExecDiag, runJson });
+    expect((await probe()).ok).toBe(true);
+    expect(onExecDiag).toHaveBeenCalledWith(expect.objectContaining({ command: "status forward", spawns: 0 }));
+    expect(runJson).not.toHaveBeenCalled();
+    const write = await runCliOnPairedEnv(identity.name, ["pause"], { ...identity, runJson });
+    expect(write.ok).toBe(false);
+    expect(runJson).toHaveBeenCalled();
+    runJson.mockClear();
+    const changed = new SqliteV1Store(dbPath);
+    try { changed.setSetting("paused", "1"); } finally { changed.close(); }
+    expect((await read())?.data?.["paused"]).toBe(true);
+    server.closeAllConnections();
+    await new Promise<void>((done) => server!.close(() => done()));
+    expect((await probe()).ok).toBe(false);
+    expect(runJson).toHaveBeenCalled();
+    server.listen(addr.port, LOOPBACK);
+    await once(server, "listening");
+    expect(await read()).toBeNull();
+    await clearSyncTerminals({ close: false });
+    expect((await read())?.ok).toBe(true);
+    const wrong = join(dir, "wrong");
+    issue(wrong, "server");
+    copyFileSync(join(wrong, "cert.pem"), join(client, "peer.pem"));
+    expect(await read()).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+  } finally {
+    await clearSyncTerminals({ close: false });
+    server?.closeAllConnections();
+    server?.close();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);

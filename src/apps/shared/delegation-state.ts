@@ -112,6 +112,17 @@ function finalizeDelegationStatus(
   };
 }
 
+/** A forwarded read cannot run policy scripts or synchronize the presence mirror. */
+export function readForwardedDelegation(store: StorePort, policy: OwlGatePolicy | null): DelegationStatusView {
+  const nowMs = Date.now(), effectivePolicy = policy ?? DEFAULT_EMPTY_POLICY;
+  const cfg = resolveDelegationConfig(effectivePolicy);
+  if (cfg.script) throw new Error("Script-based delegation requires regular status");
+  const active = store.getActiveDelegationLease(new Date(nowMs).toISOString(), null);
+  return finalizeDelegationStatus(store, {
+    nowMs, effectivePolicy, cfg, paused: store.getSetting("paused") === "1", activeLease: active ? toLeaseView(active) : null,
+  }, null);
+}
+
 export function syncAndResolveDelegationSync(input: {
   readonly store: StorePort;
   readonly policy: OwlGatePolicy | null;
