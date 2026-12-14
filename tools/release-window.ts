@@ -40,6 +40,92 @@ export type QuietWindowDecision =
   | { readonly shouldMerge: true; readonly reason: string; readonly prNumber: number; readonly headRefOid: string }
   | { readonly shouldMerge: false; readonly code: string; readonly reason: string };
 
+export interface ReleaseWorkflowRunSummary {
+  readonly id: number;
+  readonly head_sha?: string | null;
+  readonly status?: string | null;
+  readonly conclusion?: string | null;
+  readonly run_attempt?: number | null;
+}
+
+export type FailedReleaseCiAction =
+  | { readonly action: "wait"; readonly reason: string }
+  | { readonly action: "rerun_failed"; readonly runId: number; readonly attempt: number; readonly maxAttempts: number; readonly reason: string }
+  | { readonly action: "exhausted"; readonly runId: number; readonly attempt: number; readonly maxAttempts: number; readonly failWorkflow: boolean; readonly reason: string }
+  | { readonly action: "fail_non_ci"; readonly failWorkflow: boolean; readonly reason: string };
+
+const ACTIVE_RUN_STATUSES = new Set(["IN_PROGRESS", "QUEUED", "WAITING", "PENDING", "REQUESTED"]);
+const FAILING_RUN_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"]);
+
+export function decideFailedReleaseCiAction(input: {
+  readonly runs: readonly ReleaseWorkflowRunSummary[];
+  readonly headRefOid: string;
+  readonly maxAttempts?: number | undefined;
+  readonly eventName?: string | undefined;
+}): FailedReleaseCiAction {
+  const maxAttempts = Math.max(1, input.maxAttempts ?? 2);
+  const failWorkflow = (input.eventName ?? "").trim().toLowerCase() !== "schedule";
+  const matching = input.runs.filter(
+    (r) => typeof r.id === "number" && Number.isInteger(r.id) && r.id > 0 && r.head_sha === input.headRefOid,
+  );
+  const active = matching.find((r) => ACTIVE_RUN_STATUSES.has(normalizeState(r.status)));
+  if (active) {
+    return {
+      action: "wait",
+      reason: `CI run ${active.id} for ${input.headRefOid.slice(0, 7)} is still ${normalizeState(active.status).toLowerCase()}.`,
+    };
+  }
+  const completed = matching
+    .filter((r) => normalizeState(r.status) === "COMPLETED")
+    .sort((a, b) => b.id - a.id);
+  const latest = completed[0];
+  if (!latest || !FAILING_RUN_CONCLUSIONS.has(normalizeState(latest.conclusion))) {
+    return {
+      action: "fail_non_ci",
+      failWorkflow,
+      reason: latest
+        ? `Latest CI run ${latest.id} concluded ${normalizeState(latest.conclusion)}; failing check is outside ci.yml.`
+        : `No completed failing ci.yml run found for ${input.headRefOid.slice(0, 7)}; failing check is outside ci.yml.`,
+    };
+  }
+  const attempt = typeof latest.run_attempt === "number" && latest.run_attempt >= 1 ? latest.run_attempt : 1;
+  if (attempt < maxAttempts) {
+    return {
+      action: "rerun_failed",
+      runId: latest.id,
+      attempt,
+      maxAttempts,
+      reason: `CI run ${latest.id} failed on attempt ${attempt}/${maxAttempts}; requesting automatic rerun of failed jobs.`,
+    };
+  }
+  return {
+    action: "exhausted",
+    runId: latest.id,
+    attempt,
+    maxAttempts,
+    failWorkflow,
+    reason: `CI run ${latest.id} still failed after ${attempt}/${maxAttempts} attempt(s); manual investigation required.`,
+  };
+}
+
+export function rerunFailedWorkflowRun(
+  input: { readonly repo: string; readonly runId: number },
+  runGh: (args: readonly string[]) => void = (args) => {
+    execFileSync("gh", [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  },
+): "requested" | "already_running" {
+  try {
+    runGh(["run", "rerun", String(input.runId), "--failed", "--repo", input.repo]);
+    return "requested";
+  } catch (err) {
+    const msg = `${err instanceof Error ? err.message : String(err)} ${typeof (err as { stderr?: unknown })?.stderr === "string" ? (err as { stderr: string }).stderr : ""}`;
+    if (/already|in progress|queued|cannot be rerun/i.test(msg)) {
+      return "already_running";
+    }
+    throw err;
+  }
+}
+
 export const DEFAULT_REQUIRED_CHECKS: readonly string[] = [
   "Verify (ubuntu-latest · Node 24)",
   "Verify (ubuntu-latest · Node 26)",
@@ -420,5 +506,27 @@ if (isMain) {
     writeGithubOutput("merged", mergeMode === "direct" ? "true" : "false");
   } else {
     writeGithubOutput("merged", "false");
+    if (decision.code === "CHECK_FAILED" && pr && repo) {
+      const ciRunsRes = ghJson<{ workflow_runs?: readonly ReleaseWorkflowRunSummary[] }>([
+        "api",
+        `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${pr.headRefOid}&per_page=10`,
+      ]);
+      const retryDecision = decideFailedReleaseCiAction({
+        runs: ciRunsRes.workflow_runs ?? [],
+        headRefOid: pr.headRefOid,
+        eventName: process.env["GITHUB_EVENT_NAME"],
+      });
+      console.log(JSON.stringify({ releaseRetry: retryDecision }));
+      if (retryDecision.action === "rerun_failed") {
+        const rerunStatus = rerunFailedWorkflowRun({ repo, runId: retryDecision.runId });
+        console.log(JSON.stringify({ rerunStatus, runId: retryDecision.runId }));
+      } else if (
+        (retryDecision.action === "exhausted" || retryDecision.action === "fail_non_ci")
+        && retryDecision.failWorkflow
+      ) {
+        console.error(`Release PR #${pr.number} is blocked by failed CI: ${retryDecision.reason}`);
+        process.exit(1);
+      }
+    }
   }
 }

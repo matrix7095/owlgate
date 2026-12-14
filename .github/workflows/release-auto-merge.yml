@@ -47,12 +47,17 @@ jobs:
   auto-merge-release:
     name: Auto-Merge Rolling Release PR After Quiet Window
     needs: [wait-quiet-window]
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      id-token: write
     if: >-
       always() &&
       vars.ENABLE_RELEASE_PUBLISH == 'true' &&
       github.ref == 'refs/heads/main' &&
       (needs.wait-quiet-window.result == 'success' || needs.wait-quiet-window.result == 'skipped') &&
-      (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'changeset-release/main'))
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'changeset-release/main' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out' || github.event.workflow_run.conclusion == 'cancelled')))
     concurrency:
       group: release-auto-merge-${{ github.ref }}
       cancel-in-progress: false

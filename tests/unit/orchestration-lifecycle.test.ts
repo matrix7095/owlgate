@@ -917,20 +917,29 @@ describe("orchestration lifecycle & prompt loading", () => {
   it("property: interrupted rounds preserve prior review/plan blockers and mark round-1 crashes as error without leaking owners", () => {
     const dir = makeTempDir("owlgate-prop-recover-");
     const dbPath = join(dir, "prop-recover.sqlite");
+    const isDeadPid = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "ESRCH";
+      }
+    };
     const spawnDeadPid = (): number => {
       for (let i = 0; i < 5; i += 1) {
         const child = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
-        if (typeof child.pid === "number" && child.pid > 0) {
-          try {
-            process.kill(child.pid, 0);
-          } catch (err) {
-            if ((err as NodeJS.ErrnoException).code === "ESRCH") return child.pid;
-          }
-        }
+        if (typeof child.pid === "number" && child.pid > 0 && isDeadPid(child.pid)) return child.pid;
       }
       throw new Error("Could not obtain an exited child PID throwing ESRCH");
     };
-    const deadPid = spawnDeadPid();
+    const HIGH_UNREACHABLE_PIDS = [2_147_483_644, 1_073_741_820, 999_999_996, 4_194_300] as const;
+    const resolveDeadPid = (): number => {
+      for (const candidate of HIGH_UNREACHABLE_PIDS) {
+        if (isDeadPid(candidate)) return candidate;
+      }
+      return spawnDeadPid();
+    };
+    let deadPid = resolveDeadPid();
     let runSeq = 0;
 
     fc.assert(
@@ -1013,6 +1022,7 @@ describe("orchestration lifecycle & prompt loading", () => {
             }
 
             if (crashMode === "dead_pid_recover") {
+              if (!isDeadPid(deadPid)) deadPid = resolveDeadPid();
               const ownerKey = `round-owner:${caseId}`;
               const rawOwner = ownerStore.getSetting(ownerKey);
               expect(rawOwner).toBeTruthy();

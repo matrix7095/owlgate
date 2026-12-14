@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { listAvailableModels, resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
 import { failOracle, reviewProgress, waitingProgress } from "../../src/apps/cli/commands/review-output.js";
@@ -11,19 +12,26 @@ import { validateCliOutput } from "../../src/contracts/index.js";
 import type { ForgePort } from "../../src/ports/forge.js";
 import type { OrcaPort } from "../../src/ports/orca.js";
 
-let tplRepo: string | null = null;
-afterAll(() => { if (tplRepo) { rmSync(tplRepo, { recursive: true, force: true }); tplRepo = null; } });
+let tplRepo: GitRepoTemplate | null = null;
+afterAll(() => { if (tplRepo) { tplRepo.cleanup(); tplRepo = null; } });
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const noopForge: ForgePort = { kind: "github", setCommitStatus: async () => ({ ok: true }), requireStatus: async () => ({ configured: true, manualSteps: [] }), getPullRequest: async () => null };
 const createGitRepo = (): string => {
   if (!tplRepo) {
-    const t = mkdtempSync(join(tmpdir(), "owlgate-cli-ff-tpl-"));
-    git(t, "init", "--template=", "-b", "main"); git(t, "config", "user.email", "t@e.co"); git(t, "config", "user.name", "T");
-    writeFileSync(join(t, "app.ts"), "export const x = 1;\n"); git(t, "add", "."); git(t, "commit", "-m", "init");
-    git(t, "checkout", "-b", "feat/ff"); writeFileSync(join(t, "app.ts"), "export const x = 2;\n"); git(t, "add", "."); git(t, "commit", "-m", "c2");
-    tplRepo = t;
+    tplRepo = createGitRepoTemplate({
+      prefix: "owlgate-cli-ff-tpl-",
+      email: "t@e.co",
+      name: "T",
+      files: { "app.ts": "export const x = 1;\n" },
+      setup: (t) => {
+        git(t, "checkout", "-b", "feat/ff");
+        writeFileSync(join(t, "app.ts"), "export const x = 2;\n");
+        git(t, "add", ".");
+        git(t, "commit", "-m", "c2");
+      },
+    });
   }
-  const dir = mkdtempSync(join(tmpdir(), "owlgate-cli-ff-repo-")); cpSync(tplRepo, dir, { recursive: true }); return dir;
+  return cloneGitRepoTemplate(tplRepo, { prefix: "owlgate-cli-ff-repo-" });
 };
 
 describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Oracle progress", () => {
