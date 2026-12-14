@@ -147,6 +147,7 @@ const mkSwitchTrack = <T,>(): SwitchTrack<T> => ({
 });
 export const pauseTrack = mkSwitchTrack<boolean>();
 export const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
+export const cliAutoUpdateTrack = mkSwitchTrack<boolean>();
 export const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
 export const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };

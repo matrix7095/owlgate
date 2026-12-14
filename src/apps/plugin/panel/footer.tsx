@@ -31,6 +31,7 @@ export function PanelFooter(p: {
   readonly onSaveConfig: () => void;
   readonly onDiscardConfig: () => void;
   readonly onInstallCli: () => void;
+  readonly onUpdatePlugin: () => void;
   readonly onSetPaused: (paused: boolean) => void;
   readonly onToggleLeaseDrawer: () => void;
   readonly onCloseLeaseDrawer: () => void;
@@ -44,7 +45,7 @@ export function PanelFooter(p: {
     snap, hostReady, locale, isBusy, pendingAction, cliIsOutdated, cliActionLocked, targetCliVersion,
     effectivePresence, activeLease, repoPath, hasPairedRemotes, leaseDrawerOpen, leasePreset, leasePresets,
     leaseScope, leaseSyncRemote, showSaveBar, canSave, draftOk, draftReason, hasTopAccentPrimary,
-    onSaveConfig, onDiscardConfig, onInstallCli, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
+    onSaveConfig, onDiscardConfig, onInstallCli, onUpdatePlugin, onSetPaused, onToggleLeaseDrawer, onCloseLeaseDrawer,
     onSelectLeasePreset, onSelectLeaseScope, onChangeLeaseSyncRemote, onGrantLease, onRevokeLease,
   } = p;
   const lo = { locale };
@@ -141,6 +142,19 @@ export function PanelFooter(p: {
                   onPress={onInstallCli}
                 >
                   {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.common_upgrade({}, lo)}
+                </Btn>
+              </HRow>
+            ) : snap?.pluginUpdate?.updateAvailable && !snap.pluginUpdate.isDevInstall ? (
+              <HRow>
+                <Muted truncate>{`v${snap.pluginVersion} → v${snap.pluginUpdate.latestVersion}`}</Muted>
+                <Btn
+                  v="outline"
+                  icon="upload"
+                  tip={m.system_plugin_update_tip({ version: snap.pluginUpdate.latestVersion }, lo)}
+                  disabled={isBusy}
+                  onPress={onUpdatePlugin}
+                >
+                  {pendingAction === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_short({}, lo)}
                 </Btn>
               </HRow>
             ) : (

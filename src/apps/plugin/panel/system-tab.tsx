@@ -1,4 +1,4 @@
-import { Button, CodeView, Collapsible, env, files, plugin, RelativeTime, Row, Select, Separator, Skeleton, Stack, Switch, Text, type OrcaNode } from "orca";
+import { Button, CodeView, Collapsible, env, files, plugin, RelativeTime, Row, Select, Separator, Skeleton, Spinner, Stack, Switch, Text, type OrcaNode } from "orca";
 import {
   formatRelativeTimeCompact, m, shouldUseNativeRelativeTime, type LocalePreference, type SupportedLocale,
 } from "../i18n/index.js";
@@ -65,6 +65,8 @@ export function SystemTab(p: {
   readonly onChangeLocale: (raw: string) => void;
   readonly onInstallCli: (opts?: { readonly reinstall?: boolean }) => void;
   readonly onCheckUpdate: () => void;
+  readonly onToggleCliAutoUpdate: (checked: boolean) => void;
+  readonly onUpdatePlugin: () => void;
   readonly onReloadDiagnostics: () => Promise<void>;
   readonly onCopyText: (text: string, okText: string) => void;
   readonly setNotice: (notice: NoticeView) => void;
@@ -75,7 +77,7 @@ export function SystemTab(p: {
     targetCliVersion, followWorkspace, locale, localePref, models, modelsHostMatches, modelsFetchedAt,
     modelsWarnings, diag, diagnostics, suppressAccentPrimary, guidanceCard, worktreeBadgeCard,
     readCurHost, onPing, onToggleFollowWorkspace, onChangeLocale, onInstallCli, onCheckUpdate,
-    onReloadDiagnostics, onCopyText, setNotice,
+    onToggleCliAutoUpdate, onUpdatePlugin, onReloadDiagnostics, onCopyText, setNotice,
   } = p;
   const lo = { locale };
   const isLocal = hostId === "local", stats = snap?.connectionStats;
@@ -169,8 +171,19 @@ export function SystemTab(p: {
       });
   };
 
-  const installBtnVariant = suppressAccentPrimary ? "outline" : "solid";
-  const installBtnTone = suppressAccentPrimary ? undefined : ("accent" as const);
+  const pluginUpdate = snap?.pluginUpdate ?? null;
+  const pluginUpdateAvailable = Boolean(pluginUpdate?.updateAvailable);
+  const cliAutoUpdate = snap?.cliAutoUpdate ?? null;
+  const cliAutoUpdateEnabled = cliAutoUpdate?.enabled ?? true;
+  const cliAutoUpdateEnvDisabled = Boolean(cliAutoUpdate?.envDisabled);
+  const pluginBtnOwnsAccent = Boolean(pluginUpdateAvailable && !pluginUpdate?.isDevInstall && !suppressAccentPrimary);
+  const pluginBtnVariant = pluginBtnOwnsAccent ? "solid" : "outline";
+  const pluginBtnTone = pluginBtnOwnsAccent ? ("accent" as const) : undefined;
+  const installBtnVariant = suppressAccentPrimary || pluginBtnOwnsAccent ? "outline" : "solid";
+  const installBtnTone = suppressAccentPrimary || pluginBtnOwnsAccent ? undefined : ("accent" as const);
+  const pluginVersionText = snap?.pluginVersion
+    ? (pluginUpdateAvailable && pluginUpdate ? `v${snap.pluginVersion} → v${pluginUpdate.latestVersion}` : `v${snap.pluginVersion}`)
+    : "—";
 
   return (
     <Stack gap="sm">
@@ -229,12 +242,13 @@ export function SystemTab(p: {
       <SysCard
         title={m.system_version_title({}, lo)}
         right={
-          cliIsOutdated ? <StatusPill tone="warning" label={m.system_cli_outdated_badge({}, lo)} />
-            : cliIsNewer ? <StatusPill tone="neutral" label={m.system_cli_newer_badge({}, lo)} />
-              : snap && !snap.cliMissing ? <StatusPill tone="success" label={m.system_cli_up_to_date_badge({}, lo)} /> : null
+          pluginUpdateAvailable ? <StatusPill tone="warning" label={m.system_plugin_outdated_badge({}, lo)} />
+            : cliIsOutdated ? <StatusPill tone="warning" label={m.system_cli_outdated_badge({}, lo)} />
+              : cliIsNewer ? <StatusPill tone="neutral" label={m.system_cli_newer_badge({}, lo)} />
+                : snap && !snap.cliMissing ? <StatusPill tone="success" label={m.system_cli_up_to_date_badge({}, lo)} /> : null
         }
       >
-        <SysRow label={m.system_plugin_label({}, lo)} right={`v${snap?.pluginVersion ?? "—"}`} />
+        <SysRow label={m.system_plugin_label({}, lo)} right={pluginVersionText} />
         <SysRow label="CLI" right={cliVersionText} />
         {snap?.localCliPath ? (
           <CopyPathRow
@@ -245,13 +259,61 @@ export function SystemTab(p: {
             onCopy={(fp) => onCopyText(fp, m.system_cli_path_copied({}, lo))}
           />
         ) : null}
+        {pluginUpdateAvailable && pluginUpdate ? (
+          pluginUpdate.approvalCommand ? (
+            <Stack gap="none">
+              <Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text>
+              <SplitRow>
+                <Grow><Muted truncate>{pluginUpdate.approvalCommand}</Muted></Grow>
+                <GhostIcon icon="copy" label={m.system_plugin_approval_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.approvalCommand!, m.system_plugin_approval_copied({}, lo))} />
+              </SplitRow>
+            </Stack>
+          ) : pluginUpdate.isDevInstall ? (
+            <Muted>{m.system_plugin_dev_hint({}, lo)}</Muted>
+          ) : (
+            <SplitRow>
+              <Grow><Muted truncate>{pluginUpdate.command}</Muted></Grow>
+              <GhostIcon icon="copy" label={m.system_plugin_cmd_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.command, m.system_plugin_cmd_copied({}, lo))} />
+            </SplitRow>
+          )
+        ) : null}
         {cliIsOutdated ? (
           <SplitRow>
             <Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow>
             <GhostIcon icon="copy" label={m.system_upgrade_cmd_copy_aria({}, lo)} onPress={() => onCopyText(manualUpgradeCmd, m.system_upgrade_cmd_copied({}, lo))} />
           </SplitRow>
         ) : null}
+        <Separator />
+        <Switch
+          label={m.system_cli_auto_update_label({}, lo)}
+          checked={cliAutoUpdateEnabled}
+          disabled={cliAutoUpdateEnvDisabled}
+          onChange={onToggleCliAutoUpdate}
+        />
+        {cliAutoUpdateEnvDisabled ? (
+          <Muted>{m.system_cli_auto_update_env_disabled({}, lo)}</Muted>
+        ) : cliAutoUpdate?.status === "syncing" ? (
+          <HRow>
+            <Spinner label={m.system_cli_auto_update_syncing({}, lo)} labelHidden />
+            <Muted>{m.system_cli_auto_update_syncing({}, lo)}</Muted>
+          </HRow>
+        ) : cliAutoUpdate?.status === "deferred_busy" ? (
+          <Muted>{m.system_cli_auto_update_deferred({}, lo)}</Muted>
+        ) : cliAutoUpdate?.status === "skipped_unmanaged" ? (
+          <Text size="xs" tone="warning">{m.system_cli_auto_update_unmanaged({}, lo)}</Text>
+        ) : cliAutoUpdate?.status === "tripped" ? (
+          <Text size="xs" tone="warning">{m.system_cli_auto_update_tripped({ detail: cliAutoUpdate.detail ?? "error" }, lo)}</Text>
+        ) : pluginUpdateAvailable && pluginUpdate ? (
+          <Muted>{m.system_cli_auto_update_hint_plugin({ version: pluginUpdate.latestVersion }, lo)}</Muted>
+        ) : (
+          <Muted>{m.system_cli_auto_update_hint({}, lo)}</Muted>
+        )}
         <Row gap="xs" wrap>
+          {pluginUpdateAvailable && pluginUpdate && !pluginUpdate.isDevInstall ? (
+            <Btn v={pluginBtnVariant} {...(pluginBtnTone ? { tone: pluginBtnTone } : {})} icon="upload" disabled={isBusy} onPress={onUpdatePlugin}>
+              {pendingAction === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_btn({ version: pluginUpdate.latestVersion }, lo)}
+            </Btn>
+          ) : null}
           {snap?.cliMissing ? (
             <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="download" disabled={cliActionLocked} onPress={() => onInstallCli()}>
               {pendingAction === "install-cli" ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}

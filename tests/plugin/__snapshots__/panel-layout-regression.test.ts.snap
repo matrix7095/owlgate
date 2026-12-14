@@ -493,6 +493,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Box
                   Text[truncate] "~/.local/bin/owlgate"
                 IconButton[variant="ghost" label="Copy CLI path"]
+          Separator
+          Switch[checked label="Auto-update CLI"]
+          Text[muted] "Automatically update managed CLI on local and paired hosts when idle after plugin updates."
           Row
             Button[variant="outline"] "Check updates"
             Button[variant="ghost"] "Reinstall CLI"

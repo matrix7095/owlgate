@@ -12,13 +12,17 @@ import type { RemoteHostOps } from "../remote-host-service.js";
 import type {
   GuidanceStatusPayload, HostOptionView, PolicySavePatch, PolicySummaryView, PolicyTestView,
   V1ActionResult, V1GuidanceStatusResponse, V1JumpRequest, V1JumpResult, V1ModelsListResponse,
-  V1PanelSnapshot, V1QuotasListResponse, V1WorkspaceHostResponse,
+  V1PanelSnapshot, V1QuotasListResponse, V1UpdatePluginResult, V1WorkspaceHostResponse,
 } from "../v1-panel-service.js";
 import type { createWorktreeIndex } from "../worktree-index.js";
+import type {
+  CliAutoUpdateBreakerEntry, InstalledOwlGatePlugin, PluginUpdateOutcome,
+} from "./cli-auto-update.js";
 
 export const STORAGE = {
   activeHost: "activeHost", locale: "locale:v1", diagLogs: "diagnosticLogs", snapshot: "snapshotCache:v1",
   model: "modelCache:v1", scopedPolicy: "scopedPolicyCache:v1", guidance: "guidanceCache:v1", wtIndex: "worktreeHostIndex:v1",
+  cliAutoUpdate: "cliAutoUpdate:v1", latestReleaseCache: "latestReleaseCache:v1",
 } as const;
 export const GLOBAL_SCOPE_KEY = "__global__";
 export const MAX_PERSISTED_HOSTS = 12;
@@ -66,12 +70,17 @@ export interface PluginWorkerDeps {
   readonly installLocalCli?: () => { readonly installedPath: string | null; readonly created: boolean; readonly preserved?: boolean; readonly error?: string };
   readonly repairLocalCliShim?: () => ReturnType<typeof repairStaleManagedLocalCliShim>;
   readonly autoRepairLocalCliShim?: boolean;
+  readonly autoSyncCli?: boolean;
+  readonly autoCheckLatestRelease?: boolean;
+  readonly inspectLocalPlugin?: () => Promise<InstalledOwlGatePlugin | null>;
+  readonly updateLocalPlugin?: (pluginKey: string) => Promise<PluginUpdateOutcome>;
   readonly fetchLatestReleaseTag?: () => Promise<{ readonly ok: boolean; readonly tag?: string; readonly error?: string }>;
   readonly copyToClipboard?: (text: string) => Promise<boolean>;
   readonly exportLogsDir?: string;
   readonly now?: () => number;
   readonly existsSync?: (path: string) => boolean;
   readonly agentDebounceMs?: number;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface WorkerMutableState {
@@ -88,6 +97,13 @@ export interface WorkerMutableState {
   localAgentsCache: { readonly atMs: number; readonly agents: readonly { readonly id: string; readonly name: string }[]; readonly fromModelCatalog: boolean } | null;
   cacheHydratePromise: Promise<void> | null;
   latestRemoteVersion: string | null;
+  latestRemoteCheckedAtMs: number | null;
+  installedPluginInfo: InstalledOwlGatePlugin | null;
+  pluginApprovalCommand: string | null;
+  cliAutoUpdateEnabled: boolean;
+  cliAutoUpdateExplicitlySet: boolean;
+  cliAutoUpdateEnvDisabled: boolean;
+  localShimRepairPending: boolean;
   activeHostId: string;
   lastStatusBarKey: string;
   lastFocusedWorkspaceId: string | null;
@@ -145,8 +161,8 @@ export interface WorkerSnapshotHelpers {
   readonly matchCachedRepoSnap: (targetHost: string, base: V1PanelSnapshot, repo: string | null) => V1PanelSnapshot | undefined;
   readonly applyCachedRepoOverlay: (targetHost: string, base: V1PanelSnapshot, requestedRepo: string | null, opts?: { readonly maxPolicyAgeMs?: number }) => { readonly exact: boolean; readonly snapshot: V1PanelSnapshot };
   readonly loadScopedPolicyForHost: (parsed: ReturnType<typeof parseHostKey>, scope: PolicyScope, repoRoot: string | null) => Promise<{ readonly ok: boolean; readonly policy: PolicySummaryView }>;
-  readonly buildSnapshotForHost: (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number }) => Promise<V1PanelSnapshot>;
-  readonly refreshAndPost: (hostId: string, repoRoot?: string | null) => Promise<V1PanelSnapshot>;
+  readonly buildSnapshotForHost: (req: { readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }) => Promise<V1PanelSnapshot>;
+  readonly refreshAndPost: (hostId: string, repoRoot?: string | null, opts?: { readonly skipAutoSync?: boolean }) => Promise<V1PanelSnapshot>;
   readonly findInFlightSnapshotForHost: (targetHost: string) => Promise<V1PanelSnapshot> | null;
   readonly schedulePairedBackgroundStatusRefresh: (targetHost: string) => void;
   readonly pushSnapshotUpdate: (opts?: { readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly maxAgeMs?: number; readonly workspaceSeq?: number }) => Promise<void>;
@@ -184,6 +200,10 @@ export interface WorkerContext {
   readonly inFlightModels: Map<string, Promise<V1ModelsListResponse>>;
   readonly inFlightGuidance: Map<string, Promise<V1GuidanceStatusResponse>>;
   readonly inFlightPolicyTest: Map<string, Promise<PolicyTestView>>;
+  readonly inFlightCliInstall: Map<string, Promise<V1ActionResult>>;
+  readonly inFlightPluginUpdate: Map<string, Promise<V1UpdatePluginResult>>;
+  readonly cliAutoUpdateBreakerByHost: Map<string, CliAutoUpdateBreakerEntry>;
+  readonly cliAutoUpdateDeferredHosts: Set<string>;
   readonly policyTestCache: Map<string, { readonly atMs: number; readonly result: PolicyTestView }>;
   readonly policyTestCacheGenByHost: Map<string, number>;
   readonly hostFetchSeq: Map<string, number>;
@@ -204,6 +224,8 @@ export interface WorkerContext {
   readonly repairLocalCliShimFn: (() => ReturnType<typeof repairStaleManagedLocalCliShim>) | null;
   readonly listInstalledAgentsFn: () => Promise<readonly { readonly id: string; readonly name: string }[]>;
   readonly fetchLatestTagFn: () => Promise<{ readonly ok: boolean; readonly tag?: string; readonly error?: string }>;
+  readonly inspectLocalPluginFn: () => Promise<InstalledOwlGatePlugin | null>;
+  readonly updateLocalPluginFn: (pluginKey: string) => Promise<PluginUpdateOutcome>;
   readonly copyClipboardFn: (text: string) => Promise<boolean>;
   readonly trackDisposable: (d: unknown) => void;
   readonly isObsoleteWsReq: (wsSeq?: number) => boolean;
@@ -218,4 +240,15 @@ export interface WorkerContext {
   readonly hosts: WorkerHostHelpers;
   readonly snapshots: WorkerSnapshotHelpers;
   readonly fetchHostQuotas: (targetHost: string, force: boolean, cachedOnly?: boolean) => Promise<V1QuotasListResponse>;
+  readonly runInstallCliSingleflight: (
+    targetHost: string,
+    opts?: { readonly repoRoot?: string | null; readonly locale?: SupportedLocale; readonly trigger?: "manual" | "auto" },
+  ) => Promise<V1ActionResult>;
+  readonly maybeTriggerCliAutoUpdate: (
+    targetHost: string,
+    snap: V1PanelSnapshot,
+    opts?: { readonly reachable?: boolean },
+  ) => void;
+  readonly maybeRepairLocalCliShim: (opts?: { readonly liveSnap?: V1PanelSnapshot }) => Promise<void>;
+  readonly schedulePairedAutoUpdateChecks: (entries: readonly OrcaCliHostEntry[]) => void;
 }
