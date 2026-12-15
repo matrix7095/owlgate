@@ -76,24 +76,35 @@ rules:
 path_globs:
   - id: L2-PATH-MIGRATIONS
     pattern: "**/migrations/**"
-    reason: Database migrations require explicit human sign-off.
+    review_mode: warn
+    reason: Database migrations require high-risk review and human verification before merge.
   - id: L2-PATH-AUTH
     pattern: "auth/**"
-    reason: Authentication and authorization paths are L2 protected.
+    review_mode: warn
+    reason: Authentication and authorization paths require high-risk review and human verification.
   - id: L2-PATH-BILLING
     pattern: "billing/**"
-    reason: Billing and payment code requires human approval.
+    review_mode: warn
+    reason: Billing and payment code requires high-risk review and human verification.
   - id: L2-PATH-SQL
     pattern: "**/*.sql"
-    reason: Raw SQL files can alter schemas or data irreversibly.
+    review_mode: warn
+    reason: Raw SQL files can alter schemas or data and require high-risk review.
   - id: L2-PATH-POLICY-L2
     pattern: "policy/l2-rules.yaml"
+    review_mode: block
     reason: Modifying L2 policy rules is always L2 (gate relaxation boundary).
   - id: L2-PATH-RUBRICS
     pattern: ".owlgate/rubrics/**"
+    review_mode: block
     reason: Modifying repository rubric files can weaken review criteria and requires human approval.
   - id: L2-PATH-SECRETS
     pattern: "**/{.env,.env.*,*.pem,*.key}"
+    review_mode: block
+    exclude:
+      - "**/.env.example"
+      - "**/.env.sample"
+      - "**/.env.template"
     reason: Secret and key files require explicit human handling.
 
 command_patterns:
@@ -7115,31 +7126,77 @@ function getCompiledCommandRegex(pattern) {
   }
   return re;
 }
+var isPolicyRelaxationPath = (p) => p === ".owlgate/policy.yaml" || p.startsWith(".owlgate/policy.yaml.") || p === "policy/l2-rules.yaml" || p === "policy/default.yaml";
+function collectUniqueMatchedPaths(matches) {
+  let out = [], seen = /* @__PURE__ */ new Set();
+  for (let m2 of matches)
+    for (let p of m2.matchedPaths)
+      p && !seen.has(p) && (seen.add(p), out.push(p));
+  return out;
+}
+function formatRiskRuleMatchInline(m2) {
+  let files = m2.matchedPaths.length > 0 ? ` (${m2.matchedPaths.join(", ")})` : "";
+  return `${m2.id}: ${m2.reason}${files}`;
+}
+function formatRiskMatchesInline(matches) {
+  return matches.map(formatRiskRuleMatchInline).join("; ");
+}
+function formatRiskMatchesCompact(matches) {
+  return matches.map((m2) => m2.matchedPaths.length > 0 ? `${m2.id} (${m2.matchedPaths.join(", ")})` : `${m2.id}: ${m2.reason}`).join("; ");
+}
 function assessRisk(input, rules, glob) {
-  let matchedRuleIds = [], reasons = [];
+  let matchedRuleIds = [], reasons = [], matches = [], normalizedPaths = [], seenPaths = /* @__PURE__ */ new Set();
+  for (let rawPath of input.changedPaths) {
+    let norm = normalizeRepoPath(rawPath);
+    norm && !seenPaths.has(norm) && (seenPaths.add(norm), normalizedPaths.push(norm));
+  }
   for (let r of rules.path_globs) {
-    let hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
-    hit && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason} (${hit})`));
+    let hits = normalizedPaths.filter(
+      (p) => glob.match(r.pattern, p) && !r.exclude?.some((ex) => glob.match(ex, p))
+    );
+    if (hits.length > 0) {
+      let reviewMode = r.review_mode ?? "block";
+      matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason} (${hits.join(", ")})`), matches.push({ id: r.id, reason: r.reason, matchedPaths: hits, reviewMode });
+    }
   }
   let commands = input.commands ?? [];
   if (commands.length > 0)
     for (let r of rules.command_patterns) {
       let re = getCompiledCommandRegex(r.regex);
-      commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
+      commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`), matches.push({ id: r.id, reason: r.reason, matchedPaths: [], reviewMode: "block" }));
     }
   let changeTypes = input.changeTypes ?? [];
   for (let r of rules.change_types)
-    changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
+    changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`), matches.push({ id: r.id, reason: r.reason, matchedPaths: [], reviewMode: "block" }));
   if (input.policyDiff) {
     let relaxations = detectPolicyRelaxation(input.policyDiff, glob);
-    relaxations.length > 0 && (matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"), reasons.push(...relaxations));
+    if (relaxations.length > 0) {
+      let policyPaths = normalizedPaths.filter(isPolicyRelaxationPath);
+      matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"), reasons.push(...relaxations), matches.push({
+        id: "L2-BUILTIN-GATE-RELAXATION",
+        reason: relaxations.join("; "),
+        matchedPaths: policyPaths,
+        reviewMode: "block"
+      });
+    }
   }
   let deterministicTier = matchedRuleIds.length > 0 ? "L2" : "L0", tier = deterministicTier;
   if (input.modelProposedTier !== void 0) {
     let p = input.modelProposedTier;
     p === "L0" || p === "L1" || p === "L2" ? TIER_RANK[p] > TIER_RANK[deterministicTier] && (tier = p) : assertNever(p, "unknown RiskTier");
   }
-  return { tier, deterministicTier, autoDecisionAllowed: tier !== "L2", matchedRuleIds, reasons };
+  let blockingMatches = matches.filter((m2) => m2.reviewMode === "block"), warningMatches = matches.filter((m2) => m2.reviewMode === "warn"), reviewBlocking = blockingMatches.length > 0 || tier === "L2" && matches.length === 0;
+  return {
+    tier,
+    deterministicTier,
+    autoDecisionAllowed: tier !== "L2",
+    reviewBlocking,
+    matchedRuleIds,
+    reasons,
+    matches,
+    blockingMatches,
+    warningMatches
+  };
 }
 
 // src/kernel/delegation.ts
@@ -7789,17 +7846,18 @@ function shouldReuseSession(policy, reviewState, selected) {
   let cfg = resolveReviewConfig(policy);
   return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
 }
+var humanWithRisk = (ruleIndex, baseReason, matches) => {
+  let detail = matches.length > 0 ? formatRiskMatchesInline(matches) : "";
+  return { action: "human", ruleIndex, reason: detail ? `${baseReason}: ${detail}` : baseReason, ...matches.length > 0 ? { riskMatches: matches } : {} };
+};
 function decide(policy, input, glob) {
-  if (input.risk === "L2") {
-    let l2Idx = policy.rules.findIndex((r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human");
-    return {
-      action: "human",
-      ruleIndex: l2Idx,
-      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order"
-    };
+  let ra = input.riskAssessment;
+  if (input.risk === "L2" && (ra === void 0 ? !0 : ra.reviewBlocking || ra.tier !== "L2")) {
+    let l2Idx = policy.rules.findIndex((r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human"), baseReason2 = l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order";
+    return humanWithRisk(l2Idx, baseReason2, ra ? ra.blockingMatches.length > 0 ? ra.blockingMatches : ra.matches : []);
   }
-  let extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
-    let idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
+  let isWarningOnlyL2 = input.risk === "L2", riskWarnings = isWarningOnlyL2 ? ra?.warningMatches ?? [] : [], warningSuffix = riskWarnings.length > 0 ? `; High-risk review warning: ${formatRiskMatchesCompact(riskWarnings)}` : "", extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
+    let idx = policy.rules.findIndex((r) => "default" in r || (!isWarningOnlyL2 || r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === void 0 && r.then.action === "human")) && matchesCondition(r.when, input, lines, glob));
     return idx >= 0 ? { rule: policy.rules[idx], index: idx } : null;
   }, eff = matchFirst(rawLines);
   if ((eff?.rule.then.action ?? "review") === "review" && nonGenLines !== rawLines) {
@@ -7811,9 +7869,9 @@ function decide(policy, input, glob) {
     case "skip":
       return { action: "skip", reason: baseReason, ruleIndex };
     case "human":
-      return { action: "human", reason: baseReason, ruleIndex };
+      return humanWithRisk(ruleIndex, baseReason, riskWarnings);
     case "review": {
-      let reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy), cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer, noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
+      let reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy), cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer, noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}${warningSuffix}`, ...riskWarnings.length > 0 ? { riskWarnings } : {} });
       if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === !1))
         return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
       let authorFamily = normalizeFamily(input.authorFamily), selectReviewer = (treatDegradedAsHealthy) => {
@@ -7841,7 +7899,8 @@ function decide(policy, input, glob) {
         pick: { ...selected.pick, crossFamily: selected.crossFamily },
         reuseSession,
         ruleIndex,
-        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== void 0 ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`
+        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== void 0 ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}${warningSuffix}`,
+        ...riskWarnings.length > 0 ? { riskWarnings } : {}
       }), fresh = selectReviewer(!1), prevAgent = input.reviewState?.agent?.trim() || null, prevModel = input.reviewState?.model?.trim() || null, freshMatchesPrev = !!(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
       if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
         let nonDegraded = selectReviewer(!0);
@@ -8346,7 +8405,15 @@ var PicomatchGlobMatcher = class {
   match(pattern, path) {
     return compileGlob(pattern)(path);
   }
-}, cloneL2RuleSet = (r) => ({ version: 1, path_globs: [...r.path_globs], command_patterns: [...r.command_patterns], change_types: [...r.change_types] }), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
+}, cloneL2RuleSet = (r) => ({
+  version: 1,
+  path_globs: r.path_globs.map((g) => Object.freeze({
+    ...g,
+    ...g.exclude ? { exclude: Object.freeze([...g.exclude]) } : {}
+  })),
+  command_patterns: [...r.command_patterns],
+  change_types: [...r.change_types]
+}), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), VALID_REVIEW_MODES = /* @__PURE__ */ new Set(["block", "warn"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
 function parseL2RulesYaml(raw, sourceLabel) {
   let parsed = (0, import_yaml.parse)(raw);
   if (typeof parsed != "object" || parsed === null || parsed.version !== 1)
@@ -8359,11 +8426,18 @@ function parseL2RulesYaml(raw, sourceLabel) {
       let e = rawEntry;
       if (!e || typeof e != "object" || !nonEmptyStr(e.id) || !nonEmptyStr(e[key]) || typeof e.reason != "string")
         throw new Error(`Invalid ${section} entry in L2 rules: ${sourceLabel}`);
-      extra(e[key]), Object.freeze(e);
+      extra(e[key], e), Object.freeze(e);
     }
   };
-  return check("path_globs", rules.path_globs, "pattern", (p) => {
-    compileGlob(p);
+  return check("path_globs", rules.path_globs, "pattern", (p, e) => {
+    if (compileGlob(p), e.review_mode !== void 0 && (typeof e.review_mode != "string" || !VALID_REVIEW_MODES.has(e.review_mode)))
+      throw new Error(`Invalid path_globs review_mode in L2 rules (expected "block" or "warn"): ${sourceLabel}`);
+    if (e.exclude !== void 0) {
+      if (!Array.isArray(e.exclude) || !e.exclude.every(nonEmptyStr))
+        throw new Error(`Invalid path_globs exclude in L2 rules (expected non-empty string array): ${sourceLabel}`);
+      for (let ex of e.exclude) compileGlob(ex);
+      Object.freeze(e.exclude);
+    }
   }), check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i")), check("change_types", rules.change_types, "type", (t) => {
     if (!VALID_TYPES.has(t)) throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
   }), cloneL2RuleSet(rules);
@@ -8678,10 +8752,19 @@ function mergeL2RuleSetsMonotonic(baseline, extra) {
       seen.has(k) || (seen.add(k), out.push(item));
     }
     return out;
-  };
+  }, pathKey = (r) => `${r.id}\0${r.pattern}`, freezePath = (r) => Object.freeze({ ...r, ...r.exclude ? { exclude: Object.freeze([...r.exclude]) } : {} }), mergedPaths = baseline.path_globs.map(freezePath), indexByKey = new Map(mergedPaths.map((r, i) => [pathKey(r), i]));
+  for (let item of extra.path_globs) {
+    let k = pathKey(item), existingIdx = indexByKey.get(k);
+    if (existingIdx === void 0) {
+      indexByKey.set(k, mergedPaths.length), mergedPaths.push(freezePath(item));
+      continue;
+    }
+    let cur = mergedPaths[existingIdx];
+    (cur.review_mode ?? "block") === "warn" && (item.review_mode ?? "block") === "block" && (mergedPaths[existingIdx] = freezePath({ ...cur, review_mode: "block" }));
+  }
   return {
     version: 1,
-    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    path_globs: mergedPaths,
     command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
     change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`)
   };
@@ -9553,6 +9636,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_empty_preview_human: ["Next push requires human review", "\u4E0B\u6B21 push \u9700\u4EBA\u5DE5\u786E\u8BA4"],
   timeline_empty_preview_label: ["Preview for current diff", "\u6309\u5F53\u524D\u6539\u52A8\u9884\u6F14"],
   timeline_empty_preview_review: ["Next push triggers code review", "\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u5BA1\u67E5"],
+  timeline_empty_preview_review_warn: ["Next push triggers high-risk code review", "\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u9AD8\u98CE\u9669\u5BA1\u67E5"],
   timeline_empty_preview_skip: ["Next push skips code review", "\u4E0B\u6B21 push \u4F1A\u8DF3\u8FC7\u5BA1\u67E5"],
   timeline_empty_title: ["No gate runs yet", "\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55"],
   timeline_empty_try: ["Preview in this repository", "\u5728\u5F53\u524D\u4ED3\u5E93\u8BD5\u8DD1"],
@@ -9581,6 +9665,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_next_blockers: ["Review the remaining findings and decide how to fix them.", "\u8BF7\u6838\u5BF9\u5269\u4F59\u95EE\u9898\uFF0C\u51B3\u5B9A\u5982\u4F55\u4FEE\u590D\u3002"],
   timeline_next_decide: ["Review the options and choose one manually.", "\u8BF7\u67E5\u770B\u5019\u9009\u65B9\u6848\uFF0C\u518D\u624B\u52A8\u9009\u62E9\u3002"],
   timeline_next_invalid: ["Check the review log for an invalid response.", "\u672C\u8F6E\u7ED3\u8BBA\u65E0\u6548\uFF0C\u8BF7\u68C0\u67E5\u5BA1\u67E5\u8BB0\u5F55\u3002"],
+  timeline_next_l2_block: ["Blocked by L2 policy: {detail}", "\u547D\u4E2D L2 \u7EA2\u7EBF\uFF1A{detail}"],
   timeline_next_plan: ["Read the plan and feedback before revising.", "\u8BF7\u67E5\u770B\u65B9\u6848\u548C\u8BC4\u5BA1\u610F\u89C1\uFF0C\u518D\u51B3\u5B9A\u5982\u4F55\u4FEE\u6539\u3002"],
   timeline_next_question: ["Reply to the reviewer\u2019s question in the terminal.", "\u5BA1\u67E5\u5458\u6709\u95EE\u9898\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u56DE\u590D\u3002"],
   timeline_next_question_no_handle: ["Check the reviewer\u2019s question in Orca.", "\u8BF7\u5728 Orca \u4E2D\u67E5\u770B\u5BA1\u67E5\u5458\u7684\u95EE\u9898\u3002"],
@@ -9608,6 +9693,10 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_return_current: ["Active worktree", "\u5F53\u524D\u5DE5\u4F5C\u6811"],
   timeline_return_host: ["Back to host", "\u8FD4\u56DE\u673A\u5668\u5217\u8868"],
   timeline_return_project: ["Back to project", "\u8FD4\u56DE\u9879\u76EE\u5217\u8868"],
+  timeline_risk_block_heading: ["L2 hard-block rules", "\u547D\u4E2D\u7684 L2 \u7EA2\u7EBF\u89C4\u5219"],
+  timeline_risk_files_label: ["Matched files:", "\u547D\u4E2D\u6587\u4EF6\uFF1A"],
+  timeline_risk_warn_heading: ["High-risk review warning", "\u9AD8\u98CE\u9669\u5BA1\u67E5\u63D0\u9192"],
+  timeline_risk_warn_inline: ["High-risk warning: {detail}", "\u9AD8\u98CE\u9669\u63D0\u9192\uFF1A{detail}"],
   timeline_rule_index: ["Rule #{index}", "\u89C4\u5219 #{index}"],
   timeline_ruling_prefix: ["Ruling: {text}", "\u88C1\u51B3\uFF1A{text}"],
   timeline_sev_blocker: ["High", "\u9AD8"],
@@ -9798,7 +9887,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.5.8", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.6.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10964,6 +11053,81 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/remote-host-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/case-summary.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function parseRoundResultJson(raw) {
+  if (!raw) return null;
+  try {
+    let v = JSON.parse(raw);
+    return isPlainObject(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+var nonEmptyString = (v) => typeof v == "string" && v.trim() ? v.trim() : null, extractReviewerSummary = (lastRound) => {
+  let parsed = parseRoundResultJson(lastRound?.result);
+  return parsed ? nonEmptyString(parsed.summary) : null;
+};
+function extractOracleSummary(lastRound, findings) {
+  let parsed = parseRoundResultJson(lastRound?.result);
+  if (parsed?.effective_result === "ESCALATE_HUMAN") {
+    let escalatedReason = nonEmptyString(parsed.escalated_reason);
+    if (escalatedReason) return escalatedReason;
+  }
+  let summary = parsed ? nonEmptyString(parsed.summary) : null;
+  if (summary) return summary;
+  for (let f of findings)
+    if (f.status === "open" || f.status === "upheld") {
+      let claim = nonEmptyString(f.claim);
+      if (claim) return claim;
+    }
+  for (let [arrKey, field] of [["findings", "claim"], ["rulings", "reason"]]) {
+    let rawArr = parsed ? parsed[arrKey] : null, first = Array.isArray(rawArr) ? rawArr[0] : null;
+    if (isPlainObject(first)) {
+      let val = nonEmptyString(first[field]);
+      if (val) return val;
+    }
+  }
+  return parsed ? nonEmptyString(parsed.rationale) : null;
+}
+var cleanStringArray = (raw) => {
+  if (!Array.isArray(raw)) return [];
+  let out = [], seen = /* @__PURE__ */ new Set();
+  for (let item of raw) {
+    let s = nonEmptyString(item);
+    s && !seen.has(s) && (seen.add(s), out.push(s));
+  }
+  return out;
+}, parseRiskMatchEntry = (raw, defaultMode) => {
+  if (!isPlainObject(raw)) return null;
+  let id = nonEmptyString(raw.id);
+  if (!id) return null;
+  let reason = typeof raw.reason == "string" ? raw.reason.trim() : "", matchedPaths = cleanStringArray(raw.matchedPaths ?? raw.matched_paths), modeRaw = raw.reviewMode ?? raw.review_mode;
+  return { id, reason, matchedPaths, reviewMode: modeRaw === "warn" || modeRaw === "block" ? modeRaw : defaultMode };
+};
+function extractRoundRiskDetails(parsed) {
+  if (!parsed) return null;
+  let rawTier = parsed.risk, hasTier = rawTier === "L0" || rawTier === "L1" || rawTier === "L2", rawBlocking = parsed.review_blocking ?? parsed.reviewBlocking, defaultMode = rawBlocking === !1 ? "warn" : "block", rawMatches = Array.isArray(parsed.risk_matches) ? parsed.risk_matches : Array.isArray(parsed.riskMatches) ? parsed.riskMatches : Array.isArray(parsed.risk_warnings) ? parsed.risk_warnings : Array.isArray(parsed.riskWarnings) ? parsed.riskWarnings : [], matches = [], seenIds = /* @__PURE__ */ new Set();
+  for (let item of rawMatches) {
+    let m2 = parseRiskMatchEntry(item, defaultMode);
+    m2 && !seenIds.has(`${m2.id}\0${m2.reviewMode}`) && (seenIds.add(`${m2.id}\0${m2.reviewMode}`), matches.push(m2));
+  }
+  let rawRuleIds = cleanStringArray(parsed.matched_rule_ids ?? parsed.matchedRuleIds ?? parsed.riskRuleIds), rawReasons = cleanStringArray(parsed.risk_reasons ?? parsed.riskReasons), rawFiles = cleanStringArray(parsed.matched_files ?? parsed.matchedFiles);
+  if (matches.length === 0 && rawRuleIds.length === 0) return null;
+  if (matches.length === 0 && rawRuleIds.length > 0) {
+    let fallbackReason = rawReasons[0] ?? nonEmptyString(parsed.rationale) ?? nonEmptyString(parsed.summary) ?? "";
+    for (let i = 0; i < rawRuleIds.length; i += 1)
+      matches.push({
+        id: rawRuleIds[i],
+        reason: rawReasons[i] ?? fallbackReason,
+        matchedPaths: i === 0 ? rawFiles : [],
+        reviewMode: defaultMode
+      });
+  }
+  let ruleIds = rawRuleIds.length > 0 ? rawRuleIds : matches.map((m2) => m2.id), matchedFiles = rawFiles.length > 0 ? rawFiles : collectUniqueMatchedPaths(matches), reasons = rawReasons.length > 0 ? rawReasons : matches.map((m2) => `${m2.id}${m2.reason ? `: ${m2.reason}` : ""}${m2.matchedPaths.length ? ` (${m2.matchedPaths.join(", ")})` : ""}`), reviewBlocking = typeof rawBlocking == "boolean" ? rawBlocking : matches.some((m2) => m2.reviewMode === "block");
+  return { tier: hasTier ? rawTier : "L2", reviewBlocking, ruleIds, reasons, matchedFiles, matches };
+}
 
 // src/kernel/guidance.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14116,44 +14280,6 @@ function formatPolicyRule(rule, locale = DEFAULT_LOCALE) {
 // src/apps/shared/pipeline-view.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
-// src/kernel/case-summary.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function parseRoundResultJson(raw) {
-  if (!raw) return null;
-  try {
-    let v = JSON.parse(raw);
-    return isPlainObject(v) ? v : null;
-  } catch {
-    return null;
-  }
-}
-var nonEmptyString = (v) => typeof v == "string" && v.trim() ? v.trim() : null, extractReviewerSummary = (lastRound) => {
-  let parsed = parseRoundResultJson(lastRound?.result);
-  return parsed ? nonEmptyString(parsed.summary) : null;
-};
-function extractOracleSummary(lastRound, findings) {
-  let parsed = parseRoundResultJson(lastRound?.result);
-  if (parsed?.effective_result === "ESCALATE_HUMAN") {
-    let escalatedReason = nonEmptyString(parsed.escalated_reason);
-    if (escalatedReason) return escalatedReason;
-  }
-  let summary = parsed ? nonEmptyString(parsed.summary) : null;
-  if (summary) return summary;
-  for (let f of findings)
-    if (f.status === "open" || f.status === "upheld") {
-      let claim = nonEmptyString(f.claim);
-      if (claim) return claim;
-    }
-  for (let [arrKey, field] of [["findings", "claim"], ["rulings", "reason"]]) {
-    let rawArr = parsed ? parsed[arrKey] : null, first = Array.isArray(rawArr) ? rawArr[0] : null;
-    if (isPlainObject(first)) {
-      let val = nonEmptyString(first[field]);
-      if (val) return val;
-    }
-  }
-  return parsed ? nonEmptyString(parsed.rationale) : null;
-}
-
 // src/apps/shared/pipeline-compact.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 function normalizeWorktreePathKey2(p) {
@@ -14175,7 +14301,14 @@ function estimateLegacyBlockerCountsFromFindings(findings, steps) {
 function resolveBlockerCounts(totals, findings, steps) {
   return typeof totals.blockers == "number" ? { blockers: totals.blockers, resolved: totals.blockersResolved ?? 0, open: totals.blockersOpen ?? 0, advisories: totals.advisories ?? 0 } : findings && findings.length > 0 ? estimateLegacyBlockerCountsFromFindings(findings, steps) : { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
-var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_PIPELINES_BYTES = 18e4, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text, maxChars = COMPACT_MAX_TEXT_CHARS) => text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}\u2026`;
+var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_PIPELINES_BYTES = 18e4, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text, maxChars = COMPACT_MAX_TEXT_CHARS) => text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}\u2026`, compactStepRisk = (risk, maxText) => {
+  if (risk)
+    return {
+      ...risk,
+      reasons: risk.reasons.map((r) => truncateCompactText(r, maxText) ?? ""),
+      matches: risk.matches.map((m2) => ({ ...m2, reason: truncateCompactText(m2.reason, maxText) ?? "" }))
+    };
+};
 function utf8ByteLen(text) {
   let bytes = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -14232,12 +14365,13 @@ function trimPipelineDetail(pipeline, opts) {
         refs.add(`${targetCase}:${id}`), refs.add(`${s.caseId}:${id}`);
     }
     if (opts.maxText === void 0) return s;
-    let trimmedReason = truncateCompactText(s.trigger.reason, opts.maxText) ?? "";
+    let trimmedReason = truncateCompactText(s.trigger.reason, opts.maxText) ?? "", risk = compactStepRisk(s.risk, opts.maxText);
     return {
       ...s,
       summary: truncateCompactText(s.summary, opts.maxText),
       trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
-      ...s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, opts.maxText) ?? "" })) } : {}
+      ...s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, opts.maxText) ?? "" })) } : {},
+      ...risk ? { risk } : {}
     };
   });
   if (opts.dropFindings) return { ...base, steps, findings: [] };
@@ -14269,12 +14403,13 @@ function compactWorktreePipelines(pipelines, options = {}) {
         for (let id of s.ruledFindingIds)
           referencedFindingIds.add(`${targetCase}:${id}`), referencedFindingIds.add(`${s.caseId}:${id}`);
       }
-      let trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "";
+      let trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "", risk = compactStepRisk(s.risk, maxText);
       return {
         ...s,
         summary: truncateCompactText(s.summary, maxText),
         trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
-        ...s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {}
+        ...s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {},
+        ...risk ? { risk } : {}
       };
     }), compactFindings = p.findings.filter((f) => f.status === "open" || f.status === "upheld" || !!(f.caseId && referencedFindingIds.has(`${f.caseId}:${f.id}`)) || referencedFindingIds.has(`:${f.id}`)).map((f) => ({
       ...f,
@@ -14522,7 +14657,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
     }];
   }
   return rounds.map((r, idx) => {
-    let isLast = idx === rounds.length - 1, sessionAlive = !!input.sessionAliveByRound?.[idx], parsed = parseRoundResultJson(r.result), verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArb), attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review" ? parsed?.attention : null, startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN, durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null, targetCaseId = extractArbTarget(c, r.reason, parsed), rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [], ruledFindingIds = rulings.map((x) => x.findingId), checklist = deriveRoundChecklist(r.round, isLast, verdict, parsed, findings, findingsById);
+    let isLast = idx === rounds.length - 1, sessionAlive = !!input.sessionAliveByRound?.[idx], parsed = parseRoundResultJson(r.result), verdict = deriveStepVerdict(c, r, isLast, parsed, sessionAlive, hasLinkedArb), attention = isLast && r.round === c.round && verdict === "human" && c.role === "reviewer" && c.kind === "review" ? parsed?.attention : null, startMs = Date.parse(r.startedAt), endMs = r.endedAt ? Date.parse(r.endedAt) : verdict === "running" ? nowMs : Number.NaN, durationMs = !isSkipped && Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs ? endMs - startMs : null, targetCaseId = extractArbTarget(c, r.reason, parsed), rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [], ruledFindingIds = rulings.map((x) => x.findingId), checklist = deriveRoundChecklist(r.round, isLast, verdict, parsed, findings, findingsById), risk = extractRoundRiskDetails(parsed);
     return {
       key: `${c.caseId}#${r.round}`,
       caseId: c.caseId,
@@ -14541,7 +14676,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
       verdict,
       conclusion: extractConclusion(parsed, c.status),
       ...attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {},
-      summary: c.role === "reviewer" ? extractReviewerSummary(r) ?? (verdict === "skipped" && r.reason.trim() || null) : extractOracleSummary(r, isLast ? findings : []),
+      summary: c.role === "reviewer" ? extractReviewerSummary(r) ?? ((verdict === "skipped" || verdict === "human") && r.reason.trim() || null) : extractOracleSummary(r, isLast ? findings : []),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
       raised: checklist.raised,
       resolved: checklist.resolved,
@@ -14549,6 +14684,7 @@ function buildStepsForCase(input, nowMs, hasLinkedArb) {
       ...targetCaseId ? { targetCaseId } : {},
       ...ruledFindingIds.length ? { ruledFindingIds } : {},
       ...rulings.length ? { rulings } : {},
+      ...risk ? { risk } : {},
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null,
       terminalHandle: r.terminalHandle ?? null,
       sessionAlive
@@ -15291,6 +15427,7 @@ async function runV1PolicyTest(repoPath, deps = {}) {
       event: "manual",
       changedFiles: diffStats.changedFiles,
       risk: risk.tier,
+      riskAssessment: risk,
       authorAgent: author?.agent ?? null,
       authorFamily: inferAuthorFamily(author?.agent ?? null, author?.model ?? null),
       available: modelsList.map((m2) => {
@@ -15298,8 +15435,16 @@ async function runV1PolicyTest(repoPath, deps = {}) {
         return { agent: m2.agent, model: m2.model, family: m2.family, ...quota ? { quota } : {} };
       }),
       reviewState: null
-    }, glob);
-    return decision.action === "review" ? { ok: !0, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily } : { ok: !0, action: decision.action, ruleIndex: "ruleIndex" in decision ? decision.ruleIndex ?? null : null, reason: decision.reason };
+    }, glob), riskFields = {
+      risk: risk.tier,
+      reviewBlocking: risk.reviewBlocking,
+      riskRuleIds: risk.matchedRuleIds,
+      riskReasons: risk.reasons,
+      riskMatches: risk.matches,
+      riskWarnings: risk.warningMatches,
+      matchedFiles: collectUniqueMatchedPaths(risk.matches)
+    };
+    return decision.action === "review" ? { ok: !0, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, ...riskFields, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily } : { ok: !0, action: decision.action, ruleIndex: "ruleIndex" in decision ? decision.ruleIndex ?? null : null, reason: decision.reason, ...riskFields };
   } catch (err) {
     return { ok: !1, error: err instanceof Error ? err.message : String(err) };
   }
@@ -15447,13 +15592,23 @@ function mapRemoteFinding(raw) {
     rulingReason: asStr(raw.rulingReason)
   };
 }
+function parseRemoteStepRisk(raw) {
+  return isPlainObject(raw) ? extractRoundRiskDetails({
+    risk: raw.tier ?? raw.risk,
+    reviewBlocking: raw.reviewBlocking ?? raw.review_blocking,
+    riskRuleIds: raw.ruleIds ?? raw.riskRuleIds ?? raw.matchedRuleIds ?? raw.matched_rule_ids,
+    riskReasons: raw.reasons ?? raw.riskReasons ?? raw.risk_reasons,
+    matchedFiles: raw.matchedFiles ?? raw.matched_files,
+    riskMatches: raw.matches ?? raw.riskMatches ?? raw.risk_matches
+  }) ?? void 0 : void 0;
+}
 function mapRemotePipelineStep(raw) {
   let [key, caseId] = [asStr(raw.key), asStr(raw.caseId)];
   if (!key || !caseId) return null;
   let role = raw.role === "oracle" ? "oracle" : "reviewer", vRaw = asStr(raw.verdict), trig = isPlainObject(raw.trigger) ? raw.trigger : {}, rulings = mapObjList(raw.rulings, (r) => {
     let findingId = asStr(r.findingId) ?? asStr(r.finding_id);
     return findingId ? { findingId, ruling: asStr(r.ruling) ?? "", reason: asStr(r.reason) ?? "" } : null;
-  }), [ruledIds, remaining, targetCaseId, round] = [strArr(raw.ruledFindingIds), strArr(raw.remaining), asStr(raw.targetCaseId), asNumOrNull(raw.round) ?? 1], attention = raw.role === "reviewer" && raw.kind === "review" && vRaw === "human" ? raw.attention : null;
+  }), [ruledIds, remaining, targetCaseId, round] = [strArr(raw.ruledFindingIds), strArr(raw.remaining), asStr(raw.targetCaseId), asNumOrNull(raw.round) ?? 1], attention = raw.role === "reviewer" && raw.kind === "review" && vRaw === "human" ? raw.attention : null, risk = parseRemoteStepRisk(raw.risk);
   return {
     ...attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {},
     key,
@@ -15480,6 +15635,7 @@ function mapRemotePipelineStep(raw) {
     ...targetCaseId ? { targetCaseId } : {},
     ...ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {},
     ...rulings.length > 0 ? { rulings } : {},
+    ...risk ? { risk } : {},
     sessionId: asStr(raw.sessionId),
     terminalHandle: asStr(raw.terminalHandle),
     sessionAlive: raw.sessionAlive === !0
@@ -15868,7 +16024,9 @@ async function runRemotePolicyTest(envName, repoRoot, ops = {}) {
   if (!res.ok || !res.output?.data) return { ok: !1, error: res.error ?? `Policy test failed on remote ${envName}` };
   let d = res.output.data, out = { ok: !0 };
   for (let k of ["action", "reason", "agent", "model", "effort", "family"]) typeof d[k] == "string" && (out[k] = d[k]);
-  return (typeof d.ruleIndex == "number" || d.ruleIndex === null) && (out.ruleIndex = d.ruleIndex), (typeof d.crossFamily == "boolean" || d.crossFamily === null) && (out.crossFamily = d.crossFamily), out;
+  (typeof d.ruleIndex == "number" || d.ruleIndex === null) && (out.ruleIndex = d.ruleIndex), (typeof d.crossFamily == "boolean" || d.crossFamily === null) && (out.crossFamily = d.crossFamily), (d.risk === "L0" || d.risk === "L1" || d.risk === "L2") && (out.risk = d.risk), typeof d.reviewBlocking == "boolean" && (out.reviewBlocking = d.reviewBlocking);
+  let parsedRisk = extractRoundRiskDetails(d);
+  return parsedRisk ? (out.risk = parsedRisk.tier, out.reviewBlocking = parsedRisk.reviewBlocking, out.riskRuleIds = parsedRisk.ruleIds, out.riskReasons = parsedRisk.reasons, out.riskMatches = parsedRisk.matches, out.riskWarnings = parsedRisk.matches.filter((m2) => m2.reviewMode === "warn"), out.matchedFiles = parsedRisk.matchedFiles) : (Array.isArray(d.riskRuleIds) && (out.riskRuleIds = strArr(d.riskRuleIds)), Array.isArray(d.riskReasons) && (out.riskReasons = strArr(d.riskReasons)), Array.isArray(d.matchedFiles) && (out.matchedFiles = strArr(d.matchedFiles))), out;
 }
 var runRemoteSimpleCmd = async (envName, args, failMsg, ops = {}) => {
   let res = await defaultRunRemote(ops)(envName, args);
@@ -20983,6 +21141,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
         event: input.event,
         changedFiles,
         risk: gateRelaxed ? "L2" : risk.tier,
+        ...gateRelaxed ? {} : { riskAssessment: risk },
         authorAgent: null,
         authorFamily: null,
         available: [],

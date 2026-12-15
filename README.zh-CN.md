@@ -42,7 +42,7 @@ owlgate version
 如果想固定版本，可以改用 [GitHub 发布包](https://github.com/matrix7095/owlgate/releases/latest)。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.8.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.6.0.tar.gz
 ```
 
 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
