@@ -579,7 +579,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Box
               Row
                 Box
-                  Text[weight="semibold"] "Local"
+                  Text[weight="semibold" truncate] "Local"
                 Box
                   Text[muted truncate] "2 project(s) · 3 worktree(s)"
             Box
@@ -606,6 +606,9 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
           Text[muted] "·"
           Text[tone="success" weight="medium"] "1 passed"
         Separator
+        Box[background="muted" radius="md" columns=2]
+          Button[tone="accent" variant="solid"] "All 3"
+          Button[tone="neutral" variant="ghost"] "Needs attention 1"
         Stack
           Collapsible[defaultOpen title="owlgate"]
             List[label="Project owlgate"]
@@ -613,7 +616,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Row
                   Text[tone="neutral"] "●"
                   Box
-                    Text[weight="medium"] "ratfish"
+                    Text[weight="medium" truncate] "ratfish"
                   Box
                     Text[muted truncate] "Review R3 · Running"
                   Box
@@ -622,7 +625,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Row
                   Text[tone="success"] "●"
                   Box
-                    Text[weight="medium"] "amphipod"
+                    Text[weight="medium" truncate] "amphipod"
                   Box
                     Text[muted truncate] "Pass · 2 fixed"
                   Box
@@ -633,7 +636,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Row
                   Text[tone="danger"] "●"
                   Box
-                    Text[weight="medium"] "krill"
+                    Text[weight="medium" truncate] "krill"
                   Box
                     Text[muted truncate] "Human · Review R3"
                   Box
@@ -678,7 +681,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Box
               Row
                 Box
-                  Text[weight="semibold"] "owlgate"
+                  Text[weight="semibold" truncate] "owlgate"
                 Box
                   Text[muted truncate] "2 个 worktree · 今天"
             Box
@@ -711,7 +714,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Row
                     Text[tone="neutral"] "●"
                     Box
-                      Text[weight="semibold"] "ratfish"
+                      Text[weight="semibold" truncate] "ratfish"
                     Badge[tone="accent"] "当前"
                     Box
                       Text[muted truncate] "fix/panel-host-cache"
@@ -737,7 +740,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                   Row
                     Text[tone="success"] "●"
                     Box
-                      Text[weight="semibold"] "amphipod"
+                      Text[weight="semibold" truncate] "amphipod"
                     Box
                       Text[muted truncate] "feat/opencode-guidance"
                 Box
@@ -833,7 +836,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Box
               Row
                 Box
-                  Text[weight="semibold"] "ratfish"
+                  Text[weight="semibold" truncate] "ratfish"
                 Box
                   Text[muted truncate] "fix/panel-host-cache"
             Box
@@ -981,7 +984,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Box
               Row
                 Box
-                  Text[weight="semibold"] "rorqual"
+                  Text[weight="semibold" truncate] "rorqual"
             Box
               Text[muted] "No runs"
         Separator

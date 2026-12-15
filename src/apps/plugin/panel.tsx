@@ -27,7 +27,7 @@ import {
   activeTab, activeWorktreeAtom, checkingUpdateAtom, clearAllTimers,
   clearTransientReceipt, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
-  expandedRubricIdAtom, expandedStepAtom, followWorkspaceAtom, guidanceBusyAtom,
+  expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
   guidanceCache, guidanceStateAtom, hostCache, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
@@ -72,7 +72,7 @@ export function setup(ctx: PanelContext): void {
     const previous = read(activeWorktreeAtom);
     const sameTarget = previous && previous.hostId === ev.hostId && previous.workspaceId === ev.workspaceId &&
       normalizeWorktreePath(previous.path) === normalizeWorktreePath(ev.worktreePath ?? ev.repoRoot);
-    if (!sameTarget) { set(selectedWorktreeAtom, null); set(expandedStepAtom, null); }
+    if (!sameTarget) { set(selectedWorktreeAtom, null); set(returnScopeAtom, null); set(expandedStepAtom, null); }
     if (!read(followWorkspaceAtom)) { applyPassiveWorktree(ev); return; }
     void switchHost(ev.hostId, {
       manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
@@ -102,6 +102,36 @@ export function setup(ctx: PanelContext): void {
   });
   ctx.subscriptions.push(snapSub, hostSub, agentSub, statusSub, previewSub, { dispose: () => { clearAllTimers(); timerRuntime.panelVisibleAtom = null; } });
   void initPanel();
+}
+
+function selectHost(target: string): void {
+  if (target !== curHost() && read(draftAtom).dirty) {
+    set(pendingScopeAtom, null);
+    set(pendingHostAtom, target);
+    return;
+  }
+  set(pendingHostAtom, null);
+  void switchHost(target, { manual: true });
+}
+
+function PendingHostChange({ target, hostId, disabled, locale }: {
+  readonly target: { value: string; label: string }; readonly hostId: string; readonly disabled: boolean;
+  readonly locale: ReturnType<typeof resolveLocale>;
+}) {
+  const lo = { locale };
+  return (
+    <Box background="muted" radius="sm" padding="sm" gap="xs" direction="column">
+      <Text size="xs">{m.settings_host_discard({ host: target.label }, lo)}</Text>
+      <HRow wrap>
+        <Button size="xs" variant="outline" onPress={() => set(pendingHostAtom, null)}>{m.common_cancel({}, lo)}</Button>
+        <Button size="xs" variant="outline" tone="warning" disabled={disabled} onPress={() => {
+          if (read(pendingHostAtom) !== target.value || curHost() !== hostId) return;
+          set(pendingHostAtom, null);
+          void switchHost(target.value, { manual: true });
+        }}>{m.settings_host_confirm({}, lo)}</Button>
+      </HRow>
+    </Box>
+  );
 }
 
 export default function Panel() {
@@ -141,6 +171,8 @@ export default function Panel() {
   const scopedEntry = read(scopedPolicyAtom), scopeLoading = read(scopedLoadingAtom);
   const livePol = scopedMatches(scopedEntry, hostId, scopeKey) ? scopedEntry.policy : scopeLoading ? null : (snap?.policy ?? null);
   const isDirty = draft.dirty && draft.scope === scopeKey;
+  const pendingHost = read(pendingHostAtom);
+  const pendingTarget = draft.dirty && pendingHost && pendingHost !== hostId ? hostOptions.find(h => h.value === pendingHost) : undefined;
   const activePol = isDirty && scopedMatches(draft.baseline, hostId, scopeKey) ? draft.baseline.policy : livePol;
   const isStaleSnapshot = Boolean(read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || snap?.persistPruned || currentHost?.stale)));
   const lastFetchErr = read(lastFetchErrorAtom), hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot && !snap.hostError);
@@ -229,6 +261,11 @@ export default function Panel() {
   } : null;
 
   const activeWt = read(activeWorktreeAtom), selectedWtPath = read(selectedWorktreeAtom);
+  const scope = normalizeListScope(read(listScopeAtom)), focus = read(focusScopeAtom);
+  const setScope = (next: typeof scope, reset = false) => {
+    if (reset) { set(selectedWorktreeAtom, null); set(returnScopeAtom, null); }
+    set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview();
+  };
   const activeWtSummary = activeWt
     ? { hostId: activeWt.hostId, path: activeWt.path, repoRoot: activeWt.repoRoot ?? null, displayName: activeWt.displayName, branch: activeWt.branch ?? null }
     : null;
@@ -305,7 +342,7 @@ export default function Panel() {
           <NoShrink>
             <HRow>
               <Box maxWidth={100} shrink={false}>
-                <Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={(v: string) => void switchHost(v, { manual: true })} />
+                <Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={selectHost} />
               </Box>
               <GhostIcon
                 icon="refresh" label={m.common_refresh({}, lo)}
@@ -324,6 +361,7 @@ export default function Panel() {
         {snap && isStaleSnapshot && !persistentNotice && tab === "settings" && lastTimelineSync
           ? <Text muted size="xs">{m.timeline_stale_prior({ clock: formatClockTime(lastTimelineSync, locale) }, lo)}</Text>
           : null}
+        {pendingTarget ? <PendingHostChange target={pendingTarget} hostId={hostId} disabled={isBusy || laneSaveInFlight} locale={locale} /> : null}
         <PanelNoticeSlots
           persistent={persistentNotice} receipt={notice} conflictOverwriteAction={conflictOverwriteAction}
           cliActionLocked={cliActionLocked} locale={locale}
@@ -436,7 +474,7 @@ export default function Panel() {
           </Stack>
         ) : (
           <TimelineView
-            snap={snap ?? timelinePreview} isLoading={isLoading && !timelinePreview} hostId={hostId} hostLabel={hostLabel} scope={normalizeListScope(read(listScopeAtom))}
+            snap={snap ?? timelinePreview} isLoading={isLoading && !timelinePreview} hostId={hostId} hostLabel={hostLabel} scope={scope}
             activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={timelinePreview ? null : read(expandedStepAtom)}
             jumpingStepKey={read(jumpingStepKeyAtom)} reviewingCaseId={read(reviewingCaseIdAtom)} models={models} isStaleSnapshot={Boolean(timelinePreview) || isStaleSnapshot}
             hideInlineStale={Boolean(timelinePreview) || persistentNotice?.kind === "stale"}
@@ -444,8 +482,12 @@ export default function Panel() {
             lastSuccessClock={lastTimelineSync ? formatClockTime(lastTimelineSync, locale) : null}
             emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
             locale={locale} localePref={localePref}
-            onScopeChange={(next) => { set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview(); }}
-            onSelectWorktree={(wtPath) => { set(selectedWorktreeAtom, wtPath); set(listScopeAtom, "worktree"); set(expandedStepAtom, null); syncEmptyWorktreePreview(); }}
+            attentionOnly={focus?.host === hostId && focus.scope === scope}
+            onFilter={(enabled) => set(focusScopeAtom, enabled ? { host: hostId, scope } : null)}
+            returnScope={selectedWtPath ? read(returnScopeAtom) : null}
+            onReturn={(next) => setScope(next, true)}
+            onScopeChange={(next) => setScope(next, Boolean(selectedWtPath))}
+            onSelectWorktree={(wtPath) => { set(returnScopeAtom, scope); set(selectedWorktreeAtom, wtPath); setScope("worktree"); }}
             onToggleStep={(stepKey) => set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey)}
             onJumpStep={(step: PipelineStepView, worktreePath: string, mode: "open" | "resume" = step.verdict === "running" || step.sessionAlive ? "open" : "resume") => void handleJump({
               stepKey: step.key,
@@ -469,8 +511,8 @@ export default function Panel() {
         leaseScope={read(leaseScopeAtom)}
         showSaveBar={showSaveBar} canSave={canSave} draftOk={draftCheck.ok} draftReason={draftCheck.ok ? null : draftCheck.reason}
         hasTopAccentPrimary={Boolean(persistentNotice?.hasAccentPrimary)}
-        onSaveConfig={() => { if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(saveCtx, draftCheck.patch, activePol, m.notice_saved({}, lo)); }}
-        onDiscardConfig={() => { const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}
+        onSaveConfig={() => { set(pendingHostAtom, null); if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(saveCtx, draftCheck.patch, activePol, m.notice_saved({}, lo)); }}
+        onDiscardConfig={() => { set(pendingHostAtom, null); const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}

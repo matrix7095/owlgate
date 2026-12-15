@@ -21,7 +21,7 @@ import {
   isHostSnap, isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   leaseDrawerOpenAtom, liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy,
   modelsAtom, modelsCache, modelsStateAtom, noticeAtom, normalizeSettingsTab,
-  overlayHostCacheForRepo, parseSnapMs, pendingScopeAtom, persistedSnapshotAtom, pickerAtom,
+  overlayHostCacheForRepo, parseSnapMs, pendingHostAtom, pendingScopeAtom, returnScopeAtom, focusScopeAtom, persistedSnapshotAtom, pickerAtom,
   purgeLegacyPersistedHostCache, quotasCache, quotasStateAtom, readDisplayedSnapshot,
   readPersistedSnapshot, refreshingAtom, scopedLoadingAtom,
   scopedMatches, scopedPolicyAtom, scriptTestStateAtom, selectedHostAtom,
@@ -222,6 +222,7 @@ export async function switchHost(
   const inSettings = isSettingsTabActive(), sTab = normalizeSettingsTab(read(settingsTabAtom));
   const syncAutoRepoScope = Boolean(opts.auto && inSettings && curScopeRaw() !== GLOBAL_SCOPE && !read(draftAtom).dirty && opts.repoRoot);
   const nextScope = syncAutoRepoScope && opts.repoRoot ? opts.repoRoot : GLOBAL_SCOPE;
+  set(pendingHostAtom, null); set(returnScopeAtom, null); set(focusScopeAtom, null);
   set(selectedHostAtom, target); set(displayOverlaySnapshotAtom, null); set(selectedRepoAtom, opts.repoRoot ?? "");
   clearRemoteAgentRefresh(); timerRuntime.lastRemoteRefreshAtMs = 0;
   syncWorkerActiveHost(target, opts.repoRoot);

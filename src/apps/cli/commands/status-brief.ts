@@ -1,0 +1,97 @@
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { normalizeWorktreePathKey } from "../../shared/pipeline-compact.js";
+import {
+  buildWorktreePipelines, needsAttention, resolvePipelineAttentionVerdict,
+  type PipelineStepView, type WorktreePipelineView,
+} from "../../shared/pipeline-view.js";
+import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
+import type { CliRuntimeContext } from "../context.js";
+import type { CliExecutionResult } from "../dispatch.js";
+import { sanitizeTerminalLine } from "../text-format.js";
+import { whyCommand } from "./review-output.js";
+
+function summarize(p: WorktreePipelineView, current: string) {
+  const state = resolvePipelineAttentionVerdict(p) ?? p.state;
+  const seen = new Set<string>();
+  const step = p.steps.find((s) => {
+    if (seen.has(s.caseId)) return false;
+    seen.add(s.caseId);
+    if (state === "blocked") return s.verdict === "block" || s.verdict === "revise";
+    if (state === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
+    return s.verdict === state;
+  });
+  return {
+    repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
+    current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),
+    state: state === "pass" && step ? step.verdict : state,
+    caseId: step?.caseId ?? null, kind: step?.kind ?? null, round: step?.round ?? null,
+    headSha: step?.trigger.headSha ?? null, needsAttention: needsAttention(p),
+    next: nextAction(state, step), inspect: whyCommand(step?.caseId) ?? null,
+  };
+}
+
+function nextAction(state: string, step?: PipelineStepView): string | null {
+  if (state === "tampered") return "Inspect HEAD and local changes before retrying.";
+  if (state === "error" || step?.attention === "invalid_conclusion") return "Inspect the failed round before retrying.";
+  if (state === "human") return step?.attention === "reviewer_question" ? "Answer the reviewer in Orca." : "Review the request in Orca.";
+  if (state === "blocked") return step?.kind === "plan" ? "Revise the plan and rerun Oracle." : "Resolve the blockers before another review.";
+  return null;
+}
+
+export function handleBriefStatus(args: ParsedArgs, ctx: CliRuntimeContext): CliExecutionResult {
+  const flags = args.flags, all = boolFlag(flags, "all"), attention = boolFlag(flags, "attention");
+  if (boolFlag(flags, "compact") || boolFlag(flags, "include-policy") || args.positionals.length > 1) {
+    return errorOutput("status", "INVALID_ARGUMENT", "Use --short or --attention with only --all, --repo-root and --json.", 2, "owlgate status --help");
+  }
+  const dir = stringFlag(flags, "repo-root")?.trim();
+  let repo: string | null = null, current = "";
+  try {
+    if (flags.has("repo-root") && !dir) throw new Error();
+    const cwd = resolve(ctx.cwd, dir ?? ".");
+    if (!statSync(cwd).isDirectory()) throw new Error();
+    const root = resolveRepoRoot(cwd);
+    current = normalizeWorktreePathKey(root);
+    if (!all) repo = parseRepoSlugFromUrl(resolveOriginUrl(root), resolvePrimaryRepoName(root));
+  } catch {
+    if (flags.has("repo-root") || !all) {
+      return errorOutput("status", "INVALID_REPO_ROOT", "Select a Git checkout with --repo-root, or use --all for host history.", 2, "owlgate status --help");
+    }
+  }
+  const file = ctx.v1DbPath ?? defaultV1DbPath(ctx.env);
+  const store = statSync(file, { throwIfNoEntry: false }) ? new SqliteV1Store(file, { readOnly: true }) : null;
+  try {
+    const history = store?.readStatusHistory(repo) ?? [];
+    const pipelines = buildWorktreePipelines(history.map(({ c, rounds, findings }) => ({ caseRecord: c, rounds, findings })));
+    const actionable = pipelines.filter(needsAttention);
+    const worktrees = (attention ? actionable : pipelines).map(p => summarize(p, current));
+    const result = okOutput("status", { repo, view: attention ? "attention" : "short", casesRead: history.length,
+      limit: 100, totalWorktrees: pipelines.length, attentionCount: actionable.length, worktrees });
+    if (args.json) return result;
+    const now = Date.now();
+    const lines = [
+      `OwlGate · ${repo ?? "all repositories"} · ${actionable.length} of ${pipelines.length} worktrees need attention`,
+      `Recent history · ${history.length} cases (limit 100) · verify HEAD before pushing`,
+    ];
+    if (!worktrees.length) lines.push(history.length ? "No worktrees need attention in this history." : "No recorded cases in this scope.");
+    for (const row of worktrees) {
+      const name = row.worktree.replace(/\\/g, "/").split("/").at(-1) || row.worktree;
+      const ref = row.headSha ? ` @${row.headSha.slice(0, 7)}` : "";
+      const elapsed = Math.floor((now - Date.parse(row.updatedAt)) / 1000);
+      const age = elapsed < 0 || !Number.isFinite(elapsed) ? "" : elapsed < 60 ? `${elapsed}s`
+        : elapsed < 3600 ? `${Math.floor(elapsed / 60)}m` : elapsed < 86400 ? `${Math.floor(elapsed / 3600)}h` : `${Math.floor(elapsed / 86400)}d`;
+      const task = row.caseId ? ` · ${row.kind} R${row.round} · ${row.caseId}${ref}` : "";
+      const branch = row.branch && row.branch !== name ? ` [${row.branch}]` : "";
+      const label = `${all ? row.repo + " / " : ""}${name}`;
+      const context = label.length + branch.length <= 45 || !branch ? label + branch : label;
+      lines.push(`${row.current ? "*" : " "} ${row.state.toUpperCase().padEnd(9)} ${context}${task}${age ? " · " + age + " ago" : ""}`);
+      if (row.next) lines.push(`    ${row.next}${row.inspect ? "  " + row.inspect : ""}`);
+    }
+    return {
+      ...result,
+      plainText: lines.map(sanitizeTerminalLine).join("\n") + "\n",
+    };
+  } finally { store?.close(); }
+}

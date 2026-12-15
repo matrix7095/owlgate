@@ -27,7 +27,7 @@ import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { computeIncrementalDeltaSinceReviewed, findCleanSyncPassedCase, findEffectiveLatestReviewCase, isRenamedWorktreeLineage, runPinnedDiff } from "../../shared/clean-sync.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
-import { failReview, FIX_BLOCKERS, reviewProgress, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
+import { failReview, FIX_BLOCKERS, publishNote, reviewProgress, trackingLine, SKIP_ESCAPE_COMMAND, withSkipFooter } from "./review-output.js";
 import { runOracleArbitration } from "./oracle-cmd.js";
 import {
   closeCaseTerminals, collectRangeChangedFiles, collectRangeSurvivingPaths, collectTerminalDispatchIds, countDecidedArbitrations,
@@ -214,8 +214,8 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription("Review passed (status synced)", latestBranchCase.caseId));
         const shortSha = headSha.slice(0, 7);
         return {
-          ...okOutput("review", { caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, scope, alreadyPassed: true, summary: `Commit ${shortSha} already passed review (${latestBranchCase.caseId}); synced forge status.`, findings: [], resolvedPriorIds: [], forgeStatus }),
-          plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha}, synced status)\n`,
+          ...okOutput("review", { caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, scope, alreadyPassed: true, summary: `Commit ${shortSha} already passed review (${latestBranchCase.caseId}).${forgeStatus.written ? " Synced forge status." : " " + publishNote(forgeStatus).trim()}`, findings: [], resolvedPriorIds: [], forgeStatus }),
+          plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha}${forgeStatus.written ? ", synced status" : ""})${publishNote(forgeStatus)}\n`,
         };
       }
       if (!hasDb || forceReview || reusableCase) return null;
@@ -253,7 +253,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, fromId));
       return {
         ...okOutput("review", { caseId: fromId, round: carryRound, verdict: "PASS", headSha, scope, carriedForward: true, carriedForwardFrom: fromId, carriedForwardFromSha: fromSha, carryReason: carry.reason, sourceFileCount: carry.sourceFileCount, summary: carrySummary, findings: [], resolvedPriorIds: [], forgeStatus }),
-        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, carried forward from ${fromSha7})\n`,
+        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, carried forward from ${fromSha7})${publishNote(forgeStatus)}\n`,
       };
     };
 
@@ -463,6 +463,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
     const isReuse = startStep.action.kind === "dispatch_reuse";
     progress(`Round ${round} · ${decision.pick.agent}/${decision.pick.model} · ${isReuse ? "reuse session" : "new session"}`);
     progress(`${scope.reason} ${scope.fileCount} file(s) in the diff.`);
+    progress(trackingLine(caseId));
     const workerTitle = formatWorkerTerminalTitle("review", round);
       const retainReviewer = async (dispatchId: string) => {
         if (orca.workerKeepOpen && !await orca.workerKeepOpen(dispatchId).catch(() => false)) {
@@ -605,9 +606,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         if (verdictStep.action.closeTerminal) await closeSettled();
         const extra = frozen.downgraded.length && conclusion.findings.length ? `\n${formatFindingsForDisplay(conclusion.findings)}` : "";
         const nonBlockerHint = conclusion.findings.length > 0
-          ? `\nNote: PASS with ${conclusion.findings.length} non-blocking note(s) — ready to push/merge as-is (new commits will require another review).`
+          ? `\nNote: PASS with ${conclusion.findings.length} non-blocking note(s)${forgeStatus.written ? " — ready to push/merge as-is (new commits will require another review)." : "."}`
           : "";
-        return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${extra}${nonBlockerHint}\n` };
+        return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${extra}${nonBlockerHint}${publishNote(forgeStatus)}\n` };
       }
       if (verdictStep.action.kind === "escalate_human") {
         store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });

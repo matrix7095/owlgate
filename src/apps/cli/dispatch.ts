@@ -14,7 +14,7 @@ import { handleOracle, handleV1Dispute, handleV1PauseResume } from "./commands/o
 import { handlePolicy, handleWhy } from "./commands/policy-cmd.js";
 import { handleQuotas } from "./commands/quotas-cmd.js";
 import { handleRemind } from "./commands/remind-cmd.js";
-import { failReview } from "./commands/review-output.js";
+import { failReview, whyCommand } from "./commands/review-output.js";
 import { handleReview } from "./commands/review-cmd.js";
 import { handleV1Report, handleV1StatusAsync } from "./commands/status-report-cmd.js";
 import { handleV1Upgrade } from "./commands/upgrade-cmd.js";
@@ -55,7 +55,8 @@ export function formatInteractiveCliError(output: CliOutput): string | undefined
     ? sanitizeCliInline(output.error.next_command)
     : Object.hasOwn(CLI_COMMAND_SPECS, baseCmd) ? `owlgate ${baseCmd} --help` : "owlgate --help";
   const recovery = typeof output.error.details?.["recovery"] === "string" ? ` ${sanitizeCliInline(output.error.details["recovery"])}` : "";
-  return `owlgate ${cmdLabel} [${sanitizeCliInline(output.error.code)}]: ${sanitizeCliInline(output.error.message)}\nNext: Run \`${nextCmd}\`.${recovery}\n`;
+  const inspect = whyCommand(output.error.details?.["caseId"]);
+  return `owlgate ${cmdLabel} [${sanitizeCliInline(output.error.code)}]: ${sanitizeCliInline(output.error.message)}${inspect ? "\nInspect: " + inspect : ""}\nNext: Run \`${nextCmd}\`.${recovery}\n`;
 }
 
 function buildUnknownCommandResult(cmd: string): CliExecutionResult {

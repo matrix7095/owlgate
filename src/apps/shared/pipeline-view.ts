@@ -172,6 +172,10 @@ export function resolvePipelineAttentionVerdict(
   return "human";
 }
 
+export function needsAttention(p: Pick<WorktreePipelineView, "state">): boolean {
+  return p.state === "human" || p.state === "blocked";
+}
+
 export function classifyPipelineAttention(p: Pick<WorktreePipelineView, "state" | "steps">): PipelineAttentionKind | null {
   const verdict = resolvePipelineAttentionVerdict(p);
   return verdict === null ? null : verdict === "human" ? "human" : "error";

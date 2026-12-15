@@ -14,6 +14,7 @@ import {
   buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
+import { handleBriefStatus } from "./status-brief.js";
 import { actionList, buildReportOracleSummary, computeReportPlanCoverage, summarizeActivity } from "./report-activity.js";
 import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
@@ -100,6 +101,7 @@ export function handleV1Status(
       }
     }
 
+    const textOnly = ctx.statusTextOnly && !args.json && !forwarded && !includePolicy;
     const history = store.readStatusHistory(repoFilter);
     const tokenResolver = getSharedTranscriptTokenResolver(ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"] || undefined, ctx.env);
     const checkoutRootsCache = new Map<string, ReturnType<typeof inspectCheckoutRoots>>();
@@ -112,7 +114,7 @@ export function handleV1Status(
       return hit;
     };
     const { pipelineInputs, reviewers, oracles } = buildStatusRows(
-      history, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary, compact ? { skipTokens: true } : undefined,
+      history, tokenResolver, (wt) => textOnly ? null : cachedCheckoutRoots(wt).linkedPrimary, compact || textOnly ? { skipTokens: true } : undefined,
     );
 
     const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
@@ -145,9 +147,9 @@ export function handleV1Status(
 
     const worktreeDiff = collectWorktreeDiffSummarySync(resolvedRepoRoot);
     if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
-    const rawPipelines = buildWorktreePipelines(pipelineInputs);
+    const rawPipelines = textOnly ? [] : buildWorktreePipelines(pipelineInputs);
     let pipelines: ReturnType<typeof buildWorktreePipelines>;
-    if (compact) {
+    if (compact && !textOnly) {
       const skeleton = compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot });
       const keptWtKeys = new Set(skeleton.map((p) => normalizeWorktreePathKey(p.worktreePath)));
       const keptHistory = history.filter(({ c }) => keptWtKeys.has(normalizeWorktreePathKey(c.worktreePath)));
@@ -222,6 +224,7 @@ export function handleV1Status(
 export async function handleV1StatusAsync(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
 ): Promise<CliExecutionResult> {
+  if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return handleBriefStatus(args, ctx);
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
     await reconcileWorktreeBadgesIfNeeded(store, () => resolveOrcaPort(ctx, ctx.cwd).orca).catch(() => {});

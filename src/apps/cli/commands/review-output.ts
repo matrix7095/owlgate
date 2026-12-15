@@ -46,11 +46,27 @@ export function withSkipFooter(lines: readonly string[], recovery: string): stri
   return [...lines, `Next: ${recovery}`, "Manual override requires explicit authorization outside a worker.", SKIP_ESCAPE_COMMAND].join("\n") + "\n";
 }
 
+export function publishNote(status: { readonly written: boolean; readonly kind: string }): string {
+  if (status.written) return "";
+  return status.kind === "generic-git" ? "\nCommit status unavailable for this remote."
+    : "\nCommit status not published. Check access with `owlgate doctor`, then rerun `owlgate review` on this commit.";
+}
+
+export function whyCommand(caseId: unknown): string | undefined {
+  return typeof caseId === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/.test(caseId) ? `owlgate why ${caseId}` : undefined;
+}
+
+export function trackingLine(caseId: string): string {
+  const command = whyCommand(caseId);
+  return command ? `Inspect this case with ${command}` : "Inspect active cases with owlgate status --short";
+}
+
 export function failReview(code: string, message: string, exitCode: number, details?: Record<string, unknown>, extraLines: readonly string[] = []) {
+  const inspect = /concurrency slot/i.test(message) ? undefined : whyCommand(details?.["caseId"]);
   const [recovery, command] = RECOVERY[code] ?? ["Check the repository and the Orca environment.", "owlgate doctor"];
   return {
     ...errorOutput("review", code, message, exitCode, command, { ...details, recovery, skipCommand: SKIP_ESCAPE_COMMAND }),
-    plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines], command ? `Run \`${command}\`. ${recovery}` : recovery),
+    plainText: withSkipFooter([`owlgate review [${code}]: ${message}`, ...extraLines, ...(inspect ? [`Inspect: ${inspect}`] : [])], command ? `Run \`${command}\`. ${recovery}` : recovery),
   };
 }
 

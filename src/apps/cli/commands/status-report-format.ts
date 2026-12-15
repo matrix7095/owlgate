@@ -1,3 +1,4 @@
+import { sanitizeTerminalLine } from "../text-format.js";
 import { basename } from "node:path";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
@@ -150,7 +151,7 @@ export function formatStatusPlainText(input: StatusTextInput): string {
     ...(oracles.length ? oracles.map((o) => `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.status} ${o.model ?? "-"} (${o.caseId})`) : ["  (none)"]),
     ...warnings.map((w) => `Warning: ${w}`),
   ];
-  return `${lines.join("\n")}\n`;
+  return `${lines.map(sanitizeTerminalLine).join("\n")}\n`;
 }
 
 function formatCompensationText(comp: Record<string, unknown> | null): string {

@@ -51,6 +51,13 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       try { store.upsertCase({ caseId: "rev-cached01", role: "reviewer", kind: "review", repo: rc.repo, branch: rc.branch, worktreePath: rc.worktreePath, status: "pass", round: 1, baseSha, lastReviewedSha: headSha, planPath: null, planHash: null, createdAt: now, updatedAt: now }); } finally { store.close(); }
       const cachedRes = await runCli(["review", "--json"], { cwd: repo, env, v1DbPath: dbPath, stateDir, forge: noopForge });
       expect([cachedRes.exitCode, cachedRes.output.data?.["alreadyPassed"]]).toEqual([0, true]);
+      const offline = await runCli(["review"], { cwd: repo, env, v1DbPath: dbPath, stateDir,
+        forge: { ...noopForge, kind: "github", setCommitStatus: async () => ({ ok: false, message: "no permission" }) } });
+      expect(offline.exitCode).toBe(0);
+      expect(offline.output.data?.["forgeStatus"]).toMatchObject({ written: false });
+      expect(offline.plainText).toContain("Commit status not published");
+      expect(offline.plainText).not.toContain("synced status");
+      expect(offline.output.data?.["summary"]).not.toMatch(/synced forge status/i);
     } finally { rmSync(repo, { recursive: true, force: true }); rmSync(stateDir, { recursive: true, force: true }); }
   });
 
