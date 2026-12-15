@@ -30,7 +30,7 @@ export async function handleJump(target: {
   readonly agent: string | null; readonly startedAt: string; readonly running: boolean; readonly allowResume?: boolean;
 }): Promise<void> {
   if (read(jumpingStepKeyAtom) !== null) return;
-  const seq = seqs.hostSwitchApplied;
+  const seq = seqs.navigation;
   const lockKey = target.stepKey || target.sessionId || target.worktreePath || "__jump__";
   set(jumpingStepKeyAtom, lockKey);
   set(noticeAtom, null);
@@ -41,18 +41,18 @@ export async function handleJump(target: {
       agent: target.agent, startedAt: target.startedAt, running: target.running,
       ...(target.allowResume !== undefined ? { allowResume: target.allowResume } : {}), hostId: curHost(), locale: curLocale(),
     });
-    if (seq === seqs.hostSwitchApplied && res?.message) set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
-  } catch (err) { if (seq === seqs.hostSwitchApplied) set(noticeAtom, { tone: "danger", text: errMsg(err, m.notice_jump_failed({}, { locale: curLocale() })) }); }
-  finally { if (read(jumpingStepKeyAtom) === lockKey) set(jumpingStepKeyAtom, null); }
+    if (seq === seqs.navigation && res?.message) set(noticeAtom, { tone: !res.ok ? (res.mode === "error" ? "danger" : "warning") : "neutral", text: res.message });
+  } catch (err) { if (seq === seqs.navigation) set(noticeAtom, { tone: "danger", text: errMsg(err, m.notice_jump_failed({}, { locale: curLocale() })) }); }
+  finally { if (seq === seqs.navigation && read(jumpingStepKeyAtom) === lockKey) set(jumpingStepKeyAtom, null); }
 }
 
 export async function handleOpenFindingFile(worktreePath: string, file: string, line: number | null): Promise<void> {
-  const seq = seqs.hostSwitchApplied;
+  const seq = seqs.navigation;
   set(noticeAtom, null);
   try {
     const res = await plugin.request<V1OpenFileResponse>("v1.openFile", { hostId: curHost(), worktreePath, file, line, locale: curLocale() });
-    if (seq === seqs.hostSwitchApplied && !res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? m.notice_open_file_failed({}, { locale: curLocale() }) });
-  } catch (err) { if (seq === seqs.hostSwitchApplied) set(noticeAtom, { tone: "warning", text: errMsg(err, m.notice_open_file_failed({}, { locale: curLocale() })) }); }
+    if (seq === seqs.navigation && !res?.ok) set(noticeAtom, { tone: "warning", text: res?.message ?? m.notice_open_file_failed({}, { locale: curLocale() }) });
+  } catch (err) { if (seq === seqs.navigation) set(noticeAtom, { tone: "warning", text: errMsg(err, m.notice_open_file_failed({}, { locale: curLocale() })) }); }
 }
 
 export async function runHostAction<T extends V1ActionResult = V1ActionResult>(
@@ -138,8 +138,8 @@ export function runOptimisticHostSwitch<T extends boolean | WorktreeBadgeConfig>
 }
 
 export const copyTextWithNotice = (text: string, okText: string, locale: SupportedLocale) => {
-  const lo = { locale }, seq = seqs.hostSwitchApplied;
-  const notify = (notice: NoticeView) => { if (seq === seqs.hostSwitchApplied) set(noticeAtom, notice); };
+  const lo = { locale }, seq = seqs.navigation;
+  const notify = (notice: NoticeView) => { if (seq === seqs.navigation) set(noticeAtom, notice); };
   void plugin.request<{ readonly ok: boolean }>("diagnostics.copy", { text }, { timeoutMs: 10_000 })
     .then((res) => notify(res?.ok ? { tone: "success", text: okText } : { tone: "warning", text: m.notice_copy_no_clipboard({}, lo) }))
     .catch((err) => notify({ tone: "danger", text: m.notice_copy_failed({ detail: errMsg(err, String(err)) }, lo) }));

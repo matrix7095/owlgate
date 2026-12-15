@@ -107,3 +107,54 @@ it("keeps attention and inspection links bounded to actionable work and safe IDs
   }
   for (const id of ["--help", "$(cmd)", "case\nother", "a;rm", ""]) expect(whyCommand(id)).toBeUndefined();
 });
+
+it("shows when history is partial, reads all batches in scope, and rejects invalid limits without writes", async () => {
+  for (const args of [["--limit", "all"], ["--compact", "--limit", "1"], ["--short", "--limit"],
+    ...["0", "1.5", "-1", "1e2", "9007199254740991", "abc"].map(v => ["--attention", "--limit", v])]) {
+    expect((await status("--all", ...args)).exitCode).toBe(2);
+  }
+  expect(existsSync(v1DbPath)).toBe(false);
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/org/app.git"], { cwd });
+  const store = new SqliteV1Store(v1DbPath);
+  try {
+    store.db.exec("BEGIN");
+    for (let i = 0; i < 500; i++) record(store, "ok-" + i, "pass", cwd, i);
+    record(store, "old", "block", join(cwd, "old"), 60_000);
+    store.upsertCase({ ...store.getCase("old")!, caseId: "foreign", repo: "org/elsewhere" });
+    store.db.exec(`
+      INSERT INTO rounds(case_id,round,trigger,reason,started_at,ended_at)
+        SELECT case_id,2,'manual','check',created_at,updated_at FROM cases WHERE case_id='old';
+      INSERT INTO findings(case_id,finding_id,first_round,last_round,severity,claim,status)
+        VALUES ('old','F1',1,2,'blocker','Older issue','open');
+      COMMIT;
+    `);
+    const before = store.db.prepare("PRAGMA data_version").get();
+    const recent = await status("--attention");
+    expect(recent.output.data).toMatchObject({ casesRead: 100, limit: 100, hasMore: true, attentionCount: 0 });
+    expect(recent.plainText).toContain("--limit all");
+    expect((await status("--short", "--limit", "500")).output.data).toMatchObject({ casesRead: 500, hasMore: true });
+    expect((await status("--short", "--limit=501")).output.data).toMatchObject({ casesRead: 501, hasMore: false });
+    expect((await status("--attention", "--limit", "all", "--json")).output.data).toMatchObject({
+      casesRead: 501, limit: "all", hasMore: false, worktrees: [{ caseId: "old", round: 2, inspect: "owlgate why old" }],
+    });
+    expect(store.readStatusWindow("org/app", "all").entries.at(-1)).toMatchObject({
+      c: { caseId: "old" }, rounds: [{ reason: "check" }], findings: [{ findingId: "F1" }],
+    });
+    expect(store.db.prepare("PRAGMA data_version").get()).toEqual(before);
+  } finally { store.close(); }
+});
+
+it("links the most recent active human request before breaking ties by case ID", async () => {
+  const store = new SqliteV1Store(v1DbPath);
+  try {
+    record(store, "review", "human", cwd, 5000);
+    const review = store.getCase("review")!;
+    const oracle = { ...review, role: "oracle" as const, updatedAt: new Date().toISOString() };
+    store.upsertCase({ ...oracle, caseId: "z-plan", kind: "plan" });
+    const inspect = async () => (await status("--all", "--attention", "--json")).output.data;
+    expect(await inspect()).toMatchObject({ worktrees: [{ caseId: "z-plan", state: "human" }] });
+    store.upsertCase({ ...oracle, caseId: "a-decision", kind: "decide" });
+    expect(await inspect()).toMatchObject({ worktrees: [{ caseId: "a-decision", state: "human" }] });
+  } finally { store.close(); }
+});

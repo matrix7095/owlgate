@@ -28,7 +28,7 @@ import {
   clearTransientReceipt, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
-  guidanceCache, guidanceStateAtom, hostCache, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
+  guidanceCache, guidanceStateAtom, hostCache, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
   modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
@@ -72,7 +72,7 @@ export function setup(ctx: PanelContext): void {
     const previous = read(activeWorktreeAtom);
     const sameTarget = previous && previous.hostId === ev.hostId && previous.workspaceId === ev.workspaceId &&
       normalizeWorktreePath(previous.path) === normalizeWorktreePath(ev.worktreePath ?? ev.repoRoot);
-    if (!sameTarget) { set(selectedWorktreeAtom, null); set(returnScopeAtom, null); set(expandedStepAtom, null); }
+    if (!sameTarget) { invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); set(expandedStepAtom, null); }
     if (!read(followWorkspaceAtom)) { applyPassiveWorktree(ev); return; }
     void switchHost(ev.hostId, {
       manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
@@ -162,7 +162,7 @@ export default function Panel() {
   const hostOptions = (hosts.some((h) => h.hostId === hostId)
     ? hosts : [{ hostId, label: hostLabel, kind: "environment" as const, reachable: true, stale: false }, ...hosts]
   ).map((h) => {
-    const b = formatLocalHostLabel(h.hostId, h.label, locale);
+    const b = formatLocalHostLabel(h.hostId, h.label, locale, true);
     return { value: h.hostId, label: isDisconnected(h) && h.hostId !== hostId ? m.header_host_offline({ label: b }, lo) : b };
   });
 
@@ -263,7 +263,7 @@ export default function Panel() {
   const activeWt = read(activeWorktreeAtom), selectedWtPath = read(selectedWorktreeAtom);
   const scope = normalizeListScope(read(listScopeAtom)), focus = read(focusScopeAtom);
   const setScope = (next: typeof scope, reset = false) => {
-    if (reset) { set(selectedWorktreeAtom, null); set(returnScopeAtom, null); }
+    if (reset) { invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); }
     set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview();
   };
   const activeWtSummary = activeWt
@@ -487,7 +487,7 @@ export default function Panel() {
             returnScope={selectedWtPath ? read(returnScopeAtom) : null}
             onReturn={(next) => setScope(next, true)}
             onScopeChange={(next) => setScope(next, Boolean(selectedWtPath))}
-            onSelectWorktree={(wtPath) => { set(returnScopeAtom, scope); set(selectedWorktreeAtom, wtPath); setScope("worktree"); }}
+            onSelectWorktree={(wtPath) => { invalidateNavigation(); set(returnScopeAtom, scope); set(selectedWorktreeAtom, wtPath); setScope("worktree"); }}
             onToggleStep={(stepKey) => set(expandedStepAtom, read(expandedStepAtom) === stepKey ? null : stepKey)}
             onJumpStep={(step: PipelineStepView, worktreePath: string, mode: "open" | "resume" = step.verdict === "running" || step.sessionAlive ? "open" : "resume") => void handleJump({
               stepKey: step.key,

@@ -92,7 +92,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
 | `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
-| `owlgate status [--all] [--short] [--attention] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
+| `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
 | `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
@@ -123,6 +123,8 @@ Use `owlgate report --usage` to estimate whole-session token totals from local t
 ### Check what needs attention
 
 Use `owlgate status --short` for one row per worktree in the latest 100 cases. `owlgate status --all --attention` narrows that history to blocked worktrees, errors, tampering and requests for human input. Use `owlgate why <case_id>` to inspect a result. The interactive case view lists unresolved blockers with file locations when available.
+
+The default window is 100 cases. Use `--limit 500` for a larger window or `owlgate status --all --attention --limit all` to scan every case across local repositories. Full scans can take more time and memory. The summary still shows one result per worktree. Among active requests with the same attention verdict, the newest takes priority. JSON includes `limit` (a positive integer or `"all"`) and `hasMore` for omitted older cases.
 
 Both views are read-only. They skip badges, policy scripts, model discovery, transcripts, diff statistics and 30-day reports. Use `--all` outside a checkout. An explicitly invalid `--repo-root` always fails in these views. Add `--json` for structured rows. Use the original status command for `--compact` or `--include-policy`. A recorded verdict describes history. The push gate still evaluates the commit being pushed.
 

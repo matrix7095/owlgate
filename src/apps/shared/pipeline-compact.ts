@@ -41,7 +41,8 @@ export function resolveBlockerCounts(totals: PipelineTotals, findings?: readonly
   return { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
 
-const COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400;
+export const COMPACT_MAX_PIPELINES = 20;
+const COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400;
 const truncateCompactText = (text: string | null, maxChars = COMPACT_MAX_TEXT_CHARS): string | null =>
   text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`;
 
@@ -52,10 +53,9 @@ export interface CompactPipelinesOptions {
   readonly maxTextChars?: number;
 }
 
-export function compactWorktreePipelines(pipelines: readonly WorktreePipelineView[], options: CompactPipelinesOptions = {}): readonly WorktreePipelineView[] {
+export function selectCompactPipelines(pipelines: readonly WorktreePipelineView[], options: CompactPipelinesOptions = {}): readonly WorktreePipelineView[] {
   const maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES;
-  const maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS;
-  const maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
+  if (pipelines.length <= maxPipelines) return pipelines;
   const activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey(options.activeRepoRoot) : "";
   const isPinned = (p: WorktreePipelineView): boolean => {
     if (p.state === "running" || p.state === "human") return true;
@@ -63,15 +63,16 @@ export function compactWorktreePipelines(pipelines: readonly WorktreePipelineVie
     const wtNorm = normalizeWorktreePathKey(p.worktreePath), repoNorm = normalizeWorktreePathKey(p.repo);
     return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
   };
-  let keptPipelines: WorktreePipelineView[];
-  if (pipelines.length <= maxPipelines) keptPipelines = [...pipelines];
-  else {
-    const pinned: WorktreePipelineView[] = [], rest: WorktreePipelineView[] = [];
-    for (const p of pipelines) (isPinned(p) ? pinned : rest).push(p);
-    const selectedSet = new Set<WorktreePipelineView>([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
-    keptPipelines = pipelines.filter((p) => selectedSet.has(p));
-  }
-  return keptPipelines.map((p) => {
+  const pinned: WorktreePipelineView[] = [], rest: WorktreePipelineView[] = [];
+  for (const p of pipelines) (isPinned(p) ? pinned : rest).push(p);
+  const selectedSet = new Set<WorktreePipelineView>([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
+  return pipelines.filter((p) => selectedSet.has(p));
+}
+
+export function compactWorktreePipelines(pipelines: readonly WorktreePipelineView[], options: CompactPipelinesOptions = {}): readonly WorktreePipelineView[] {
+  const maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS;
+  const maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
+  return selectCompactPipelines(pipelines, options).map((p) => {
     let keptSteps: readonly PipelineStepView[];
     if (p.steps.length <= maxSteps) keptSteps = p.steps;
     else {

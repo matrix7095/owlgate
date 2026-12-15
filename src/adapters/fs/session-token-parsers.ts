@@ -44,8 +44,17 @@ function sumJsonlUsageById(
   try {
     const byId = new Map<string, number>();
     let total = 0;
-    for (const line of readFileSync(filePath, "utf8").split("\n")) {
-      if (!line.includes('"usage"') || (lineFilter && !lineFilter(line))) continue;
+    const bytes = readFileSync(filePath);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const marker = bytes.indexOf('"usage"', offset);
+      if (marker < 0) break;
+      const start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1;
+      const newline = bytes.indexOf(10, marker);
+      const end = newline < 0 ? bytes.length : newline;
+      offset = end + 1;
+      const line = bytes.toString("utf8", start, end);
+      if (lineFilter && !lineFilter(line)) continue;
       let parsed: Record<string, unknown>;
       try { parsed = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
       const entry = extract(parsed);

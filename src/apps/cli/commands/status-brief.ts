@@ -42,7 +42,12 @@ function nextAction(state: string, step?: PipelineStepView): string | null {
 export function handleBriefStatus(args: ParsedArgs, ctx: CliRuntimeContext): CliExecutionResult {
   const flags = args.flags, all = boolFlag(flags, "all"), attention = boolFlag(flags, "attention");
   if (boolFlag(flags, "compact") || boolFlag(flags, "include-policy") || args.positionals.length > 1) {
-    return errorOutput("status", "INVALID_ARGUMENT", "Use --short or --attention with only --all, --repo-root and --json.", 2, "owlgate status --help");
+    return errorOutput("status", "INVALID_ARGUMENT", "Use --short or --attention with only --limit, --all, --repo-root and --json.", 2, "owlgate status --help");
+  }
+  const raw = flags.has("limit") ? stringFlag(flags, "limit")?.trim() ?? "" : "100";
+  const limit = raw === "all" ? "all" : Number(raw);
+  if (limit !== "all" && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(limit + 1))) {
+    return errorOutput("status", "INVALID_ARGUMENT", "Expected a positive integer or all after --limit.", 2, "owlgate status --help");
   }
   const dir = stringFlag(flags, "repo-root")?.trim();
   let repo: string | null = null, current = "";
@@ -61,17 +66,17 @@ export function handleBriefStatus(args: ParsedArgs, ctx: CliRuntimeContext): Cli
   const file = ctx.v1DbPath ?? defaultV1DbPath(ctx.env);
   const store = statSync(file, { throwIfNoEntry: false }) ? new SqliteV1Store(file, { readOnly: true }) : null;
   try {
-    const history = store?.readStatusHistory(repo) ?? [];
+    const { entries: history, hasMore } = store?.readStatusWindow(repo, limit) ?? { entries: [], hasMore: false };
     const pipelines = buildWorktreePipelines(history.map(({ c, rounds, findings }) => ({ caseRecord: c, rounds, findings })));
     const actionable = pipelines.filter(needsAttention);
     const worktrees = (attention ? actionable : pipelines).map(p => summarize(p, current));
     const result = okOutput("status", { repo, view: attention ? "attention" : "short", casesRead: history.length,
-      limit: 100, totalWorktrees: pipelines.length, attentionCount: actionable.length, worktrees });
+      limit, hasMore, totalWorktrees: pipelines.length, attentionCount: actionable.length, worktrees });
     if (args.json) return result;
     const now = Date.now();
     const lines = [
-      `OwlGate · ${repo ?? "all repositories"} · ${actionable.length} of ${pipelines.length} worktrees need attention`,
-      `Recent history · ${history.length} cases (limit 100) · verify HEAD before pushing`,
+      `OwlGate · ${repo ?? "all repositories"} · Worktrees needing attention: ${actionable.length}/${pipelines.length}`,
+      `${hasMore ? "Recent" : "Full"} history · ${history.length} cases${hasMore ? " (older cases omitted, use --limit all)" : ""} · verify HEAD before pushing`,
     ];
     if (!worktrees.length) lines.push(history.length ? "No worktrees need attention in this history." : "No recorded cases in this scope.");
     for (const row of worktrees) {

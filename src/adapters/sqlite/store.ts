@@ -340,18 +340,27 @@ export class SqliteV1Store implements StorePort {
   }
 
   readStatusHistory(repo?: string | null) {
+    return this.readStatusWindow(repo, 100).entries;
+  }
+
+  readStatusWindow(repo: string | null | undefined, limit: number | "all") {
     this.db.exec("BEGIN");
     try {
-      const sql = repo ? "SELECT * FROM cases WHERE repo = ? ORDER BY updated_at DESC, rowid DESC LIMIT 100" : "SELECT * FROM cases ORDER BY updated_at DESC, rowid DESC LIMIT 100";
-      const entries = ((repo ? this.db.prepare(sql).all(repo) : this.db.prepare(sql).all()) as RowObj[]).map((r) => ({ c: mapCaseRow(r), rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
-      if (entries.length) {
-        const byId = new Map(entries.map((entry) => [entry.c.caseId, entry])), ids = [...byId.keys()];
+      const sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`;
+      const rows = this.db.prepare(sql).all(...(repo ? [repo] : []), limit === "all" ? -1 : limit + 1) as RowObj[];
+      const hasMore = limit !== "all" && rows.length > limit;
+      if (hasMore) rows.pop();
+      const entries = rows.map((r) => ({ c: mapCaseRow(r), rounds: [] as RoundRecord[], findings: [] as FindingRecord[] }));
+      const batchSize = 500;
+      for (let offset = 0; offset < entries.length; offset += batchSize) {
+        const byId = new Map(entries.slice(offset, offset + batchSize).map((entry) => [entry.c.caseId, entry]));
+        const ids = [...byId.keys()];
         const filter = `WHERE case_id IN (${ids.map(() => "?").join(",")})`;
         for (const row of this.db.prepare(`SELECT * FROM rounds ${filter} ORDER BY case_id, round`).all(...ids) as RowObj[]) { const round = mapRoundRow(row); byId.get(round.caseId)!.rounds.push(round); }
         for (const row of this.db.prepare(`SELECT * FROM findings ${filter} ORDER BY case_id, finding_id`).all(...ids) as RowObj[]) { const finding = mapFindingRow(row); byId.get(finding.caseId)!.findings.push(finding); }
       }
       this.db.exec("COMMIT");
-      return entries;
+      return { entries, hasMore };
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
 

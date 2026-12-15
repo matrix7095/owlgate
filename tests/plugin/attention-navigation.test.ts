@@ -50,3 +50,50 @@ it("protects a dirty draft on manual host switch and never saves to the new host
     expect(h.requestsSent.some(r => r.method === "v1.config.save")).toBe(false);
   } finally { h.dispose(); }
 });
+
+it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the narrow selector (%s)", async (locale) => {
+  const fixture = fixtures[locale === "en" ? "timeline_host_en" : "timeline_host"]!;
+  const base = fixture.requests!["v1.snapshot"] as V1PanelSnapshot;
+  const hosts = base.hosts.map(h => h.hostId === "local" ? { ...h, label: "本地 (WinNAS)" } : h);
+  const h = mountPanel({ locale, initialStorage: fixture.storage!, requests: { ...fixture.requests, "v1.snapshot": { ...base, hosts } } });
+  try {
+    h.setup(); await h.flush();
+    const panel = h.render("host label");
+    const opts = findNodes(panel, n => n.type === "Select")[0]!.props["options"] as { value: string; label: string }[];
+    const label = locale === "en" ? "Local" : "本地";
+    expect(opts.find(o => o.value === "local")?.label).toBe(label);
+    expect(opts.find(o => o.value === "env:Gcp")?.label).toBe("Gcp");
+    expect(collectText(panel)).toContain(label + " (WinNAS)");
+  } finally { h.dispose(); }
+});
+
+it("unlocks jumps on host changes and keeps a reused step locked when the earlier request settles", async () => {
+  const fixture = fixtures["timeline_worktree"]!;
+  const base = fixture.requests!["v1.snapshot"] as V1PanelSnapshot;
+  const pending: ((value: unknown) => void)[] = [];
+  const h = mountPanel({ initialStorage: fixture.storage!, requests: { ...fixture.requests,
+    "v1.snapshot": (p: { hostId?: string }) => ({ ...base, hostId: p.hostId ?? "local" }),
+    "v1.jump": () => new Promise(resolve => pending.push(resolve)),
+  } });
+  const button = () => findNodes(h.Panel(), n => n.type === "Button" && collectText(n) === "打开终端")[0];
+  try {
+    h.setup(); await h.flush();
+    h.press(button()!);
+    expect(pending).toHaveLength(1);
+    for (const target of ["env:Gcp", "local"]) {
+      h.change(findNodes(h.Panel(), n => n.type === "Select" && n.props["label"] === "主机")[0]!, target);
+      await h.flush();
+      expect(button()?.props["disabled"]).toBe(false);
+    }
+    h.press(button()!);
+    expect(pending).toHaveLength(2);
+    pending[0]!({ ok: false, mode: "error", message: "old-host-message" });
+    await h.flush();
+    expect(collectText(h.Panel())).not.toContain("old-host-message");
+    expect(button()).toBeUndefined();
+    pending[1]!({ ok: true, message: "new-host-message" });
+    await h.flush();
+    expect(collectText(h.Panel())).toContain("new-host-message");
+    expect(button()?.props["disabled"]).toBe(false);
+  } finally { h.dispose(); }
+});

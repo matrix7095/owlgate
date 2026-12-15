@@ -46,12 +46,14 @@ export function formatLocalHostLabel(
   hostId: string,
   label: string | null | undefined,
   locale: SupportedLocale = DEFAULT_LOCALE,
+  compact = false,
 ): string {
   const localWord = m.common_local({}, { locale });
   if (hostId !== "local") return (label ?? hostId.replace(/^env:/, "")).trim() || hostId;
   const raw = (label ?? "").trim();
   if (!raw || raw === "本地" || raw === "Local") return localWord;
   const match = /^(?:本地|Local)\s*[（(](.+)[）)]$/.exec(raw);
+  if (compact && match) return localWord;
   return match?.[1] ? `${localWord} (${match[1].trim()})` : raw;
 }
 
