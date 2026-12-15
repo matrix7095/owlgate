@@ -18,7 +18,7 @@ Two hosts share the same project path. A reviewer catches a missing host ID in t
 
 ![Example review. Oracle approves the plan, Reviewer blocks the first commit, and the fix passes a second review.](./docs/media/review.gif)
 
-### What needs my attention?
+## What needs my attention?
 
 The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. Select **Needs attention** to narrow the list.
 
@@ -32,10 +32,10 @@ Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent
 
 **Already installed?** Run `owlgate version`. To inspect an existing setup, start with `owlgate policy test --explain`. It previews the rule and candidate models without starting a review or publishing a status.
 
-**New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). This example pins a known tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
+**New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). If the tag below is still being published, substitute the latest published tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.4.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.5.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.

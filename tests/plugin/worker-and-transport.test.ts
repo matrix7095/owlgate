@@ -456,7 +456,7 @@ describe("OwlGate v1 Plugin Worker & agent.tool.before Hook", () => {
 
   it("parses host keys, Orca host list, model catalog, marked remote CLI output, and v1 install commands", () => {
     expect(toHostKey("")).toBe("local");
-    expect(parseHostKey("env:WinNas")).toEqual({ kind: "paired", raw: "env:WinNas", envName: "WinNas" });
+    expect(parseHostKey("env:BuildPC")).toEqual({ kind: "paired", raw: "env:BuildPC", envName: "BuildPC" });
     expect(hostKeyLabel("local")).toBe("Local");
     expect(hostKeyLabel("local", "zh-CN")).toBe("本地");
     expect(hostKeyLabel("env:Gcp")).toBe("Gcp");
@@ -1018,7 +1018,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
-            { hostId: "env:gcp-dev-box", label: "gcp-dev-box", kind: "environment", envName: "gcp-dev-box" },
+            { hostId: "env:cloud-demo", label: "cloud-demo", kind: "environment", envName: "cloud-demo" },
           ],
         }),
         remoteOps: {
@@ -1085,7 +1085,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         { name: "matrix-script", path: "/home/dev/matrix-script" },
       ]);
 
-      const legacySnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:gcp-dev-box" })) as {
+      const legacySnap = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:cloud-demo" })) as {
         cliVersion: string | null;
         cliUpdateAvailable: boolean;
         hostError?: string | null;
@@ -1480,10 +1480,10 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(testRes.agent).toBe("codex");
 
       shouldFail = true;
-      const neverOk1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
+      const neverOk1 = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:BuildPC" })) as { lastSuccessAt?: string | null };
       expect(neverOk1.lastSuccessAt).toBeNull();
       nowMs += 5_000;
-      const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:WinNas" })) as { lastSuccessAt?: string | null };
+      const neverOkCooldown = (await fake.handlers.get("v1.snapshot")!({ hostId: "env:BuildPC" })) as { lastSuccessAt?: string | null };
       expect(neverOkCooldown.lastSuccessAt).toBeNull();
 
       expect([computeMedianMs([]), computeMedianMs([300, 100, 200]), computeMedianMs([100, 200, 300, 400])]).toEqual([null, 200, 250]);
@@ -2004,8 +2004,8 @@ if (args[0] === "worktree" && args[1] === "list") {
         JSON.stringify({
           version: 1,
           environments: [
-            { id: "8926d0c1-8936-4c6c-a633-f0a1b1585b21", name: "Gcp", runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33" },
-            { id: "7db55700-4496-412e-8458-795a4c7076ab", name: "Mini", runtimeId: "6236f1ad-6e8f-46c5-9df4-1909f164f083" },
+            { id: "11111111-1111-4111-8111-111111111111", name: "Gcp", runtimeId: "44444444-4444-4444-8444-444444444444" },
+            { id: "22222222-2222-4222-8222-222222222222", name: "Mini", runtimeId: "33333333-3333-4333-8333-333333333333" },
           ],
         }),
         "utf8",
@@ -2017,15 +2017,15 @@ if (args[0] === "worktree" && args[1] === "list") {
           result: {
             hosts: [
               { kind: "local", name: "this machine", id: "local", platform: "darwin" },
-              { kind: "environment", name: "Gcp", id: "8926d0c1-8936-4c6c-a633-f0a1b1585b21", platform: "linux" },
+              { kind: "environment", name: "Gcp", id: "11111111-1111-4111-8111-111111111111", platform: "linux" },
             ],
           },
         }),
       );
       const merged = mergeOrcaEnvironmentsIntoHosts(baseHosts, fileEnvs);
-      expect(merged.find((h) => h.hostId === "env:Gcp")?.runtimeId).toBe("f25099b0-c582-48f6-aacc-e1913eadfb33");
+      expect(merged.find((h) => h.hostId === "env:Gcp")?.runtimeId).toBe("44444444-4444-4444-8444-444444444444");
       expect(merged.find((h) => h.hostId === "env:Gcp")?.platform).toBe("linux");
-      expect(merged.find((h) => h.hostId === "env:Mini")?.runtimeId).toBe("6236f1ad-6e8f-46c5-9df4-1909f164f083");
+      expect(merged.find((h) => h.hostId === "env:Mini")?.runtimeId).toBe("33333333-3333-4333-8333-333333333333");
       expect(readOrcaEnvironmentsFile(join(tmpDir, "missing.json"))).toEqual([]);
 
       let wsListCalls = 0;
@@ -2036,29 +2036,29 @@ if (args[0] === "worktree" && args[1] === "list") {
             wsListCalls += 1;
             return {
               workspaces: [
-                { id: "ws-gcp", name: "selkie", path: "/home/Administrator/orca/workspaces/owlgate/selkie", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" },
+                { id: "ws-gcp", name: "selkie", path: "/home/dev/orca/workspaces/owlgate/selkie", hostId: "runtime:44444444-4444-4444-8444-444444444444" },
               ],
             };
           }
           return null;
         },
       };
-      const r1 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
-        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      const r1 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "11111111-1111-4111-8111-111111111111", 5_000, {
+        runtimeId: "44444444-4444-4444-8444-444444444444",
       });
       expect(r1.ok).toBe(true);
       if (r1.ok) expect(r1.wt.workspaceId).toBe("ws-gcp");
-      const warm = { hostApi: wsHostApi, runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33" };
+      const warm = { hostApi: wsHostApi, runtimeId: "44444444-4444-4444-8444-444444444444" };
       expect(canOverlapPairedStatus("Gcp", warm)).toBe(true);
       expect(canOverlapPairedStatus("Other", { hostApi: wsHostApi, runtimeId: "other" })).toBe(false);
-      const r2 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
-        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      const r2 = await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "11111111-1111-4111-8111-111111111111", 5_000, {
+        runtimeId: "44444444-4444-4444-8444-444444444444",
       });
       expect(r2.ok).toBe(true);
       expect(wsListCalls).toBe(1);
       invalidatePairedEnvRepos("Gcp");
-      await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "8926d0c1-8936-4c6c-a633-f0a1b1585b21", 5_000, {
-        runtimeId: "f25099b0-c582-48f6-aacc-e1913eadfb33",
+      await resolvePairedEnvViaHostApi(wsHostApi, "Gcp", "11111111-1111-4111-8111-111111111111", 5_000, {
+        runtimeId: "44444444-4444-4444-8444-444444444444",
       });
       expect(wsListCalls).toBe(2);
 
@@ -2074,7 +2074,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             if (method === "workspace.list") {
               return {
                 workspaces: [
-                  { id: "ws-gcp", path: "/home/Administrator/orca/workspaces/owlgate/selkie", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" },
+                  { id: "ws-gcp", path: "/home/dev/orca/workspaces/owlgate/selkie", hostId: "runtime:44444444-4444-4444-8444-444444444444" },
                 ],
               };
             }
@@ -2087,7 +2087,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       });
       const wsHostRes = (await canonicalHandlers.get("v1.workspaceHost")!({})) as { hostId: string; repoRoot: string | null };
       expect(wsHostRes.hostId).toBe("env:Gcp");
-      expect(wsHostRes.repoRoot).toBe("/home/Administrator/orca/workspaces/owlgate/selkie");
+      expect(wsHostRes.repoRoot).toBe("/home/dev/orca/workspaces/owlgate/selkie");
 
       const makeOkB64 = (nonce: string, version: string) => {
         const b64 = Buffer.from(
@@ -2499,7 +2499,7 @@ if (args[0] === "worktree" && args[1] === "list") {
           has: () => true,
           call: async (method, params) => {
             if (method === "workspace.list") {
-              return { workspaces: [{ id: "ws-gcp-cold", path: "/home/dev/r", hostId: "runtime:f25099b0-c582-48f6-aacc-e1913eadfb33" }] };
+              return { workspaces: [{ id: "ws-gcp-cold", path: "/home/dev/r", hostId: "runtime:44444444-4444-4444-8444-444444444444" }] };
             }
             if (method === "terminal.create") {
               sawRuntimeIdOnPresence = String(params?.["workspaceId"] ?? "");
@@ -2916,7 +2916,7 @@ if (args[0] === "worktree" && args[1] === "list") {
             ok: true,
             result: {
               worktrees: [
-                { id: "gcp-repo-uuid::/home/Administrator/orca/workspaces/owlgate/sandperch", path: "/home/Administrator/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
+                { id: "gcp-repo-uuid::/home/dev/orca/workspaces/owlgate/sandperch", path: "/home/dev/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
               ],
             },
           };
@@ -3038,7 +3038,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       const handlers = new Map<string, (req?: unknown) => Promise<unknown>>();
       const events = new Map<string, (payload?: unknown) => Promise<void>>();
       let gcpWorktrees = [
-        { id: "gcp-uuid::/home/Administrator/orca/workspaces/owlgate/sandperch", repoId: "gcp-uuid", path: "/home/Administrator/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
+        { id: "gcp-uuid::/home/dev/orca/workspaces/owlgate/sandperch", repoId: "gcp-uuid", path: "/home/dev/orca/workspaces/owlgate/sandperch", displayName: "sandperch" },
       ];
       let miniWorktrees = [
         { id: "mini-uuid::/Users/lin/orca/workspaces/owlgate/main", repoId: "mini-uuid", path: "/Users/lin/orca/workspaces/owlgate/main", displayName: "Mini Main" },
@@ -3115,21 +3115,21 @@ if (args[0] === "worktree" && args[1] === "list") {
       expect(miniRes.displayName).toBe("Mini Main");
 
       const beforeNewWtCalls = gcpListWtCalls;
-      focusedWs = { workspaceId: "gcp-uuid::/home/Administrator/orca/workspaces/owlgate/horseshoe", displayName: "horseshoe" };
+      focusedWs = { workspaceId: "gcp-uuid::/home/dev/orca/workspaces/owlgate/horseshoe", displayName: "horseshoe" };
       const newWtRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; worktreePath?: string | null };
       expect(newWtRes.hostId).toBe("env:Gcp");
-      expect(newWtRes.worktreePath).toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
+      expect(newWtRes.worktreePath).toBe("/home/dev/orca/workspaces/owlgate/horseshoe");
       expect(gcpListWtCalls).toBe(beforeNewWtCalls);
 
       const localSnap = (await handlers.get("v1.snapshot")!({ hostId: "local" })) as { repoRoot: string | null };
-      expect(localSnap.repoRoot).not.toBe("/home/Administrator/orca/workspaces/owlgate/horseshoe");
+      expect(localSnap.repoRoot).not.toBe("/home/dev/orca/workspaces/owlgate/horseshoe");
 
       posted.length = 0;
       gcpWorktrees = [
         ...gcpWorktrees,
-        { id: "new-gcp-repo::/home/Administrator/orca/workspaces/newproj/alpha", repoId: "new-gcp-repo", path: "/home/Administrator/orca/workspaces/newproj/alpha", displayName: "alpha" },
+        { id: "new-gcp-repo::/home/dev/orca/workspaces/newproj/alpha", repoId: "new-gcp-repo", path: "/home/dev/orca/workspaces/newproj/alpha", displayName: "alpha" },
       ];
-      focusedWs = { workspaceId: "new-gcp-repo::/home/Administrator/orca/workspaces/newproj/alpha", displayName: "alpha" };
+      focusedWs = { workspaceId: "new-gcp-repo::/home/dev/orca/workspaces/newproj/alpha", displayName: "alpha" };
       const unresolvedRes = (await handlers.get("v1.workspaceHost")!({})) as { hostId: string | null; unresolved?: boolean };
       expect(unresolvedRes.hostId).toBeNull();
       expect(unresolvedRes.unresolved).toBe(true);
@@ -5749,7 +5749,7 @@ if (args[0] === "worktree" && args[1] === "list") {
         discoverHosts: async () => ({
           hosts: [
             { hostId: "local", label: "本地", kind: "local" },
-            { hostId: "env:WinNas", label: "WinNas", kind: "environment", envName: "WinNas" },
+            { hostId: "env:BuildPC", label: "BuildPC", kind: "environment", envName: "BuildPC" },
           ],
         }),
         remoteOps: {
@@ -5796,10 +5796,10 @@ if (args[0] === "worktree" && args[1] === "list") {
         storage: { get: async () => null, set: async () => {} },
       });
       holdWin = true;
-      const w1 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { cross_family: { reviewer: "require_cross" } } });
+      const w1 = winHandlers.get("v1.config.save")!({ hostId: "env:BuildPC", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { cross_family: { reviewer: "require_cross" } } });
       await new Promise((r) => setImmediate(r));
-      const w2 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedB, patch: { review: { max_rounds: 7 } } });
-      const w3 = winHandlers.get("v1.config.save")!({ hostId: "env:WinNas", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { review: { arbitrate_after: 2 } } });
+      const w2 = winHandlers.get("v1.config.save")!({ hostId: "env:BuildPC", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedB, patch: { review: { max_rounds: 7 } } });
+      const w3 = winHandlers.get("v1.config.save")!({ hostId: "env:BuildPC", scope: "repo", repoRoot: winRepoRoot, expectHash: "WH1", expectPath: winExpectedA, patch: { review: { arbitrate_after: 2 } } });
       releaseWin!();
       const [wRes1, wRes2, wRes3] = (await Promise.all([w1, w2, w3])) as V1ActionResult[];
       expect([wRes1?.ok, wRes2?.ok, wRes3?.ok]).toEqual([true, true, true]);

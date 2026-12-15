@@ -26,7 +26,7 @@ owlgate doctor
 ```
 
 Verifies:
-- Orca CLI version (`>= 1.4.292`) and `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`
+- Orca CLI version (`>= 1.4.290` for the CLI check, `>= 1.4.292` for the plugin) and `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`
 - Policy validity (`.owlgate/policy.yaml` or bundled default)
 - Installed agents & available models matching `roles.oracle` and `roles.reviewer`
 - Forge type, token availability, and soft-only notice for `generic-git`
@@ -66,8 +66,8 @@ Policy settings merge across three layers (lowest to highest):
 3. Repository overlay (`.owlgate/policy.yaml` — `owlgate init` creates a minimal `version: 1` overlay so global defaults are inherited automatically)
 
 ```bash
-# Review a design plan before coding
-owlgate oracle plan docs/design/my-feature.md
+# In an OwlGate checkout, adapt the sample plan before dispatch
+owlgate oracle plan skills/owlgate/examples/plan.md
 
 # Inspect effective merged policy, field sources, and layer hashes
 owlgate config show

@@ -1,6 +1,6 @@
 # ADR-0002: Simplify Manual Attestation for User-Authorized Agent Execution
 
-- **Status**: Accepted
+- **Status**: Superseded by [ADR-0003](0003-oracle-reviewer-policy-layer.md). The commands below are historical.
 - **Date**: 2026-12-06
 - **Author**: matrix7095
 

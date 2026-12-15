@@ -1,11 +1,6 @@
 {
   "name": "owlgate",
   "image": "mcr.microsoft.com/devcontainers/javascript-node:24-bookworm",
-  "features": {
-    "ghcr.io/devcontainers/features/java:1": {
-      "version": "21"
-    }
-  },
   "postCreateCommand": "npm install --global \"$(node -p 'require(\"./package.json\").packageManager')\" && pnpm install --frozen-lockfile && pnpm run verify",
   "customizations": {
     "vscode": {

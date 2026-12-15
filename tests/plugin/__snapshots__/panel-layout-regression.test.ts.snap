@@ -630,8 +630,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                     Text[muted truncate] "Pass · 2 fixed"
                   Box
                     Text[muted] "8m ago"
-          Collapsible[defaultOpen title="matrix-memory"]
-            List[label="Project matrix-memory"]
+          Collapsible[defaultOpen title="demo-api"]
+            List[label="Project demo-api"]
               ListItem
                 Row
                   Text[tone="danger"] "●"

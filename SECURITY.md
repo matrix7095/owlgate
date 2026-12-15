@@ -1,25 +1,20 @@
-# Security Policy
+# OwlGate security policy
 
-## Threat Model (Section 1.3 & 4.3)
+## Report a vulnerability
 
-`owlgate` defends against accidental bypass, agent shortcuts (`--no-verify`), stale verdicts, self-review, prompt injection in untrusted diffs/comments, and model hallucinations.
-It explicitly does **not** defend against a malicious local process running under the user's own OS account that can read local key files directly.
+Open the [Security tab](https://github.com/matrix7095/owlgate/security) and choose **Report a vulnerability** when available. If the form is unavailable, open a public issue asking the maintainer for a private contact channel. Keep the vulnerability details, reproduction steps and affected deployments private.
 
-## Key Management
+Send the affected OwlGate and Orca versions, operating system, expected and actual behavior, and minimal reproduction through the private channel. Redact credentials, local paths and private repository data. Never attach a live database or an unredacted diagnostic log.
 
-- Repository signing keys live at `~/.config/owlgate/keys/<owner>__<name>.key` (`0600`) and in forge CI secrets (`OWLGATE_ATTEST_KEY`).
-- Keys and forge tokens are strictly excluded from all worker environments (`INV-19`).
-- Rotate keys via `owlgate key rotate`; CI accepts both current and previous keys during the 24-hour rotation window.
+## Trust boundaries
 
-## Emergency Break-Glass Procedure (Section 6.10)
+- **Local execution.** The Orca plugin uses a trusted worker. Review its source and requested access before installation. Agents run in the selected worktree with the user's normal Orca configuration. Treat the repository, configured agents, local account and any availability script as trusted inputs.
+- **Review integrity.** OwlGate checks the commit and working tree around a review. If they change, inspect the worktree and repeat the review. These checks cannot isolate a malicious process running as the same user.
+- **Merge protection.** Configure the Git host to require the `owlgate/review` status on the intended commit. Restrict who can publish statuses and change branch protection. A credential with permission to write statuses can set this result. A local hook alone cannot enforce a server-side merge policy.
+- **Overrides.** A user-authorized skip can publish a successful status with a skip description. Check the review record when you need evidence of an independent review. Preserve the case ID, commit and reason when reporting a discrepancy.
 
-`owlgate` provides **no built-in bypass backdoor** for server-side CI attestation failures.
-If the `owlgate/attest` CI check itself suffers a platform outage:
+## Investigate unexpected behavior
 
-1. A repository administrator temporarily overrides branch protection using the forge's native admin audit flow.
-2. Record the commit SHA, reason, and incident link in an issue labeled `post-hoc-audit`.
-3. Run retroactive review and issue a post-hoc attestation or follow-up remediation PR within 24 hours.
+Run `owlgate doctor` to inspect the installation and `owlgate why HEAD` to inspect the result source. A policy preview does not establish a past verdict. Compare the recorded SHA and outcome with the status on the Git host before proceeding.
 
-## Reporting Vulnerabilities
-
-Please report security vulnerabilities privately via GitHub Security Advisories on `matrix7095/owlgate`.
+See [forge integrations](docs/guide/forges.md), [paired-host precautions](docs/paired-status-forward.md) and [the architecture decision](docs/adr/0003-oracle-reviewer-policy-layer.md).

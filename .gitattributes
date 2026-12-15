@@ -2,8 +2,9 @@
 *.sqlite binary
 *.png binary
 *.gif binary
-*.jar binary
 bin/owlgate.bundle.mjs linguist-generated=true
+bin/owlgate-worker.bundle.mjs linguist-generated=true
+src/apps/plugin/i18n/generated/* linguist-generated=true
 src/contracts/types.generated.ts linguist-generated=true
 src/contracts/validators.generated.mjs linguist-generated=true
 src/contracts/validators.generated.d.mts linguist-generated=true

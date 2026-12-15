@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-WIN_HOST="${OWLGATE_WIN_HOST:-Administrator@10.10.10.200}"
+WIN_HOST="${OWLGATE_WIN_HOST:-}"
 DO_SHOTS=0
 USE_CHANGED=0
 CHANGED_BASE="origin/main"
@@ -18,7 +18,7 @@ usage() {
 Usage: bash tools/win-panel-check.sh [options]
 
 Packages the current working tree's Orca plugin files (without node_modules or .git)
-to a unique %TEMP%\owlgate-panel-check-<ts> directory on WinNAS, runs:
+to a unique %TEMP%\owlgate-panel-check-<ts> directory on Windows, runs:
   1. orca plugin validate .
   2. orca plugin check . --json (ok=true, superset of known + exported scenarios, zero issues/warnings)
   3. orca plugin test <smoke-dir> (using tools/orca-panel-smoke.mjs)
@@ -31,7 +31,7 @@ Options:
   --locale <zh-CN|en>     Locale for --shots (default: zh-CN; optional filter when used with --changed)
   --views <csv>           Comma-separated scenario names for --shots (mutually exclusive with --changed)
   --out <local-dir>       Local output directory for --shots artifacts (default: temp dir)
-  --host <user@host>      Override WinNAS SSH target (default: $OWLGATE_WIN_HOST or Administrator@10.10.10.200)
+  --host <user@host>      Windows SSH target (default: OWLGATE_WIN_HOST, then local Git config owlgate.winHost)
   -h, --help              Show this help
 EOF
 }
@@ -68,7 +68,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --host)
-      [[ $# -ge 2 ]] || { echo "ERROR: --host requires an argument" >&2; exit 2; }
+      [[ $# -ge 2 && -n "${2:-}" ]] || { echo "ERROR: --host requires an argument" >&2; exit 2; }
       WIN_HOST="$2"
       shift 2
       ;;
@@ -153,6 +153,14 @@ if [[ "$DO_SHOTS" -eq 1 ]]; then
   else
     assert_out_dir_empty "$OUT_DIR" || exit $?
   fi
+fi
+
+if [[ -z "$WIN_HOST" ]]; then
+  WIN_HOST="$(git -C "$REPO_ROOT" config --local --get owlgate.winHost 2>/dev/null || true)"
+fi
+if [[ -z "$WIN_HOST" || "$WIN_HOST" == -* || "$WIN_HOST" =~ [[:space:]] ]]; then
+  echo "ERROR: Set a Windows SSH target with --host, OWLGATE_WIN_HOST or git config --local owlgate.winHost." >&2
+  exit 2
 fi
 
 REQUIRED_PATHS=(
@@ -306,13 +314,13 @@ try {
 
   Push-Location $pluginDir
   try {
-    Write-Host "[WinNAS] 1/3 orca plugin validate ."
+    Write-Host "[Windows] 1/3 orca plugin validate ."
     & orca plugin validate .
     if ($LASTEXITCODE -ne 0) {
       throw "orca plugin validate . failed (exit $LASTEXITCODE)"
     }
 
-    Write-Host "[WinNAS] 2/3 orca plugin check . --json"
+    Write-Host "[Windows] 2/3 orca plugin check . --json"
     $checkJsonPath = Join-Path $StageDir 'check-output.json'
     $checkErrPath = Join-Path $StageDir 'check-stderr.log'
     $checkRaw = (& orca plugin check . --json 2> $checkErrPath | Out-String)
@@ -513,7 +521,7 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
       throw "orca plugin check JSON validation failed"
     }
 
-    Write-Host "[WinNAS] 3/3 orca plugin test (shared smoke test)"
+    Write-Host "[Windows] 3/3 orca plugin test (shared smoke test)"
     New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
     Copy-Item -LiteralPath (Join-Path $pluginDir 'orca-plugin.json') -Destination (Join-Path $smokeDir 'orca-plugin.json')
     Copy-Item -LiteralPath (Join-Path $pluginDir 'package.json') -Destination (Join-Path $smokeDir 'package.json')
@@ -526,13 +534,13 @@ console.log(`PASS: orca plugin check passed (${panels.length} scenarios rendered
     }
 
     if ($DoShots) {
-      Write-Host "[WinNAS] 4/4 tools/panel-shots.ps1 -Mode scenario -Locale $Locale"
+      Write-Host "[Windows] 4/4 tools/panel-shots.ps1 -Mode scenario -Locale $Locale"
       $panelShotsScript = Join-Path $pluginDir 'tools\panel-shots.ps1'
       $mySession = (Get-Process -Id $PID).SessionId
       $orcaSessions = @(Get-Process -Name Orca -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 } | Select-Object -ExpandProperty SessionId -Unique)
 
       if ($orcaSessions.Count -gt 0 -and -not ($orcaSessions -contains $mySession)) {
-        Write-Host "[WinNAS] Dispatching panel-shots.ps1 into Orca desktop session (session $($orcaSessions[0]) from session $mySession)..."
+        Write-Host "[Windows] Dispatching panel-shots.ps1 into Orca desktop session (session $($orcaSessions[0]) from session $mySession)..."
         $escapePs = { param([string]$s) "'" + ($s -replace "'", "''") + "'" }
         $sessionShotScript = Join-Path $StageDir 'run-shots-session.ps1'
         $sessionShotLog = Join-Path $StageDir 'shots-session.log'
@@ -749,4 +757,4 @@ if [[ "$REMOTE_RC" -ne 0 ]]; then
   exit "$REMOTE_RC"
 fi
 
-echo "[win-panel-check] All WinNAS Orca Desktop checks passed."
+echo "[win-panel-check] All Windows Orca Desktop checks passed."

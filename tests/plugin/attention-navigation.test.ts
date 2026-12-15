@@ -54,7 +54,7 @@ it("protects a dirty draft on manual host switch and never saves to the new host
 it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the narrow selector (%s)", async (locale) => {
   const fixture = fixtures[locale === "en" ? "timeline_host_en" : "timeline_host"]!;
   const base = fixture.requests!["v1.snapshot"] as V1PanelSnapshot;
-  const hosts = base.hosts.map(h => h.hostId === "local" ? { ...h, label: "本地 (WinNAS)" } : h);
+  const hosts = base.hosts.map(h => h.hostId === "local" ? { ...h, label: "本地 (BuildPC)" } : h);
   const h = mountPanel({ locale, initialStorage: fixture.storage!, requests: { ...fixture.requests, "v1.snapshot": { ...base, hosts } } });
   try {
     h.setup(); await h.flush();
@@ -63,7 +63,7 @@ it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the na
     const label = locale === "en" ? "Local" : "本地";
     expect(opts.find(o => o.value === "local")?.label).toBe(label);
     expect(opts.find(o => o.value === "env:Gcp")?.label).toBe("Gcp");
-    expect(collectText(panel)).toContain(label + " (WinNAS)");
+    expect(collectText(panel)).toContain(label + " (BuildPC)");
   } finally { h.dispose(); }
 });
 

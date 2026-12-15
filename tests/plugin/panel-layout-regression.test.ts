@@ -262,7 +262,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
           h.press(hostBtn);
           await h.flush();
           tree = h.render(`timeline:${locale}:${colorScheme}:host`);
-          expect(collectText(tree)).toContain("matrix-memory");
+          expect(collectText(tree)).toContain("demo-api");
         } finally {
           h.dispose();
         }
@@ -855,7 +855,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hMissing.setup();
       await hMissing.flush();
       const missingTree = hMissing.render("edge:cli_missing");
-      expect(collectText(missingTree)).toContain("WinNas");
+      expect(collectText(missingTree)).toContain("BuildPC");
     } finally {
       hMissing.dispose();
     }
@@ -1207,7 +1207,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         expect(countDangerNodes(tree)).toBeLessThanOrEqual(1);
         expect(countNonSegmentedAccentSolidButtons(tree)).toBe(1);
         expect(text).toContain(m.header_status_disconnected({}, lo));
-        expect(text).toContain(m.notice_cli_missing_title({ host: "WinNas" }, lo));
+        expect(text).toContain(m.notice_cli_missing_title({ host: "BuildPC" }, lo));
         expect(text).not.toContain(m.system_footer_cli_missing({}, lo));
       } finally {
         h.dispose();

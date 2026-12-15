@@ -15,11 +15,11 @@
 - [ ] Added a `.changeset/*.md` file for user-visible changes
 - [ ] NO-USER-VISIBLE-CHANGE (internal refactor, docs, or tests only)
 
-## ADR Triggers (Section 6.7)
+## Architecture decision records
 
 Check any that apply. Checking any box below requires an added or updated file in `docs/adr/`:
 
-- [ ] ADR-REQUIRED: Added or modified an extension seam (`GateHandler`, `ModelProvider`, `ForgeAdapter`)
+- [ ] ADR-REQUIRED: Added or changed a port boundary (`ForgePort`, `OrcaPort`, `StorePort`)
 - [ ] ADR-REQUIRED: Breaking JSON Schema contract change (requires `major` changeset)
 - [ ] ADR-REQUIRED: Added, removed, or modified a security invariant in `docs/invariants.md`
 - [ ] ADR-REQUIRED: Added a runtime dependency

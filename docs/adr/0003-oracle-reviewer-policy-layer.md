@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-07
 - **Author**: matrix7095
-- **Source**: `docs/design/v1-oracle-reviewer.md`
+- **Source**: [Original implementation proposal, preserved in Git history](https://github.com/matrix7095/owlgate/blob/c68e8b58228b21631130b2750f81ecb43fe259b4/docs/design/v1-oracle-reviewer.md)
 
 ## Context
 
@@ -87,29 +87,14 @@ Introduce a dedicated `src/ports/` layer containing pure TypeScript interfaces (
 
 ## 阶段 0 验证记录
 
-### 实测环境与停机门禁结论
+2026-12-07 在 Orca 1.4.292 的无头环境中完成首轮验证。保留影响设计的结论，省略机器路径、会话标识和原始回执。
 
-- **实测日期**：2026-12-07
-- **Orca 版本与形态**：`1.4.292`（headless `orca serve` / `orcad-server.js`，`desktopWindowStatus: "blocked"`，`installMode: "unsupported-headless-serve"`；隔离实测在临时创建的 Orca 终端 `term_12bf3c03-b96f-4966-8788-fdf0eed9f4d1` 中执行，探针终端已全部清理）。
-- **已安装 Agent（`orca agent installed --json`）**：`claude`、`codex`、`opencode`、`antigravity`（default）。
-- **停机门禁结论**：**PASS（放行阶段 1）** — **S1（通过）、S2（通过）、S4（通过）全部实测通过**。
-
-### S1–S7 逐项实测结果
-
-| 编号 | 状态 | 实测命令 | 关键输出摘录与结论 |
-|---|---|---|---|
-| S1 | **通过** | `orca orchestration worker-start --worktree current --agent codex --model gpt-6.2-sol --effort low --spec-file /tmp/owlgate-phase0/spec-s1.md --json`（在 Orca 终端 `term_12bf3c03-...` 内） | `{"ok":true,"result":{"dispatchId":"ctx_d5fca57c5852","taskId":"task_93a18931364e","runId":"run_43352086091f","runCreated":true,"state":"ready","agent":"codex","model":"gpt-6.2-sol","effort":"low","mode":"terminal","terminal":"term_e49a0b3e-4d88-427e-b4e7-d4d712161d25","workspace":"7a4c37b0-...::/home/Administrator/orca/workspaces/owlgate/trevally"}}` |
-| S2 | **通过** | worker 写 `/tmp/owlgate-phase0/s2-conclusion.json` 并执行 `orca orchestration send --type worker_done --outcome succeeded ...`；随后 `orca orchestration worker-read --dispatch ctx_d5fca57c5852 --json` | 结论文件内容：`{"round":1,"verdict":"PASS","secret":"PHASE0-BANANA-42","summary":"Phase 0 S1/S2 probe complete"}`；`worker-read` 返回 `status:{"worker":"succeeded","terminal":"running","liveness":"live"}`、`projection.stage:{"worker":"succeeded","dispatch":"completed","detail":"settled","activity":"done"}`、`projection.outcome:"succeeded"`、`autoReleaseAt:"2026-12-07T13:20:31Z"`（默认约 2 分钟自动释放）。 |
-| S3 | **不通过（非 Orca 终端不可行）** | `env -i HOME=... USER=... PATH=... orca orchestration worker-start --worktree current ... --json` 及 `--worktree path:/home/Administrator/orca/workspaces/owlgate/trevally ... --json` | 两者均 `rc=1`：`{"ok":false,"error":{"code":"no_active_sender_terminal","message":"Could not determine the calling terminal for this orchestration command. Pass --from with your own terminal's handle — another pane's handle would act on its mailbox — or run the command inside a live Orca terminal with ORCA_TERMINAL_HANDLE set."}}`。结论：`owlgate review` 必须在 Orca 终端内运行（或显式带 `--from`），`owlgate doctor` 必须检查 `ORCA_TERMINAL_HANDLE`。 |
-| S4 | **通过** | `orca orchestration worker-start --terminal term_e49a0b3e-4d88-427e-b4e7-d4d712161d25 --spec-file /tmp/owlgate-phase0/spec-s4.md --keep-open --json`（复用原终端时不传 `--model`/`--effort` 且省略 `--worktree`） | 返回 `dispatchId:"ctx_9021e99830cc"`, `taskId:"task_4e4703606019"`, `runId:"run_43352086091f"`, `state:"ready"`, `terminal:"term_e49a0b3e-4d88-427e-b4e7-d4d712161d25"`, `keptOpen:true`。`worker-read` 确认 `sourceIdentity:"T6-vd9DjEXRDsLZosHDW5eAswdss7t5q"` 与 S1/S2 完全一致，且 worker 未读任何文件直接凭会话记忆写出 `{"round":2,"recalled_secret":"PHASE0-BANANA-42","same_session":true}` 并 `worker_done (succeeded)`。 |
-| S5 | **部分可行** | `orca terminal show --terminal term_e49a0b3e-... --json` + `orca agent list --worktree current --json` + 检查 Orca 1.4.292 宿主 API 契约（无头 `orcad` 无插件服务） | **发现两类 ID**：(1) CLI 存活期：`terminal show` 的 `${tabId}:${leafId}`（`950a0dea-...:6032e59b-...`）与 `agent list` 的 `paneKey` 1:1 精确匹配（且 `title:"worker-task_93a18931364e"`），得到 `orcaSessionId:"904664da-057f-4405-b346-99664bb8242f"`；`worker-read` 仅给哈希 `sourceIdentity`。(2) 插件侧 `agent.listSessions`/`agent.resume` 使用 provider `sessionId`（如 Codex rollout `01a250a7-a2c9-77e3-bce9-70d6e5d52c9c`）：桌面插件存活期可通过 `agents.list({workspaceId})` 与 `agent.status.changed` 事件按 `terminalId`/`paneKey` 1:1 拿 `sessionId`；离线/关 tab 后兜底用 `agent.listSessions({workspaceId,limit:200})` 按 `workspaceId + agent + createdAt` 最近匹配（实测 rollout `createdAt` `13:18:13Z` 与 `worker-start` 返回约差 5s）。需在阶段 6 桌面 Orca 复验 `orca plugin dev request`。 |
-| S6 | **部分可行（无头环境受限，需桌面端复验）** | `orca plugin dev load /tmp/owlgate-phase0/probe-plugin --json`；`orca terminal switch --terminal term_e49a0b3e-... --json` | 无头 `orca serve`（`orcad-server.js` 1.4.292 未初始化 `PluginService`）执行 `plugin list` / `plugin dev load` 均返回：`{"ok":false,"error":{"code":"runtime_error","message":"Plugin service is not available on this runtime"}}`；CLI `terminal switch`（调用 RPC `terminal.focus`）返回 `{"ok":true,"result":{"focus":{...,"navigated":false}}}`，与宿主契约一致（`terminal.focus` 仅桌面端有效）。`agent.resume` 与 `terminal.focus` 的 `orca plugin dev request` 实测需在阶段 6 桌面 Orca 完成。 |
-| S7 | **通过** | worker 执行 `orca orchestration ask --question "Phase0 S7 probe: approve or block?" --options "approve,block" --json`；观测 `inbox` / `worker-show` / `terminal read`；执行 `orca orchestration reply --id msg_c5709fc43c50 --body "approve" --run run_43352086091f --from term_12bf3c03-... --json` | 问题落入 Run 协调员邮箱 `run:run_43352086091f`（任意进程可用 `orca orchestration inbox --terminal run:<runId> --full --json` 读到 `type:"question"`, `id:"msg_c5709fc43c50"`, `payload.options:["approve","block"]`），`worker-show`/`worker-read` 同步出现 `attention:["input"]`；纯 bash 作者终端未被直接注入字符（`delivered_at:null`；若作者终端为活 Agent TUI 则由 Orca 唤醒）。回答须由 Run 绑定终端（或显式 `--from <owner_handle>`，否则报 `consumer_fenced`）调用 `orca orchestration reply` -> 返回 `messageId:"msg_95418d0efd13"`，7s 内唤醒 worker 写出 `approve` 并完成 `worker_done`。 |
-
-### 终端关闭与清理验证
-
-- `orca terminal close --terminal term_e49a0b3e-4d88-427e-b4e7-d4d712161d25 --tab --json` -> `{"ok":true,"result":{"close":{"handle":"term_e49a0b3e-...","tabId":"950a0dea-...","closeMode":"tab","ptyKilled":false}}}`。
-- 关闭 tab 后：`worker-read --dispatch ctx_d5fca57c5852 --json` 仍返回 `ok:true, status.worker:"succeeded", outcome:"succeeded"`；`agent show` 显示 `places:[]`；Codex 会话文件保留在磁盘可供历史恢复。
+| 场景 | 当时的验证结论 |
+| --- | --- |
+| S1、S2、S4 | 通过。可以派发任务、收取结论并在原终端延续会话。关闭终端后仍能读取完成状态。 |
+| S3 | 缺少调用方身份时无法派发。项目后续增加了对 Orca 聊天会话的支持。 |
+| S5、S6 | 终端标识和会话标识用途不同。无头环境无法验证桌面插件的恢复会话与切换焦点操作。 |
+| S7 | 问题通过协调会话传递。协调方可以回复并唤醒等待中的任务。 |
 
 ### 实施阶段关键约束（来自阶段 0 实测）
 

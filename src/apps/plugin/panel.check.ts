@@ -7,7 +7,7 @@ import type {
 const SAMPLE_HOSTS: readonly HostOptionView[] = [
   { hostId: "local", label: "本地", kind: "local", reachable: true, stale: false },
   { hostId: "env:Gcp", label: "Gcp", kind: "environment", reachable: true, stale: false },
-  { hostId: "env:WinNas", label: "WinNas", kind: "environment", reachable: true, stale: false },
+  { hostId: "env:BuildPC", label: "BuildPC", kind: "environment", reachable: true, stale: false },
 ];
 const mkModel = (agent: string, model: string, family: string, label: string, efforts: readonly ("low" | "medium" | "high" | "xhigh")[]): ModelOptionView =>
   ({ id: `${agent}/${model}`, agent, model, family, label, efforts });
@@ -150,7 +150,7 @@ const mkPopulatedSnapshot = (todayIso: (minutesAgo: number) => string): V1PanelS
   hostId: "local", hosts: SAMPLE_HOSTS,
   repos: [
     { path: "/repo", name: "owlgate", hasOverride: true, aliasPaths: ["/repo/ratfish", "/repo/amphipod", "/repo/rorqual"] },
-    { path: "/other", name: "matrix-memory", hasOverride: false, aliasPaths: ["/other/krill"] },
+    { path: "/other", name: "demo-api", hasOverride: false, aliasPaths: ["/other/krill"] },
   ],
   repoRoot: "/repo", pluginVersion: "1.10.5", cliVersion: "1.10.5", cliMissing: false, cliUpdateAvailable: false,
   localCliPath: "/home/dev/.local/bin/owlgate", connection: "本机 CLI", presence: "online", paused: false,
@@ -298,12 +298,12 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     );
   };
   const cliMissingSnapshot: V1PanelSnapshot = {
-    ...populatedSnapshot, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
-    connection: "配对环境 WinNas", hostError: "远端主机 WinNas 尚未安装 owlgate CLI。", pipelines: [],
+    ...populatedSnapshot, hostId: "env:BuildPC", cliVersion: null, cliMissing: true, localCliPath: null,
+    connection: "配对环境 BuildPC", hostError: "远端主机 BuildPC 尚未安装 owlgate CLI。", pipelines: [],
   };
   const cliMissingSnapshotEn: V1PanelSnapshot = {
-    ...populatedSnapshotEn, hostId: "env:WinNas", cliVersion: null, cliMissing: true, localCliPath: null,
-    connection: "Paired WinNas", hostError: "owlgate CLI is not installed on WinNas.", pipelines: [],
+    ...populatedSnapshotEn, hostId: "env:BuildPC", cliVersion: null, cliMissing: true, localCliPath: null,
+    connection: "Paired BuildPC", hostError: "owlgate CLI is not installed on BuildPC.", pipelines: [],
   };
   const offlineSnapshot: V1PanelSnapshot = {
     ...populatedSnapshot, hostId: "env:Gcp",
@@ -414,8 +414,8 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     settings_policy_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "review", settingsScope: "/repo", activeHost: "local" }, { ...populatedSnapshotEn, policy: REPO_OVERRIDE_POLICY }),
     settings_system: mkScenario({ "panel.locale": "zh-CN", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshot),
     settings_system_en: mkScenario({ "panel.locale": "en", panelTab: "settings", settingsTab: "system", activeHost: "local" }, populatedSnapshotEn),
-    cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshot),
-    cli_missing_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", activeHost: "env:WinNas" }, cliMissingSnapshotEn),
+    cli_missing: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", activeHost: "env:BuildPC" }, cliMissingSnapshot),
+    cli_missing_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", activeHost: "env:BuildPC" }, cliMissingSnapshotEn),
     timeline_question: mkQuestionScenario(false),
     timeline_question_en: mkQuestionScenario(true),
     offline: mkScenario({ "panel.locale": "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "env:Gcp" }, offlineSnapshot),

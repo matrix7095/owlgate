@@ -1,6 +1,6 @@
 # ADR-0001: Architecture, Security Boundary, and Initial Engineering Decisions
 
-- **Status**: Accepted
+- **Status**: Historical. [ADR-0003](0003-oracle-reviewer-policy-layer.md) supersedes the original execution and attestation model.
 - **Date**: 2026-12-06
 - **Source**: `owlgate` Product & Technical Design v1.2 (Appendix A & B)
 
