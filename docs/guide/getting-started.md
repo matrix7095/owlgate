@@ -1,4 +1,6 @@
-# Getting Started (OwlGate v1)
+# First review in Orca
+
+Start with the [installation instructions](../../README.md#quick-start). To inspect an existing project, run `owlgate policy test --explain` first. The [operator skill](../../skills/owlgate/SKILL.md) describes the same workflow for an agent.
 
 ## Prerequisites
 
@@ -6,7 +8,7 @@
 - **Orca >= 1.4.292** with at least one installed coding agent (`claude`, `codex`, `opencode`, `pi`, or `antigravity`)
 - Run `owlgate review` and `owlgate oracle` from **inside an Orca terminal or chat session** (`ORCA_TERMINAL_HANDLE` or `ORCA_AGENT_SESSION_ID` set)
 
-## 1. Initialize a Repository
+## 1. Initialize a repository with the owner's authorization
 
 ```bash
 owlgate init
@@ -48,7 +50,7 @@ owlgate review
 ```
 
 - **PASS** (exit `0`) records the outcome and attempts to publish success. Check `forgeStatus` in the JSON output if the required status is missing on the platform.
-- **BLOCK** (exit `1`) lists findings. Fix the blockers, commit and run `owlgate review` again. OwlGate can reuse a live reviewer session when rotation rules allow it.
+- **BLOCK** (exit `1`) lists findings. Fix the blockers, commit and run `owlgate review` again. The next round checks prior blockers and the incremental diff.
 - **Worktree change** (exit `5`) voids the round. Inspect `git status` and confirm the intended commit before restarting.
 - **Arbitration** can resolve disputes or repeated blocks. Oracle rules on each finding. If all blocking findings are overturned, OwlGate can publish success for the reviewed commit.
 

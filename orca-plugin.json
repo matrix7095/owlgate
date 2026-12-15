@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "4.5.3",
-  "description": "Policy layer for Oracle + Reviewer workflows, composable rubrics, and bounded delegation on Orca.",
+  "description": "Code review and bounded decision support for coding agents in Orca.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate cover showcasing Oracle + Reviewer policy layer, composable rubrics, 30-day review quality summary, and Worktree, Project, and Host timeline inspector."
+    "alt": "OwlGate for coding agents in Orca. A reviewer catches a missing host ID and verifies the fix. Oracle helps with routine decisions while you are away."
   },
   "engines": {
     "orca": ">=1.4.292"
@@ -27,8 +27,8 @@
         "id": "owlgate",
         "title": "OwlGate",
         "icon": {
-          "path": "M6 9 L4.5 5 L8.5 6.8 Q12 5.6 15.5 6.8 L19.5 5 L18 9 Q19.6 12.5 18.6 16 Q17 20.5 12 21 Q7 20.5 5.4 16 Q4.4 12.5 6 9 Z M11 11.5 A2 2 0 1 1 7 11.5 A2 2 0 1 1 11 11.5 Z M17 11.5 A2 2 0 1 1 13 11.5 A2 2 0 1 1 17 11.5 Z M11 15 L12 16.5 L13 15",
-          "mode": "stroke"
+          "mode": "fill",
+          "path": "M2.1 4.6Q1.55 2.7 3.4 3.15L7.2 4.1Q12 2.7 16.8 4.1L20.6 3.15Q22.45 2.7 21.9 4.6L20.6 8.1C22.8 15.4 19.5 21.1 12 21.1C4.5 21.1 1.2 15.4 3.4 8.1Z M4.6 5.5L5.5 8.1C3.4 14.9 6.5 19.1 12 19.1C17.5 19.1 20.6 14.9 18.5 8.1L19.4 5.5L16.8 6.2Q12 4.8 7.2 6.2Z M6.3 10.8a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0 -4.5 0Z M13.2 10.8a2.25 2.25 0 1 0 4.5 0a2.25 2.25 0 1 0 -4.5 0Z M8.2 10.2a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0Z M15.1 10.2a0.9 0.9 0 1 1 1.8 0a0.9 0.9 0 1 1 -1.8 0Z M10.8 14Q10.4 13.35 11.1 13.35H12.9Q13.6 13.35 13.2 14L12.4 15.25Q12 15.85 11.6 15.25Z"
         },
         "entry": "src/apps/plugin/panel.tsx",
         "ui": "components"

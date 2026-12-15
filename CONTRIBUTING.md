@@ -1,4 +1,19 @@
-# Contributing to owlgate
+# Contributing to OwlGate
+
+Start with [AGENTS.md](AGENTS.md) for the plan, review and release workflow. The [architecture map](ARCHITECTURE.md) identifies which layer owns a change.
+
+## Design for the calling agent
+
+Describe the task in terms of the input, the decision, the authorized next action and the point where work must stop. For example, after a review, an agent needs the reviewed commit, any blockers and whether the platform received the result.
+
+| When changing | Preserve | Focused check |
+| --- | --- | --- |
+| CLI or shared results | Structured output, exit codes, help examples and a recovery action where available. Never require a caller to parse localized prose. | `pnpm run test:contract` and the affected command tests |
+| A policy or decision | Keep model judgment inside deterministic policy limits. Cover both an eligible choice and a refusal. | `pnpm run test:policy` and the relevant invariant |
+| Plugin behavior | Show the same outcome as the CLI. Make state changes explicit. Keep both locales aligned. | `pnpm run test:plugin` and the desktop checks in AGENTS.md |
+| Public examples or assets | Match the [identity guide](docs/design/identity.md) and the shipped behavior. Update both READMEs and the operator skill where applicable. | Stage referenced media and run `pnpm run docs:check` |
+
+Keep settings, databases and Git fixtures isolated in tests. Include evidence for the success path and the most consequential failure in the PR. Use the existing suites and run full verification before publishing.
 
 ## Local Equals CI
 

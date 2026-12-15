@@ -1,13 +1,26 @@
 ---
 name: owlgate
-description: Policy layer CLI and Orca plugin for Oracle + Reviewer workflows (`owlgate review`, `owlgate oracle plan|decide|arbitrate`, `owlgate policy test`, `owlgate why`, `owlgate report`).
+description: Use OwlGate in Orca to preview review policy, check a plan or commit, investigate a blocker, or ask Oracle about a routine choice during authorized delegation.
 ---
 
-# OwlGate v1 Skill
+# OwlGate for coding agents
 
 Use OwlGate to run **Oracle** (plan review, resting L1 decision, dispute arbitration) and **Reviewer** (commit diff review + `owlgate/review` commit status) inside Orca.
 
-Read [principles.md](./principles.md) for the exact boundaries and escape hatches.
+Read [principles.md](./principles.md) for execution boundaries. Respect the target repository's instructions. Do not enable delegation, change model preferences or install hooks on the owner's behalf without authorization.
+
+## Choose the next action
+
+Start with `owlgate version` and `owlgate policy test --explain --json` when inspecting an existing setup. Stop after the preview if the user only asked what would happen. A preview neither dispatches Reviewer nor publishes a status.
+
+| Situation | Command | What to do with the result |
+| --- | --- | --- |
+| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. Plan approval applies only to the plan. |
+| Ready to push | `owlgate review --json` | Check `data.verdict`, `data.headSha` and, when present, `data.forgeStatus.written`. Verify the platform check on the pushed commit. Report `data.status: skipped` separately. |
+| A small choice while the owner is away | `owlgate presence status`, then `owlgate oracle decide <file> --json` only within authorized delegation | Act on `data.option_id` only for `DECIDE`. Preserve `data.caseId` in the implementing commits as described below. |
+| Returning to a task | `owlgate status --attention --json` and `owlgate why <case_id> --json` | Report the current blocker, evidence and next action. Use `owlgate report` for the wider handover. |
+
+Check the exit code as well as the JSON. For errors, read `error.code` and available recovery instructions. On exit `3`, stop the affected action and report the decision the owner needs to make. Never infer permission from silence.
 
 ## Core Workflow
 
@@ -33,7 +46,7 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
      owlgate review
      ```
    - On `BLOCK` (exit `1`): fix the blocking findings, commit, and re-run `owlgate review` (starts a fresh Reviewer with the prior blockers and the incremental diff).
-   - On `PASS` (exit `0`): writes `owlgate/review = success` on GitHub/GitLab/Gitea and closes the review tab (preserving Orca session history). If `PASS` includes only non-blocking `major`/`minor` notes, merge as-is instead of pushing cosmetic follow-up commits that trigger another review.
+   - On `PASS`, OwlGate attempts to publish `owlgate/review = success` on supported hosts. If the commit was not yet on the remote, check again after pushing and run `owlgate review` on the same clean commit to sync a missing status. Follow the project's merge permissions and required checks.
    - **Multi-worktree concurrency hygiene**: prefer adding new per-feature test files instead of appending to monolithic test suites in parallel worktrees. Configure optional `review.generated_paths` (L2-guarded) for repo-specific generated folders and `review.max_concurrent_per_agent` (default `2`, shared across worktrees/repos on the host) to prevent concurrent agent overload.
    - If you disagree with a finding:
      ```bash
@@ -43,15 +56,16 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
      ```bash
      owlgate oracle arbitrate <case_id>
      ```
-   - **Actionable escape hatch** (printed on the last line of every non-zero `review` exit):
+   - **Explicit override only.** An unavailable reviewer or a suggested command does not authorize a skip. Use only when the user explicitly authorizes the override and provides or approves the reason.
      ```bash
      owlgate review --skip --reason "<reason>"
      ```
 
 4. **L1 Fork While Resting (Bounded Delegation & Oracle Decide)**:
+   Check presence first. The following are individual actions. Only the owner or an authorized caller may change presence. A running coding agent must explicitly ask Oracle for a decision.
    ```bash
-   owlgate presence resting --for 4h --repo
    owlgate presence status
+   owlgate presence resting --for 4h --repo
    owlgate presence test-script
    owlgate oracle decide <options.yaml>
    owlgate decide-review <case_id> --accept|--rollback
@@ -62,7 +76,7 @@ Read [principles.md](./principles.md) for the exact boundaries and escape hatche
    - Before dispatching Oracle, `paused` fails closed with exit `2` without writing ledger rows, and deterministic PEP blocks any L2 `affected_paths`, `commands`, or `change_types` (exit `3`). When `delegation.allowed_paths` is configured, options files MUST supply non-empty `affected_paths` (empty `affected_paths` fails closed with exit `3`). When effective presence is `online`, `oracle decide` never dispatches and returns exit `3` (`ask_human`).
    - `owlgate presence online [--repo] [--for <dur> | --until <HH:MM>]` revokes active leases and sets a bounded online override when inside `quiet_window` or `script_resting`; `owlgate presence revoke [--repo]` revokes active leases only without overriding scheduled/script windows.
    - When `resting`, Oracle chooses among `>= 2` reversible options and MUST supply `rollback_plan` / `compensation` (low confidence or L2 compensation commands automatically downgrade to `ESCALATE_HUMAN`).
-   - Use `owlgate decide-review <case_id> --accept|--rollback` (or the Orca panel handover section) to confirm or safely `git revert` delegated decisions.
+   - Include `OwlGate-Decision: <case_id>` as a Git trailer on each commit implementing the choice. Keep unrelated edits separate. The owner can inspect decisions with `owlgate report`.
 
 5. **Status, Explain, Report, Guidance & Health**:
    ```bash

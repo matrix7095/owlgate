@@ -1,60 +1,105 @@
-# OwlGate
+# <img src="./assets/icon.png" alt="" width="44" height="44"> OwlGate
 
 > [中文文档](./README.zh-CN.md)
 
-**OwlGate v1** is a thin **policy layer and Orca plugin** for multi-agent **Oracle + Reviewer** workflows.
+**Give your coding agent a second opinion.** OwlGate runs code reviews in Orca and helps your agent make routine decisions while you're away. You keep the final say on high-risk changes.
 
-OwlGate does not run its own agent sandbox, worktree pool, signing keys, or PR merger. Instead, it delegates execution to **Orca** (`>= 1.4.292`) and delegates merge blocking to your **Git forge** via the `owlgate/review` commit status, focusing solely on three decisions:
+[Quick start](#quick-start) · [Agent instructions](./skills/owlgate/SKILL.md) · [Overnight decisions](#overnight-decisions) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
 
-1. **When to review** (declarative rules in `.owlgate/policy.yaml` and deterministic L2 guardrails in `policy/l2-rules.yaml`, plus composable role-scoped rubrics attached to dispatched runs across `owlgate/*`, `user/*`, and `repo/*`).
-2. **Which role to dispatch** (**Oracle** vs **Reviewer**).
-3. **Which agent and model to use** (ordered candidate chains with `prefer_cross` / `require_cross` / `any` family control and per-agent quota floors).
+A cache key looks fine until two hosts share the same project path. In this example, Reviewer catches the collision, the author adds the host ID, and a second review verifies the fix.
 
-## Two Roles
-
-| Role | Responsibility | Model Selection | Session Lifecycle |
-|---|---|---|---|
-| **Oracle** | Pre-coding plan review (`oracle plan`), L1 proxy decisions while resting (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` honoring `cross_family.oracle` (`prefer_cross` default, default effort `xhigh`) and quota floors | One session per question/case |
-| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) and quota floors | Released when each round settles (`PASS` or `BLOCK`); the next round starts a fresh reviewer with re-review context. Kept open only for a reviewer question |
-
-## Composable Rubrics
-
-Attach role-scoped review and planning rubrics without modifying core prompt templates:
-
-- **Three namespaced tiers**: built-in `owlgate/*` (`policy/rubrics/*.md`), personal global `user/*` (`~/.config/owlgate/rubrics/*.md` or `%APPDATA%\owlgate\rubrics\*.md`), and repository custom `repo/*` (`.owlgate/rubrics/*.md`).
-- **Four built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, and `owlgate/oracle-decide-premortem`.
-- **Zero-token prechecks & stage budget**: pure declarative diff prechecks (`diff_new_comments`, `missing_companion_path`, `min_added_lines`) skip irrelevant rubrics before dispatch, and `rubrics.max_tokens_per_stage` (default `800`) deterministically trims overflow `advisory` rubrics while preserving `blocking` ones.
-- **Anti-tamper guardrails (`INV-18`)**: during `review` and `oracle` runs, `repo/*` rubrics load strictly from the trusted `base_sha` git ref (`owlgate policy test` previews working-tree rubrics locally), and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
+![Example review. Oracle approves the plan, Reviewer blocks the first commit, and the fix passes a second review.](./docs/media/review.gif)
 
 ## Quick Start
 
-Requirements: **Node.js >= 24.0.0** and **Orca >= 1.4.292** (supports `claude`, `codex`, `opencode`, `pi`, and `antigravity` coding agents).
+Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent (`claude`, `codex`, `opencode`, `pi` or `antigravity`). Open your repository in an Orca terminal or chat.
 
-Run `owlgate version` to check whether the CLI is already installed. If the command is missing, choose one package manager to install the CLI from a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest). Replace `v4.2.0` with the release tag you want.
+**Already installed?** Run `owlgate version`. To inspect an existing setup, start with `owlgate policy test --explain`. It previews the rule and candidate models without starting a review or publishing a status.
 
-| Package manager | Install the CLI globally |
-| --- | --- |
-| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
-| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
+**New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). This example pins a known tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
 
-Confirm the version with `owlgate version`, then open your repository in an Orca terminal or chat session.
+```sh
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.3.tar.gz
+```
+
+Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
 
 ```bash
-# 1. Initialize .owlgate/policy.yaml, install local pre-push hook, and set `owlgate/review` as required status check
+# Once per repository
 owlgate init
-
-# 2. Verify Orca version, available models, candidate chains, forge permissions, and hooks
 owlgate doctor
 
-# 3. Dry-run your policy against the current diff (no dispatch, no status write)
+# Preview changes as you work
 owlgate policy test
 
-# 4. Run Reviewer on the current HEAD (inside an Orca terminal)
+# After committing your changes, with a clean worktree
 owlgate review
-
-# 5. Inspect why a rule/model was chosen
 owlgate why HEAD
 ```
+
+On `BLOCK`, fix the reported issue, commit and repeat the review. On `PASS`, check the status for the exact commit on your Git host. Orca runs the agents. Your [Git host](./docs/guide/forges.md) enforces required checks and controls merging.
+
+## Give your agent a starting point
+
+Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGate. For a first session, try this prompt.
+
+> Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview.
+
+When building OwlGate itself, follow [AGENTS.md](./AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
+
+## Overnight decisions
+
+**Keep work moving overnight.** At 1:20 a.m. your agent needs to choose between reusing a helper and writing a new one. During an authorized window it can ask Oracle to compare both options and continue with the smaller change.
+
+![Example. The owner delegates for eight hours in one repository. Oracle chooses the existing function and the coding agent continues writing tests.](./docs/media/delegation.gif)
+
+Check `owlgate presence status` first. With delegation enabled, the agent submits at least two reversible options to `owlgate oracle decide <file>`. Oracle chooses only when the evidence supports a clear choice. High-risk or uncertain decisions go back to you. In the morning, run `owlgate report` to see what needs attention.
+
+[Set the scope and time limit](./docs/guide/overnight-autopilot.md) · [Read the first-run guide](./docs/guide/getting-started.md)
+
+## CLI reference
+
+<details>
+<summary>Commands, flags and exit codes</summary>
+
+Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcommand> --help` to inspect structured flags and examples without running commands; mistyped commands, subcommands, and flags show near-miss `"Did you mean ...?"` suggestions. Use `owlgate --version` to check the CLI version.
+
+| Command | Description |
+|---|---|
+| `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
+| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
+| `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
+| `owlgate review --skip --reason <text>` | Only with explicit authorization, skip review for this commit (`owlgate/review = success`, description prefixed with `User skipped:`) |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
+| `owlgate oracle decide <file>` | Compare reversible options while delegated. Returns `DECIDE` or requests human input. |
+| `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
+| `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
+| `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
+| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
+| `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
+| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
+| `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
+| `owlgate decide-review <case_id>` | Review a delegated choice. See `owlgate decide-review --help` for actions. |
+| `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
+| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
+| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
+| `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
+| `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
+| `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
+| `owlgate upgrade [--check] [--version]` | Check the latest OwlGate CLI release and print manual upgrade instructions |
+| `owlgate version` | Print CLI version and protocol range |
+
+### Unified Exit Codes
+
+`0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
+
+`owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
+
+</details>
+
+<details>
+<summary>Review progress, policy previews and recovery</summary>
 
 ### Progress, preconditions, and recovery
 
@@ -76,45 +121,14 @@ Run `owlgate policy test --explain` for the comparison range, risk, matching rul
 
 During review, `data.scope` explains the actual range and prior commit when applicable. A re-review checks prior blockers and the incremental diff. A follow-up after a pass checks new changes. An unchanged commit, a verified clean sync (including pure-additive test/doc conflicts, path-only skippable post-pass deltas, and empty landed diffs), can reuse a pass without dispatching and folds into the existing case. Configure `review.max_concurrent_per_agent` (default `2`) to bound cross-worktree agent concurrency and `review.generated_paths` (L2-guarded) for repo-specific generated directories. `reusedSession` describes the reviewer terminal separately.
 
-## CLI Reference (v1)
+</details>
 
-Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcommand> --help` to inspect structured flags and examples without running commands; mistyped commands, subcommands, and flags show near-miss `"Did you mean ...?"` suggestions. Use `owlgate --version` to check the CLI version.
-
-| Command | Description |
-|---|---|
-| `owlgate init` | Create `.owlgate/policy.yaml`, install `pre-push` hook, configure `owlgate/review` required status |
-| `owlgate doctor` | Verify Orca version, `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`, models, candidate chains, forge token, and hooks |
-| `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | Run Reviewer on current HEAD via Orca orchestration |
-| `owlgate review --skip --reason <text>` | Explicitly approve current HEAD (`owlgate/review = success`, description prefixed with `User skipped:`) |
-| `owlgate oracle plan <file> [--note <rationale>] [--force]` | Pre-coding plan review (`APPROVE` / `REVISE`); approved plan hash is attached to Reviewer specs |
-| `owlgate oracle decide <file>` | L1 proxy decision while `resting` (`DECIDE` with non-empty `rollback_plan` / `ESCALATE_HUMAN`) |
-| `owlgate oracle arbitrate <case_id>` | Per-finding `upheld` / `overruled` arbitration; all `overruled` updates `owlgate/review = success` |
-| `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | Record an author dispute; forwards to live Reviewer or triggers Oracle arbitration |
-| `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | Dry-run policy rules, model selection, and active rubrics/prechecks on current diff |
-| `owlgate why <sha\|case_id>` | Explain matched rule, selected model, and same-family fallback (or pipe from `policy test --json`) |
-| `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | List current branch review states and recent Oracle cases |
-| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | Period/morning or 30-day project quality summary (first-pass rate, hotspot files, and disputed rubric overrule counts) |
-| `owlgate presence status\|resting\|online\|revoke\|test-script` | Inspect delegation state, grant/revoke TTL-bounded leases, or test a custom availability script |
-| `owlgate decide-review <case_id> --accept\|--rollback` | Accept or roll back an Oracle delegated L1 decision |
-| `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
-| `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
-| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
-| `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
-| `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
-| `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
-| `owlgate upgrade [--check] [--version]` | Check the latest OwlGate CLI release and print manual upgrade instructions |
-| `owlgate version` | Print CLI version and protocol range |
-
-### Unified Exit Codes
-
-`0` success · `1` `BLOCK` / `REVISE` · `2` precondition failure · `3` human decision required · `4` no matching model available · `5` post-review worktree tamper detected · `10` internal error.
-
-`owlgate status --repo-root <path>` rejects an invalid repository. With `--all`, the host summary remains available with a warning. If Git cannot identify a base, the CLI omits the comparison and explains why.
-
-Reports count all cases updated and delegated decisions created since the cutoff. Plan coverage uses recorded approvals available when the review began. `reviews.unconfirmed` is a subset of `withoutApprovedPlan`. See `planCoverage[].unconfirmed` for missing evidence.
+<details>
+<summary>Reading reports and finding work that needs attention</summary>
 
 ### Reading the morning report
+
+Reports count all cases updated and delegated decisions created since the cutoff. Plan coverage uses recorded approvals available when the review began. `reviews.unconfirmed` is a subset of `withoutApprovedPlan`. See `planCoverage[].unconfirmed` for missing evidence.
 
 `owlgate report` starts with cases needing attention and pending delegated decisions. The cutoff applies to case updates, round starts and decision creation separately. Repeated blocks can belong to a case that has since passed. Dispatched reviewer rounds count each stored round once, including when the worker retried it. The session reuse estimate compares consecutive reviewer session IDs or terminal handles. A carried pass requires no reviewer dispatch. Model times sum measured rounds. The overrule fraction describes recorded rulings and does not establish the true error rate.
 
@@ -130,7 +144,37 @@ Both views are read-only. They skip badges, policy scripts, model discovery, tra
 
 The panel uses the same attention filter on the project and host lists. Its totals still cover the full scope. Open a worktree and use Back to return to the filtered list.
 
+</details>
+
+<details>
+<summary>Oracle, Reviewer and custom rubrics</summary>
+
+### Two Roles
+
+| Role | Responsibility | Model Selection | Session Lifecycle |
+|---|---|---|---|
+| **Oracle** | Pre-coding plan review (`oracle plan`), L1 decisions during delegation (`oracle decide`), and dispute/deadlock arbitration (`oracle arbitrate`) | First available candidate in `roles.oracle` honoring `cross_family.oracle` (`prefer_cross` default, default effort `xhigh`) and quota floors | One session per question/case |
+| **Reviewer** | Commit diff inspection (`base..head`) in the current worktree (`owlgate review`) | First available candidate in `roles.reviewer` honoring `cross_family.reviewer` (`prefer_cross` default) and quota floors | Released when each round settles (`PASS` or `BLOCK`); the next round starts a fresh reviewer with re-review context. Kept open only for a reviewer question |
+
+### Composable Rubrics
+
+Attach role-scoped review and planning rubrics without modifying core prompt templates:
+
+- **Three namespaced tiers**: built-in `owlgate/*` (`policy/rubrics/*.md`), personal global `user/*` (`~/.config/owlgate/rubrics/*.md` or `%APPDATA%\owlgate\rubrics\*.md`), and repository custom `repo/*` (`.owlgate/rubrics/*.md`).
+- **Four built-in rubrics** (enabled at `advisory` by default, with deterministic severity capping below `blocker`): `owlgate/reviewer-lean-diff`, `owlgate/reviewer-new-comments`, `owlgate/oracle-plan-sharpen`, and `owlgate/oracle-decide-premortem`.
+- **Zero-token prechecks & stage budget**: pure declarative diff prechecks (`diff_new_comments`, `missing_companion_path`, `min_added_lines`) skip irrelevant rubrics before dispatch, and `rubrics.max_tokens_per_stage` (default `800`) deterministically trims overflow `advisory` rubrics while preserving `blocking` ones.
+- **Anti-tamper guardrails (`INV-18`)**: during `review` and `oracle` runs, `repo/*` rubrics load strictly from the trusted `base_sha` git ref (`owlgate policy test` previews working-tree rubrics locally), and any change under `.owlgate/rubrics/**` or relaxation of a `blocking` rubric triggers deterministic L2 human escalation.
+
+</details>
+
 ## Orca Plugin Panel
+
+Run `orca plugin install matrix7095/owlgate` on the intended host. Review the source, permissions and fingerprint that Orca displays before authorizing the trusted worker. Installing the CLI alone does not install the panel.
+
+Open OwlGate with `Mod+Alt+G` in Orca. Start with **Worktree** to inspect a finding, **Project** to compare branches or **Host** to see requests for human input across repositories.
+
+<details>
+<summary>Inspect the timeline and configure review policy</summary>
 
 The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):
 
@@ -142,6 +186,11 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
 - **Settings view (2 sub-tabs)**:
   - **Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, cached-model fallback with login-renewal/signed-out hints, round/token limits) with inline field validation and a docked Save/Discard bar, manage composable **Rubrics** (`owlgate/*`, `user/*`, `repo/*` enforcement levels, stage token budget, and local template creation), configure per-agent **Quota Floor** (`quotas`), configure **Delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
   - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`, including `pi`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts (with automatic idle cleanup for helper sync/model/install tabs), check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
+
+</details>
+
+<details>
+<summary>Paired hosts, files written and uninstall instructions</summary>
 
 ### Paired-Host Execution & Files Written Outside the Plugin Directory
 
@@ -251,11 +300,15 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
    - Otherwise, remove `.git/hooks/pre-push` only if it invokes `owlgate check-push` (or remove only the `owlgate` line if you share the hook with other checks).
    - If you are retiring OwlGate completely on the repository and `owlgate init` configured `owlgate/review` as a required branch-protection status check, remove `owlgate/review` from the default branch's required status checks in your Git forge (GitHub / GitLab / Gitea) so pull requests are not blocked waiting for it.
 
+</details>
+
 ## Documentation
 
+- [Architecture and code map](./ARCHITECTURE.md)
+- [Brand and documentation guidelines](./docs/design/identity.md)
 - [Getting Started](./docs/guide/getting-started.md)
 - [Forge Integrations (GitHub / GitLab / Gitea / generic-git)](./docs/guide/forges.md)
-- [Resting Mode & Automations](./docs/guide/overnight-autopilot.md)
+- [Overnight delegation and reports](./docs/guide/overnight-autopilot.md)
 - [Architecture & Extending Policy](./docs/guide/extending.md)
 - [Protocol, Schemas & Storage](./docs/protocol.md)
 - [ADR-0003: Oracle + Reviewer Policy Layer](./docs/adr/0003-oracle-reviewer-policy-layer.md)
@@ -264,4 +317,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [ADR-0014: Multi-Worktree Re-Review & Concurrency](./docs/adr/0014-multi-worktree-rereview-and-concurrency.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 4.2.0 -->
+<!-- owlgate:showcase-synced 4.5.3 -->

@@ -125,12 +125,15 @@ describe("tools/showcase-sync", () => {
       guides: {
         architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`, `~/.local/bin/owlgate`, `/usr/local/bin/owlgate`",
         gettingStarted: "`owlgate init` and `owlgate --help`",
-        files: new Set(["src/apps/cli/index.ts"]),
+        files: new Set(["src/apps/cli/index.ts", "docs/media/review.gif", "docs/media/delegation.gif",
+          "docs/media/review-zh.gif", "docs/media/delegation-zh.gif"]),
       },
       readmeEn: [
         "# OwlGate",
         "",
         "> [中文文档](./README.zh-CN.md)",
+        "![Review](./docs/media/review.gif)",
+        "![Delegation](./docs/media/delegation.gif)",
         "",
         "| `owlgate init` | init |",
         "| `owlgate version` | version |",
@@ -154,6 +157,8 @@ describe("tools/showcase-sync", () => {
         "# OwlGate",
         "",
         "| `owlgate init` | 初始化 |",
+        "![审查](./docs/media/review-zh.gif)",
+        "![托管](./docs/media/delegation-zh.gif)",
         "| `owlgate version` | 版本 |",
       ].join("\n"),
       manifest: {

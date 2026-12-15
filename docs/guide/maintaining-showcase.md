@@ -2,6 +2,8 @@
 
 This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
 
+Follow the [identity guide](../design/identity.md). Lead with code review, then show how a coding agent asks for a routine decision during authorized overnight work. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
+
 ## Cadence & Precheck
 
 An Orca scheduled automation runs daily at `04:30` (`Asia/Shanghai`) with a zero-token `--precheck` command (`tools/showcase-sync.ts --precheck`):
@@ -22,6 +24,8 @@ The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.
    Review `featCommits`, `cliChanged`, `panelChanged`, and `docsCheck.errors`.
 
 2. **Sync `README.md`, `README.zh-CN.md`, and `orca-plugin.json`**:
+   - Match the GitHub About summary, package description and catalog description to the same two jobs. Change repository settings only when authorized.
+   - Keep the English `review.gif` and `delegation.gif` and their Chinese `-zh.gif` counterparts in `docs/media/`. Use a standalone Markdown image with localized alt text and a relative `./docs/media/` path. Stage new media before `pnpm run docs:check`. Read each scene at README width and make the surrounding prose useful without motion.
    - Ensure every command in `src/apps/cli/dispatch.ts` (`CLI_COMMANDS`) is documented accurately in both `README.md` and `README.zh-CN.md`.
    - Keep `README.md` strictly English (only the top `> [中文文档](./README.zh-CN.md)` link may contain CJK characters).
    - Update the Orca Plugin Panel section and `orca-plugin.json` (`description`, `cover.alt`) if panel views, settings, or host capabilities changed.

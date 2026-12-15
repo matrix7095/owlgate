@@ -461,6 +461,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         "`owlgate init`",
         "",
         'Run "试跑当前改动"',
+        "![ ](./docs/media/delegation.gif)",
         "",
         "```bash",
         "owlgate ghost-cmd",
@@ -477,6 +478,7 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
         "",
         "```console",
         "$ owlgate mistyped",
+        "![Wrong language](./docs/media/review.gif)",
         "```",
       ].join("\n"),
       manifest: {
@@ -497,6 +499,9 @@ describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P1
     expect(res.errors.some((e) => e.includes("unknown command `owlgate ghost-ps`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unknown command `owlgate mistyped`"))).toBe(true);
     expect(res.errors.some((e) => e.includes("unexpected CJK text"))).toBe(true);
+    expect(res.errors).toContain("README.zh-CN.md needs a localized demo with alt text: docs/media/review-zh.gif");
+    expect(res.errors).toContain("README.md needs a localized demo with alt text: docs/media/delegation.gif");
+    expect(res.errors).toContain("Missing or untracked demo: docs/media/review.gif");
     expect(res.errors.some((e) => e.includes("missing showcase watermark"))).toBe(true);
     expect(res.errors.some((e) => e.includes("1600x1000 PNG"))).toBe(true);
 

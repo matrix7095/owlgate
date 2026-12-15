@@ -1767,7 +1767,7 @@ describe("Phase 3: `owlgate review` end-to-end with fake OrcaPort", () => {
         },
       };
 
-      const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca };
+      const ctx = { cwd: dir, v1DbPath: dbPath, stateDir, pollIntervalMs: 5, orca: fakeOrca, env: { ...process.env, ORCA_PANE_KEY: "t:l" } };
 
       const stages: string[] = [];
       const observed = { ...ctx, reviewProgress: (line: string) => { stages.push(line); } };
