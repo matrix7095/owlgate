@@ -6839,7 +6839,26 @@ var require_picomatch2 = __commonJS({
 
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync25 } from "node:fs";
+import { existsSync as existsSync24 } from "node:fs";
+
+// src/adapters/probe/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { execFile, execFileSync as execFileSync3 } from "node:child_process";
+import { statSync as statSync5 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname4, isAbsolute, join as join5, relative, resolve as resolve4 } from "node:path";
+
+// src/kernel/delegation.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/assert-never.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function assertNever(value, context = "unexpected value") {
+  throw new Error(`${context}: ${JSON.stringify(value)}`);
+}
+
+// src/kernel/delegation-time.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/utils.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -6885,6 +6904,1904 @@ function compareSemver(a, b) {
     return na !== null && nb !== null ? na - nb : na !== null ? -1 : nb !== null ? 1 : xa.localeCompare(xb);
   }
   return 0;
+}
+
+// src/kernel/delegation-time.ts
+var DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai", ONLINE_OVERRIDE_SETTING_KEY = "delegation:online_override", ONLINE_OVERRIDE_REPO_PREFIX = "delegation:online_override:repo:";
+function onlineOverrideSettingKey(repo) {
+  let norm = typeof repo == "string" ? repo.trim().toLowerCase() : "";
+  return norm ? `${ONLINE_OVERRIDE_REPO_PREFIX}${norm}` : ONLINE_OVERRIDE_SETTING_KEY;
+}
+function parseOnlineOverrideSetting(raw) {
+  if (!raw || !raw.trim()) return null;
+  try {
+    let parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    let expiresAt = typeof parsed.expiresAt == "string" ? parsed.expiresAt.trim() : "", createdAt = typeof parsed.createdAt == "string" ? parsed.createdAt.trim() : "";
+    if (!expiresAt || !Number.isFinite(Date.parse(expiresAt))) return null;
+    let scopeType = parsed.scopeType === "repo" ? "repo" : "global", repo = typeof parsed.repo == "string" && parsed.repo.trim() ? parsed.repo.trim() : null;
+    return { scopeType, repo: scopeType === "repo" ? repo : null, createdAt, expiresAt };
+  } catch {
+    return null;
+  }
+}
+function isOnlineOverrideLive(override, nowMs) {
+  if (!override || !Number.isFinite(nowMs)) return !1;
+  let expMs = Date.parse(override.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+var MAX_TZ_FORMATTER_CACHE = 32, tzFormatterCache = /* @__PURE__ */ new Map();
+function getCachedClockFormatter(timezone) {
+  let tz = timezone.trim();
+  if (!tz) return null;
+  let cached = tzFormatterCache.get(tz);
+  if (cached) return cached;
+  try {
+    let fmt2 = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: !1 });
+    if (tzFormatterCache.size >= MAX_TZ_FORMATTER_CACHE) {
+      let k = tzFormatterCache.keys().next().value;
+      k !== void 0 && tzFormatterCache.delete(k);
+    }
+    return tzFormatterCache.set(tz, fmt2), fmt2;
+  } catch {
+    return null;
+  }
+}
+function formatMinutesWith(fmt2, ms) {
+  if (!Number.isFinite(ms)) return 0;
+  let hour = 0, minute = 0;
+  for (let p of fmt2.formatToParts(new Date(ms)))
+    p.type === "hour" ? hour = Number.parseInt(p.value, 10) % 24 : p.type === "minute" && (minute = Number.parseInt(p.value, 10));
+  return hour * 60 + minute;
+}
+function parseDurationMs(spec) {
+  let m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
+  if (!m2) return null;
+  let v = Number.parseInt(m2[1], 10), u = m2[2].toLowerCase();
+  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1e3 : u === "m" ? 6e4 : u === "h" ? 36e5 : 864e5) : null;
+}
+var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== null, parseClockMinutes = (hhmm) => {
+  let m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
+}, getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
+function isWithinQuietWindow(nowMs, window) {
+  if (!Number.isFinite(nowMs)) return !1;
+  let s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
+  if (!window || s === null || e === null || s === e) return !1;
+  let cur = getMinutesInTimezone(nowMs, window.timezone);
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}
+function parseUntilMs(hhmm, timezone, nowMs) {
+  if (!Number.isFinite(nowMs)) return null;
+  let targetMin = parseClockMinutes(hhmm), fmt2 = targetMin !== null ? getCachedClockFormatter(timezone) : null;
+  if (targetMin === null || !fmt2) return null;
+  let baseMin = formatMinutesWith(fmt2, nowMs), approxMs = Math.floor(nowMs / 6e4) * 6e4 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 6e4;
+  for (let off = -180; off <= 180; off += 1) {
+    let cand = approxMs + off * 6e4;
+    if (cand > nowMs && formatMinutesWith(fmt2, cand) === targetMin) return cand;
+  }
+  return approxMs > nowMs ? approxMs : nowMs + 6e4;
+}
+function computeQuietWindowRemainingMs(nowMs, window) {
+  if (!Number.isFinite(nowMs) || !window || !isWithinQuietWindow(nowMs, window)) return null;
+  let endMs = parseUntilMs(window.end, window.timezone, nowMs);
+  return endMs !== null && endMs > nowMs ? endMs - nowMs : null;
+}
+function computeMsUntilQuietWindowStart(nowMs, window) {
+  if (!Number.isFinite(nowMs) || !window) return null;
+  let s = parseClockMinutes(window.start), e = parseClockMinutes(window.end);
+  if (s === null || e === null || s === e || !isValidIanaTimezone(window.timezone) || isWithinQuietWindow(nowMs, window)) return null;
+  let startMs = parseUntilMs(window.start, window.timezone, nowMs);
+  return startMs !== null && startMs > nowMs ? startMs - nowMs : null;
+}
+function formatCompactRemainingMs(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
+  let totalMinutes = Math.max(1, Math.ceil(ms / 6e4));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  let hours = Math.floor(totalMinutes / 60), mins = totalMinutes % 60;
+  return mins === 0 ? `${hours}h` : `${hours}h${String(mins).padStart(2, "0")}m`;
+}
+function parseAvailabilityScriptOutput(stdout) {
+  let last = stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean).at(-1);
+  if (!last) return null;
+  let l = last.toLowerCase();
+  if (l === "online" || l === "resting" || l === "default") return { state: l, reason: null };
+  try {
+    let p = JSON.parse(last), s = isPlainObject(p) && typeof p.state == "string" ? p.state.trim().toLowerCase() : "";
+    return s === "online" || s === "resting" || s === "default" ? { state: s, reason: isPlainObject(p) && typeof p.reason == "string" && p.reason.trim() ? p.reason.trim() : null } : null;
+  } catch {
+    return null;
+  }
+}
+
+// src/kernel/risk.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var TIER_RANK = { L0: 0, L1: 1, L2: 2 }, FAMILY_STRICTNESS = { any: 0, prefer_cross: 1, require_cross: 2 }, INF = Number.POSITIVE_INFINITY, hasL2HumanGuardRule = (policy) => policy.rules.some((r) => "when" in r && r.when.risk === "L2" && r.then.action === "human" && r.when.event === void 0 && r.when.paths === void 0 && r.when.lines_changed === void 0 && r.when.only === void 0);
+function parseLinesInterval(expr) {
+  if (expr === void 0) return [0, INF];
+  let m2 = /^(<=|>=|==|<|>)\s*(\d+)$/.exec(expr.trim());
+  if (!m2) return null;
+  let n = Number.parseInt(m2[2], 10);
+  return m2[1] === "<" ? [0, n - 1] : m2[1] === "<=" ? [0, n] : m2[1] === ">" ? [n + 1, INF] : m2[1] === ">=" ? [n, INF] : [n, n];
+}
+function isLinesConditionSubset(prevExpr, nextExpr) {
+  if (prevExpr === nextExpr) return !0;
+  let prev = parseLinesInterval(prevExpr), next = parseLinesInterval(nextExpr);
+  return !!(prev && next && (next[0] > next[1] || prev[0] <= next[0] && next[1] <= prev[1]));
+}
+function matchesSimpleGlobLiteral(pattern, literal) {
+  if (/[[\]{}!]/.test(pattern)) return !1;
+  let re = "^";
+  for (let i = 0; i < pattern.length; i += 1)
+    pattern.startsWith("**/", i) ? (re += "(?:.*/)?", i += 2) : pattern.startsWith("**", i) ? (re += ".*", i += 1) : pattern[i] === "*" ? re += "[^/]*" : pattern[i] === "?" ? re += "[^/]" : re += pattern[i].replace(/[.+^$|()\\]/g, "\\$&");
+  return new RegExp(`${re}$`).test(literal);
+}
+function isGlobPatternCovered(prevPattern, nextPattern, glob) {
+  if (prevPattern === nextPattern) return !0;
+  if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return !1;
+  if (prevPattern === "**") return !0;
+  if (!/[*?[\]]/.test(nextPattern)) return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
+  if (prevPattern.endsWith("/**")) {
+    let prefix = prevPattern.slice(0, -2);
+    if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) return !0;
+  }
+  if (prevPattern.startsWith("**/*")) {
+    let ext = prevPattern.slice(4);
+    if (ext.length > 0 && !/[*?[\]{}()!|\\/]/.test(ext) && nextPattern.endsWith(ext)) return !0;
+  }
+  return !1;
+}
+function isConditionCovered(broader, narrower, glob) {
+  if ("default" in broader) return !0;
+  if (!("when" in broader) || !("when" in narrower)) return !1;
+  let bw = broader.when, nw = narrower.when;
+  return (bw.event === void 0 || bw.event === nw.event) && (bw.risk === void 0 || bw.risk === nw.risk) && isLinesConditionSubset(bw.lines_changed, nw.lines_changed) && (!bw.only || !!nw.only) && (bw.paths === void 0 || nw.paths !== void 0 && nw.paths.every((np) => bw.paths.some((bp) => isGlobPatternCovered(bp, np, glob))));
+}
+var isNonSkipGuardPreserved = (prevGuard, nextGuard, glob) => prevGuard.then.action !== "skip" && nextGuard.then.action !== "skip" && !(prevGuard.then.action === "human" && nextGuard.then.action !== "human") && isConditionCovered(nextGuard, prevGuard, glob), areRuleConditionsDisjoint = (a, b) => "when" in a && "when" in b && (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event || a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk);
+function hasAddedOrBroadenedSkipRule(previous, next, glob) {
+  return next.rules.some((nr, ni) => {
+    if (nr.then.action !== "skip") return !1;
+    let nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
+    return !previous.rules.some((pr, pi) => pr.then.action === "skip" && isConditionCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob))));
+  });
+}
+function detectDelegationRelaxation(previous, next, glob) {
+  let reasons = [], prevDel = previous.delegation, nextDel = next.delegation;
+  prevDel?.enabled === !1 && nextDel?.enabled !== !1 && reasons.push("gate-relaxation: delegation.enabled re-enabled over disabled baseline");
+  let prevPaths = prevDel?.allowed_paths, nextPaths = nextDel?.allowed_paths;
+  return Array.isArray(prevPaths) && prevPaths.length > 0 && (!Array.isArray(nextPaths) || nextPaths.length === 0 ? reasons.push("gate-relaxation: delegation.allowed_paths removed or emptied") : nextPaths.some((np) => !prevPaths.some((bp) => isGlobPatternCovered(bp, np, glob))) && reasons.push("gate-relaxation: delegation.allowed_paths broadened beyond baseline")), reasons;
+}
+function detectRubricRelaxation(previous, next, glob) {
+  let reasons = [], prevItems = previous.rubrics?.items;
+  if (!prevItems) return reasons;
+  let nextItems = next.rubrics?.items ?? {};
+  for (let [id, prevEntry] of Object.entries(prevItems)) {
+    if (!prevEntry || prevEntry.enforcement !== "blocking") continue;
+    let nextEntry = nextItems[id], nextEnforcement = nextEntry?.enforcement ?? "default";
+    if (nextEnforcement !== "blocking") {
+      reasons.push(`gate-relaxation: blocking rubric weakened (${id}: blocking -> ${nextEnforcement})`);
+      continue;
+    }
+    let prevPaths = prevEntry.paths && prevEntry.paths.length > 0 ? prevEntry.paths : ["**/*"], nextPaths = nextEntry?.paths && nextEntry.paths.length > 0 ? nextEntry.paths : ["**/*"];
+    prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob))) || reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
+  }
+  return reasons;
+}
+function detectReviewGeneratedPathsRelaxation(previous, next, glob) {
+  let prevPaths = previous.review?.generated_paths ?? [], nextPaths = next.review?.generated_paths ?? [];
+  if (nextPaths.length === 0) return [];
+  let broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob)));
+  return broadened.length > 0 ? [`gate-relaxation: review.generated_paths added or broadened (${broadened.join(", ")})`] : [];
+}
+function detectPolicyRelaxation(diff, glob) {
+  let reasons = [];
+  diff.l2RulesRemovedOrWeakened && reasons.push("gate-relaxation: L2 rules removed or weakened");
+  for (let [role, prevFam, nextFam] of [
+    ["reviewer", diff.previous.cross_family?.reviewer ?? "prefer_cross", diff.next.cross_family?.reviewer ?? "prefer_cross"],
+    ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"]
+  ])
+    FAMILY_STRICTNESS[nextFam] < FAMILY_STRICTNESS[prevFam] && reasons.push(`gate-relaxation: cross_family.${role} weakened (${prevFam} -> ${nextFam})`);
+  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob)), reasons;
+}
+var MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = /* @__PURE__ */ new Map();
+function getCompiledCommandRegex(pattern) {
+  let re = cmdRegexCache.get(pattern);
+  if (!re) {
+    if (re = new RegExp(pattern, "i"), cmdRegexCache.size >= MAX_CMD_REGEX_CACHE) {
+      let k = cmdRegexCache.keys().next().value;
+      k !== void 0 && cmdRegexCache.delete(k);
+    }
+    cmdRegexCache.set(pattern, re);
+  }
+  return re;
+}
+function assessRisk(input, rules, glob) {
+  let matchedRuleIds = [], reasons = [];
+  for (let r of rules.path_globs) {
+    let hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
+    hit && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason} (${hit})`));
+  }
+  let commands = input.commands ?? [];
+  if (commands.length > 0)
+    for (let r of rules.command_patterns) {
+      let re = getCompiledCommandRegex(r.regex);
+      commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
+    }
+  let changeTypes = input.changeTypes ?? [];
+  for (let r of rules.change_types)
+    changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
+  if (input.policyDiff) {
+    let relaxations = detectPolicyRelaxation(input.policyDiff, glob);
+    relaxations.length > 0 && (matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"), reasons.push(...relaxations));
+  }
+  let deterministicTier = matchedRuleIds.length > 0 ? "L2" : "L0", tier = deterministicTier;
+  if (input.modelProposedTier !== void 0) {
+    let p = input.modelProposedTier;
+    p === "L0" || p === "L1" || p === "L2" ? TIER_RANK[p] > TIER_RANK[deterministicTier] && (tier = p) : assertNever(p, "unknown RiskTier");
+  }
+  return { tier, deterministicTier, autoDecisionAllowed: tier !== "L2", matchedRuleIds, reasons };
+}
+
+// src/kernel/delegation.ts
+var DELEGATION_ROUTE_KINDS = [
+  "paused",
+  "pep_blocked",
+  "lease",
+  "script_resting",
+  "script_online",
+  "quiet_window",
+  "default_online"
+], DELEGATION_ROUTE_KIND_SET = new Set(DELEGATION_ROUTE_KINDS);
+function isDelegationRouteKind(value) {
+  return typeof value == "string" && DELEGATION_ROUTE_KIND_SET.has(value);
+}
+function isValidDelegationRouteState(presence, route, hasActiveLease) {
+  if (!isDelegationRouteKind(route) || presence !== "online" && presence !== "resting") return !1;
+  switch (route) {
+    case "lease":
+      return presence === "resting" && hasActiveLease;
+    case "script_resting":
+    case "quiet_window":
+      return presence === "resting";
+    case "default_online":
+    case "script_online":
+      return presence === "online";
+    case "paused":
+    case "pep_blocked":
+      return presence === "online" || hasActiveLease;
+    default:
+      return assertNever(route, "unexpected DelegationRouteKind");
+  }
+}
+var DEFAULT_DELEGATION_TTL = "8h", DEFAULT_MAX_DECISIONS_PER_LEASE = 5, GLOBAL_ONLY_DELEGATION_KEYS = [
+  "quiet_window",
+  "script",
+  "default_lease_ttl",
+  "max_decisions_per_lease"
+];
+function resolveDelegationConfig(policy) {
+  let d = policy?.delegation, rawScript = typeof d?.script == "string" ? d.script.trim() : "";
+  return {
+    enabled: d?.enabled !== !1,
+    quiet_window: d?.quiet_window ? { ...d.quiet_window } : null,
+    script: rawScript.length > 0 ? rawScript : null,
+    default_lease_ttl: d?.default_lease_ttl?.trim() || DEFAULT_DELEGATION_TTL,
+    max_decisions_per_lease: d?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS_PER_LEASE,
+    allowed_paths: Array.isArray(d?.allowed_paths) && d.allowed_paths.length > 0 ? [...d.allowed_paths] : null
+  };
+}
+function findForbiddenRepoDelegationKeys(overlay) {
+  let raw = "delegation" in overlay ? overlay.delegation : void 0;
+  if (!isPlainObject(raw)) return [];
+  let found = [];
+  for (let key of GLOBAL_ONLY_DELEGATION_KEYS)
+    raw[key] !== void 0 && found.push(`delegation.${key}`);
+  return found;
+}
+function isLeaseLive(lease, nowMs) {
+  if (!lease) return !1;
+  let expMs = Date.parse(lease.expiresAt);
+  return Number.isFinite(expMs) && expMs > nowMs;
+}
+function resolveDelegationRoute(input) {
+  let cfg = resolveDelegationConfig(input.policy), liveLease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null, remainingLeaseMs = liveLease ? Math.max(0, Date.parse(liveLease.expiresAt) - input.nowMs) : null, remainingBudget = liveLease ? Math.max(0, liveLease.maxDecisions - liveLease.usedDecisions) : null, mk = (presence, route, reason, reasonCode, allowOracleDecide, opts) => ({
+    presence,
+    route,
+    reason,
+    reasonCode,
+    ...opts?.reasonParams ? { reasonParams: opts.reasonParams } : {},
+    allowOracleDecide,
+    activeLease: opts?.includeLease ? liveLease : null,
+    remainingLeaseMs: opts?.includeLease ? remainingLeaseMs : null,
+    remainingBudget: opts?.includeLease ? remainingBudget : null,
+    ...opts?.onlineOverrideUntil !== void 0 ? { onlineOverrideUntil: opts.onlineOverrideUntil } : {}
+  });
+  if (input.paused)
+    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", !1, { includeLease: !0 });
+  if (input.pep && !input.pep.allowed)
+    return mk(liveLease ? "resting" : "online", "pep_blocked", input.pep.reason ?? "PEP rejected automatic delegation.", input.pep.reasonCode ?? "pep_blocked", !1, {
+      includeLease: !0,
+      ...input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}
+    });
+  if (!cfg.enabled)
+    return mk("online", "pep_blocked", "Delegation is disabled in this repository (delegation.enabled = false).", "disabled_in_repo", !1, { includeLease: !0 });
+  if (liveLease)
+    return mk("resting", "lease", `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`, "lease_active", (remainingBudget ?? 0) > 0, {
+      includeLease: !0,
+      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions }
+    });
+  let liveOverride = isOnlineOverrideLive(input.onlineOverride, input.nowMs) ? input.onlineOverride : null;
+  if (liveOverride)
+    return mk("online", "default_online", `Online override active until ${liveOverride.expiresAt}.`, "online_override", !1, {
+      reasonParams: { expiresAt: liveOverride.expiresAt },
+      onlineOverrideUntil: liveOverride.expiresAt
+    });
+  let probe = input.scriptProbe;
+  if (probe?.ok && (probe.state === "resting" || probe.state === "online")) {
+    let resting = probe.state === "resting";
+    return mk(
+      probe.state,
+      resting ? "script_resting" : "script_online",
+      probe.reason ? `Custom script selected ${probe.state}: ${probe.reason}` : `Custom script selected ${probe.state} mode.`,
+      resting ? "script_resting" : "script_online",
+      resting,
+      probe.reason ? { reasonParams: { detail: probe.reason } } : void 0
+    );
+  }
+  if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
+    let qw = cfg.quiet_window;
+    return mk("resting", "quiet_window", `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`, "quiet_window", !0, {
+      reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone }
+    });
+  }
+  return mk("online", "default_online", "Online; L1 decisions require human confirmation.", "online_default", !1);
+}
+
+// src/adapters/fs/policy.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var import_yaml2 = __toESM(require_dist(), 1);
+import { createHash } from "node:crypto";
+import { existsSync as existsSync4, readFileSync as readFileSync5, statSync as statSync4 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join4, posix, win32 } from "node:path";
+
+// src/contracts/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/contracts/validators.generated.mjs
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k), isObj = (v) => typeof v == "object" && v !== null && !Array.isArray(v), esc = (s) => String(s).replace(/~/g, "~0").replace(/\//g, "~1"), rxCache = /* @__PURE__ */ new Map(), getRx = (pat) => {
+  let r = rxCache.get(pat);
+  return r || (r = new RegExp(pat, "u"), rxCache.set(pat, r)), r;
+};
+function deepEq(a, b) {
+  if (a === b) return !0;
+  if (!a || !b || typeof a != "object" || typeof b != "object" || Array.isArray(a) !== Array.isArray(b)) return !1;
+  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEq(x, b[i]));
+  let ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => hasOwn(b, k) && deepEq(a[k], b[k]));
+}
+function cpAtLeast(v, target) {
+  if (target <= 1) return target <= 0 || v.length > 0;
+  if (v.length < target) return !1;
+  if (v.length >= target * 2) return !0;
+  let n = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    let c = v.charCodeAt(i);
+    if (c >= 55296 && c <= 56319 && i + 1 < v.length) {
+      let d = v.charCodeAt(i + 1);
+      d >= 56320 && d <= 57343 && (i += 1);
+    }
+    if (++n >= target) return !0;
+  }
+  return !1;
+}
+function matchType(v, t) {
+  return t === "null" ? v === null : t === "boolean" ? typeof v == "boolean" : t === "string" ? typeof v == "string" : t === "number" ? typeof v == "number" && Number.isFinite(v) : t === "integer" ? typeof v == "number" && Number.isInteger(v) : t === "array" ? Array.isArray(v) : t === "object" ? isObj(v) : !1;
+}
+function resolveRef(root, ref) {
+  if (!ref.startsWith("#/definitions/")) throw new Error("Unsupported $ref: " + ref);
+  let name = ref.slice(14), target = root.definitions && hasOwn(root.definitions, name) ? root.definitions[name] : null;
+  if (!target) throw new Error("Missing $ref target: " + ref);
+  return target;
+}
+function checkNode(root, s, v, ip, sp, errs) {
+  if (s.$ref) {
+    checkNode(root, resolveRef(root, s.$ref), v, ip, s.$ref, errs);
+    return;
+  }
+  if (s.type !== void 0 && !(typeof s.type == "string" ? matchType(v, s.type) : s.type.some((t) => matchType(v, t)))) {
+    errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + (typeof s.type == "string" ? s.type : s.type.join(",")) });
+    return;
+  }
+  if (hasOwn(s, "const") && !deepEq(v, s.const) && errs.push({ instancePath: ip, schemaPath: sp + "/const", keyword: "const", params: { allowedValue: s.const }, message: "must be equal to constant" }), s.enum && !s.enum.some((e) => deepEq(v, e)) && errs.push({ instancePath: ip, schemaPath: sp + "/enum", keyword: "enum", params: { allowedValues: s.enum }, message: "must be equal to one of the allowed values" }), typeof v == "string")
+    s.minLength !== void 0 && !cpAtLeast(v, s.minLength) && errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" }), s.maxLength !== void 0 && cpAtLeast(v, s.maxLength + 1) && errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" }), s.pattern !== void 0 && !getRx(s.pattern).test(v) && errs.push({ instancePath: ip, schemaPath: sp + "/pattern", keyword: "pattern", params: { pattern: s.pattern }, message: 'must match pattern "' + s.pattern + '"' });
+  else if (typeof v == "number")
+    s.minimum !== void 0 && v < s.minimum && errs.push({ instancePath: ip, schemaPath: sp + "/minimum", keyword: "minimum", params: { comparison: ">=", limit: s.minimum }, message: "must be >= " + s.minimum }), s.maximum !== void 0 && v > s.maximum && errs.push({ instancePath: ip, schemaPath: sp + "/maximum", keyword: "maximum", params: { comparison: "<=", limit: s.maximum }, message: "must be <= " + s.maximum });
+  else if (Array.isArray(v)) {
+    if (s.minItems !== void 0 && v.length < s.minItems && errs.push({ instancePath: ip, schemaPath: sp + "/minItems", keyword: "minItems", params: { limit: s.minItems }, message: "must NOT have fewer than " + s.minItems + " items" }), s.items && isObj(s.items))
+      for (let i = 0; i < v.length; i += 1) checkNode(root, s.items, v[i], ip + "/" + i, sp + "/items", errs);
+  } else if (isObj(v)) {
+    let keys = Object.keys(v);
+    if (s.minProperties !== void 0 && keys.length < s.minProperties && errs.push({ instancePath: ip, schemaPath: sp + "/minProperties", keyword: "minProperties", params: { limit: s.minProperties }, message: "must NOT have fewer than " + s.minProperties + " properties" }), s.required)
+      for (let req of s.required)
+        (!hasOwn(v, req) || v[req] === void 0) && errs.push({ instancePath: ip, schemaPath: sp + "/required", keyword: "required", params: { missingProperty: req }, message: "must have required property '" + req + "'" });
+    if (s.dependencies) {
+      for (let [prop, dep] of Object.entries(s.dependencies))
+        if (!(!hasOwn(v, prop) || v[prop] === void 0))
+          if (Array.isArray(dep))
+            for (let req of dep)
+              (!hasOwn(v, req) || v[req] === void 0) && errs.push({ instancePath: ip, schemaPath: sp + "/dependencies", keyword: "dependencies", params: { property: prop, missingProperty: req, depsCount: dep.length, deps: dep.join(", ") }, message: "must have property " + req + " when property " + prop + " is present" });
+          else isObj(dep) && checkNode(root, dep, v, ip, sp + "/dependencies/" + esc(prop), errs);
+    }
+    if (s.propertyNames)
+      for (let k of keys) {
+        let sub = [];
+        checkNode(root, s.propertyNames, k, ip, sp + "/propertyNames", sub), sub.length > 0 && errs.push(...sub, { instancePath: ip, schemaPath: sp + "/propertyNames", keyword: "propertyNames", params: { propertyName: k }, message: "property name must be valid" });
+      }
+    for (let k of keys)
+      s.properties && hasOwn(s.properties, k) ? v[k] !== void 0 && checkNode(root, s.properties[k], v[k], ip + "/" + esc(k), sp + "/properties/" + esc(k), errs) : s.additionalProperties === !1 ? errs.push({ instancePath: ip, schemaPath: sp + "/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: k }, message: "must NOT have additional properties" }) : isObj(s.additionalProperties) && checkNode(root, s.additionalProperties, v[k], ip + "/" + esc(k), sp + "/additionalProperties", errs);
+  }
+  if (s.anyOf) {
+    let branchErrs = [], matched = !1;
+    for (let i = 0; i < s.anyOf.length; i += 1) {
+      let sub = [];
+      if (checkNode(root, s.anyOf[i], v, ip, sp + "/anyOf/" + i, sub), sub.length === 0) {
+        matched = !0;
+        break;
+      }
+      branchErrs.push(...sub);
+    }
+    matched || errs.push(...branchErrs, { instancePath: ip, schemaPath: sp + "/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" });
+  }
+  if (s.oneOf) {
+    let passing = [], branchErrs = [];
+    for (let i = 0; i < s.oneOf.length; i += 1) {
+      let sub = [];
+      checkNode(root, s.oneOf[i], v, ip, sp + "/oneOf/" + i, sub), sub.length === 0 ? passing.push(i) : branchErrs.push(...sub);
+    }
+    passing.length !== 1 && (passing.length === 0 && errs.push(...branchErrs), errs.push({ instancePath: ip, schemaPath: sp + "/oneOf", keyword: "oneOf", params: { passingSchemas: passing.length > 1 ? passing : null }, message: "must match exactly one schema in oneOf" }));
+  }
+}
+function createValidator(schema) {
+  function validate(data) {
+    let errs = [];
+    return checkNode(schema, schema, data, "", "#", errs), validate.errors = errs.length > 0 ? errs : null, errs.length === 0;
+  }
+  return validate.errors = null, validate;
+}
+var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
+
+// src/contracts/index.ts
+function runValidator(validator, input) {
+  return validator(input) ? { ok: !0, value: input } : {
+    ok: !1,
+    issues: (validator.errors ?? []).map((err) => {
+      let extraProp = typeof err.params.additionalProperty == "string" ? ` (additionalProperty: "${err.params.additionalProperty}")` : typeof err.params.missingProperty == "string" ? ` (missingProperty: "${err.params.missingProperty}")` : "";
+      return {
+        path: err.instancePath || "/",
+        keyword: err.keyword,
+        message: `${err.message ?? "validation failed"}${extraProp}`
+      };
+    })
+  };
+}
+function validateCliOutput2(input) {
+  return runValidator(validateCliOutput, input);
+}
+function validateOwlGatePolicyOverlay2(input) {
+  return runValidator(validateOwlGatePolicyOverlay, input);
+}
+function validateOwlGatePolicy2(input) {
+  return runValidator(validateOwlGatePolicy, input);
+}
+
+// src/kernel/policy.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/model-catalog.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/model-family.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"], SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS), isSupportedGateAgent = (agent) => SUPPORTED_GATE_AGENT_SET.has(agent), FAMILY_PREFIXES = [
+  ["claude-fable-", "claude"],
+  ["claude-", "claude"],
+  ["anthropic", "claude"],
+  ["opus", "claude"],
+  ["sonnet", "claude"],
+  ["haiku", "claude"],
+  ["fable", "claude"],
+  ["gpt-", "openai"],
+  ["o1-", "openai"],
+  ["o3-", "openai"],
+  ["o4-", "openai"],
+  ["codex", "openai"],
+  ["openai", "openai"],
+  ["gemini-", "gemini"],
+  ["google", "gemini"],
+  ["deepseek-", "deepseek"]
+].sort((a, b) => b[0].length - a[0].length), OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set(["group", "auto", "default", "best", "router", "fallback", "free", "nitro", "floor"]);
+function inferModelFamily(modelId) {
+  let withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
+  if (!withoutVariant) return "unknown";
+  let segments = withoutVariant.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
+  let leaf = segments[segments.length - 1].replace(/(?:\s*\([^)]*\))+\s*$/, "").trim().replace(/\s+/g, "-");
+  if (!leaf || OPAQUE_ROUTER_SEGMENTS.has(leaf)) return "unknown";
+  let subTokens = leaf.split(".").filter(Boolean);
+  for (let j = subTokens.length - 1; j >= 0; j -= 1)
+    for (let [prefix, family] of FAMILY_PREFIXES) if (subTokens[j].startsWith(prefix)) return family;
+  for (let [prefix, family] of FAMILY_PREFIXES) if (leaf.startsWith(prefix)) return family;
+  if (segments.length > 1) return "unknown";
+  let firstToken = leaf.split(/[-:_]/)[0];
+  return firstToken && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
+}
+var isProvenCrossFamily = (authorFamily, reviewerFamily) => !!(authorFamily && authorFamily !== "unknown" && reviewerFamily && reviewerFamily !== "unknown" && reviewerFamily !== authorFamily);
+
+// src/kernel/model-catalog.ts
+var CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
+function formatSkippedUnavailableNote(skipped) {
+  if (skipped.length === 0) return;
+  let deduped = [], seen = /* @__PURE__ */ new Set();
+  for (let s of skipped) {
+    let key = `${s.agent}/${s.model}`;
+    seen.has(key) || (seen.add(key), deduped.push(s));
+  }
+  return `Skipped unavailable model catalog: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
+}
+function formatCatalogFallbackNote(agent, model, detail) {
+  return `Using cached model catalog for ${agent}/${model} (${detail})`;
+}
+function formatPickNotes(pick) {
+  return [pick.catalogNote, pick.quotaNote].filter(Boolean).join("; ") || void 0;
+}
+
+// src/kernel/quota.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var EMPTY_AGENT_QUOTA_THRESHOLD = { session: 0, weekly: 0 }, EMPTY_QUOTA_CONFIG = { agents: {} }, clampPct = (v) => typeof v == "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
+function normalizeQuotaAgentKey(agent) {
+  return agent.trim().toLowerCase();
+}
+function resolveQuotaConfig(policy) {
+  let rawAgents = policy?.quota?.agents;
+  if (!rawAgents || typeof rawAgents != "object") return EMPTY_QUOTA_CONFIG;
+  let agents = {};
+  for (let [key, rule] of Object.entries(rawAgents)) {
+    let norm = normalizeQuotaAgentKey(key);
+    !norm || !rule || typeof rule != "object" || (agents[norm] = {
+      session: clampPct(rule.session),
+      weekly: clampPct(rule.weekly)
+    });
+  }
+  return { agents };
+}
+function getAgentQuotaThreshold(config, agent) {
+  return config ? config.agents[normalizeQuotaAgentKey(agent)] ?? EMPTY_AGENT_QUOTA_THRESHOLD : EMPTY_AGENT_QUOTA_THRESHOLD;
+}
+function computeRemainingPctFromUsed(usedPercent) {
+  return Number.isFinite(usedPercent) ? usedPercent >= 100 ? { remainingPct: 0, exhausted: !0 } : usedPercent <= 0 ? { remainingPct: 100, exhausted: !1 } : { remainingPct: Math.max(1, Math.min(100, Math.round(100 - usedPercent))), exhausted: !1 } : { remainingPct: 100, exhausted: !1 };
+}
+function isWindowActive(win, nowMs) {
+  return !(!win || !Number.isFinite(win.usedPercent) || nowMs !== void 0 && typeof win.resetsAt == "number" && Number.isFinite(win.resetsAt) && win.resetsAt <= nowMs);
+}
+function toPoolSource(p) {
+  return {
+    ...p.session !== void 0 ? { session: p.session } : {},
+    weeklyWindows: [p.weekly],
+    ...p.monthly !== void 0 ? { monthly: p.monthly } : {},
+    ...p.label ? { poolLabel: p.label } : {}
+  };
+}
+function selectQuotaPool(agent, model, family, snapshot) {
+  let normAgent = normalizeQuotaAgentKey(agent), pools = snapshot.pools ?? [];
+  if (normAgent === "antigravity" && pools.length > 0) {
+    let targetPoolId = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase() === "gemini" ? "gemini" : "3p", matched = pools.find((p) => p.poolId === targetPoolId);
+    return matched ? toPoolSource(matched) : null;
+  }
+  let isClaudeFable = normAgent === "claude" && model.toLowerCase().includes("fable");
+  return {
+    ...snapshot.session !== void 0 ? { session: snapshot.session } : {},
+    weeklyWindows: isClaudeFable ? [snapshot.weekly, snapshot.fableWeekly] : [snapshot.weekly],
+    ...snapshot.monthly !== void 0 ? { monthly: snapshot.monthly } : {}
+  };
+}
+function pickMostRestrictiveActiveWindow(windows, nowMs) {
+  let best = null;
+  for (let w of windows)
+    isWindowActive(w, nowMs) && (!best || w.usedPercent > best.usedPercent) && (best = w);
+  return best;
+}
+function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) {
+  let normAgent = normalizeQuotaAgentKey(agent), snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok"), source = snap ? selectQuotaPool(normAgent, model, family, snap) : null;
+  if (!source) return;
+  let sessionWin = isWindowActive(source.session, nowMs) ? source.session : null, weeklyWin = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs), monthlyWin = isWindowActive(source.monthly, nowMs) ? source.monthly : null;
+  if (!sessionWin && !weeklyWin && !monthlyWin) return;
+  let sessionRem = sessionWin ? computeRemainingPctFromUsed(sessionWin.usedPercent) : null, weeklyRem = weeklyWin ? computeRemainingPctFromUsed(weeklyWin.usedPercent) : null, monthlyRem = monthlyWin ? computeRemainingPctFromUsed(monthlyWin.usedPercent) : null;
+  return {
+    ...sessionWin && sessionRem ? { sessionRemainingPct: sessionRem.remainingPct, sessionExhausted: sessionRem.exhausted, sessionResetsAt: sessionWin.resetsAt ?? null } : {},
+    ...weeklyWin && weeklyRem ? { weeklyRemainingPct: weeklyRem.remainingPct, weeklyExhausted: weeklyRem.exhausted, weeklyResetsAt: weeklyWin.resetsAt ?? null } : {},
+    ...monthlyWin && monthlyRem ? { monthlyRemainingPct: monthlyRem.remainingPct, monthlyExhausted: monthlyRem.exhausted, monthlyResetsAt: monthlyWin.resetsAt ?? null } : {},
+    ...source.poolLabel ? { poolLabel: source.poolLabel } : {}
+  };
+}
+function classifyModelQuota(quota, threshold) {
+  if (!quota) return { state: "healthy" };
+  let prefix = quota.poolLabel ? `${quota.poolLabel} ` : "", poolProp = quota.poolLabel ? { poolLabel: quota.poolLabel } : {}, exhaustedSpecs = [
+    ["session", "5h", quota.sessionExhausted, quota.sessionRemainingPct],
+    ["weekly", "weekly", quota.weeklyExhausted, quota.weeklyRemainingPct],
+    ["monthly", "monthly", quota.monthlyExhausted, quota.monthlyRemainingPct]
+  ];
+  for (let [window, label, exhausted, remaining] of exhaustedSpecs)
+    if (exhausted || remaining === 0)
+      return {
+        state: "exhausted",
+        window,
+        remainingPct: 0,
+        ...poolProp,
+        detail: `${prefix}${label} quota exhausted (0%)`,
+        shortHint: "Quota exhausted"
+      };
+  let violations = [];
+  if (threshold.session > 0 && quota.sessionRemainingPct !== void 0 && quota.sessionRemainingPct < threshold.session && violations.push({ window: "session", label: "5h", shortLabel: "5h left", remaining: quota.sessionRemainingPct, limit: threshold.session }), threshold.weekly > 0 && quota.weeklyRemainingPct !== void 0 && quota.weeklyRemainingPct < threshold.weekly && violations.push({ window: "weekly", label: "weekly", shortLabel: "Weekly left", remaining: quota.weeklyRemainingPct, limit: threshold.weekly }), violations.length === 0) return { state: "healthy" };
+  violations.sort((a, b) => a.remaining - b.remaining);
+  let worst = violations[0];
+  return {
+    state: "degraded",
+    window: worst.window,
+    remainingPct: worst.remaining,
+    limitPct: worst.limit,
+    ...poolProp,
+    detail: `${prefix}${worst.label} left ${worst.remaining}% < ${worst.limit}%`,
+    shortHint: `${worst.shortLabel} ${worst.remaining}%, skip preferred`
+  };
+}
+
+// src/kernel/review-loop.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
+function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
+  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
+  let ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return !1;
+  let ageMs = nowMs - ts;
+  return ageMs >= -6e4 && ageMs <= maxAgeMs;
+}
+function canInitiateGate(env, opts) {
+  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
+    allowed: !1,
+    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
+  } : { allowed: !0 };
+}
+function isWithinSessionRotationBounds(inp) {
+  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
+}
+
+// src/kernel/policy.ts
+var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cross" }, DEFAULT_REVIEW_CONFIG = {
+  arbitrate_after: 3,
+  max_rounds: 6,
+  rotate_after_rounds: 3,
+  rotate_after_tokens: 4e5,
+  timeout_minutes: 30,
+  max_concurrent_per_agent: 2,
+  generated_paths: []
+};
+var resolveCrossFamilyConfig = (policy) => ({
+  reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
+  oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle
+}), resolveReviewConfig = (policy) => {
+  let r = policy.review;
+  return {
+    arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
+    max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
+    rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
+    rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
+    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes,
+    max_concurrent_per_agent: r?.max_concurrent_per_agent ?? DEFAULT_REVIEW_CONFIG.max_concurrent_per_agent,
+    generated_paths: r?.generated_paths ? [...r.generated_paths] : []
+  };
+};
+function inferAuthorFamily(agent, model) {
+  if (model?.trim()) {
+    let fam = inferModelFamily(model);
+    return fam === "unknown" ? null : fam;
+  }
+  let norm = agent?.trim().toLowerCase();
+  return norm === "claude" ? "claude" : norm === "codex" ? "openai" : null;
+}
+var LINE_CMP = {
+  ">": (a, b) => a > b,
+  ">=": (a, b) => a >= b,
+  "<": (a, b) => a < b,
+  "<=": (a, b) => a <= b,
+  "==": (a, b) => a === b
+};
+function evaluateLinesChanged(expr, totalLines) {
+  let m2 = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
+  return !!(m2 && LINE_CMP[m2[1]]?.(totalLines, Number.parseInt(m2[2], 10)));
+}
+var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [
+  ".bundle.mjs",
+  ".bundle.cjs",
+  ".bundle.js",
+  ".generated.d.ts",
+  ".generated.d.mts",
+  ".generated.ts",
+  ".generated.mts",
+  ".generated.js",
+  ".generated.mjs",
+  ".generated.cjs",
+  ".min.js",
+  ".min.css",
+  ".js.map",
+  ".mjs.map",
+  ".css.map",
+  ".pb.go",
+  "_pb2.py",
+  "_pb2.pyi",
+  ".pb.ts",
+  ".g.dart",
+  ".freezed.dart"
+];
+function isGeneratedArtifactPath(filePath, extraPatterns, glob) {
+  let norm = normalizeRepoPath(filePath), lower = norm.toLowerCase(), base = lower.slice(lower.lastIndexOf("/") + 1);
+  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s)) ? !0 : extraPatterns?.length && glob ? extraPatterns.some((pat) => glob.match(pat, norm)) : !1;
+}
+var totalLinesChanged = (files) => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
+function sourceLinesChanged(files, extraGeneratedPaths, glob) {
+  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob));
+  return totalLinesChanged(nonGen.length > 0 ? nonGen : files);
+}
+function matchesPathOnlySkipRule(policy, input, glob) {
+  if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: !1 };
+  let probe = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null }, lines = totalLinesChanged(input.changedFiles);
+  for (let i = 0; i < policy.rules.length; i += 1) {
+    let rule = policy.rules[i];
+    if ("default" in rule) return { matched: !1 };
+    if (input.hasBinary && rule.when.lines_changed !== void 0) return { matched: !1 };
+    if (matchesCondition(rule.when, probe, lines, glob))
+      return rule.then.action === "skip" && rule.when.paths !== void 0 && rule.when.only === !0 && rule.when.lines_changed === void 0 ? { matched: !0, reason: describeRule(rule, i), ruleIndex: i } : { matched: !1 };
+  }
+  return { matched: !1 };
+}
+function matchesCondition(cond, input, totalLines, glob) {
+  if (cond.risk !== void 0 && input.risk !== cond.risk || cond.event !== void 0 && input.event !== cond.event || cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return !1;
+  if (cond.paths !== void 0) {
+    let matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
+    return cond.only === !0 ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
+  }
+  return !0;
+}
+function describeRule(rule, ruleIndex) {
+  if ("default" in rule) return `Matched default rule #${ruleIndex}`;
+  let parts = [
+    rule.when.risk ? `risk=${rule.when.risk}` : "",
+    rule.when.event ? `event=${rule.when.event}` : "",
+    rule.when.paths ? `paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}` : "",
+    rule.when.lines_changed ? `lines_changed ${rule.when.lines_changed}` : ""
+  ].filter(Boolean);
+  return `Matched rule #${ruleIndex} (${parts.join(", ")})`;
+}
+var normalizeFamily = (v) => {
+  let t = v?.trim().toLowerCase();
+  return t && t !== "unknown" ? t : null;
+};
+function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, opts) {
+  let excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : []).map(normalizeFamily).filter((f) => f !== null), skipped = [], skippedUnavailable = [];
+  for (let c of candidates) {
+    if (c.enabled === !1) continue;
+    let found = available.find((a) => a.agent === c.agent && a.model === c.model), family = found?.family?.trim() ? found.family.trim().toLowerCase() : inferModelFamily(c.model);
+    if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
+    if (!found) {
+      let err = opts.unavailableAgents?.[c.agent.trim().toLowerCase()];
+      err && skippedUnavailable.push({ agent: c.agent, model: c.model, detail: err });
+      continue;
+    }
+    let cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
+    if (cls.state === "exhausted") {
+      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "quota exhausted" });
+      continue;
+    }
+    if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
+      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
+      continue;
+    }
+    if (opts.acceptBusy === !1 && opts.busyAgents?.has(c.agent.trim().toLowerCase())) continue;
+    let isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
+    return {
+      pick: {
+        agent: c.agent,
+        model: c.model,
+        effort: overrideEffort ?? c.effort ?? defaultEffort,
+        family,
+        crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family),
+        ...isDegradedFallback ? { quotaFallback: !0 } : {},
+        ...isDegradedFallback && cls.detail ? { quotaNote: `All candidates below quota threshold; falling back to ${c.agent}/${c.model} (${cls.detail})` } : {},
+        ...found.catalogFallbackReason ? { catalogNote: formatCatalogFallbackNote(c.agent, c.model, found.catalogFallbackReason) } : {}
+      },
+      skipped,
+      skippedUnavailable
+    };
+  }
+  return { pick: null, skipped, skippedUnavailable };
+}
+function formatSkippedQuotaNote(skipped) {
+  if (skipped.length === 0) return;
+  let deduped = [], seen = /* @__PURE__ */ new Set();
+  for (let s of skipped) {
+    let k = `${s.agent}/${s.model}`;
+    seen.has(k) || (seen.add(k), deduped.push(s));
+  }
+  return `Skipped due to quota: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
+}
+function attachSelectionNotes(pick, skipped, skippedUnavailable) {
+  let quotaNote = [formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model))), pick.quotaNote].filter(Boolean).join("; "), catalogNote = [formatSkippedUnavailableNote(skippedUnavailable.filter((s) => !(s.agent === pick.agent && s.model === pick.model))), pick.catalogNote].filter(Boolean).join("; ");
+  return { ...pick, ...quotaNote ? { quotaNote } : {}, ...catalogNote ? { catalogNote } : {} };
+}
+function selectCrossFamilyCandidate(inp) {
+  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1, busyAgents, unavailableAgents } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], skippedUnavailableAll = [], hasBusy = !!(busyAgents && busyAgents.size > 0), unavail = unavailableAgents ? { unavailableAgents } : {}, pickHealthy = (ex) => {
+    if (hasBusy) {
+      let idleRes = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail });
+      if (idleRes.pick)
+        return skippedAll.push(...idleRes.skipped), skippedUnavailableAll.push(...idleRes.skippedUnavailable), idleRes.pick;
+    }
+    let res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...unavail });
+    return skippedAll.push(...res.skipped), skippedUnavailableAll.push(...res.skippedUnavailable), res.pick;
+  }, pickDegraded = (ex) => {
+    if (treatDegradedAsHealthy) return null;
+    if (hasBusy) {
+      let idle = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail }).pick;
+      if (idle) return idle;
+    }
+    return scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...unavail }).pick;
+  }, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachSelectionNotes({ ...p, crossFamily }, skippedAll, skippedUnavailableAll), crossFamily, branch }), fail2 = (branch) => ({ ok: !1, branch, skipped: skippedAll, skippedUnavailable: skippedUnavailableAll });
+  if (authorFamily === null) {
+    let p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
+    return p ? ok(p, null, "unknown_author") : fail2("unknown_author");
+  }
+  let pickCross = (fn) => (avoid ? fn([authorFamily, avoid]) : null) ?? fn(authorFamily);
+  switch (mode) {
+    case "any": {
+      let p = pickHealthy(null) ?? pickDegraded(null);
+      return p ? ok(p, isProvenCrossFamily(authorFamily, p.family), "any") : fail2("any");
+    }
+    case "require_cross": {
+      let p = pickCross(pickHealthy) ?? pickCross(pickDegraded);
+      return p ? ok(p, !0, "cross") : fail2("require_cross");
+    }
+    case "prefer_cross": {
+      let hc = pickCross(pickHealthy);
+      if (hc) return ok(hc, !0, "cross");
+      let hs = pickHealthy(null);
+      if (hs) return ok(hs, isProvenCrossFamily(authorFamily, hs.family), "same_fallback");
+      let dc = pickCross(pickDegraded);
+      if (dc) return ok(dc, !0, "cross");
+      let ds = pickDegraded(null);
+      return ds ? ok(ds, isProvenCrossFamily(authorFamily, ds.family), "same_fallback") : fail2("prefer_cross");
+    }
+    default:
+      return assertNever(mode, "unknown CrossFamilyMode");
+  }
+}
+function shouldReuseSession(policy, reviewState, selected) {
+  if (!reviewState) return !1;
+  let cfg = resolveReviewConfig(policy);
+  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
+}
+function decide(policy, input, glob) {
+  if (input.risk === "L2") {
+    let l2Idx = policy.rules.findIndex((r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human");
+    return {
+      action: "human",
+      ruleIndex: l2Idx,
+      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order"
+    };
+  }
+  let extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
+    let idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
+    return idx >= 0 ? { rule: policy.rules[idx], index: idx } : null;
+  }, eff = matchFirst(rawLines);
+  if ((eff?.rule.then.action ?? "review") === "review" && nonGenLines !== rawLines) {
+    let srcMatch = matchFirst(nonGenLines);
+    (srcMatch === null || srcMatch.rule.then.action === "review") && (eff = srcMatch);
+  }
+  let matchedRule = eff?.rule ?? null, ruleIndex = eff?.index ?? -1, thenAction = matchedRule?.then ?? { action: "review" }, baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "No explicit rule matched; defaulting to review";
+  switch (thenAction.action) {
+    case "skip":
+      return { action: "skip", reason: baseReason, ruleIndex };
+    case "human":
+      return { action: "human", reason: baseReason, ruleIndex };
+    case "review": {
+      let reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy), cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer, noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
+      if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === !1))
+        return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
+      let authorFamily = normalizeFamily(input.authorFamily), selectReviewer = (treatDegradedAsHealthy) => {
+        let res = selectCrossFamilyCandidate({
+          candidates: cands,
+          available: input.available,
+          mode: reviewerMode,
+          authorFamily,
+          defaultEffort: "high",
+          ...thenAction.effort !== void 0 ? { overrideEffort: thenAction.effort } : {},
+          quotaConfig: quotaCfg,
+          treatDegradedAsHealthy,
+          ...input.busyAgents ? { busyAgents: input.busyAgents } : {},
+          ...input.unavailableAgents ? { unavailableAgents: input.unavailableAgents } : {}
+        });
+        if (!res.ok) {
+          let notes2 = [formatSkippedUnavailableNote(res.skippedUnavailable), formatSkippedQuotaNote(res.skipped)].filter(Boolean).join("; "), suffix = notes2 ? ` (${notes2})` : "";
+          return { ok: !1, detail: `${res.branch === "unknown_author" ? "Author family unknown and no available Reviewer model in candidate list" : res.branch === "require_cross" ? `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})` : "No available Reviewer model in candidate list"}${suffix}` };
+        }
+        let p = res.pick, baseDetail = res.branch === "unknown_author" ? `Author family unknown; picked ${p.agent}/${p.model} by candidate order` : res.branch === "any" ? `cross_family.reviewer=any; picked ${p.agent}/${p.model}` : res.branch === "cross" ? `Picked cross-family ${p.agent}/${p.model}` : `No cross-family model available; fell back to same-family ${p.model}`, notes = formatPickNotes(p);
+        return { ok: !0, pick: p, crossFamily: res.crossFamily, detail: notes ? `${baseDetail}; ${notes}` : baseDetail };
+      }, buildReviewDecision = (selected, reuseSession, extraNote) => ({
+        action: "review",
+        role: "reviewer",
+        pick: { ...selected.pick, crossFamily: selected.crossFamily },
+        reuseSession,
+        ruleIndex,
+        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== void 0 ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`
+      }), fresh = selectReviewer(!1), prevAgent = input.reviewState?.agent?.trim() || null, prevModel = input.reviewState?.model?.trim() || null, freshMatchesPrev = !!(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
+      if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
+        let nonDegraded = selectReviewer(!0);
+        if (nonDegraded.ok && nonDegraded.pick.agent === prevAgent && nonDegraded.pick.model === prevModel && shouldReuseSession(policy, input.reviewState, nonDegraded.pick))
+          return buildReviewDecision(nonDegraded, !0, "Reusing live session (low quota, not exhausted)");
+      }
+      return fresh.ok ? buildReviewDecision(fresh, shouldReuseSession(policy, input.reviewState, fresh.pick)) : noModel(fresh.detail);
+    }
+    default:
+      return assertNever(thenAction.action, "unknown policy rule action");
+  }
+}
+
+// src/adapters/git/index.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { execFileSync as execFileSync2, spawnSync } from "node:child_process";
+import { existsSync as existsSync2, readFileSync as readFileSync2, statSync as statSync2 } from "node:fs";
+import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve2 } from "node:path";
+
+// src/adapters/git/worktree.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
+var canonicalDiskPath = (p) => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+};
+function normalizeFsPath(p) {
+  let resolved = resolve(p);
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+  }
+  return process.platform === "win32" ? resolved.replace(/\//g, "\\").toLowerCase() : resolved;
+}
+var isSameFsPath = (a, b) => normalizeFsPath(a) === normalizeFsPath(b);
+function readLinkedGitDirs(repoRoot) {
+  try {
+    let dotGit = join(repoRoot, ".git");
+    if (!existsSync(dotGit) || !statSync(dotGit).isFile()) return null;
+    let m2 = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+    if (!m2?.[1]) return null;
+    let gitDir = resolve(repoRoot, m2[1].trim()), commonFile = join(gitDir, "commondir");
+    return { gitDir, commonDir: existsSync(commonFile) ? resolve(gitDir, readFileSync(commonFile, "utf8").trim()) : gitDir };
+  } catch {
+    return null;
+  }
+}
+function resolveGitConfigPath(cwd) {
+  let dotGit = join(cwd, ".git");
+  if (existsSync(dotGit)) {
+    let st = statSync(dotGit), dir = st.isDirectory() ? dotGit : st.isFile() ? readLinkedGitDirs(cwd)?.commonDir : null, cfg = dir ? join(dir, "config") : null;
+    return cfg && existsSync(cfg) ? cfg : null;
+  }
+  return existsSync(join(cwd, "HEAD")) && existsSync(join(cwd, "config")) ? join(cwd, "config") : null;
+}
+function readRegisteredLinkedWorktreePaths(primaryRoot) {
+  try {
+    let wtDir = join(primaryRoot, ".git", "worktrees");
+    if (!existsSync(wtDir) || !statSync(wtDir).isDirectory()) return [];
+    let out = /* @__PURE__ */ new Set();
+    for (let entry of readdirSync(wtDir)) {
+      let entryDir = join(wtDir, entry), gitdirFile = join(entryDir, "gitdir");
+      if (!existsSync(gitdirFile) || !statSync(gitdirFile).isFile()) continue;
+      let raw = readFileSync(gitdirFile, "utf8").trim();
+      if (!raw) continue;
+      let resolvedGit = resolve(entryDir, raw), wtPath = basename(resolvedGit) === ".git" ? dirname(resolvedGit) : resolvedGit;
+      out.add(wtPath), existsSync(wtPath) && out.add(canonicalDiskPath(wtPath));
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
+}
+function stripGitDirName(dirPath, fallback) {
+  let base = basename(dirPath);
+  return base === ".git" ? basename(dirname(dirPath)) || fallback : base.toLowerCase().endsWith(".git") && base.length > 4 ? base.slice(0, -4) : base || fallback;
+}
+function resolvePrimaryRepoName(repoRoot) {
+  let fallback = basename(repoRoot);
+  try {
+    if (existsSync(join(repoRoot, ".git"))) {
+      let linked = readLinkedGitDirs(repoRoot);
+      if (linked) return stripGitDirName(linked.commonDir, fallback);
+    } else return stripGitDirName(repoRoot, fallback);
+  } catch {
+  }
+  return fallback;
+}
+function collectExternalGitConfigCandidates(platform = process.platform, env = process.env) {
+  let candidates = /* @__PURE__ */ new Set(), homes = [env.HOME, env.USERPROFILE].filter((h) => !!h);
+  if (homes.length === 0)
+    try {
+      let hd = homedir();
+      hd && homes.push(hd);
+    } catch {
+    }
+  for (let h of homes)
+    candidates.add(join(h, ".gitconfig")), candidates.add(join(h, ".config", "git", "config"));
+  if (env.XDG_CONFIG_HOME && candidates.add(join(env.XDG_CONFIG_HOME, "git", "config")), platform !== "win32")
+    return candidates.add("/etc/gitconfig"), candidates.add("/usr/local/etc/gitconfig"), candidates.add("/opt/homebrew/etc/gitconfig"), { paths: [...candidates], indeterminate: !1 };
+  let programData = env.PROGRAMDATA || env.ProgramData || "C:\\ProgramData";
+  candidates.add(join(programData, "Git", "config"));
+  let pathVal = env.PATH ?? env.Path ?? "", foundGit = !1;
+  for (let rawDir of pathVal.split(";")) {
+    let dir = rawDir.trim().replace(/^"|"$/g, "");
+    if (!dir || !existsSync(join(dir, "git.exe"))) continue;
+    foundGit = !0;
+    let baseLower = basename(dir).toLowerCase(), parent = dirname(dir), parentLower = basename(parent).toLowerCase(), prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
+    candidates.add(join(prefix, "etc", "gitconfig")), candidates.add(join(prefix, "mingw64", "etc", "gitconfig")), candidates.add(join(prefix, "mingw32", "etc", "gitconfig"));
+    break;
+  }
+  return { paths: [...candidates], indeterminate: !foundGit };
+}
+function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = process.env) {
+  let { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
+  if (indeterminate) return !0;
+  for (let p of paths)
+    if (existsSync(p))
+      try {
+        if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync(p, "utf8"))) return !0;
+      } catch {
+        return !0;
+      }
+  return !1;
+}
+function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
+  if (!remoteUrl) return `local/${fallbackName}`;
+  let cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  if (ssh?.[1]) return ssh[1];
+  try {
+    let parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);
+    if (parts.length >= 2) return parts.slice(-2).join("/");
+  } catch {
+  }
+  return `local/${fallbackName}`;
+}
+
+// src/adapters/git/index.ts
+var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, resolveDefaultGitTimeoutMs = () => {
+  let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
+}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => execFileSync2("git", [...args], {
+  cwd,
+  input,
+  encoding: "utf8",
+  maxBuffer: GIT_MAX_BUFFER,
+  timeout: timeoutMs,
+  windowsHide: !0,
+  stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
+}), tryRunGit = (cwd, args) => {
+  try {
+    return runGit(cwd, args);
+  } catch {
+    return null;
+  }
+};
+function parseNumstatZ(raw) {
+  let tokens = raw.split("\0"), out = [];
+  for (let i = 0; i < tokens.length; i++) {
+    let entry = tokens[i];
+    if (!entry) continue;
+    let parts = entry.split("	");
+    if (parts.length < 3) continue;
+    let added = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0, deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0, pathPart = parts.slice(2).join("	"), path = pathPart === "" ? tokens[i + 2] || tokens[i + 1] : pathPart;
+    pathPart === "" && (i += 2), path && out.push({ path, added, deleted });
+  }
+  return out;
+}
+var hasGitConfigEnv = (includeWorkTree = !1) => {
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || includeWorkTree && process.env.GIT_WORK_TREE || process.env.GIT_CONFIG_GLOBAL || process.env.GIT_CONFIG_SYSTEM || process.env.GIT_CONFIG_NOSYSTEM || process.env.GIT_CONFIG_PARAMETERS || process.env.GIT_CONFIG_COUNT)
+    return !0;
+  for (let k of Object.keys(process.env))
+    if (k.startsWith("GIT_CONFIG_KEY_")) return !0;
+  return !1;
+};
+function packedRefsSha(commonDir, fullRef) {
+  let packedPath = join2(commonDir, "packed-refs");
+  if (!existsSync2(packedPath)) return null;
+  try {
+    let raw = readFileSync2(packedPath, "utf8");
+    for (let line of raw.split(/\r?\n/)) {
+      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
+      let space = line.indexOf(" ");
+      if (space !== -1 && line.slice(space + 1).trim() === fullRef) {
+        let sha = line.slice(0, space).trim();
+        return HEX_SHA_RE.test(sha) ? sha.toLowerCase() : null;
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+var packedRefsHas = (commonDir, fullRef) => packedRefsSha(commonDir, fullRef) !== null;
+function resolveGitDirsFast(cwd) {
+  try {
+    for (let cur = resolve2(cwd); ; ) {
+      if (basename2(cur) === ".git") return null;
+      let dotGit = join2(cur, ".git");
+      if (existsSync2(dotGit)) {
+        let st = statSync2(dotGit);
+        return st.isDirectory() ? isNonBarePrimaryGitDir(dotGit, cur) ? { gitDir: dotGit, commonDir: dotGit } : null : st.isFile() ? readLinkedGitDirs(cur) : null;
+      }
+      if (existsSync2(join2(cur, "HEAD")) && existsSync2(join2(cur, "objects")))
+        return { gitDir: cur, commonDir: cur };
+      let parent = dirname2(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  } catch {
+    return null;
+  }
+}
+function readHeadInfoFast(cwd) {
+  if (hasGitConfigEnv(!0)) return null;
+  let dirs = resolveGitDirsFast(cwd);
+  if (!dirs) return null;
+  try {
+    let headPath = join2(dirs.gitDir, "HEAD");
+    if (!existsSync2(headPath)) return null;
+    let headRaw = readFileSync2(headPath, "utf8").trim();
+    if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
+    if (headRaw.startsWith("ref: refs/heads/")) {
+      let branch = headRaw.slice(16).trim();
+      if (!branch || branch.includes("..") || branch.includes("\\")) return null;
+      let refPath = join2(dirs.commonDir, "refs", "heads", ...branch.split("/")), sha = existsSync2(refPath) && statSync2(refPath).isFile() ? readFileSync2(refPath, "utf8").trim() : !existsSync2(join2(dirs.commonDir, "reftable")) && existsSync2(join2(dirs.commonDir, "refs")) ? packedRefsSha(dirs.commonDir, `refs/heads/${branch}`) : null;
+      if (!sha || !HEX_SHA_RE.test(sha)) return null;
+      let tagPath = join2(dirs.commonDir, "refs", "tags", ...branch.split("/")), hasTagCollision = existsSync2(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
+      return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
+    }
+  } catch {
+  }
+  return null;
+}
+function readRefShaFast(repoRoot, fullRef) {
+  if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return null;
+  let dirs = resolveGitDirsFast(repoRoot);
+  if (!dirs || existsSync2(join2(dirs.commonDir, "reftable")) || !existsSync2(join2(dirs.commonDir, "refs"))) return null;
+  let loosePath = join2(dirs.commonDir, ...fullRef.split("/"));
+  try {
+    if (existsSync2(loosePath) && statSync2(loosePath).isFile()) {
+      let raw = readFileSync2(loosePath, "utf8").trim();
+      return HEX_SHA_RE.test(raw) ? raw.toLowerCase() : null;
+    }
+  } catch {
+    return null;
+  }
+  return packedRefsSha(dirs.commonDir, fullRef);
+}
+function refDefinitelyAbsentFast(repoRoot, fullRef) {
+  if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return !1;
+  let dirs = resolveGitDirsFast(repoRoot);
+  return !(!dirs || existsSync2(join2(dirs.commonDir, "reftable")) || !existsSync2(join2(dirs.commonDir, "refs")) || existsSync2(join2(dirs.commonDir, ...fullRef.split("/"))) || packedRefsHas(dirs.commonDir, fullRef));
+}
+function resolveHeadSha(cwd) {
+  return readHeadInfoFast(cwd)?.sha ?? runGit(cwd, ["rev-parse", "HEAD"]);
+}
+function resolveCurrentBranch(cwd) {
+  let info = readHeadInfoFast(cwd);
+  return info?.kind === "detached" ? "HEAD" : info?.kind === "branch" && !info.hasTagCollision ? info.branch : runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+}
+function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = !1) {
+  let raw = readFileSync2(configPath, "utf8");
+  if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
+  let active = !1, entries = /* @__PURE__ */ new Map();
+  for (let line of raw.split(/\r?\n/)) {
+    let t = line.trim();
+    if (!t || t.startsWith("#") || t.startsWith(";")) continue;
+    if (t.startsWith("[")) {
+      active = sectionRe.test(t);
+      continue;
+    }
+    if (!active) continue;
+    let eq = t.indexOf("=");
+    if (eq === -1) continue;
+    let key = t.slice(0, eq).trim().toLowerCase(), val = t.slice(eq + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
+      if (val.includes("\\")) return null;
+      val = val.slice(1, -1);
+    } else val = val.replace(/\s+[#;].*$/, "").trim();
+    firstWins && (!val || entries.has(key)) || entries.set(key, val);
+  }
+  return entries;
+}
+function isNonBarePrimaryGitDir(dotGitDir, primaryDir) {
+  try {
+    if (!existsSync2(dotGitDir) || !statSync2(dotGitDir).isDirectory() || !existsSync2(join2(dotGitDir, "HEAD"))) return !1;
+    let cfgPath = join2(dotGitDir, "config");
+    if (!hasGitConfigEnv(!0) && existsSync2(cfgPath)) {
+      let core = readGitConfigSection(cfgPath, /^\[core\]$/i);
+      if (core) {
+        let bareRaw = core.get("bare")?.toLowerCase(), bare = /^(?:true|yes|on|1)$/.test(bareRaw ?? "") ? !0 : /^(?:false|no|off|0)$/.test(bareRaw ?? "") ? !1 : null;
+        if (bare === !0) return !1;
+        let wt = core.get("worktree");
+        if (wt !== void 0 && !isSameFsPath(resolve2(dotGitDir, wt), primaryDir)) return !1;
+        if (bare === !1) return !0;
+      }
+    }
+    return runGit(primaryDir, ["rev-parse", "--is-bare-repository"]).toLowerCase() === "false" && isSameFsPath(runGit(primaryDir, ["rev-parse", "--show-toplevel"]), primaryDir);
+  } catch {
+    return !1;
+  }
+}
+function resolveRepoRoot(cwd) {
+  if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE)
+    for (let cur = resolve2(cwd); basename2(cur) !== ".git"; ) {
+      let dotGit = join2(cur, ".git");
+      if (existsSync2(dotGit)) {
+        try {
+          if (statSync2(dotGit).isDirectory() && !isNonBarePrimaryGitDir(dotGit, cur)) break;
+        } catch {
+          break;
+        }
+        return cur;
+      }
+      if (existsSync2(join2(cur, "HEAD")) && existsSync2(join2(cur, "objects"))) break;
+      let parent = dirname2(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
+}
+function detectDefaultBranch(refs) {
+  let originHead = refs.get("refs/remotes/origin/HEAD"), prefix = "refs/remotes/origin/";
+  if (originHead?.startsWith(prefix) && originHead.length > prefix.length) return originHead.slice(prefix.length);
+  for (let root of ["refs/heads/", prefix])
+    for (let name of ["main", "master"]) if (refs.has(root + name)) return name;
+  return null;
+}
+function resolveDefaultBranch(cwd, fallbackBranch) {
+  let raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
+  if (raw !== null) {
+    let refs = /* @__PURE__ */ new Map();
+    for (let line of raw.split(/\r?\n/)) {
+      let [refname, symref = ""] = line.split("	");
+      refname && refs.set(refname, symref);
+    }
+    let detected = detectDefaultBranch(refs);
+    if (detected) return detected;
+  }
+  return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
+}
+function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
+  let raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
+  if (raw !== null) {
+    let symrefs = /* @__PURE__ */ new Map(), oids = /* @__PURE__ */ new Map();
+    for (let line of raw.split(/\r?\n/)) {
+      let [refname, symref = "", oid = ""] = line.split("	");
+      refname && (symrefs.set(refname, symref), oid && oids.set(refname, oid));
+    }
+    let defaultBranch2 = detectDefaultBranch(symrefs), source = defaultBranch2 ? {} : { fallback: !0 };
+    if (defaultBranch2 || (defaultBranch2 = fallbackBranch || (() => {
+      try {
+        return resolveCurrentBranch(cwd);
+      } catch {
+        return null;
+      }
+    })() || "main"), defaultBranch2 === "main" || defaultBranch2 === "master") {
+      let localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null, remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
+      return localSha && remoteSha ? { ...source, defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) } : { ...source, defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
+    }
+    return { ...source, defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
+  }
+  let defaultBranch = fallbackBranch || (() => {
+    try {
+      return resolveCurrentBranch(cwd);
+    } catch {
+      return null;
+    }
+  })() || "main";
+  return { fallback: !0, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
+}
+function resolvePrimaryRepoRoot(repoRoot) {
+  try {
+    let linked = readLinkedGitDirs(repoRoot);
+    if (!linked || linked.gitDir === linked.commonDir || basename2(linked.commonDir) !== ".git") return null;
+    let primary = dirname2(linked.commonDir), norm = (p) => process.platform === "win32" ? resolve2(p).toLowerCase() : resolve2(p);
+    return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join2(primary, ".git"), primary) ? primary : null;
+  } catch {
+    return null;
+  }
+}
+function inspectCheckoutRoots(checkoutPath) {
+  try {
+    let trimmed = checkoutPath.trim();
+    if (!trimmed || process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/")))
+      return { linkedPrimary: null, effectivePrimary: null };
+    let dotGit = join2(trimmed, ".git"), st = statSync2(dotGit, { throwIfNoEntry: !1 });
+    if (!st) return { linkedPrimary: null, effectivePrimary: null };
+    if (st.isFile()) {
+      let prim = resolvePrimaryRepoRoot(trimmed);
+      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
+    }
+    return st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed) ? { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) } : { linkedPrimary: null, effectivePrimary: null };
+  } catch {
+    return { linkedPrimary: null, effectivePrimary: null };
+  }
+}
+function resolveEffectivePrimaryRoot(checkoutPath) {
+  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
+}
+function resolveOriginUrl(cwd) {
+  if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig())
+    try {
+      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join2(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync2(join2(dirs.gitDir, "config.worktree"))) && cfg && existsSync2(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
+      if (section !== null) {
+        let url = section.get("url");
+        if (url !== void 0) return url;
+        if (dirs && !existsSync2(join2(dirs.commonDir, "remotes", "origin")) && !existsSync2(join2(dirs.commonDir, "branches", "origin")))
+          return null;
+      }
+    } catch {
+    }
+  return tryRunGit(cwd, ["remote", "get-url", "origin"]);
+}
+var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
+function localBranchExists(repoRoot, branch) {
+  if (!branch || branch === "HEAD") return !1;
+  if (!hasGitConfigEnv(!0) && !branch.includes("..") && !branch.includes("\\")) {
+    let dirs = resolveGitDirsFast(repoRoot);
+    if (dirs) {
+      let refPath = join2(dirs.commonDir, "refs", "heads", ...branch.split("/"));
+      try {
+        if (existsSync2(refPath) && statSync2(refPath).isFile() && HEX_SHA_RE.test(readFileSync2(refPath, "utf8").trim()))
+          return !0;
+      } catch {
+      }
+      if (!existsSync2(join2(dirs.commonDir, "reftable")) && existsSync2(join2(dirs.commonDir, "refs")))
+        return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
+    }
+  }
+  let res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+    cwd: repoRoot,
+    timeout: DEFAULT_GIT_TIMEOUT_MS,
+    windowsHide: !0,
+    stdio: "ignore"
+  });
+  return !res.error && res.status === 0;
+}
+var tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
+function runMergeTreeWriteTree(repoRoot, branch1, branch2, options) {
+  let prefix = options?.conflictStyle === "diff3" ? ["-c", "merge.conflictStyle=diff3"] : [], res = spawnSync("git", [...prefix, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    maxBuffer: GIT_MAX_BUFFER,
+    timeout: MERGE_TREE_TIMEOUT_MS,
+    windowsHide: !0,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (res.error || res.status !== 0 && res.status !== 1) return { ok: !1 };
+  let tokens = (typeof res.stdout == "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
+  return /^[0-9a-f]{40,64}$/i.test(treeOid) ? { ok: !0, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] } : { ok: !1 };
+}
+function readGitBlobTextAtRef(repoRoot, ref, repoRelPath) {
+  let res = spawnSync("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
+    cwd: repoRoot,
+    maxBuffer: GIT_MAX_BUFFER,
+    timeout: resolveDefaultGitTimeoutMs(),
+    windowsHide: !0,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  return res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout) || res.stdout.includes(0) ? null : res.stdout.toString("utf8");
+}
+var pickPreferredLocalOrRemote = (repoRoot, localSha, remoteSha, localVal, remoteVal) => localSha === remoteSha ? localVal : isCommitAncestor(repoRoot, localSha, remoteSha) ? remoteVal : isCommitAncestor(repoRoot, remoteSha, localSha) ? localVal : remoteVal;
+function resolveDefaultTargetRef(repoRoot, targetRef) {
+  if (targetRef.includes("/")) return targetRef;
+  let localRef = `refs/heads/${targetRef}`, remoteRef = `refs/remotes/origin/${targetRef}`, shortRemoteRef = `origin/${targetRef}`, localSha = null, remoteSha = null, raw = tryRunGit(repoRoot, ["for-each-ref", "--format=%(refname)	%(objectname)", localRef, remoteRef]);
+  if (raw) for (let line of raw.split(/\r?\n/)) {
+    let [r, s] = line.split("	");
+    r === localRef && s && (localSha = s), r === remoteRef && s && (remoteSha = s);
+  }
+  return !localSha && !remoteSha && (localSha = tryRunGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`])), localSha && remoteSha ? pickPreferredLocalOrRemote(repoRoot, localSha, remoteSha, targetRef, shortRemoteRef) : remoteSha ? shortRemoteRef : targetRef;
+}
+function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
+  if (targetRef.includes("/")) {
+    let mb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]);
+    if (mb) return mb;
+    throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
+  }
+  let remoteRef = `refs/remotes/origin/${targetRef}`, localSha = readRefShaFast(repoRoot, `refs/heads/${targetRef}`), remoteSha = localSha ? readRefShaFast(repoRoot, remoteRef) : null, dirs = localSha && localSha === remoteSha ? resolveGitDirsFast(repoRoot) : null, sameLocalAndRemote = !!(dirs && !existsSync2(join2(dirs.gitDir, targetRef)) && !existsSync2(join2(dirs.commonDir, targetRef)) && refDefinitelyAbsentFast(repoRoot, `refs/tags/${targetRef}`)), localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = sameLocalAndRemote || refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
+  if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
+  if (remoteMb || localMb) return remoteMb ?? localMb;
+  throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
+}
+
+// src/adapters/fs/l2-rules.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml = __toESM(require_dist(), 1);
+import { readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
+var MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64, COMPILED_GLOB_CACHE = /* @__PURE__ */ new Map(), L2_FILE_CACHE = /* @__PURE__ */ new Map();
+function compileGlob(pattern) {
+  let fn = COMPILED_GLOB_CACHE.get(pattern);
+  return fn || (fn = (0, import_picomatch.default)(pattern, { dot: !0, posixSlashes: !0 }), COMPILED_GLOB_CACHE.size >= MAX_COMPILED_GLOBS && COMPILED_GLOB_CACHE.delete(COMPILED_GLOB_CACHE.keys().next().value), COMPILED_GLOB_CACHE.set(pattern, fn)), fn;
+}
+var PicomatchGlobMatcher = class {
+  match(pattern, path) {
+    return compileGlob(pattern)(path);
+  }
+}, cloneL2RuleSet = (r) => ({ version: 1, path_globs: [...r.path_globs], command_patterns: [...r.command_patterns], change_types: [...r.change_types] }), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
+function parseL2RulesYaml(raw, sourceLabel) {
+  let parsed = (0, import_yaml.parse)(raw);
+  if (typeof parsed != "object" || parsed === null || parsed.version !== 1)
+    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
+  let rules = parsed;
+  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types))
+    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
+  let check = (section, entries, key, extra) => {
+    for (let rawEntry of entries) {
+      let e = rawEntry;
+      if (!e || typeof e != "object" || !nonEmptyStr(e.id) || !nonEmptyStr(e[key]) || typeof e.reason != "string")
+        throw new Error(`Invalid ${section} entry in L2 rules: ${sourceLabel}`);
+      extra(e[key]), Object.freeze(e);
+    }
+  };
+  return check("path_globs", rules.path_globs, "pattern", (p) => {
+    compileGlob(p);
+  }), check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i")), check("change_types", rules.change_types, "type", (t) => {
+    if (!VALID_TYPES.has(t)) throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
+  }), cloneL2RuleSet(rules);
+}
+function loadL2RulesFromYaml(filePath) {
+  let st = statSync3(filePath), cached = L2_FILE_CACHE.get(filePath);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cloneL2RuleSet(cached.rules);
+  let rules = parseL2RulesYaml(readFileSync3(filePath, "utf8"), filePath);
+  return L2_FILE_CACHE.size >= MAX_L2_FILE_CACHE && L2_FILE_CACHE.delete(L2_FILE_CACHE.keys().next().value), L2_FILE_CACHE.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, rules }), cloneL2RuleSet(rules);
+}
+
+// src/adapters/fs/package-asset.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { existsSync as existsSync3, readFileSync as readFileSync4 } from "node:fs";
+import { dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
+import { fileURLToPath } from "node:url";
+var CURRENT_FILE = fileURLToPath(import.meta.url), CURRENT_DIR = dirname3(CURRENT_FILE), PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve3(CURRENT_DIR, "..", "..", "..") : resolve3(CURRENT_DIR, ".."), BUILTIN_RUBRIC_ASSET_REL_PATHS = [
+  "policy/rubrics/reviewer-lean-diff.md",
+  "policy/rubrics/reviewer-new-comments.md",
+  "policy/rubrics/oracle-plan-sharpen.md",
+  "policy/rubrics/oracle-decide-premortem.md"
+], PACKAGED_ASSET_REL_PATHS = [
+  "policy/default.yaml",
+  "policy/l2-rules.yaml",
+  "prompts/reviewer.md",
+  "prompts/oracle-plan.md",
+  "prompts/oracle-decide.md",
+  "prompts/oracle-arbitrate.md",
+  ...BUILTIN_RUBRIC_ASSET_REL_PATHS
+];
+function resolvePackagedAsset(...segments) {
+  let candidate = join3(PACKAGE_ROOT, ...segments);
+  return existsSync3(candidate) ? candidate : null;
+}
+var cachedDiskAssets = null;
+function getEmbeddedPackagedAssets() {
+  if (typeof define_OWLGATE_EMBEDDED_ASSETS_default < "u" && define_OWLGATE_EMBEDDED_ASSETS_default)
+    return define_OWLGATE_EMBEDDED_ASSETS_default;
+  if (cachedDiskAssets) return cachedDiskAssets;
+  let assets = {};
+  for (let rel of PACKAGED_ASSET_REL_PATHS) {
+    let abs = join3(PACKAGE_ROOT, ...rel.split("/"));
+    existsSync3(abs) && (assets[rel] = readFileSync4(abs, "utf8"));
+  }
+  return cachedDiskAssets = Object.freeze(assets);
+}
+
+// src/adapters/fs/policy.ts
+var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync4(join4(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join4(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
+function resolveGlobalPolicyPath(env, platform = process.platform) {
+  let active = env ?? process.env, override = active.OWLGATE_GLOBAL_POLICY_PATH?.trim();
+  if (override) return override;
+  let isWin = platform === "win32", pathMod = isWin ? win32 : posix, baseEnv = active[isWin ? "APPDATA" : "XDG_CONFIG_HOME"]?.trim();
+  if (baseEnv && pathMod.isAbsolute(baseEnv)) return pathMod.join(baseEnv, "owlgate", "policy.yaml");
+  let home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir2() : "");
+  return !home || !pathMod.isAbsolute(home) ? null : isWin ? win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml") : posix.join(home, ".config", "owlgate", "policy.yaml");
+}
+function isOwlgateDevCheckout(repoRoot) {
+  let pkgPath = join4(repoRoot, "package.json");
+  if (!existsSync4(pkgPath)) return !1;
+  try {
+    return JSON.parse(readFileSync5(pkgPath, "utf8")).name === "owlgate";
+  } catch {
+    return !1;
+  }
+}
+function resolveDefaultPolicyPath(repoRoot) {
+  if (isOwlgateDevCheckout(repoRoot)) {
+    let p = join4(repoRoot, "policy", "default.yaml");
+    if (existsSync4(p)) return p;
+  }
+  return resolvePackagedAsset("policy", "default.yaml");
+}
+var failLoad = (source, path, error, issues) => ({ ok: !1, source, path, error, issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message })) });
+function parseYamlRaw(raw, filePath, source) {
+  try {
+    return { ok: !0, parsed: (0, import_yaml2.parse)(raw) };
+  } catch (err) {
+    let msg = err instanceof Error ? err.message : String(err);
+    return { ok: !1, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
+  }
+}
+function readYaml(filePath, source) {
+  let buf;
+  try {
+    buf = readFileSync5(filePath);
+  } catch (err) {
+    let msg = err instanceof Error ? err.message : String(err);
+    return { ok: !1, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
+  }
+  let parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
+  return parsed.ok ? { ok: !0, parsed: parsed.parsed, sha256: createHash("sha256").update(buf).digest("hex") } : parsed;
+}
+var validateParsedOverlay = (parsed, sha256, filePath, source) => {
+  let checked = validateOwlGatePolicyOverlay2(parsed);
+  if (!checked.ok) return { ok: !1, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
+  if (source === "repo") {
+    let forbidden = findForbiddenRepoDelegationKeys(checked.value);
+    if (forbidden.length > 0) {
+      let issues = forbidden.map((k) => ({ path: `/${k.replace(/\./g, "/")}`, keyword: "scope", message: `${k} is global-only and cannot be configured in repo policy` }));
+      return { ok: !1, err: failLoad(source, filePath, `Invalid repo policy ${filePath}: personal delegation keys (${forbidden.join(", ")}) must be configured in global policy only.`, issues) };
+    }
+  }
+  let qw = checked.value.delegation?.quiet_window;
+  if (qw && !isValidIanaTimezone(qw.timezone)) {
+    let issues = [{ path: "/delegation/quiet_window/timezone", keyword: "timezone", message: `invalid IANA timezone "${qw.timezone}"` }];
+    return { ok: !1, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: invalid IANA timezone "${qw.timezone}".`, issues) };
+  }
+  return { ok: !0, overlay: checked.value, sha256 };
+}, parseOverlayRaw = (raw, filePath, source) => {
+  let y = parseYamlRaw(raw, filePath, source);
+  return y.ok ? validateParsedOverlay(y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
+};
+function parsePolicyOverlayFile(filePath, source) {
+  let y = readYaml(filePath, source);
+  return y.ok ? validateParsedOverlay(y.parsed, y.sha256, filePath, source) : y;
+}
+function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
+  let layerCf = isPlainObject(layer.cross_family) ? layer.cross_family : void 0, cf = isPlainObject(acc.cross_family) ? { ...acc.cross_family } : { reviewer: "prefer_cross", oracle: "prefer_cross" };
+  for (let k of ["reviewer", "oracle"]) isValidFamily(layerCf?.[k]) && (cf[k] = layerCf[k], fieldSources[`cross_family.${k}`] = source);
+  acc.cross_family = cf;
+  for (let [section, keys, keepEmpty] of [["review", REVIEW_SCALAR_KEYS, !0], ["oracle", ORACLE_SCALAR_KEYS, !1]]) {
+    if (!isPlainObject(layer[section])) continue;
+    let dst = isPlainObject(acc[section]) ? { ...acc[section] } : {};
+    for (let k of keys) layer[section][k] !== void 0 && (dst[k] = layer[section][k], fieldSources[`${section}.${k}`] = source);
+    section === "review" && Array.isArray(layer[section].generated_paths) && (dst.generated_paths = structuredClone(layer[section].generated_paths), fieldSources["review.generated_paths"] = source), (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
+  }
+  if (isPlainObject(layer.roles)) {
+    let roles = isPlainObject(acc.roles) ? { ...acc.roles } : {};
+    for (let rk of ["oracle", "reviewer"]) Array.isArray(layer.roles[rk]) && (roles[rk] = structuredClone(layer.roles[rk]), fieldSources[`roles.${rk}`] = source);
+    acc.roles = roles;
+  }
+  if (isPlainObject(layer.quota) && isPlainObject(layer.quota.agents)) {
+    let prevQuota = isPlainObject(acc.quota) ? { ...acc.quota } : {}, prevAgents = isPlainObject(prevQuota.agents) ? { ...prevQuota.agents } : {};
+    for (let [rawAgent, rawRule] of Object.entries(layer.quota.agents)) {
+      if (!isPlainObject(rawRule)) continue;
+      let agentKey = rawAgent.trim().toLowerCase();
+      if (!agentKey) continue;
+      let nextRule = {};
+      typeof rawRule.session == "number" && (nextRule.session = rawRule.session), typeof rawRule.weekly == "number" && (nextRule.weekly = rawRule.weekly), prevAgents[agentKey] = nextRule, fieldSources[`quota.agents.${agentKey}`] = source;
+    }
+    Object.keys(prevAgents).length > 0 && (acc.quota = { agents: prevAgents });
+  }
+  if (isPlainObject(layer.delegation)) {
+    let prevDel = isPlainObject(acc.delegation) ? { ...acc.delegation } : {};
+    for (let k of DELEGATION_KEYS)
+      layer.delegation[k] !== void 0 && (layer.delegation[k] === null ? delete prevDel[k] : prevDel[k] = structuredClone(layer.delegation[k]), fieldSources[`delegation.${k}`] = source);
+    Object.keys(prevDel).length > 0 ? acc.delegation = prevDel : delete acc.delegation;
+  }
+  if (isPlainObject(layer.rubrics)) {
+    let prevRub = isPlainObject(acc.rubrics) ? { ...acc.rubrics } : {};
+    if (typeof layer.rubrics.max_tokens_per_stage == "number" && (prevRub.max_tokens_per_stage = layer.rubrics.max_tokens_per_stage, fieldSources["rubrics.max_tokens_per_stage"] = source), isPlainObject(layer.rubrics.items)) {
+      let prevItems = isPlainObject(prevRub.items) ? { ...prevRub.items } : {};
+      for (let [id, rawEntry] of Object.entries(layer.rubrics.items)) {
+        if (!isPlainObject(rawEntry)) continue;
+        let cur = isPlainObject(prevItems[id]) ? { ...prevItems[id] } : {};
+        typeof rawEntry.enforcement == "string" && (cur.enforcement = rawEntry.enforcement), Array.isArray(rawEntry.paths) && (cur.paths = structuredClone(rawEntry.paths)), prevItems[id] = cur, fieldSources[`rubrics.items.${id}`] = source;
+      }
+      Object.keys(prevItems).length > 0 && (prevRub.items = prevItems);
+    }
+    Object.keys(prevRub).length > 0 && (acc.rubrics = prevRub);
+  }
+  Array.isArray(layer.rules) && (acc.rules = structuredClone(layer.rules), fieldSources.rules = source);
+}
+var DEFAULT_POLICY_CACHE = /* @__PURE__ */ new Map(), cachedEmbeddedDefaultPolicy = null, cachedBaselineL2 = null;
+function loadPolicy(repoRoot, options) {
+  let defaultPath, base = null, defYaml = null, cacheSt = null;
+  if (options?.defaultPolicyOverride)
+    defaultPath = options.defaultPolicyOverride.path, defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
+  else {
+    let resolvedDefault = resolveDefaultPolicyPath(repoRoot);
+    if (resolvedDefault) {
+      defaultPath = resolvedDefault;
+      try {
+        cacheSt = statSync4(defaultPath);
+      } catch {
+      }
+      let hit = cacheSt ? DEFAULT_POLICY_CACHE.get(defaultPath) : void 0;
+      cacheSt && hit && hit.size === cacheSt.size && hit.mtimeMs === cacheSt.mtimeMs ? base = hit.policy : defYaml = readYaml(defaultPath, "default");
+    } else {
+      let embedded = getEmbeddedDefaultPolicyRaw();
+      if (embedded === null) return failLoad("default", join4(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
+      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH, cachedEmbeddedDefaultPolicy ? base = cachedEmbeddedDefaultPolicy : defYaml = parseYamlRaw(embedded, defaultPath, "default");
+    }
+  }
+  if (!base) {
+    if (!defYaml.ok) return defYaml.err;
+    let defChecked = validateOwlGatePolicy2(defYaml.parsed);
+    if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
+    base = Object.freeze(defChecked.value), defaultPath === EMBEDDED_DEFAULT_POLICY_PATH ? cachedEmbeddedDefaultPolicy = base : cacheSt && (DEFAULT_POLICY_CACHE.size >= 32 && DEFAULT_POLICY_CACHE.clear(), DEFAULT_POLICY_CACHE.set(defaultPath, { size: cacheSt.size, mtimeMs: cacheSt.mtimeMs, policy: base }));
+  }
+  let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS);
+  Array.isArray(base.review?.generated_paths) && (rev.generated_paths = structuredClone(base.review.generated_paths));
+  let ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
+    version: 1,
+    cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
+    roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
+    ...Object.keys(rev).length > 0 ? { review: rev } : {},
+    ...Object.keys(ora).length > 0 ? { oracle: ora } : {},
+    ...base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {},
+    ...baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {},
+    ...base.rubrics && (base.rubrics.max_tokens_per_stage !== void 0 || base.rubrics.items && Object.keys(base.rubrics.items).length > 0) ? { rubrics: structuredClone(base.rubrics) } : {},
+    rules: structuredClone(base.rules)
+  }, fieldSources = {
+    "cross_family.reviewer": "default",
+    "cross_family.oracle": "default",
+    "roles.oracle": "default",
+    "roles.reviewer": "default",
+    rules: "default",
+    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
+    ...Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" } : {},
+    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
+    ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
+    ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
+    ...base.rubrics?.max_tokens_per_stage !== void 0 ? { "rubrics.max_tokens_per_stage": "default" } : {},
+    ...Object.fromEntries(Object.keys(base.rubrics?.items ?? {}).map((k) => [`rubrics.items.${k}`, "default"]))
+  }, warnings = [], globalRelaxations = [], layers = {}, globalHash = null, repoHash = null, topSource = "default", topPath = defaultPath, policyBeforeRepo = base, globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
+  if (globalPath && existsSync4(globalPath)) {
+    let gParsed = parsePolicyOverlayFile(globalPath, "global");
+    if (!gParsed.ok) return gParsed.err;
+    globalHash = gParsed.sha256, applyPolicyOverlayLayer(acc, fieldSources, gParsed.overlay, "global");
+    let afterGlobal = validateOwlGatePolicy2(acc);
+    if (!afterGlobal.ok) return failLoad("global", globalPath, `Invalid merged policy after global layer ${globalPath}: ${formatIssues(afterGlobal.issues)}`, afterGlobal.issues);
+    if (gParsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(afterGlobal.value))
+      return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
+    let rel = detectPolicyRelaxation({ previous: base, next: afterGlobal.value }, new PicomatchGlobMatcher());
+    rel.length > 0 && (globalRelaxations.push(...rel), warnings.push(`Global policy ${globalPath} relaxed default gates: ${rel.join("; ")}`)), policyBeforeRepo = structuredClone(afterGlobal.value), layers = { ...layers, global: globalPath }, topSource = "global", topPath = globalPath;
+  }
+  let inheritedFromPrimary = !1, repoParsed = null, repoPath = "";
+  if (options?.repoPolicyOverride !== void 0)
+    options.repoPolicyOverride !== null && (repoPath = options.repoPolicyOverride.path, repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo"));
+  else {
+    let effRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
+    repoPath = join4(effRoot, POLICY_REL_PATH), inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot), existsSync4(repoPath) && (repoParsed = parsePolicyOverlayFile(repoPath, "repo"));
+  }
+  if (repoParsed) {
+    if (!repoParsed.ok) return { ...repoParsed.err, ...inheritedFromPrimary ? { inheritedFromPrimary: !0 } : {} };
+    repoHash = repoParsed.sha256, applyPolicyOverlayLayer(acc, fieldSources, repoParsed.overlay, "repo"), layers = { ...layers, repo: repoPath }, topSource = "repo", topPath = repoPath, inheritedFromPrimary && warnings.push(`Current worktree inherited primary repo policy: ${repoPath}`);
+  }
+  let finalChecked = validateOwlGatePolicy2(acc);
+  if (!finalChecked.ok) {
+    let err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${formatIssues(finalChecked.issues)}`, finalChecked.issues);
+    return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: !0 } : err;
+  }
+  if (repoParsed) {
+    let delRelax = detectDelegationRelaxation(policyBeforeRepo, finalChecked.value, new PicomatchGlobMatcher());
+    if (delRelax.length > 0) {
+      let err = failLoad(
+        "repo",
+        topPath,
+        `Repo policy ${topPath} cannot relax global delegation boundary: ${delRelax.join("; ")}`,
+        [{ path: "/delegation", keyword: "gate_relaxation", message: delRelax.join("; ") }]
+      );
+      return inheritedFromPrimary ? { ...err, inheritedFromPrimary: !0 } : err;
+    }
+  }
+  let inheritedRepoRelaxations = [];
+  if (inheritedFromPrimary && repoParsed) {
+    let rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
+    rel.length > 0 && (inheritedRepoRelaxations = rel, warnings.push(`Primary repo policy ${topPath} relaxed default gates: ${rel.join("; ")}`));
+  }
+  return {
+    ok: !0,
+    source: topSource,
+    path: topPath,
+    policy: finalChecked.value,
+    layers,
+    hashes: { global: globalHash, repo: repoHash },
+    fieldSources,
+    warnings,
+    globalRelaxations,
+    ...inheritedRepoRelaxations.length > 0 ? { inheritedRepoRelaxations } : {}
+  };
+}
+function resolvePolicyForHook(repoRoot, options) {
+  let mkWarn = (err, label, layer) => ({
+    path: err.path,
+    layer,
+    detail: err.error,
+    notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`,
+    notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`,
+    issues: err.issues
+  }), toOk = (r, gw2, irw2) => ({
+    passThrough: !1,
+    source: r.source,
+    path: r.path,
+    policy: r.policy,
+    layers: r.layers,
+    fieldSources: r.fieldSources,
+    globalRelaxations: r.globalRelaxations,
+    ...r.inheritedRepoRelaxations ? { inheritedRepoRelaxations: r.inheritedRepoRelaxations } : {},
+    ...gw2 ? { globalWarning: gw2 } : {},
+    ...irw2 ? { inheritedRepoWarning: irw2 } : {}
+  }), cur = loadPolicy(repoRoot, options);
+  if (cur.ok) return toOk(cur);
+  let gw, irw, opts = { ...options };
+  for (let i = 0; i < 2 && !cur.ok; i += 1) {
+    if (cur.source === "global" && !gw)
+      gw = mkWarn(cur, "global", "global"), opts = { ...opts, ignoreGlobal: !0 };
+    else if (cur.inheritedFromPrimary && !irw)
+      irw = mkWarn(cur, "primary repo", "primary_repo"), opts = { ...opts, repoPolicyOverride: null };
+    else break;
+    cur = loadPolicy(repoRoot, opts);
+  }
+  return cur.ok ? toOk(cur, gw, irw) : { passThrough: !0, path: cur.path, errorDetail: cur.error, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
+}
+function mergeL2RuleSetsMonotonic(baseline, extra) {
+  let dedupe = (base, add, keyFn) => {
+    let seen = new Set(base.map(keyFn)), out = [...base];
+    for (let item of add) {
+      let k = keyFn(item);
+      seen.has(k) || (seen.add(k), out.push(item));
+    }
+    return out;
+  };
+  return {
+    version: 1,
+    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
+    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`)
+  };
+}
+function loadTrustedBaselineL2Rules() {
+  let packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
+  if (packaged) return loadL2RulesFromYaml(packaged);
+  if (cachedBaselineL2) return cloneL2RuleSet(cachedBaselineL2);
+  let embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
+  if (embedded) return cloneL2RuleSet(cachedBaselineL2 = parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>"));
+  throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
+}
+var isDelegationRelaxationOnlyError = (issues) => issues.length > 0 && issues.every((i) => i.path === "/delegation" && i.keyword === "gate_relaxation");
+function loadBundledL2Rules(repoRoot) {
+  let baseline = loadTrustedBaselineL2Rules();
+  if (!repoRoot) return baseline;
+  let repoRules = join4(repoRoot, "policy", "l2-rules.yaml");
+  return existsSync4(repoRules) ? mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules)) : baseline;
+}
+
+// src/adapters/probe/index.ts
+var DEFAULT_TIMEOUT_MS = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, probeCache = /* @__PURE__ */ new Map();
+function clearDelegationProbeCache() {
+  probeCache.clear();
+}
+function resolveTrustedProbeBaseDir(env) {
+  let globalPolicyPath = resolveGlobalPolicyPath(env);
+  if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname4(globalPolicyPath);
+  let home = env?.HOME?.trim() || env?.USERPROFILE?.trim() || homedir3();
+  return join5(home, ".config", "owlgate");
+}
+function resolveProbeScriptPath(rawScript, env) {
+  let trimmed = rawScript.trim();
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    let home = env?.HOME?.trim() || env?.USERPROFILE?.trim() || homedir3();
+    return join5(home, trimmed.slice(2));
+  }
+  if (isAbsolute(trimmed)) return trimmed;
+  let baseDir = resolveTrustedProbeBaseDir(env), candidate = resolve4(baseDir, trimmed), rel = relative(baseDir, candidate);
+  return rel.startsWith("..") || isAbsolute(rel) ? join5(baseDir, ".invalid-probe-traversal") : candidate;
+}
+function resolveProbeCommand(resolved) {
+  let isJs = /\.(mjs|cjs|js)$/i.test(resolved), isPy = /\.py$/i.test(resolved), isPs1 = /\.ps1$/i.test(resolved);
+  return isJs ? [process.execPath, [resolved]] : isPy ? [process.platform === "win32" ? "python" : "python3", [resolved]] : isPs1 ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]] : [resolved, []];
+}
+function buildProbeEnv(opts) {
+  return {
+    ...opts.env ?? process.env,
+    OWLGATE_NOW_ISO: new Date(opts.nowMs).toISOString(),
+    OWLGATE_TIMEZONE: opts.tz,
+    ...opts.repo ? { OWLGATE_REPO: opts.repo } : {}
+  };
+}
+function readProbeFileSignature(resolved) {
+  try {
+    let st = statSync5(resolved);
+    return `${st.mtimeMs}:${st.size}:${st.mode}`;
+  } catch {
+    return null;
+  }
+}
+function prepareProbe(opts) {
+  let nowMs = opts.nowMs ?? Date.now(), timeoutMs = Math.max(200, Math.min(5e3, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS), resolved = resolveProbeScriptPath(opts.script, opts.env), tz = opts.timezone?.trim() || "UTC", repo = opts.repo?.trim() || "", cacheKey = `${resolved}::${tz}::${repo}`, fileSig = readProbeFileSignature(resolved);
+  if (!opts.bypassCache && cacheTtlMs > 0) {
+    let hit = probeCache.get(cacheKey);
+    if (hit && hit.fileSig === fileSig && nowMs >= hit.fetchedAtMs && nowMs - hit.fetchedAtMs < cacheTtlMs)
+      return { hit: hit.result };
+  }
+  if (fileSig === null) {
+    let res = { ok: !1, error: `Script not found: ${resolved}`, durationMs: 0 };
+    return cacheTtlMs > 0 && probeCache.set(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res }), { hit: res };
+  }
+  let [cmd, args] = resolveProbeCommand(resolved), childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
+  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, fileSig, cmd, args, childEnv };
+}
+function finalizeProbeResult(prep, result) {
+  return prep.cacheTtlMs > 0 && probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result }), result;
+}
+function parseProbeSuccess(stdout, startedAt) {
+  let durationMs = Math.max(0, Date.now() - startedAt), text = stdout ?? "", parsed = parseAvailabilityScriptOutput(text);
+  return parsed ? { ok: !0, state: parsed.state, reason: parsed.reason, durationMs } : {
+    ok: !1,
+    error: `Invalid script output (expected online|resting|default or JSON): ${text.trim().slice(0, 120) || "(empty)"}`,
+    durationMs
+  };
+}
+function parseProbeFailure(err, stderr, timeoutMs, startedAt) {
+  let durationMs = Math.max(0, Date.now() - startedAt), e = err, timedOut = e.killed === !0 || e.code === "ETIMEDOUT", rawErr = stderr ?? e.stderr, stderrText = typeof rawErr == "string" ? rawErr.trim() : Buffer.isBuffer(rawErr) ? rawErr.toString("utf8").trim() : "";
+  return { ok: !1, error: timedOut ? `Script timed out after ${timeoutMs}ms` : stderrText || e.message || String(err), durationMs };
+}
+function runDelegationScriptProbeSync(opts) {
+  let prep = prepareProbe(opts);
+  if (prep.hit) return prep.hit;
+  let startedAt = Date.now();
+  try {
+    let stdout = execFileSync3(prep.cmd, prep.args, {
+      timeout: prep.timeoutMs,
+      maxBuffer: 65536,
+      encoding: "utf8",
+      env: prep.childEnv,
+      windowsHide: !0,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return finalizeProbeResult(prep, parseProbeSuccess(stdout, startedAt));
+  } catch (err) {
+    return finalizeProbeResult(prep, parseProbeFailure(err, void 0, prep.timeoutMs, startedAt));
+  }
+}
+async function runDelegationScriptProbe(opts) {
+  let prep = prepareProbe(opts);
+  if (prep.hit) return prep.hit;
+  let startedAt = Date.now(), result = await new Promise((done) => {
+    execFile(
+      prep.cmd,
+      prep.args,
+      { timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: prep.childEnv, windowsHide: !0 },
+      (err, stdout, stderr) => done(err ? parseProbeFailure(err, stderr, prep.timeoutMs, startedAt) : parseProbeSuccess(stdout, startedAt))
+    );
+  });
+  return finalizeProbeResult(prep, result);
 }
 
 // src/apps/plugin/diagnostics.ts
@@ -7877,167 +9794,36 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.5.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.5.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
-import { dirname, join as join3, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync as existsSync6, readFileSync as readFileSync7 } from "node:fs";
+import { dirname as dirname5, join as join8, resolve as resolve5 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/apps/plugin/orca-env/status-forward.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash2 } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync5 } from "node:fs";
 import { Agent, request } from "node:https";
-import { join as join2 } from "node:path";
+import { join as join7 } from "node:path";
 import { checkServerIdentity } from "node:tls";
 import { gunzipSync } from "node:zlib";
 
-// src/contracts/index.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/contracts/validators.generated.mjs
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k), isObj = (v) => typeof v == "object" && v !== null && !Array.isArray(v), esc = (s) => String(s).replace(/~/g, "~0").replace(/\//g, "~1"), rxCache = /* @__PURE__ */ new Map(), getRx = (pat) => {
-  let r = rxCache.get(pat);
-  return r || (r = new RegExp(pat, "u"), rxCache.set(pat, r)), r;
-};
-function deepEq(a, b) {
-  if (a === b) return !0;
-  if (!a || !b || typeof a != "object" || typeof b != "object" || Array.isArray(a) !== Array.isArray(b)) return !1;
-  if (Array.isArray(a)) return a.length === b.length && a.every((x, i) => deepEq(x, b[i]));
-  let ka = Object.keys(a), kb = Object.keys(b);
-  return ka.length === kb.length && ka.every((k) => hasOwn(b, k) && deepEq(a[k], b[k]));
-}
-function cpAtLeast(v, target) {
-  if (target <= 1) return target <= 0 || v.length > 0;
-  if (v.length < target) return !1;
-  if (v.length >= target * 2) return !0;
-  let n = 0;
-  for (let i = 0; i < v.length; i += 1) {
-    let c = v.charCodeAt(i);
-    if (c >= 55296 && c <= 56319 && i + 1 < v.length) {
-      let d = v.charCodeAt(i + 1);
-      d >= 56320 && d <= 57343 && (i += 1);
-    }
-    if (++n >= target) return !0;
-  }
-  return !1;
-}
-function matchType(v, t) {
-  return t === "null" ? v === null : t === "boolean" ? typeof v == "boolean" : t === "string" ? typeof v == "string" : t === "number" ? typeof v == "number" && Number.isFinite(v) : t === "integer" ? typeof v == "number" && Number.isInteger(v) : t === "array" ? Array.isArray(v) : t === "object" ? isObj(v) : !1;
-}
-function resolveRef(root, ref) {
-  if (!ref.startsWith("#/definitions/")) throw new Error("Unsupported $ref: " + ref);
-  let name = ref.slice(14), target = root.definitions && hasOwn(root.definitions, name) ? root.definitions[name] : null;
-  if (!target) throw new Error("Missing $ref target: " + ref);
-  return target;
-}
-function checkNode(root, s, v, ip, sp, errs) {
-  if (s.$ref) {
-    checkNode(root, resolveRef(root, s.$ref), v, ip, s.$ref, errs);
-    return;
-  }
-  if (s.type !== void 0 && !(typeof s.type == "string" ? matchType(v, s.type) : s.type.some((t) => matchType(v, t)))) {
-    errs.push({ instancePath: ip, schemaPath: sp + "/type", keyword: "type", params: { type: s.type }, message: "must be " + (typeof s.type == "string" ? s.type : s.type.join(",")) });
-    return;
-  }
-  if (hasOwn(s, "const") && !deepEq(v, s.const) && errs.push({ instancePath: ip, schemaPath: sp + "/const", keyword: "const", params: { allowedValue: s.const }, message: "must be equal to constant" }), s.enum && !s.enum.some((e) => deepEq(v, e)) && errs.push({ instancePath: ip, schemaPath: sp + "/enum", keyword: "enum", params: { allowedValues: s.enum }, message: "must be equal to one of the allowed values" }), typeof v == "string")
-    s.minLength !== void 0 && !cpAtLeast(v, s.minLength) && errs.push({ instancePath: ip, schemaPath: sp + "/minLength", keyword: "minLength", params: { limit: s.minLength }, message: "must NOT have fewer than " + s.minLength + " characters" }), s.maxLength !== void 0 && cpAtLeast(v, s.maxLength + 1) && errs.push({ instancePath: ip, schemaPath: sp + "/maxLength", keyword: "maxLength", params: { limit: s.maxLength }, message: "must NOT have more than " + s.maxLength + " characters" }), s.pattern !== void 0 && !getRx(s.pattern).test(v) && errs.push({ instancePath: ip, schemaPath: sp + "/pattern", keyword: "pattern", params: { pattern: s.pattern }, message: 'must match pattern "' + s.pattern + '"' });
-  else if (typeof v == "number")
-    s.minimum !== void 0 && v < s.minimum && errs.push({ instancePath: ip, schemaPath: sp + "/minimum", keyword: "minimum", params: { comparison: ">=", limit: s.minimum }, message: "must be >= " + s.minimum }), s.maximum !== void 0 && v > s.maximum && errs.push({ instancePath: ip, schemaPath: sp + "/maximum", keyword: "maximum", params: { comparison: "<=", limit: s.maximum }, message: "must be <= " + s.maximum });
-  else if (Array.isArray(v)) {
-    if (s.minItems !== void 0 && v.length < s.minItems && errs.push({ instancePath: ip, schemaPath: sp + "/minItems", keyword: "minItems", params: { limit: s.minItems }, message: "must NOT have fewer than " + s.minItems + " items" }), s.items && isObj(s.items))
-      for (let i = 0; i < v.length; i += 1) checkNode(root, s.items, v[i], ip + "/" + i, sp + "/items", errs);
-  } else if (isObj(v)) {
-    let keys = Object.keys(v);
-    if (s.minProperties !== void 0 && keys.length < s.minProperties && errs.push({ instancePath: ip, schemaPath: sp + "/minProperties", keyword: "minProperties", params: { limit: s.minProperties }, message: "must NOT have fewer than " + s.minProperties + " properties" }), s.required)
-      for (let req of s.required)
-        (!hasOwn(v, req) || v[req] === void 0) && errs.push({ instancePath: ip, schemaPath: sp + "/required", keyword: "required", params: { missingProperty: req }, message: "must have required property '" + req + "'" });
-    if (s.dependencies) {
-      for (let [prop, dep] of Object.entries(s.dependencies))
-        if (!(!hasOwn(v, prop) || v[prop] === void 0))
-          if (Array.isArray(dep))
-            for (let req of dep)
-              (!hasOwn(v, req) || v[req] === void 0) && errs.push({ instancePath: ip, schemaPath: sp + "/dependencies", keyword: "dependencies", params: { property: prop, missingProperty: req, depsCount: dep.length, deps: dep.join(", ") }, message: "must have property " + req + " when property " + prop + " is present" });
-          else isObj(dep) && checkNode(root, dep, v, ip, sp + "/dependencies/" + esc(prop), errs);
-    }
-    if (s.propertyNames)
-      for (let k of keys) {
-        let sub = [];
-        checkNode(root, s.propertyNames, k, ip, sp + "/propertyNames", sub), sub.length > 0 && errs.push(...sub, { instancePath: ip, schemaPath: sp + "/propertyNames", keyword: "propertyNames", params: { propertyName: k }, message: "property name must be valid" });
-      }
-    for (let k of keys)
-      s.properties && hasOwn(s.properties, k) ? v[k] !== void 0 && checkNode(root, s.properties[k], v[k], ip + "/" + esc(k), sp + "/properties/" + esc(k), errs) : s.additionalProperties === !1 ? errs.push({ instancePath: ip, schemaPath: sp + "/additionalProperties", keyword: "additionalProperties", params: { additionalProperty: k }, message: "must NOT have additional properties" }) : isObj(s.additionalProperties) && checkNode(root, s.additionalProperties, v[k], ip + "/" + esc(k), sp + "/additionalProperties", errs);
-  }
-  if (s.anyOf) {
-    let branchErrs = [], matched = !1;
-    for (let i = 0; i < s.anyOf.length; i += 1) {
-      let sub = [];
-      if (checkNode(root, s.anyOf[i], v, ip, sp + "/anyOf/" + i, sub), sub.length === 0) {
-        matched = !0;
-        break;
-      }
-      branchErrs.push(...sub);
-    }
-    matched || errs.push(...branchErrs, { instancePath: ip, schemaPath: sp + "/anyOf", keyword: "anyOf", params: {}, message: "must match a schema in anyOf" });
-  }
-  if (s.oneOf) {
-    let passing = [], branchErrs = [];
-    for (let i = 0; i < s.oneOf.length; i += 1) {
-      let sub = [];
-      checkNode(root, s.oneOf[i], v, ip, sp + "/oneOf/" + i, sub), sub.length === 0 ? passing.push(i) : branchErrs.push(...sub);
-    }
-    passing.length !== 1 && (passing.length === 0 && errs.push(...branchErrs), errs.push({ instancePath: ip, schemaPath: sp + "/oneOf", keyword: "oneOf", params: { passingSchemas: passing.length > 1 ? passing : null }, message: "must match exactly one schema in oneOf" }));
-  }
-}
-function createValidator(schema) {
-  function validate(data) {
-    let errs = [];
-    return checkNode(schema, schema, data, "", "#", errs), validate.errors = errs.length > 0 ? errs : null, errs.length === 0;
-  }
-  return validate.errors = null, validate;
-}
-var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
-
-// src/contracts/index.ts
-function runValidator(validator, input) {
-  return validator(input) ? { ok: !0, value: input } : {
-    ok: !1,
-    issues: (validator.errors ?? []).map((err) => {
-      let extraProp = typeof err.params.additionalProperty == "string" ? ` (additionalProperty: "${err.params.additionalProperty}")` : typeof err.params.missingProperty == "string" ? ` (missingProperty: "${err.params.missingProperty}")` : "";
-      return {
-        path: err.instancePath || "/",
-        keyword: err.keyword,
-        message: `${err.message ?? "validation failed"}${extraProp}`
-      };
-    })
-  };
-}
-function validateCliOutput2(input) {
-  return runValidator(validateCliOutput, input);
-}
-function validateOwlGatePolicyOverlay2(input) {
-  return runValidator(validateOwlGatePolicyOverlay, input);
-}
-function validateOwlGatePolicy2(input) {
-  return runValidator(validateOwlGatePolicy, input);
-}
-
 // src/apps/shared/forward-delta.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 
 // src/apps/shared/status-forward.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { X509Certificate } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-var LOOPBACK = "127.0.0.1", STATUS_PATH = "/v1/status/", MAX_STATUS_BYTES = 8 * 1024 * 1024, forwardDir = () => join(homedir(), ".config", "owlgate", "forward");
+import { readFileSync as readFileSync6, statSync as statSync6 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join6 } from "node:path";
+var LOOPBACK = "127.0.0.1", STATUS_PATH = "/v1/status/", MAX_STATUS_BYTES = 8 * 1024 * 1024, forwardDir = () => join6(homedir4(), ".config", "owlgate", "forward");
 function readForwardConfig(dir) {
-  let config = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
+  let config = JSON.parse(readFileSync6(join6(dir, "config.json"), "utf8"));
   if (!isPlainObject(config)) throw new Error("Invalid forward configuration");
   let port = config.port;
   if (typeof port != "number" || !Number.isInteger(port) || port < 1024 || port > 65535)
@@ -8045,19 +9831,19 @@ function readForwardConfig(dir) {
   return { port, config };
 }
 function readForwardCredentials(dir) {
-  let keyPath = join(dir, "key.pem");
-  if (process.platform !== "win32" && statSync(keyPath).mode & 63) throw new Error("Private key must be owner-only");
-  let cert = readFileSync(join(dir, "cert.pem")), peer = new X509Certificate(readFileSync(join(dir, "peer.pem")));
+  let keyPath = join6(dir, "key.pem");
+  if (process.platform !== "win32" && statSync6(keyPath).mode & 63) throw new Error("Private key must be owner-only");
+  let cert = readFileSync6(join6(dir, "cert.pem")), peer = new X509Certificate(readFileSync6(join6(dir, "peer.pem")));
   if (peer.ca || new X509Certificate(cert).fingerprint256 === peer.fingerprint256)
     throw new Error("Expected a distinct peer leaf certificate");
   return {
     peer: peer.fingerprint256,
-    tls: { key: readFileSync(keyPath), cert, ca: peer.toString(), rejectUnauthorized: !0, minVersion: "TLSv1.3" }
+    tls: { key: readFileSync6(keyPath), cert, ca: peer.toString(), rejectUnauthorized: !0, minVersion: "TLSv1.3" }
   };
 }
 
 // src/apps/shared/forward-delta.ts
-var HAVE = "x-owlgate-have", DELTA = "x-owlgate-delta", REVISION = "x-owlgate-revision", WAIT = "x-owlgate-wait", hash = (json) => createHash("sha256").update(json).digest("base64url"), maxSlots = 64;
+var HAVE = "x-owlgate-have", DELTA = "x-owlgate-delta", REVISION = "x-owlgate-revision", WAIT = "x-owlgate-wait", hash = (json) => createHash2("sha256").update(json).digest("base64url"), maxSlots = 64;
 function isCounter(key, value) {
   return (key === "durationMs" || key === "tokens") && (value === null || typeof value == "number");
 }
@@ -8112,8 +9898,8 @@ function clearStatusForwards() {
 }
 function forwardDirectory(runtimeId) {
   if (!runtimeId || !/^[a-zA-Z0-9_-]{1,128}$/.test(runtimeId)) return null;
-  let dir = join2(forwardDir(), runtimeId);
-  return existsSync(join2(dir, "config.json")) ? Math.max(configRetryAt.get(dir) ?? 0, channels.get(dir)?.retryAt ?? 0) > Date.now() ? null : dir : (dropChannel(dir), configRetryAt.delete(dir), null);
+  let dir = join7(forwardDir(), runtimeId);
+  return existsSync5(join7(dir, "config.json")) ? Math.max(configRetryAt.get(dir) ?? 0, channels.get(dir)?.retryAt ?? 0) > Date.now() ? null : dir : (dropChannel(dir), configRetryAt.delete(dir), null);
 }
 var statusPath = (root) => STATUS_PATH + Buffer.from(root).toString("base64url");
 function waitForChange(channel, port, root, revision, notify, until = Date.now() + 65e3) {
@@ -8194,7 +9980,7 @@ async function readForwardedStatus(dir, target, timeoutMs, warn) {
     let { config, port } = readForwardConfig(dir);
     if (config.name !== name || config.envId !== envId || config.runtimeId !== runtimeId || !matches())
       return dropChannel(dir), warn("fallback=identity"), null;
-    let { tls, peer } = readForwardCredentials(dir), stamp = createHash2("sha256").update(JSON.stringify([name, envId, runtimeId, version, port, peer])).update(tls.cert).update(tls.key).digest("hex");
+    let { tls, peer } = readForwardCredentials(dir), stamp = createHash3("sha256").update(JSON.stringify([name, envId, runtimeId, version, port, peer])).update(tls.cert).update(tls.key).digest("hex");
     if (channel = channels.get(dir), channel?.stamp !== stamp) {
       dropChannel(dir);
       let createAgent = () => new Agent({
@@ -8263,8 +10049,8 @@ var DNS_RESULT_ORDER_FLAG = "--dns-result-order=ipv4first", HAPPY_EYEBALLS_TIMEO
 
 // src/apps/plugin/orca-env/state.ts
 var resolvePluginRoot = () => {
-  let c = fileURLToPath(import.meta.url);
-  return c.endsWith(".ts") ? resolve(dirname(c), "..", "..", "..", "..") : resolve(dirname(c), "..");
+  let c = fileURLToPath2(import.meta.url);
+  return c.endsWith(".ts") ? resolve5(dirname5(c), "..", "..", "..", "..") : resolve5(dirname5(c), "..");
 }, envState = {
   cacheEpoch: 0,
   hostApiWorkspaceCacheEpoch: 0,
@@ -8280,9 +10066,9 @@ function setRuntimePluginVersion(version) {
 function getRuntimePluginVersion() {
   if (envState.pluginVersion) return envState.pluginVersion;
   try {
-    let manifestPath = join3(resolvePluginRoot(), "orca-plugin.json");
-    if (existsSync2(manifestPath)) {
-      let parsed = JSON.parse(readFileSync2(manifestPath, "utf8"));
+    let manifestPath = join8(resolvePluginRoot(), "orca-plugin.json");
+    if (existsSync6(manifestPath)) {
+      let parsed = JSON.parse(readFileSync7(manifestPath, "utf8"));
       if (parsed && typeof parsed == "object" && "version" in parsed && typeof parsed.version == "string" && parsed.version.trim())
         return envState.pluginVersion = parsed.version.trim(), envState.pluginVersion;
     }
@@ -8608,163 +10394,26 @@ function mergePolicySavePatch(base, next) {
 // src/apps/plugin/orca-env/local-cli.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4, spawn as spawn2 } from "node:child_process";
-import { chmodSync as chmodSync3, existsSync as existsSync16, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync13, realpathSync as realpathSync8, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync10, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync15, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync13, realpathSync as realpathSync8, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync11, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
 import { join as join19 } from "node:path";
 
 // src/adapters/orca-cli/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { existsSync as existsSync4 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join4 } from "node:path";
-
-// src/kernel/model-family.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var SUPPORTED_GATE_AGENTS = ["claude", "codex", "antigravity", "opencode", "pi"], SUPPORTED_GATE_AGENT_SET = new Set(SUPPORTED_GATE_AGENTS), isSupportedGateAgent = (agent) => SUPPORTED_GATE_AGENT_SET.has(agent), FAMILY_PREFIXES = [
-  ["claude-fable-", "claude"],
-  ["claude-", "claude"],
-  ["anthropic", "claude"],
-  ["opus", "claude"],
-  ["sonnet", "claude"],
-  ["haiku", "claude"],
-  ["fable", "claude"],
-  ["gpt-", "openai"],
-  ["o1-", "openai"],
-  ["o3-", "openai"],
-  ["o4-", "openai"],
-  ["codex", "openai"],
-  ["openai", "openai"],
-  ["gemini-", "gemini"],
-  ["google", "gemini"],
-  ["deepseek-", "deepseek"]
-].sort((a, b) => b[0].length - a[0].length), OPAQUE_ROUTER_SEGMENTS = /* @__PURE__ */ new Set(["group", "auto", "default", "best", "router", "fallback", "free", "nitro", "floor"]);
-function inferModelFamily(modelId) {
-  let withoutVariant = (modelId.trim().toLowerCase().split("#")[0] ?? "").trim();
-  if (!withoutVariant) return "unknown";
-  let segments = withoutVariant.split("/").filter(Boolean);
-  if (segments.length === 0 || segments.some((s) => OPAQUE_ROUTER_SEGMENTS.has(s))) return "unknown";
-  let leaf = segments[segments.length - 1].replace(/(?:\s*\([^)]*\))+\s*$/, "").trim().replace(/\s+/g, "-");
-  if (!leaf || OPAQUE_ROUTER_SEGMENTS.has(leaf)) return "unknown";
-  let subTokens = leaf.split(".").filter(Boolean);
-  for (let j = subTokens.length - 1; j >= 0; j -= 1)
-    for (let [prefix, family] of FAMILY_PREFIXES) if (subTokens[j].startsWith(prefix)) return family;
-  for (let [prefix, family] of FAMILY_PREFIXES) if (leaf.startsWith(prefix)) return family;
-  if (segments.length > 1) return "unknown";
-  let firstToken = leaf.split(/[-:_]/)[0];
-  return firstToken && !OPAQUE_ROUTER_SEGMENTS.has(firstToken) ? firstToken : "unknown";
-}
-var isProvenCrossFamily = (authorFamily, reviewerFamily) => !!(authorFamily && authorFamily !== "unknown" && reviewerFamily && reviewerFamily !== "unknown" && reviewerFamily !== authorFamily);
-
-// src/kernel/quota.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var EMPTY_AGENT_QUOTA_THRESHOLD = { session: 0, weekly: 0 }, EMPTY_QUOTA_CONFIG = { agents: {} }, clampPct = (v) => typeof v == "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : 0;
-function normalizeQuotaAgentKey(agent) {
-  return agent.trim().toLowerCase();
-}
-function resolveQuotaConfig(policy) {
-  let rawAgents = policy?.quota?.agents;
-  if (!rawAgents || typeof rawAgents != "object") return EMPTY_QUOTA_CONFIG;
-  let agents = {};
-  for (let [key, rule] of Object.entries(rawAgents)) {
-    let norm = normalizeQuotaAgentKey(key);
-    !norm || !rule || typeof rule != "object" || (agents[norm] = {
-      session: clampPct(rule.session),
-      weekly: clampPct(rule.weekly)
-    });
-  }
-  return { agents };
-}
-function getAgentQuotaThreshold(config, agent) {
-  return config ? config.agents[normalizeQuotaAgentKey(agent)] ?? EMPTY_AGENT_QUOTA_THRESHOLD : EMPTY_AGENT_QUOTA_THRESHOLD;
-}
-function computeRemainingPctFromUsed(usedPercent) {
-  return Number.isFinite(usedPercent) ? usedPercent >= 100 ? { remainingPct: 0, exhausted: !0 } : usedPercent <= 0 ? { remainingPct: 100, exhausted: !1 } : { remainingPct: Math.max(1, Math.min(100, Math.round(100 - usedPercent))), exhausted: !1 } : { remainingPct: 100, exhausted: !1 };
-}
-function isWindowActive(win, nowMs) {
-  return !(!win || !Number.isFinite(win.usedPercent) || nowMs !== void 0 && typeof win.resetsAt == "number" && Number.isFinite(win.resetsAt) && win.resetsAt <= nowMs);
-}
-function toPoolSource(p) {
-  return {
-    ...p.session !== void 0 ? { session: p.session } : {},
-    weeklyWindows: [p.weekly],
-    ...p.monthly !== void 0 ? { monthly: p.monthly } : {},
-    ...p.label ? { poolLabel: p.label } : {}
-  };
-}
-function selectQuotaPool(agent, model, family, snapshot) {
-  let normAgent = normalizeQuotaAgentKey(agent), pools = snapshot.pools ?? [];
-  if (normAgent === "antigravity" && pools.length > 0) {
-    let targetPoolId = (family?.trim() ? family.trim().toLowerCase() : inferModelFamily(model)).toLowerCase() === "gemini" ? "gemini" : "3p", matched = pools.find((p) => p.poolId === targetPoolId);
-    return matched ? toPoolSource(matched) : null;
-  }
-  let isClaudeFable = normAgent === "claude" && model.toLowerCase().includes("fable");
-  return {
-    ...snapshot.session !== void 0 ? { session: snapshot.session } : {},
-    weeklyWindows: isClaudeFable ? [snapshot.weekly, snapshot.fableWeekly] : [snapshot.weekly],
-    ...snapshot.monthly !== void 0 ? { monthly: snapshot.monthly } : {}
-  };
-}
-function pickMostRestrictiveActiveWindow(windows, nowMs) {
-  let best = null;
-  for (let w of windows)
-    isWindowActive(w, nowMs) && (!best || w.usedPercent > best.usedPercent) && (best = w);
-  return best;
-}
-function resolveModelQuotaFromSnapshots(agent, model, family, snapshots, nowMs) {
-  let normAgent = normalizeQuotaAgentKey(agent), snap = snapshots.find((s) => normalizeQuotaAgentKey(s.agent) === normAgent && s.status === "ok"), source = snap ? selectQuotaPool(normAgent, model, family, snap) : null;
-  if (!source) return;
-  let sessionWin = isWindowActive(source.session, nowMs) ? source.session : null, weeklyWin = pickMostRestrictiveActiveWindow(source.weeklyWindows, nowMs), monthlyWin = isWindowActive(source.monthly, nowMs) ? source.monthly : null;
-  if (!sessionWin && !weeklyWin && !monthlyWin) return;
-  let sessionRem = sessionWin ? computeRemainingPctFromUsed(sessionWin.usedPercent) : null, weeklyRem = weeklyWin ? computeRemainingPctFromUsed(weeklyWin.usedPercent) : null, monthlyRem = monthlyWin ? computeRemainingPctFromUsed(monthlyWin.usedPercent) : null;
-  return {
-    ...sessionWin && sessionRem ? { sessionRemainingPct: sessionRem.remainingPct, sessionExhausted: sessionRem.exhausted, sessionResetsAt: sessionWin.resetsAt ?? null } : {},
-    ...weeklyWin && weeklyRem ? { weeklyRemainingPct: weeklyRem.remainingPct, weeklyExhausted: weeklyRem.exhausted, weeklyResetsAt: weeklyWin.resetsAt ?? null } : {},
-    ...monthlyWin && monthlyRem ? { monthlyRemainingPct: monthlyRem.remainingPct, monthlyExhausted: monthlyRem.exhausted, monthlyResetsAt: monthlyWin.resetsAt ?? null } : {},
-    ...source.poolLabel ? { poolLabel: source.poolLabel } : {}
-  };
-}
-function classifyModelQuota(quota, threshold) {
-  if (!quota) return { state: "healthy" };
-  let prefix = quota.poolLabel ? `${quota.poolLabel} ` : "", poolProp = quota.poolLabel ? { poolLabel: quota.poolLabel } : {}, exhaustedSpecs = [
-    ["session", "5h", quota.sessionExhausted, quota.sessionRemainingPct],
-    ["weekly", "weekly", quota.weeklyExhausted, quota.weeklyRemainingPct],
-    ["monthly", "monthly", quota.monthlyExhausted, quota.monthlyRemainingPct]
-  ];
-  for (let [window, label, exhausted, remaining] of exhaustedSpecs)
-    if (exhausted || remaining === 0)
-      return {
-        state: "exhausted",
-        window,
-        remainingPct: 0,
-        ...poolProp,
-        detail: `${prefix}${label} quota exhausted (0%)`,
-        shortHint: "Quota exhausted"
-      };
-  let violations = [];
-  if (threshold.session > 0 && quota.sessionRemainingPct !== void 0 && quota.sessionRemainingPct < threshold.session && violations.push({ window: "session", label: "5h", shortLabel: "5h left", remaining: quota.sessionRemainingPct, limit: threshold.session }), threshold.weekly > 0 && quota.weeklyRemainingPct !== void 0 && quota.weeklyRemainingPct < threshold.weekly && violations.push({ window: "weekly", label: "weekly", shortLabel: "Weekly left", remaining: quota.weeklyRemainingPct, limit: threshold.weekly }), violations.length === 0) return { state: "healthy" };
-  violations.sort((a, b) => a.remaining - b.remaining);
-  let worst = violations[0];
-  return {
-    state: "degraded",
-    window: worst.window,
-    remainingPct: worst.remaining,
-    limitPct: worst.limit,
-    ...poolProp,
-    detail: `${prefix}${worst.label} left ${worst.remaining}% < ${worst.limit}%`,
-    shortHint: `${worst.shortLabel} ${worst.remaining}%, skip preferred`
-  };
-}
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { existsSync as existsSync8 } from "node:fs";
+import { homedir as homedir5 } from "node:os";
+import { join as join9 } from "node:path";
 
 // src/adapters/orca-cli/port.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFile, spawn, spawnSync } from "node:child_process";
-import { existsSync as existsSync3 } from "node:fs";
+import { execFile as execFile2, spawn, spawnSync as spawnSync2 } from "node:child_process";
+import { existsSync as existsSync7 } from "node:fs";
 import { promisify } from "node:util";
 
 // src/adapters/orca-cli/receipt.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 var REQUIRED_IDS = ["runId", "taskId", "dispatchId"], nonEmpty = (v) => typeof v == "string" && v.trim() !== "", isPlainObject2 = (v) => {
   if (v === null || typeof v != "object") return !1;
   let proto = Object.getPrototypeOf(v);
@@ -8846,7 +10495,7 @@ var buildWorkerStartArgs = (req) => [
 ], buildWorkerReleaseArgs = (req) => ["orchestration", "worker-release", "--environment", req.environment ?? "local", "--dispatch", req.dispatchId, "--json"], buildWorkerStopArgs = (req) => ["orchestration", "worker-stop", "--environment", req.environment ?? "local", "--dispatch", req.dispatchId, "--json"];
 
 // src/adapters/orca-cli/port.ts
-var execFileAsync = promisify(execFile), MAX_BUFFER = 16 * 1024 * 1024, DEFAULT_KILL_GRACE_MS = 2e3;
+var execFileAsync = promisify(execFile2), MAX_BUFFER = 16 * 1024 * 1024, DEFAULT_KILL_GRACE_MS = 2e3;
 function parseRawPayload(payload) {
   if (payload) {
     if (typeof payload == "string")
@@ -8892,7 +10541,7 @@ var OrcaCliPort = class {
   }
   async run(args, opts = {}) {
     try {
-      let cwd = opts.cwd ?? this.defaultCwd, { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: !0, cwd: cwd && existsSync3(cwd) ? cwd : void 0, timeout: opts.timeoutMs ?? 15e3 });
+      let cwd = opts.cwd ?? this.defaultCwd, { stdout, stderr } = await execFileAsync(this.cliBin, [...args], { shell: !1, signal: opts.signal, encoding: "utf8", maxBuffer: MAX_BUFFER, windowsHide: !0, cwd: cwd && existsSync7(cwd) ? cwd : void 0, timeout: opts.timeoutMs ?? 15e3 });
       return { stdout, stderr, exitCode: 0, signal: null, timedOut: !1 };
     } catch (err) {
       let e = err;
@@ -9083,13 +10732,13 @@ var OrcaCliPort = class {
     return { ok: !!parsed.ok, dispatchId: req.dispatchId, ...typeof parsed.result?.state == "string" ? { state: parsed.result.state } : {}, ...typeof parsed.result?.processAction == "string" ? { processAction: parsed.result.processAction } : {}, ...parsed.error?.message ? { errorMessage: parsed.error.message } : {} };
   }
   stopOnExit(dispatchId) {
-    spawnSync(this.cliBin, buildWorkerStopArgs({ dispatchId }), {
+    spawnSync2(this.cliBin, buildWorkerStopArgs({ dispatchId }), {
       cwd: this.defaultCwd,
       stdio: "ignore",
       windowsHide: !0,
       timeout: 5e3,
       killSignal: "SIGKILL"
-    }), spawnSync(this.cliBin, buildWorkerReleaseArgs({ dispatchId }), {
+    }), spawnSync2(this.cliBin, buildWorkerReleaseArgs({ dispatchId }), {
       cwd: this.defaultCwd,
       stdio: "ignore",
       windowsHide: !0,
@@ -9164,22 +10813,22 @@ var OrcaCliPort = class {
 
 // src/adapters/orca-cli/index.ts
 var ORCA_BIN_CACHE = /* @__PURE__ */ new Map(), ORCA_BIN_FOUND_TTL_MS = 3e4, ORCA_BIN_FALLBACK_TTL_MS = 2e3;
-function resolveOrcaCliBin(platform = process.platform, homeDir = homedir2(), env = process.env) {
+function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5(), env = process.env) {
   let dataDir = env.ORCA_USER_DATA_PATH, appDataRaw = env.APPDATA, localAppDataRaw = env.LOCALAPPDATA, xdgRaw = env.XDG_CONFIG_HOME, cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`, now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
   if (hit && now < hit.expiresAt) return hit.bin;
   let candidates = [];
-  if (dataDir && candidates.push(...platform === "win32" ? [join4(dataDir, "cli", "bin", "orca.exe"), join4(dataDir, "cli", "bin", "orca.cmd")] : [join4(dataDir, "cli", "bin", "orca")]), platform === "darwin")
-    candidates.push(join4(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join4(homeDir, ".local", "bin", "orca"));
+  if (dataDir && candidates.push(...platform === "win32" ? [join9(dataDir, "cli", "bin", "orca.exe"), join9(dataDir, "cli", "bin", "orca.cmd")] : [join9(dataDir, "cli", "bin", "orca")]), platform === "darwin")
+    candidates.push(join9(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join9(homeDir, ".local", "bin", "orca"));
   else if (platform === "win32") {
-    let appData = appDataRaw ?? join4(homeDir, "AppData", "Roaming"), localAppData = localAppDataRaw ?? join4(homeDir, "AppData", "Local");
-    candidates.push(join4(appData, "orca", "cli", "bin", "orca.exe"), join4(appData, "orca", "cli", "bin", "orca.cmd"), join4(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
+    let appData = appDataRaw ?? join9(homeDir, "AppData", "Roaming"), localAppData = localAppDataRaw ?? join9(homeDir, "AppData", "Local");
+    candidates.push(join9(appData, "orca", "cli", "bin", "orca.exe"), join9(appData, "orca", "cli", "bin", "orca.cmd"), join9(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else
-    candidates.push(join4(xdgRaw ?? join4(homeDir, ".config"), "orca", "cli", "bin", "orca"), join4(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  let found = candidates.find((p) => existsSync4(p)), bin = found ?? "orca";
+    candidates.push(join9(xdgRaw ?? join9(homeDir, ".config"), "orca", "cli", "bin", "orca"), join9(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+  let found = candidates.find((p) => existsSync8(p)), bin = found ?? "orca";
   return ORCA_BIN_CACHE.size >= 32 && ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value), ORCA_BIN_CACHE.set(cacheKey, { bin, expiresAt: now + (found ? ORCA_BIN_FOUND_TTL_MS : ORCA_BIN_FALLBACK_TTL_MS) }), bin;
 }
 function defaultOrcaExec(args) {
-  let res = spawnSync2(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4, windowsHide: !0, stdio: ["ignore", "pipe", "pipe"] });
+  let res = spawnSync3(resolveOrcaCliBin(), [...args], { encoding: "utf8", timeout: 1e4, windowsHide: !0, stdio: ["ignore", "pipe", "pipe"] });
   return res.status === 0 && res.stdout ? res.stdout.trim() : null;
 }
 function parseInstalledAgents(jsonRaw) {
@@ -9678,12 +11327,6 @@ function inspectPiExtensionSource(raw) {
   return { owned, installed: owned && normalized === BUILT_EXTENSION_SOURCE };
 }
 
-// src/kernel/assert-never.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-function assertNever(value, context = "unexpected value") {
-  throw new Error(`${context}: ${JSON.stringify(value)}`);
-}
-
 // src/kernel/guidance.ts
 var SUPPORTED_GUIDANCE_AGENTS = ["claude", "antigravity", "codex", "opencode", "pi"], OWLGATE_GUIDANCE_HOOK_KEY = "owlgate-guidance", OWLGATE_GUIDANCE_TIMEOUT_SEC = 5, CODEX_INERT_CMD_POSIX = ": # owlgate-guidance-removed", CODEX_INERT_CMD_WIN32 = "rem owlgate-guidance-removed", OWLGATE_REMIND_MARKER_RE = /owlgate(?:(?:\.bundle)?\.mjs')? remind --client /, OWLGATE_REMOVED_MARKER = "owlgate-guidance-removed", POSIX_SAFE_QUOTED_PATH_RE = /^\/[^'\\\u0000-\u001f\u007f]*$/, HOOK_EVENT_SPECS = [
   { eventKey: "SessionStart", trustEvent: "session_start", event: "session_start" },
@@ -9942,361 +11585,6 @@ function summarizeAgentGuidanceStatus(input) {
   return paths.length === 0 || installed === 0 ? mk("not_installed", "OwlGate guidance hook is not installed", `Run owlgate guidance install --agent ${id}`, { actionHintCode: "install", actionHintParams: { id } }) : installed < paths.length ? mk("partial", `Hook installed in ${installed}/${paths.length} config files; some copies are missing`, `Run owlgate guidance install --agent ${id}`, { reasonParams: { installed, total: paths.length }, actionHintCode: "partial", actionHintParams: { id } }) : id === "codex" && paths.some((p) => p.disabled === !0) ? mk("disabled_by_user", "OwlGate hook is explicitly disabled in Codex (enabled = false)", "Run /hooks in Codex to enable the OwlGate hook", { actionHintCode: "disabled_by_user" }) : id === "codex" && paths.some((p) => p.trusted === !1) ? mk("needs_trust", "Codex hook written; awaiting first-time trust confirmation", "Run /hooks in Codex to trust the OwlGate hook", { actionHintCode: "needs_trust" }) : input.guidanceEnabled ? mk("active", "Active (reminds on session start, after compaction, and on turn start as needed)", null, { actionHintCode: null }) : mk("paused_by_switch", "Hook installed, but global guidance switch is off", "Run owlgate guidance on", { actionHintCode: "paused_by_switch" });
 }
 
-// src/kernel/delegation.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/delegation-time.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_DELEGATION_TIMEZONE = "Asia/Shanghai", ONLINE_OVERRIDE_SETTING_KEY = "delegation:online_override", ONLINE_OVERRIDE_REPO_PREFIX = "delegation:online_override:repo:";
-function onlineOverrideSettingKey(repo) {
-  let norm = typeof repo == "string" ? repo.trim().toLowerCase() : "";
-  return norm ? `${ONLINE_OVERRIDE_REPO_PREFIX}${norm}` : ONLINE_OVERRIDE_SETTING_KEY;
-}
-function parseOnlineOverrideSetting(raw) {
-  if (!raw || !raw.trim()) return null;
-  try {
-    let parsed = JSON.parse(raw);
-    if (!isPlainObject(parsed)) return null;
-    let expiresAt = typeof parsed.expiresAt == "string" ? parsed.expiresAt.trim() : "", createdAt = typeof parsed.createdAt == "string" ? parsed.createdAt.trim() : "";
-    if (!expiresAt || !Number.isFinite(Date.parse(expiresAt))) return null;
-    let scopeType = parsed.scopeType === "repo" ? "repo" : "global", repo = typeof parsed.repo == "string" && parsed.repo.trim() ? parsed.repo.trim() : null;
-    return { scopeType, repo: scopeType === "repo" ? repo : null, createdAt, expiresAt };
-  } catch {
-    return null;
-  }
-}
-function isOnlineOverrideLive(override, nowMs) {
-  if (!override || !Number.isFinite(nowMs)) return !1;
-  let expMs = Date.parse(override.expiresAt);
-  return Number.isFinite(expMs) && expMs > nowMs;
-}
-var MAX_TZ_FORMATTER_CACHE = 32, tzFormatterCache = /* @__PURE__ */ new Map();
-function getCachedClockFormatter(timezone) {
-  let tz = timezone.trim();
-  if (!tz) return null;
-  let cached = tzFormatterCache.get(tz);
-  if (cached) return cached;
-  try {
-    let fmt2 = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: !1 });
-    if (tzFormatterCache.size >= MAX_TZ_FORMATTER_CACHE) {
-      let k = tzFormatterCache.keys().next().value;
-      k !== void 0 && tzFormatterCache.delete(k);
-    }
-    return tzFormatterCache.set(tz, fmt2), fmt2;
-  } catch {
-    return null;
-  }
-}
-function formatMinutesWith(fmt2, ms) {
-  if (!Number.isFinite(ms)) return 0;
-  let hour = 0, minute = 0;
-  for (let p of fmt2.formatToParts(new Date(ms)))
-    p.type === "hour" ? hour = Number.parseInt(p.value, 10) % 24 : p.type === "minute" && (minute = Number.parseInt(p.value, 10));
-  return hour * 60 + minute;
-}
-function parseDurationMs(spec) {
-  let m2 = /^(\d+)\s*(s|m|h|d)$/i.exec(spec.trim());
-  if (!m2) return null;
-  let v = Number.parseInt(m2[1], 10), u = m2[2].toLowerCase();
-  return Number.isFinite(v) && v > 0 ? v * (u === "s" ? 1e3 : u === "m" ? 6e4 : u === "h" ? 36e5 : 864e5) : null;
-}
-var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== null, parseClockMinutes = (hhmm) => {
-  let m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
-  return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
-}, getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
-function isWithinQuietWindow(nowMs, window) {
-  if (!Number.isFinite(nowMs)) return !1;
-  let s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
-  if (!window || s === null || e === null || s === e) return !1;
-  let cur = getMinutesInTimezone(nowMs, window.timezone);
-  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
-}
-function parseUntilMs(hhmm, timezone, nowMs) {
-  if (!Number.isFinite(nowMs)) return null;
-  let targetMin = parseClockMinutes(hhmm), fmt2 = targetMin !== null ? getCachedClockFormatter(timezone) : null;
-  if (targetMin === null || !fmt2) return null;
-  let baseMin = formatMinutesWith(fmt2, nowMs), approxMs = Math.floor(nowMs / 6e4) * 6e4 + (targetMin > baseMin ? targetMin - baseMin : 1440 - baseMin + targetMin) * 6e4;
-  for (let off = -180; off <= 180; off += 1) {
-    let cand = approxMs + off * 6e4;
-    if (cand > nowMs && formatMinutesWith(fmt2, cand) === targetMin) return cand;
-  }
-  return approxMs > nowMs ? approxMs : nowMs + 6e4;
-}
-function computeQuietWindowRemainingMs(nowMs, window) {
-  if (!Number.isFinite(nowMs) || !window || !isWithinQuietWindow(nowMs, window)) return null;
-  let endMs = parseUntilMs(window.end, window.timezone, nowMs);
-  return endMs !== null && endMs > nowMs ? endMs - nowMs : null;
-}
-function computeMsUntilQuietWindowStart(nowMs, window) {
-  if (!Number.isFinite(nowMs) || !window) return null;
-  let s = parseClockMinutes(window.start), e = parseClockMinutes(window.end);
-  if (s === null || e === null || s === e || !isValidIanaTimezone(window.timezone) || isWithinQuietWindow(nowMs, window)) return null;
-  let startMs = parseUntilMs(window.start, window.timezone, nowMs);
-  return startMs !== null && startMs > nowMs ? startMs - nowMs : null;
-}
-function formatCompactRemainingMs(ms) {
-  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
-  let totalMinutes = Math.max(1, Math.ceil(ms / 6e4));
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  let hours = Math.floor(totalMinutes / 60), mins = totalMinutes % 60;
-  return mins === 0 ? `${hours}h` : `${hours}h${String(mins).padStart(2, "0")}m`;
-}
-function parseAvailabilityScriptOutput(stdout) {
-  let last = stdout.split(/\r?\n/).map((l2) => l2.trim()).filter(Boolean).at(-1);
-  if (!last) return null;
-  let l = last.toLowerCase();
-  if (l === "online" || l === "resting" || l === "default") return { state: l, reason: null };
-  try {
-    let p = JSON.parse(last), s = isPlainObject(p) && typeof p.state == "string" ? p.state.trim().toLowerCase() : "";
-    return s === "online" || s === "resting" || s === "default" ? { state: s, reason: isPlainObject(p) && typeof p.reason == "string" && p.reason.trim() ? p.reason.trim() : null } : null;
-  } catch {
-    return null;
-  }
-}
-
-// src/kernel/risk.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var TIER_RANK = { L0: 0, L1: 1, L2: 2 }, FAMILY_STRICTNESS = { any: 0, prefer_cross: 1, require_cross: 2 }, INF = Number.POSITIVE_INFINITY, hasL2HumanGuardRule = (policy) => policy.rules.some((r) => "when" in r && r.when.risk === "L2" && r.then.action === "human" && r.when.event === void 0 && r.when.paths === void 0 && r.when.lines_changed === void 0 && r.when.only === void 0);
-function parseLinesInterval(expr) {
-  if (expr === void 0) return [0, INF];
-  let m2 = /^(<=|>=|==|<|>)\s*(\d+)$/.exec(expr.trim());
-  if (!m2) return null;
-  let n = Number.parseInt(m2[2], 10);
-  return m2[1] === "<" ? [0, n - 1] : m2[1] === "<=" ? [0, n] : m2[1] === ">" ? [n + 1, INF] : m2[1] === ">=" ? [n, INF] : [n, n];
-}
-function isLinesConditionSubset(prevExpr, nextExpr) {
-  if (prevExpr === nextExpr) return !0;
-  let prev = parseLinesInterval(prevExpr), next = parseLinesInterval(nextExpr);
-  return !!(prev && next && (next[0] > next[1] || prev[0] <= next[0] && next[1] <= prev[1]));
-}
-function matchesSimpleGlobLiteral(pattern, literal) {
-  if (/[[\]{}!]/.test(pattern)) return !1;
-  let re = "^";
-  for (let i = 0; i < pattern.length; i += 1)
-    pattern.startsWith("**/", i) ? (re += "(?:.*/)?", i += 2) : pattern.startsWith("**", i) ? (re += ".*", i += 1) : pattern[i] === "*" ? re += "[^/]*" : pattern[i] === "?" ? re += "[^/]" : re += pattern[i].replace(/[.+^$|()\\]/g, "\\$&");
-  return new RegExp(`${re}$`).test(literal);
-}
-function isGlobPatternCovered(prevPattern, nextPattern, glob) {
-  if (prevPattern === nextPattern) return !0;
-  if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return !1;
-  if (prevPattern === "**") return !0;
-  if (!/[*?[\]]/.test(nextPattern)) return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
-  if (prevPattern.endsWith("/**")) {
-    let prefix = prevPattern.slice(0, -2);
-    if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) return !0;
-  }
-  if (prevPattern.startsWith("**/*")) {
-    let ext = prevPattern.slice(4);
-    if (ext.length > 0 && !/[*?[\]{}()!|\\/]/.test(ext) && nextPattern.endsWith(ext)) return !0;
-  }
-  return !1;
-}
-function isConditionCovered(broader, narrower, glob) {
-  if ("default" in broader) return !0;
-  if (!("when" in broader) || !("when" in narrower)) return !1;
-  let bw = broader.when, nw = narrower.when;
-  return (bw.event === void 0 || bw.event === nw.event) && (bw.risk === void 0 || bw.risk === nw.risk) && isLinesConditionSubset(bw.lines_changed, nw.lines_changed) && (!bw.only || !!nw.only) && (bw.paths === void 0 || nw.paths !== void 0 && nw.paths.every((np) => bw.paths.some((bp) => isGlobPatternCovered(bp, np, glob))));
-}
-var isNonSkipGuardPreserved = (prevGuard, nextGuard, glob) => prevGuard.then.action !== "skip" && nextGuard.then.action !== "skip" && !(prevGuard.then.action === "human" && nextGuard.then.action !== "human") && isConditionCovered(nextGuard, prevGuard, glob), areRuleConditionsDisjoint = (a, b) => "when" in a && "when" in b && (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event || a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk);
-function hasAddedOrBroadenedSkipRule(previous, next, glob) {
-  return next.rules.some((nr, ni) => {
-    if (nr.then.action !== "skip") return !1;
-    let nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
-    return !previous.rules.some((pr, pi) => pr.then.action === "skip" && isConditionCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob))));
-  });
-}
-function detectDelegationRelaxation(previous, next, glob) {
-  let reasons = [], prevDel = previous.delegation, nextDel = next.delegation;
-  prevDel?.enabled === !1 && nextDel?.enabled !== !1 && reasons.push("gate-relaxation: delegation.enabled re-enabled over disabled baseline");
-  let prevPaths = prevDel?.allowed_paths, nextPaths = nextDel?.allowed_paths;
-  return Array.isArray(prevPaths) && prevPaths.length > 0 && (!Array.isArray(nextPaths) || nextPaths.length === 0 ? reasons.push("gate-relaxation: delegation.allowed_paths removed or emptied") : nextPaths.some((np) => !prevPaths.some((bp) => isGlobPatternCovered(bp, np, glob))) && reasons.push("gate-relaxation: delegation.allowed_paths broadened beyond baseline")), reasons;
-}
-function detectRubricRelaxation(previous, next, glob) {
-  let reasons = [], prevItems = previous.rubrics?.items;
-  if (!prevItems) return reasons;
-  let nextItems = next.rubrics?.items ?? {};
-  for (let [id, prevEntry] of Object.entries(prevItems)) {
-    if (!prevEntry || prevEntry.enforcement !== "blocking") continue;
-    let nextEntry = nextItems[id], nextEnforcement = nextEntry?.enforcement ?? "default";
-    if (nextEnforcement !== "blocking") {
-      reasons.push(`gate-relaxation: blocking rubric weakened (${id}: blocking -> ${nextEnforcement})`);
-      continue;
-    }
-    let prevPaths = prevEntry.paths && prevEntry.paths.length > 0 ? prevEntry.paths : ["**/*"], nextPaths = nextEntry?.paths && nextEntry.paths.length > 0 ? nextEntry.paths : ["**/*"];
-    prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob))) || reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
-  }
-  return reasons;
-}
-function detectReviewGeneratedPathsRelaxation(previous, next, glob) {
-  let prevPaths = previous.review?.generated_paths ?? [], nextPaths = next.review?.generated_paths ?? [];
-  if (nextPaths.length === 0) return [];
-  let broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob)));
-  return broadened.length > 0 ? [`gate-relaxation: review.generated_paths added or broadened (${broadened.join(", ")})`] : [];
-}
-function detectPolicyRelaxation(diff, glob) {
-  let reasons = [];
-  diff.l2RulesRemovedOrWeakened && reasons.push("gate-relaxation: L2 rules removed or weakened");
-  for (let [role, prevFam, nextFam] of [
-    ["reviewer", diff.previous.cross_family?.reviewer ?? "prefer_cross", diff.next.cross_family?.reviewer ?? "prefer_cross"],
-    ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"]
-  ])
-    FAMILY_STRICTNESS[nextFam] < FAMILY_STRICTNESS[prevFam] && reasons.push(`gate-relaxation: cross_family.${role} weakened (${prevFam} -> ${nextFam})`);
-  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob)), reasons;
-}
-var MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = /* @__PURE__ */ new Map();
-function getCompiledCommandRegex(pattern) {
-  let re = cmdRegexCache.get(pattern);
-  if (!re) {
-    if (re = new RegExp(pattern, "i"), cmdRegexCache.size >= MAX_CMD_REGEX_CACHE) {
-      let k = cmdRegexCache.keys().next().value;
-      k !== void 0 && cmdRegexCache.delete(k);
-    }
-    cmdRegexCache.set(pattern, re);
-  }
-  return re;
-}
-function assessRisk(input, rules, glob) {
-  let matchedRuleIds = [], reasons = [];
-  for (let r of rules.path_globs) {
-    let hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
-    hit && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason} (${hit})`));
-  }
-  let commands = input.commands ?? [];
-  if (commands.length > 0)
-    for (let r of rules.command_patterns) {
-      let re = getCompiledCommandRegex(r.regex);
-      commands.some((c) => re.test(c)) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
-    }
-  let changeTypes = input.changeTypes ?? [];
-  for (let r of rules.change_types)
-    changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`));
-  if (input.policyDiff) {
-    let relaxations = detectPolicyRelaxation(input.policyDiff, glob);
-    relaxations.length > 0 && (matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"), reasons.push(...relaxations));
-  }
-  let deterministicTier = matchedRuleIds.length > 0 ? "L2" : "L0", tier = deterministicTier;
-  if (input.modelProposedTier !== void 0) {
-    let p = input.modelProposedTier;
-    p === "L0" || p === "L1" || p === "L2" ? TIER_RANK[p] > TIER_RANK[deterministicTier] && (tier = p) : assertNever(p, "unknown RiskTier");
-  }
-  return { tier, deterministicTier, autoDecisionAllowed: tier !== "L2", matchedRuleIds, reasons };
-}
-
-// src/kernel/delegation.ts
-var DELEGATION_ROUTE_KINDS = [
-  "paused",
-  "pep_blocked",
-  "lease",
-  "script_resting",
-  "script_online",
-  "quiet_window",
-  "default_online"
-], DELEGATION_ROUTE_KIND_SET = new Set(DELEGATION_ROUTE_KINDS);
-function isDelegationRouteKind(value) {
-  return typeof value == "string" && DELEGATION_ROUTE_KIND_SET.has(value);
-}
-function isValidDelegationRouteState(presence, route, hasActiveLease) {
-  if (!isDelegationRouteKind(route) || presence !== "online" && presence !== "resting") return !1;
-  switch (route) {
-    case "lease":
-      return presence === "resting" && hasActiveLease;
-    case "script_resting":
-    case "quiet_window":
-      return presence === "resting";
-    case "default_online":
-    case "script_online":
-      return presence === "online";
-    case "paused":
-    case "pep_blocked":
-      return presence === "online" || hasActiveLease;
-    default:
-      return assertNever(route, "unexpected DelegationRouteKind");
-  }
-}
-var DEFAULT_DELEGATION_TTL = "8h", DEFAULT_MAX_DECISIONS_PER_LEASE = 5, GLOBAL_ONLY_DELEGATION_KEYS = [
-  "quiet_window",
-  "script",
-  "default_lease_ttl",
-  "max_decisions_per_lease"
-];
-function resolveDelegationConfig(policy) {
-  let d = policy?.delegation, rawScript = typeof d?.script == "string" ? d.script.trim() : "";
-  return {
-    enabled: d?.enabled !== !1,
-    quiet_window: d?.quiet_window ? { ...d.quiet_window } : null,
-    script: rawScript.length > 0 ? rawScript : null,
-    default_lease_ttl: d?.default_lease_ttl?.trim() || DEFAULT_DELEGATION_TTL,
-    max_decisions_per_lease: d?.max_decisions_per_lease ?? DEFAULT_MAX_DECISIONS_PER_LEASE,
-    allowed_paths: Array.isArray(d?.allowed_paths) && d.allowed_paths.length > 0 ? [...d.allowed_paths] : null
-  };
-}
-function findForbiddenRepoDelegationKeys(overlay) {
-  let raw = "delegation" in overlay ? overlay.delegation : void 0;
-  if (!isPlainObject(raw)) return [];
-  let found = [];
-  for (let key of GLOBAL_ONLY_DELEGATION_KEYS)
-    raw[key] !== void 0 && found.push(`delegation.${key}`);
-  return found;
-}
-function isLeaseLive(lease, nowMs) {
-  if (!lease) return !1;
-  let expMs = Date.parse(lease.expiresAt);
-  return Number.isFinite(expMs) && expMs > nowMs;
-}
-function resolveDelegationRoute(input) {
-  let cfg = resolveDelegationConfig(input.policy), liveLease = isLeaseLive(input.activeLease, input.nowMs) ? input.activeLease : null, remainingLeaseMs = liveLease ? Math.max(0, Date.parse(liveLease.expiresAt) - input.nowMs) : null, remainingBudget = liveLease ? Math.max(0, liveLease.maxDecisions - liveLease.usedDecisions) : null, mk = (presence, route, reason, reasonCode, allowOracleDecide, opts) => ({
-    presence,
-    route,
-    reason,
-    reasonCode,
-    ...opts?.reasonParams ? { reasonParams: opts.reasonParams } : {},
-    allowOracleDecide,
-    activeLease: opts?.includeLease ? liveLease : null,
-    remainingLeaseMs: opts?.includeLease ? remainingLeaseMs : null,
-    remainingBudget: opts?.includeLease ? remainingBudget : null,
-    ...opts?.onlineOverrideUntil !== void 0 ? { onlineOverrideUntil: opts.onlineOverrideUntil } : {}
-  });
-  if (input.paused)
-    return mk(liveLease ? "resting" : "online", "paused", "OwlGate dispatch is paused.", "paused", !1, { includeLease: !0 });
-  if (input.pep && !input.pep.allowed)
-    return mk(liveLease ? "resting" : "online", "pep_blocked", input.pep.reason ?? "PEP rejected automatic delegation.", input.pep.reasonCode ?? "pep_blocked", !1, {
-      includeLease: !0,
-      ...input.pep.reasonParams ? { reasonParams: input.pep.reasonParams } : {}
-    });
-  if (!cfg.enabled)
-    return mk("online", "pep_blocked", "Delegation is disabled in this repository (delegation.enabled = false).", "disabled_in_repo", !1, { includeLease: !0 });
-  if (liveLease)
-    return mk("resting", "lease", `Matched active delegation lease ${liveLease.leaseId} (remaining quota ${remainingBudget}/${liveLease.maxDecisions}).`, "lease_active", (remainingBudget ?? 0) > 0, {
-      includeLease: !0,
-      reasonParams: { leaseId: liveLease.leaseId, remaining: remainingBudget ?? 0, max: liveLease.maxDecisions }
-    });
-  let liveOverride = isOnlineOverrideLive(input.onlineOverride, input.nowMs) ? input.onlineOverride : null;
-  if (liveOverride)
-    return mk("online", "default_online", `Online override active until ${liveOverride.expiresAt}.`, "online_override", !1, {
-      reasonParams: { expiresAt: liveOverride.expiresAt },
-      onlineOverrideUntil: liveOverride.expiresAt
-    });
-  let probe = input.scriptProbe;
-  if (probe?.ok && (probe.state === "resting" || probe.state === "online")) {
-    let resting = probe.state === "resting";
-    return mk(
-      probe.state,
-      resting ? "script_resting" : "script_online",
-      probe.reason ? `Custom script selected ${probe.state}: ${probe.reason}` : `Custom script selected ${probe.state} mode.`,
-      resting ? "script_resting" : "script_online",
-      resting,
-      probe.reason ? { reasonParams: { detail: probe.reason } } : void 0
-    );
-  }
-  if (isWithinQuietWindow(input.nowMs, cfg.quiet_window)) {
-    let qw = cfg.quiet_window;
-    return mk("resting", "quiet_window", `Within default quiet window (${qw.start}-${qw.end} ${qw.timezone}).`, "quiet_window", !0, {
-      reasonParams: { start: qw.start, end: qw.end, timezone: qw.timezone }
-    });
-  }
-  return mk("online", "default_online", "Online; L1 decisions require human confirmation.", "online_default", !1);
-}
-
 // src/kernel/worktree-badge.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var WORKTREE_BADGE_SETTING_KEY = "worktree_badge", WORKTREE_BADGE_LEASE_PREFIX = "worktree_badge_lease:", DEFAULT_WORKTREE_BADGE_CONFIG = {
@@ -10431,1192 +11719,17 @@ function computeRestoredWorktreeDisplay(currentDisplayName, lease) {
 
 // src/apps/plugin/policy-scope-store.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { statSync as statSync9 } from "node:fs";
+import { statSync as statSync10 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join18 } from "node:path";
-
-// src/adapters/fs/policy.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_yaml2 = __toESM(require_dist(), 1);
-import { createHash as createHash4 } from "node:crypto";
-import { existsSync as existsSync8, readFileSync as readFileSync7, statSync as statSync5 } from "node:fs";
-import { homedir as homedir4 } from "node:os";
-import { join as join8, posix, win32 } from "node:path";
-
-// src/kernel/policy.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/model-catalog.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var CATALOG_CLI_MISSING_RE = /\bcliMissing\b|\bcli\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bexecutable\s+(?:is\s+(?:missing|not\s+(?:installed|found))|not\s+(?:installed|found))\b|\bnot\s+installed\b/i;
-function formatSkippedUnavailableNote(skipped) {
-  if (skipped.length === 0) return;
-  let deduped = [], seen = /* @__PURE__ */ new Set();
-  for (let s of skipped) {
-    let key = `${s.agent}/${s.model}`;
-    seen.has(key) || (seen.add(key), deduped.push(s));
-  }
-  return `Skipped unavailable model catalog: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
-}
-function formatCatalogFallbackNote(agent, model, detail) {
-  return `Using cached model catalog for ${agent}/${model} (${detail})`;
-}
-function formatPickNotes(pick) {
-  return [pick.catalogNote, pick.quotaNote].filter(Boolean).join("; ") || void 0;
-}
-
-// src/kernel/review-loop.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_WORKER_LIVENESS_MARGIN_MS = 5 * 6e4;
-function isRunningCaseFresh(timestampIso, nowMs, maxAgeMs) {
-  if (!timestampIso || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMs) || maxAgeMs <= 0) return !1;
-  let ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return !1;
-  let ageMs = nowMs - ts;
-  return ageMs >= -6e4 && ageMs <= maxAgeMs;
-}
-function canInitiateGate(env, opts) {
-  return env.OWLGATE_ACTIVE === "1" ? { allowed: !1, reason: "Recursive gate or skip invocation is forbidden when OWLGATE_ACTIVE=1." } : opts?.isActiveWorkerTerminal === !0 ? {
-    allowed: !1,
-    reason: "Recursive gate or config invocation is forbidden from an active OwlGate worker terminal (ORCA_TERMINAL_HANDLE matches a fresh running round)."
-  } : { allowed: !0 };
-}
-function isWithinSessionRotationBounds(inp) {
-  return !inp.reviewerAlive || inp.round <= 0 || inp.selectedAgent && inp.prevAgent && inp.prevAgent !== inp.selectedAgent || inp.selectedModel && inp.prevModel && inp.prevModel !== inp.selectedModel ? !1 : inp.round < inp.rotateAfterRounds && (inp.totalTokens === null || inp.totalTokens < inp.rotateAfterTokens);
-}
-
-// src/kernel/policy.ts
-var DEFAULT_CROSS_FAMILY_CONFIG = { reviewer: "prefer_cross", oracle: "prefer_cross" }, DEFAULT_REVIEW_CONFIG = {
-  arbitrate_after: 3,
-  max_rounds: 6,
-  rotate_after_rounds: 3,
-  rotate_after_tokens: 4e5,
-  timeout_minutes: 30,
-  max_concurrent_per_agent: 2,
-  generated_paths: []
-};
-var resolveCrossFamilyConfig = (policy) => ({
-  reviewer: policy.cross_family?.reviewer ?? DEFAULT_CROSS_FAMILY_CONFIG.reviewer,
-  oracle: policy.cross_family?.oracle ?? DEFAULT_CROSS_FAMILY_CONFIG.oracle
-}), resolveReviewConfig = (policy) => {
-  let r = policy.review;
-  return {
-    arbitrate_after: r?.arbitrate_after ?? DEFAULT_REVIEW_CONFIG.arbitrate_after,
-    max_rounds: r?.max_rounds ?? DEFAULT_REVIEW_CONFIG.max_rounds,
-    rotate_after_rounds: r?.rotate_after_rounds ?? DEFAULT_REVIEW_CONFIG.rotate_after_rounds,
-    rotate_after_tokens: r?.rotate_after_tokens ?? DEFAULT_REVIEW_CONFIG.rotate_after_tokens,
-    timeout_minutes: r?.timeout_minutes ?? DEFAULT_REVIEW_CONFIG.timeout_minutes,
-    max_concurrent_per_agent: r?.max_concurrent_per_agent ?? DEFAULT_REVIEW_CONFIG.max_concurrent_per_agent,
-    generated_paths: r?.generated_paths ? [...r.generated_paths] : []
-  };
-};
-function inferAuthorFamily(agent, model) {
-  if (model?.trim()) {
-    let fam = inferModelFamily(model);
-    return fam === "unknown" ? null : fam;
-  }
-  let norm = agent?.trim().toLowerCase();
-  return norm === "claude" ? "claude" : norm === "codex" ? "openai" : null;
-}
-var LINE_CMP = {
-  ">": (a, b) => a > b,
-  ">=": (a, b) => a >= b,
-  "<": (a, b) => a < b,
-  "<=": (a, b) => a <= b,
-  "==": (a, b) => a === b
-};
-function evaluateLinesChanged(expr, totalLines) {
-  let m2 = /^(>=|<=|==|>|<)\s*(\d+)$/.exec(expr.trim());
-  return !!(m2 && LINE_CMP[m2[1]]?.(totalLines, Number.parseInt(m2[2], 10)));
-}
-var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "cargo.lock", "go.sum", "gemfile.lock", "poetry.lock", "composer.lock"]), GENERATED_SUFFIXES = [
-  ".bundle.mjs",
-  ".bundle.cjs",
-  ".bundle.js",
-  ".generated.d.ts",
-  ".generated.d.mts",
-  ".generated.ts",
-  ".generated.mts",
-  ".generated.js",
-  ".generated.mjs",
-  ".generated.cjs",
-  ".min.js",
-  ".min.css",
-  ".js.map",
-  ".mjs.map",
-  ".css.map",
-  ".pb.go",
-  "_pb2.py",
-  "_pb2.pyi",
-  ".pb.ts",
-  ".g.dart",
-  ".freezed.dart"
-];
-function isGeneratedArtifactPath(filePath, extraPatterns, glob) {
-  let norm = normalizeRepoPath(filePath), lower = norm.toLowerCase(), base = lower.slice(lower.lastIndexOf("/") + 1);
-  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s)) ? !0 : extraPatterns?.length && glob ? extraPatterns.some((pat) => glob.match(pat, norm)) : !1;
-}
-var totalLinesChanged = (files) => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
-function sourceLinesChanged(files, extraGeneratedPaths, glob) {
-  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob));
-  return totalLinesChanged(nonGen.length > 0 ? nonGen : files);
-}
-function matchesPathOnlySkipRule(policy, input, glob) {
-  if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: !1 };
-  let probe = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null }, lines = totalLinesChanged(input.changedFiles);
-  for (let i = 0; i < policy.rules.length; i += 1) {
-    let rule = policy.rules[i];
-    if ("default" in rule) return { matched: !1 };
-    if (input.hasBinary && rule.when.lines_changed !== void 0) return { matched: !1 };
-    if (matchesCondition(rule.when, probe, lines, glob))
-      return rule.then.action === "skip" && rule.when.paths !== void 0 && rule.when.only === !0 && rule.when.lines_changed === void 0 ? { matched: !0, reason: describeRule(rule, i), ruleIndex: i } : { matched: !1 };
-  }
-  return { matched: !1 };
-}
-function matchesCondition(cond, input, totalLines, glob) {
-  if (cond.risk !== void 0 && input.risk !== cond.risk || cond.event !== void 0 && input.event !== cond.event || cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return !1;
-  if (cond.paths !== void 0) {
-    let matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
-    return cond.only === !0 ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
-  }
-  return !0;
-}
-function describeRule(rule, ruleIndex) {
-  if ("default" in rule) return `Matched default rule #${ruleIndex}`;
-  let parts = [
-    rule.when.risk ? `risk=${rule.when.risk}` : "",
-    rule.when.event ? `event=${rule.when.event}` : "",
-    rule.when.paths ? `paths=${JSON.stringify(rule.when.paths)}${rule.when.only ? "(only)" : ""}` : "",
-    rule.when.lines_changed ? `lines_changed ${rule.when.lines_changed}` : ""
-  ].filter(Boolean);
-  return `Matched rule #${ruleIndex} (${parts.join(", ")})`;
-}
-var normalizeFamily = (v) => {
-  let t = v?.trim().toLowerCase();
-  return t && t !== "unknown" ? t : null;
-};
-function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, opts) {
-  let excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : []).map(normalizeFamily).filter((f) => f !== null), skipped = [], skippedUnavailable = [];
-  for (let c of candidates) {
-    if (c.enabled === !1) continue;
-    let found = available.find((a) => a.agent === c.agent && a.model === c.model), family = found?.family?.trim() ? found.family.trim().toLowerCase() : inferModelFamily(c.model);
-    if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
-    if (!found) {
-      let err = opts.unavailableAgents?.[c.agent.trim().toLowerCase()];
-      err && skippedUnavailable.push({ agent: c.agent, model: c.model, detail: err });
-      continue;
-    }
-    let cls = classifyModelQuota(found.quota, getAgentQuotaThreshold(quotaConfig, c.agent));
-    if (cls.state === "exhausted") {
-      skipped.push({ agent: c.agent, model: c.model, state: "exhausted", detail: cls.detail ?? "quota exhausted" });
-      continue;
-    }
-    if (cls.state === "degraded" && !opts.acceptDegraded && !opts.treatDegradedAsHealthy) {
-      skipped.push({ agent: c.agent, model: c.model, state: "degraded", detail: cls.detail ?? "below quota threshold" });
-      continue;
-    }
-    if (opts.acceptBusy === !1 && opts.busyAgents?.has(c.agent.trim().toLowerCase())) continue;
-    let isDegradedFallback = cls.state === "degraded" && !opts.treatDegradedAsHealthy;
-    return {
-      pick: {
-        agent: c.agent,
-        model: c.model,
-        effort: overrideEffort ?? c.effort ?? defaultEffort,
-        family,
-        crossFamily: excluded.length === 0 ? null : isProvenCrossFamily(excluded[0], family),
-        ...isDegradedFallback ? { quotaFallback: !0 } : {},
-        ...isDegradedFallback && cls.detail ? { quotaNote: `All candidates below quota threshold; falling back to ${c.agent}/${c.model} (${cls.detail})` } : {},
-        ...found.catalogFallbackReason ? { catalogNote: formatCatalogFallbackNote(c.agent, c.model, found.catalogFallbackReason) } : {}
-      },
-      skipped,
-      skippedUnavailable
-    };
-  }
-  return { pick: null, skipped, skippedUnavailable };
-}
-function formatSkippedQuotaNote(skipped) {
-  if (skipped.length === 0) return;
-  let deduped = [], seen = /* @__PURE__ */ new Set();
-  for (let s of skipped) {
-    let k = `${s.agent}/${s.model}`;
-    seen.has(k) || (seen.add(k), deduped.push(s));
-  }
-  return `Skipped due to quota: ${deduped.map((s) => `${s.agent}/${s.model} (${s.detail})`).join(", ")}`;
-}
-function attachSelectionNotes(pick, skipped, skippedUnavailable) {
-  let quotaNote = [formatSkippedQuotaNote(skipped.filter((s) => !(s.agent === pick.agent && s.model === pick.model))), pick.quotaNote].filter(Boolean).join("; "), catalogNote = [formatSkippedUnavailableNote(skippedUnavailable.filter((s) => !(s.agent === pick.agent && s.model === pick.model))), pick.catalogNote].filter(Boolean).join("; ");
-  return { ...pick, ...quotaNote ? { quotaNote } : {}, ...catalogNote ? { catalogNote } : {} };
-}
-function selectCrossFamilyCandidate(inp) {
-  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1, busyAgents, unavailableAgents } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], skippedUnavailableAll = [], hasBusy = !!(busyAgents && busyAgents.size > 0), unavail = unavailableAgents ? { unavailableAgents } : {}, pickHealthy = (ex) => {
-    if (hasBusy) {
-      let idleRes = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail });
-      if (idleRes.pick)
-        return skippedAll.push(...idleRes.skipped), skippedUnavailableAll.push(...idleRes.skippedUnavailable), idleRes.pick;
-    }
-    let res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...unavail });
-    return skippedAll.push(...res.skipped), skippedUnavailableAll.push(...res.skippedUnavailable), res.pick;
-  }, pickDegraded = (ex) => {
-    if (treatDegradedAsHealthy) return null;
-    if (hasBusy) {
-      let idle = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail }).pick;
-      if (idle) return idle;
-    }
-    return scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...unavail }).pick;
-  }, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachSelectionNotes({ ...p, crossFamily }, skippedAll, skippedUnavailableAll), crossFamily, branch }), fail2 = (branch) => ({ ok: !1, branch, skipped: skippedAll, skippedUnavailable: skippedUnavailableAll });
-  if (authorFamily === null) {
-    let p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
-    return p ? ok(p, null, "unknown_author") : fail2("unknown_author");
-  }
-  let pickCross = (fn) => (avoid ? fn([authorFamily, avoid]) : null) ?? fn(authorFamily);
-  switch (mode) {
-    case "any": {
-      let p = pickHealthy(null) ?? pickDegraded(null);
-      return p ? ok(p, isProvenCrossFamily(authorFamily, p.family), "any") : fail2("any");
-    }
-    case "require_cross": {
-      let p = pickCross(pickHealthy) ?? pickCross(pickDegraded);
-      return p ? ok(p, !0, "cross") : fail2("require_cross");
-    }
-    case "prefer_cross": {
-      let hc = pickCross(pickHealthy);
-      if (hc) return ok(hc, !0, "cross");
-      let hs = pickHealthy(null);
-      if (hs) return ok(hs, isProvenCrossFamily(authorFamily, hs.family), "same_fallback");
-      let dc = pickCross(pickDegraded);
-      if (dc) return ok(dc, !0, "cross");
-      let ds = pickDegraded(null);
-      return ds ? ok(ds, isProvenCrossFamily(authorFamily, ds.family), "same_fallback") : fail2("prefer_cross");
-    }
-    default:
-      return assertNever(mode, "unknown CrossFamilyMode");
-  }
-}
-function shouldReuseSession(policy, reviewState, selected) {
-  if (!reviewState) return !1;
-  let cfg = resolveReviewConfig(policy);
-  return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
-}
-function decide(policy, input, glob) {
-  if (input.risk === "L2") {
-    let l2Idx = policy.rules.findIndex((r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human");
-    return {
-      action: "human",
-      ruleIndex: l2Idx,
-      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order"
-    };
-  }
-  let extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
-    let idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
-    return idx >= 0 ? { rule: policy.rules[idx], index: idx } : null;
-  }, eff = matchFirst(rawLines);
-  if ((eff?.rule.then.action ?? "review") === "review" && nonGenLines !== rawLines) {
-    let srcMatch = matchFirst(nonGenLines);
-    (srcMatch === null || srcMatch.rule.then.action === "review") && (eff = srcMatch);
-  }
-  let matchedRule = eff?.rule ?? null, ruleIndex = eff?.index ?? -1, thenAction = matchedRule?.then ?? { action: "review" }, baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "No explicit rule matched; defaulting to review";
-  switch (thenAction.action) {
-    case "skip":
-      return { action: "skip", reason: baseReason, ruleIndex };
-    case "human":
-      return { action: "human", reason: baseReason, ruleIndex };
-    case "review": {
-      let reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy), cands = thenAction.model !== void 0 ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer, noModel = (detail) => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
-      if (thenAction.model !== void 0 && cands.length > 0 && cands.every((c) => c.enabled === !1))
-        return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
-      let authorFamily = normalizeFamily(input.authorFamily), selectReviewer = (treatDegradedAsHealthy) => {
-        let res = selectCrossFamilyCandidate({
-          candidates: cands,
-          available: input.available,
-          mode: reviewerMode,
-          authorFamily,
-          defaultEffort: "high",
-          ...thenAction.effort !== void 0 ? { overrideEffort: thenAction.effort } : {},
-          quotaConfig: quotaCfg,
-          treatDegradedAsHealthy,
-          ...input.busyAgents ? { busyAgents: input.busyAgents } : {},
-          ...input.unavailableAgents ? { unavailableAgents: input.unavailableAgents } : {}
-        });
-        if (!res.ok) {
-          let notes2 = [formatSkippedUnavailableNote(res.skippedUnavailable), formatSkippedQuotaNote(res.skipped)].filter(Boolean).join("; "), suffix = notes2 ? ` (${notes2})` : "";
-          return { ok: !1, detail: `${res.branch === "unknown_author" ? "Author family unknown and no available Reviewer model in candidate list" : res.branch === "require_cross" ? `cross_family.reviewer=require_cross; no available cross-family model (author family: ${authorFamily})` : "No available Reviewer model in candidate list"}${suffix}` };
-        }
-        let p = res.pick, baseDetail = res.branch === "unknown_author" ? `Author family unknown; picked ${p.agent}/${p.model} by candidate order` : res.branch === "any" ? `cross_family.reviewer=any; picked ${p.agent}/${p.model}` : res.branch === "cross" ? `Picked cross-family ${p.agent}/${p.model}` : `No cross-family model available; fell back to same-family ${p.model}`, notes = formatPickNotes(p);
-        return { ok: !0, pick: p, crossFamily: res.crossFamily, detail: notes ? `${baseDetail}; ${notes}` : baseDetail };
-      }, buildReviewDecision = (selected, reuseSession, extraNote) => ({
-        action: "review",
-        role: "reviewer",
-        pick: { ...selected.pick, crossFamily: selected.crossFamily },
-        reuseSession,
-        ruleIndex,
-        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== void 0 ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`
-      }), fresh = selectReviewer(!1), prevAgent = input.reviewState?.agent?.trim() || null, prevModel = input.reviewState?.model?.trim() || null, freshMatchesPrev = !!(fresh.ok && prevAgent && prevModel && fresh.pick.agent === prevAgent && fresh.pick.model === prevModel);
-      if (input.reviewState?.reviewerAlive && prevAgent && prevModel && !freshMatchesPrev) {
-        let nonDegraded = selectReviewer(!0);
-        if (nonDegraded.ok && nonDegraded.pick.agent === prevAgent && nonDegraded.pick.model === prevModel && shouldReuseSession(policy, input.reviewState, nonDegraded.pick))
-          return buildReviewDecision(nonDegraded, !0, "Reusing live session (low quota, not exhausted)");
-      }
-      return fresh.ok ? buildReviewDecision(fresh, shouldReuseSession(policy, input.reviewState, fresh.pick)) : noModel(fresh.detail);
-    }
-    default:
-      return assertNever(thenAction.action, "unknown policy rule action");
-  }
-}
-
-// src/adapters/git/index.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync as execFileSync2, spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync6, readFileSync as readFileSync4, statSync as statSync3 } from "node:fs";
-import { basename as basename2, dirname as dirname3, join as join6, resolve as resolve3 } from "node:path";
-
-// src/adapters/git/worktree.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync as existsSync5, mkdirSync, readdirSync, readFileSync as readFileSync3, realpathSync, statSync as statSync2, writeFileSync } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { basename, dirname as dirname2, join as join5, resolve as resolve2 } from "node:path";
-var EXTERNAL_ORIGIN_RISK_RE = /(?:^\s*\[(?:include|includeIf)\b|^\s*\[remote\s+"?origin"?\s*\]|\b(?:insteadOf|pushInsteadOf)\b)/im;
-var canonicalDiskPath = (p) => {
-  try {
-    return realpathSync.native(p);
-  } catch {
-    return resolve2(p);
-  }
-};
-function normalizeFsPath(p) {
-  let resolved = resolve2(p);
-  try {
-    resolved = realpathSync.native(resolved);
-  } catch {
-  }
-  return process.platform === "win32" ? resolved.replace(/\//g, "\\").toLowerCase() : resolved;
-}
-var isSameFsPath = (a, b) => normalizeFsPath(a) === normalizeFsPath(b);
-function readLinkedGitDirs(repoRoot) {
-  try {
-    let dotGit = join5(repoRoot, ".git");
-    if (!existsSync5(dotGit) || !statSync2(dotGit).isFile()) return null;
-    let m2 = /^gitdir:\s*(.+)$/m.exec(readFileSync3(dotGit, "utf8"));
-    if (!m2?.[1]) return null;
-    let gitDir = resolve2(repoRoot, m2[1].trim()), commonFile = join5(gitDir, "commondir");
-    return { gitDir, commonDir: existsSync5(commonFile) ? resolve2(gitDir, readFileSync3(commonFile, "utf8").trim()) : gitDir };
-  } catch {
-    return null;
-  }
-}
-function resolveGitConfigPath(cwd) {
-  let dotGit = join5(cwd, ".git");
-  if (existsSync5(dotGit)) {
-    let st = statSync2(dotGit), dir = st.isDirectory() ? dotGit : st.isFile() ? readLinkedGitDirs(cwd)?.commonDir : null, cfg = dir ? join5(dir, "config") : null;
-    return cfg && existsSync5(cfg) ? cfg : null;
-  }
-  return existsSync5(join5(cwd, "HEAD")) && existsSync5(join5(cwd, "config")) ? join5(cwd, "config") : null;
-}
-function readRegisteredLinkedWorktreePaths(primaryRoot) {
-  try {
-    let wtDir = join5(primaryRoot, ".git", "worktrees");
-    if (!existsSync5(wtDir) || !statSync2(wtDir).isDirectory()) return [];
-    let out = /* @__PURE__ */ new Set();
-    for (let entry of readdirSync(wtDir)) {
-      let entryDir = join5(wtDir, entry), gitdirFile = join5(entryDir, "gitdir");
-      if (!existsSync5(gitdirFile) || !statSync2(gitdirFile).isFile()) continue;
-      let raw = readFileSync3(gitdirFile, "utf8").trim();
-      if (!raw) continue;
-      let resolvedGit = resolve2(entryDir, raw), wtPath = basename(resolvedGit) === ".git" ? dirname2(resolvedGit) : resolvedGit;
-      out.add(wtPath), existsSync5(wtPath) && out.add(canonicalDiskPath(wtPath));
-    }
-    return [...out];
-  } catch {
-    return [];
-  }
-}
-function stripGitDirName(dirPath, fallback) {
-  let base = basename(dirPath);
-  return base === ".git" ? basename(dirname2(dirPath)) || fallback : base.toLowerCase().endsWith(".git") && base.length > 4 ? base.slice(0, -4) : base || fallback;
-}
-function resolvePrimaryRepoName(repoRoot) {
-  let fallback = basename(repoRoot);
-  try {
-    if (existsSync5(join5(repoRoot, ".git"))) {
-      let linked = readLinkedGitDirs(repoRoot);
-      if (linked) return stripGitDirName(linked.commonDir, fallback);
-    } else return stripGitDirName(repoRoot, fallback);
-  } catch {
-  }
-  return fallback;
-}
-function collectExternalGitConfigCandidates(platform = process.platform, env = process.env) {
-  let candidates = /* @__PURE__ */ new Set(), homes = [env.HOME, env.USERPROFILE].filter((h) => !!h);
-  if (homes.length === 0)
-    try {
-      let hd = homedir3();
-      hd && homes.push(hd);
-    } catch {
-    }
-  for (let h of homes)
-    candidates.add(join5(h, ".gitconfig")), candidates.add(join5(h, ".config", "git", "config"));
-  if (env.XDG_CONFIG_HOME && candidates.add(join5(env.XDG_CONFIG_HOME, "git", "config")), platform !== "win32")
-    return candidates.add("/etc/gitconfig"), candidates.add("/usr/local/etc/gitconfig"), candidates.add("/opt/homebrew/etc/gitconfig"), { paths: [...candidates], indeterminate: !1 };
-  let programData = env.PROGRAMDATA || env.ProgramData || "C:\\ProgramData";
-  candidates.add(join5(programData, "Git", "config"));
-  let pathVal = env.PATH ?? env.Path ?? "", foundGit = !1;
-  for (let rawDir of pathVal.split(";")) {
-    let dir = rawDir.trim().replace(/^"|"$/g, "");
-    if (!dir || !existsSync5(join5(dir, "git.exe"))) continue;
-    foundGit = !0;
-    let baseLower = basename(dir).toLowerCase(), parent = dirname2(dir), parentLower = basename(parent).toLowerCase(), prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname2(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
-    candidates.add(join5(prefix, "etc", "gitconfig")), candidates.add(join5(prefix, "mingw64", "etc", "gitconfig")), candidates.add(join5(prefix, "mingw32", "etc", "gitconfig"));
-    break;
-  }
-  return { paths: [...candidates], indeterminate: !foundGit };
-}
-function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = process.env) {
-  let { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
-  if (indeterminate) return !0;
-  for (let p of paths)
-    if (existsSync5(p))
-      try {
-        if (EXTERNAL_ORIGIN_RISK_RE.test(readFileSync3(p, "utf8"))) return !0;
-      } catch {
-        return !0;
-      }
-  return !1;
-}
-function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
-  if (!remoteUrl) return `local/${fallbackName}`;
-  let cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
-  if (ssh?.[1]) return ssh[1];
-  try {
-    let parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);
-    if (parts.length >= 2) return parts.slice(-2).join("/");
-  } catch {
-  }
-  return `local/${fallbackName}`;
-}
-
-// src/adapters/git/index.ts
-var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, resolveDefaultGitTimeoutMs = () => {
-  let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
-}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => execFileSync2("git", [...args], {
-  cwd,
-  input,
-  encoding: "utf8",
-  maxBuffer: GIT_MAX_BUFFER,
-  timeout: timeoutMs,
-  windowsHide: !0,
-  stdio: [input !== void 0 ? "pipe" : "ignore", "pipe", "pipe"]
-}), tryRunGit = (cwd, args) => {
-  try {
-    return runGit(cwd, args);
-  } catch {
-    return null;
-  }
-};
-function parseNumstatZ(raw) {
-  let tokens = raw.split("\0"), out = [];
-  for (let i = 0; i < tokens.length; i++) {
-    let entry = tokens[i];
-    if (!entry) continue;
-    let parts = entry.split("	");
-    if (parts.length < 3) continue;
-    let added = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0, deleted = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0, pathPart = parts.slice(2).join("	"), path = pathPart === "" ? tokens[i + 2] || tokens[i + 1] : pathPart;
-    pathPart === "" && (i += 2), path && out.push({ path, added, deleted });
-  }
-  return out;
-}
-var hasGitConfigEnv = (includeWorkTree = !1) => {
-  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR || includeWorkTree && process.env.GIT_WORK_TREE || process.env.GIT_CONFIG_GLOBAL || process.env.GIT_CONFIG_SYSTEM || process.env.GIT_CONFIG_NOSYSTEM || process.env.GIT_CONFIG_PARAMETERS || process.env.GIT_CONFIG_COUNT)
-    return !0;
-  for (let k of Object.keys(process.env))
-    if (k.startsWith("GIT_CONFIG_KEY_")) return !0;
-  return !1;
-};
-function packedRefsSha(commonDir, fullRef) {
-  let packedPath = join6(commonDir, "packed-refs");
-  if (!existsSync6(packedPath)) return null;
-  try {
-    let raw = readFileSync4(packedPath, "utf8");
-    for (let line of raw.split(/\r?\n/)) {
-      if (!line || line.startsWith("#") || line.startsWith("^")) continue;
-      let space = line.indexOf(" ");
-      if (space !== -1 && line.slice(space + 1).trim() === fullRef) {
-        let sha = line.slice(0, space).trim();
-        return HEX_SHA_RE.test(sha) ? sha.toLowerCase() : null;
-      }
-    }
-  } catch {
-  }
-  return null;
-}
-var packedRefsHas = (commonDir, fullRef) => packedRefsSha(commonDir, fullRef) !== null;
-function resolveGitDirsFast(cwd) {
-  try {
-    for (let cur = resolve3(cwd); ; ) {
-      if (basename2(cur) === ".git") return null;
-      let dotGit = join6(cur, ".git");
-      if (existsSync6(dotGit)) {
-        let st = statSync3(dotGit);
-        return st.isDirectory() ? isNonBarePrimaryGitDir(dotGit, cur) ? { gitDir: dotGit, commonDir: dotGit } : null : st.isFile() ? readLinkedGitDirs(cur) : null;
-      }
-      if (existsSync6(join6(cur, "HEAD")) && existsSync6(join6(cur, "objects")))
-        return { gitDir: cur, commonDir: cur };
-      let parent = dirname3(cur);
-      if (parent === cur) return null;
-      cur = parent;
-    }
-  } catch {
-    return null;
-  }
-}
-function readHeadInfoFast(cwd) {
-  if (hasGitConfigEnv(!0)) return null;
-  let dirs = resolveGitDirsFast(cwd);
-  if (!dirs) return null;
-  try {
-    let headPath = join6(dirs.gitDir, "HEAD");
-    if (!existsSync6(headPath)) return null;
-    let headRaw = readFileSync4(headPath, "utf8").trim();
-    if (HEX_SHA_RE.test(headRaw)) return { kind: "detached", sha: headRaw.toLowerCase() };
-    if (headRaw.startsWith("ref: refs/heads/")) {
-      let branch = headRaw.slice(16).trim();
-      if (!branch || branch.includes("..") || branch.includes("\\")) return null;
-      let refPath = join6(dirs.commonDir, "refs", "heads", ...branch.split("/")), sha = existsSync6(refPath) && statSync3(refPath).isFile() ? readFileSync4(refPath, "utf8").trim() : !existsSync6(join6(dirs.commonDir, "reftable")) && existsSync6(join6(dirs.commonDir, "refs")) ? packedRefsSha(dirs.commonDir, `refs/heads/${branch}`) : null;
-      if (!sha || !HEX_SHA_RE.test(sha)) return null;
-      let tagPath = join6(dirs.commonDir, "refs", "tags", ...branch.split("/")), hasTagCollision = existsSync6(tagPath) || packedRefsHas(dirs.commonDir, `refs/tags/${branch}`);
-      return { kind: "branch", branch, sha: sha.toLowerCase(), hasTagCollision };
-    }
-  } catch {
-  }
-  return null;
-}
-function readRefShaFast(repoRoot, fullRef) {
-  if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return null;
-  let dirs = resolveGitDirsFast(repoRoot);
-  if (!dirs || existsSync6(join6(dirs.commonDir, "reftable")) || !existsSync6(join6(dirs.commonDir, "refs"))) return null;
-  let loosePath = join6(dirs.commonDir, ...fullRef.split("/"));
-  try {
-    if (existsSync6(loosePath) && statSync3(loosePath).isFile()) {
-      let raw = readFileSync4(loosePath, "utf8").trim();
-      return HEX_SHA_RE.test(raw) ? raw.toLowerCase() : null;
-    }
-  } catch {
-    return null;
-  }
-  return packedRefsSha(dirs.commonDir, fullRef);
-}
-function refDefinitelyAbsentFast(repoRoot, fullRef) {
-  if (hasGitConfigEnv(!0) || !fullRef.startsWith("refs/") || fullRef.includes("..") || fullRef.includes("\\")) return !1;
-  let dirs = resolveGitDirsFast(repoRoot);
-  return !(!dirs || existsSync6(join6(dirs.commonDir, "reftable")) || !existsSync6(join6(dirs.commonDir, "refs")) || existsSync6(join6(dirs.commonDir, ...fullRef.split("/"))) || packedRefsHas(dirs.commonDir, fullRef));
-}
-function resolveHeadSha(cwd) {
-  return readHeadInfoFast(cwd)?.sha ?? runGit(cwd, ["rev-parse", "HEAD"]);
-}
-function resolveCurrentBranch(cwd) {
-  let info = readHeadInfoFast(cwd);
-  return info?.kind === "detached" ? "HEAD" : info?.kind === "branch" && !info.hasTagCollision ? info.branch : runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-}
-function readGitConfigSection(configPath, sectionRe, abortRe, firstWins = !1) {
-  let raw = readFileSync4(configPath, "utf8");
-  if (INCLUDE_RE.test(raw) || abortRe && abortRe.test(raw)) return null;
-  let active = !1, entries = /* @__PURE__ */ new Map();
-  for (let line of raw.split(/\r?\n/)) {
-    let t = line.trim();
-    if (!t || t.startsWith("#") || t.startsWith(";")) continue;
-    if (t.startsWith("[")) {
-      active = sectionRe.test(t);
-      continue;
-    }
-    if (!active) continue;
-    let eq = t.indexOf("=");
-    if (eq === -1) continue;
-    let key = t.slice(0, eq).trim().toLowerCase(), val = t.slice(eq + 1).trim();
-    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) {
-      if (val.includes("\\")) return null;
-      val = val.slice(1, -1);
-    } else val = val.replace(/\s+[#;].*$/, "").trim();
-    firstWins && (!val || entries.has(key)) || entries.set(key, val);
-  }
-  return entries;
-}
-function isNonBarePrimaryGitDir(dotGitDir, primaryDir) {
-  try {
-    if (!existsSync6(dotGitDir) || !statSync3(dotGitDir).isDirectory() || !existsSync6(join6(dotGitDir, "HEAD"))) return !1;
-    let cfgPath = join6(dotGitDir, "config");
-    if (!hasGitConfigEnv(!0) && existsSync6(cfgPath)) {
-      let core = readGitConfigSection(cfgPath, /^\[core\]$/i);
-      if (core) {
-        let bareRaw = core.get("bare")?.toLowerCase(), bare = /^(?:true|yes|on|1)$/.test(bareRaw ?? "") ? !0 : /^(?:false|no|off|0)$/.test(bareRaw ?? "") ? !1 : null;
-        if (bare === !0) return !1;
-        let wt = core.get("worktree");
-        if (wt !== void 0 && !isSameFsPath(resolve3(dotGitDir, wt), primaryDir)) return !1;
-        if (bare === !1) return !0;
-      }
-    }
-    return runGit(primaryDir, ["rev-parse", "--is-bare-repository"]).toLowerCase() === "false" && isSameFsPath(runGit(primaryDir, ["rev-parse", "--show-toplevel"]), primaryDir);
-  } catch {
-    return !1;
-  }
-}
-function resolveRepoRoot(cwd) {
-  if (!process.env.GIT_DIR && !process.env.GIT_WORK_TREE)
-    for (let cur = resolve3(cwd); basename2(cur) !== ".git"; ) {
-      let dotGit = join6(cur, ".git");
-      if (existsSync6(dotGit)) {
-        try {
-          if (statSync3(dotGit).isDirectory() && !isNonBarePrimaryGitDir(dotGit, cur)) break;
-        } catch {
-          break;
-        }
-        return cur;
-      }
-      if (existsSync6(join6(cur, "HEAD")) && existsSync6(join6(cur, "objects"))) break;
-      let parent = dirname3(cur);
-      if (parent === cur) break;
-      cur = parent;
-    }
-  return runGit(cwd, ["rev-parse", "--show-toplevel"]);
-}
-function detectDefaultBranch(refs) {
-  let originHead = refs.get("refs/remotes/origin/HEAD"), prefix = "refs/remotes/origin/";
-  if (originHead?.startsWith(prefix) && originHead.length > prefix.length) return originHead.slice(prefix.length);
-  for (let root of ["refs/heads/", prefix])
-    for (let name of ["main", "master"]) if (refs.has(root + name)) return name;
-  return null;
-}
-function resolveDefaultBranch(cwd, fallbackBranch) {
-  let raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
-  if (raw !== null) {
-    let refs = /* @__PURE__ */ new Map();
-    for (let line of raw.split(/\r?\n/)) {
-      let [refname, symref = ""] = line.split("	");
-      refname && refs.set(refname, symref);
-    }
-    let detected = detectDefaultBranch(refs);
-    if (detected) return detected;
-  }
-  return fallbackBranch || tryRunGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) || "main";
-}
-function resolveDefaultBranchAndTarget(cwd, fallbackBranch) {
-  let raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)	%(symref)	%(objectname)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
-  if (raw !== null) {
-    let symrefs = /* @__PURE__ */ new Map(), oids = /* @__PURE__ */ new Map();
-    for (let line of raw.split(/\r?\n/)) {
-      let [refname, symref = "", oid = ""] = line.split("	");
-      refname && (symrefs.set(refname, symref), oid && oids.set(refname, oid));
-    }
-    let defaultBranch2 = detectDefaultBranch(symrefs), source = defaultBranch2 ? {} : { fallback: !0 };
-    if (defaultBranch2 || (defaultBranch2 = fallbackBranch || (() => {
-      try {
-        return resolveCurrentBranch(cwd);
-      } catch {
-        return null;
-      }
-    })() || "main"), defaultBranch2 === "main" || defaultBranch2 === "master") {
-      let localSha = oids.get(`refs/heads/${defaultBranch2}`) ?? null, remoteSha = oids.get(`refs/remotes/origin/${defaultBranch2}`) ?? null;
-      return localSha && remoteSha ? { ...source, defaultBranch: defaultBranch2, targetRef: pickPreferredLocalOrRemote(cwd, localSha, remoteSha, defaultBranch2, `origin/${defaultBranch2}`) } : { ...source, defaultBranch: defaultBranch2, targetRef: remoteSha ? `origin/${defaultBranch2}` : defaultBranch2 };
-    }
-    return { ...source, defaultBranch: defaultBranch2, targetRef: resolveDefaultTargetRef(cwd, defaultBranch2) };
-  }
-  let defaultBranch = fallbackBranch || (() => {
-    try {
-      return resolveCurrentBranch(cwd);
-    } catch {
-      return null;
-    }
-  })() || "main";
-  return { fallback: !0, defaultBranch, targetRef: resolveDefaultTargetRef(cwd, defaultBranch) };
-}
-function resolvePrimaryRepoRoot(repoRoot) {
-  try {
-    let linked = readLinkedGitDirs(repoRoot);
-    if (!linked || linked.gitDir === linked.commonDir || basename2(linked.commonDir) !== ".git") return null;
-    let primary = dirname3(linked.commonDir), norm = (p) => process.platform === "win32" ? resolve3(p).toLowerCase() : resolve3(p);
-    return norm(primary) === norm(repoRoot) ? null : isNonBarePrimaryGitDir(join6(primary, ".git"), primary) ? primary : null;
-  } catch {
-    return null;
-  }
-}
-function inspectCheckoutRoots(checkoutPath) {
-  try {
-    let trimmed = checkoutPath.trim();
-    if (!trimmed || process.platform === "darwin" && (trimmed === "/home" || trimmed.startsWith("/home/")))
-      return { linkedPrimary: null, effectivePrimary: null };
-    let dotGit = join6(trimmed, ".git"), st = statSync3(dotGit, { throwIfNoEntry: !1 });
-    if (!st) return { linkedPrimary: null, effectivePrimary: null };
-    if (st.isFile()) {
-      let prim = resolvePrimaryRepoRoot(trimmed);
-      return { linkedPrimary: prim, effectivePrimary: prim ? canonicalDiskPath(prim) : null };
-    }
-    return st.isDirectory() && isNonBarePrimaryGitDir(dotGit, trimmed) ? { linkedPrimary: null, effectivePrimary: canonicalDiskPath(trimmed) } : { linkedPrimary: null, effectivePrimary: null };
-  } catch {
-    return { linkedPrimary: null, effectivePrimary: null };
-  }
-}
-function resolveEffectivePrimaryRoot(checkoutPath) {
-  return inspectCheckoutRoots(checkoutPath).effectivePrimary;
-}
-function resolveOriginUrl(cwd) {
-  if (!hasGitConfigEnv() && !hasExternalOriginOrUrlRewriteConfig())
-    try {
-      let dirs = resolveGitDirsFast(cwd), cfg = dirs ? join6(dirs.commonDir, "config") : resolveGitConfigPath(cwd), section = !!!(dirs && existsSync6(join6(dirs.gitDir, "config.worktree"))) && cfg && existsSync6(cfg) ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, !0) : null;
-      if (section !== null) {
-        let url = section.get("url");
-        if (url !== void 0) return url;
-        if (dirs && !existsSync6(join6(dirs.commonDir, "remotes", "origin")) && !existsSync6(join6(dirs.commonDir, "branches", "origin")))
-          return null;
-      }
-    } catch {
-    }
-  return tryRunGit(cwd, ["remote", "get-url", "origin"]);
-}
-var isCommitAncestor = (repoRoot, ancestorRef, descendantRef) => tryRunGit(repoRoot, ["merge-base", "--is-ancestor", ancestorRef, descendantRef]) !== null;
-function localBranchExists(repoRoot, branch) {
-  if (!branch || branch === "HEAD") return !1;
-  if (!hasGitConfigEnv(!0) && !branch.includes("..") && !branch.includes("\\")) {
-    let dirs = resolveGitDirsFast(repoRoot);
-    if (dirs) {
-      let refPath = join6(dirs.commonDir, "refs", "heads", ...branch.split("/"));
-      try {
-        if (existsSync6(refPath) && statSync3(refPath).isFile() && HEX_SHA_RE.test(readFileSync4(refPath, "utf8").trim()))
-          return !0;
-      } catch {
-      }
-      if (!existsSync6(join6(dirs.commonDir, "reftable")) && existsSync6(join6(dirs.commonDir, "refs")))
-        return packedRefsHas(dirs.commonDir, `refs/heads/${branch}`);
-    }
-  }
-  let res = spawnSync3("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
-    cwd: repoRoot,
-    timeout: DEFAULT_GIT_TIMEOUT_MS,
-    windowsHide: !0,
-    stdio: "ignore"
-  });
-  return !res.error && res.status === 0;
-}
-var tryGetCommitMergeBase = (repoRoot, commitA, commitB) => tryRunGit(repoRoot, ["merge-base", commitA, commitB]);
-function runMergeTreeWriteTree(repoRoot, branch1, branch2, options) {
-  let prefix = options?.conflictStyle === "diff3" ? ["-c", "merge.conflictStyle=diff3"] : [], res = spawnSync3("git", [...prefix, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", branch1, branch2], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    maxBuffer: GIT_MAX_BUFFER,
-    timeout: MERGE_TREE_TIMEOUT_MS,
-    windowsHide: !0,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (res.error || res.status !== 0 && res.status !== 1) return { ok: !1 };
-  let tokens = (typeof res.stdout == "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
-  return /^[0-9a-f]{40,64}$/i.test(treeOid) ? { ok: !0, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] } : { ok: !1 };
-}
-function readGitBlobTextAtRef(repoRoot, ref, repoRelPath) {
-  let res = spawnSync3("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
-    cwd: repoRoot,
-    maxBuffer: GIT_MAX_BUFFER,
-    timeout: resolveDefaultGitTimeoutMs(),
-    windowsHide: !0,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  return res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout) || res.stdout.includes(0) ? null : res.stdout.toString("utf8");
-}
-var pickPreferredLocalOrRemote = (repoRoot, localSha, remoteSha, localVal, remoteVal) => localSha === remoteSha ? localVal : isCommitAncestor(repoRoot, localSha, remoteSha) ? remoteVal : isCommitAncestor(repoRoot, remoteSha, localSha) ? localVal : remoteVal;
-function resolveDefaultTargetRef(repoRoot, targetRef) {
-  if (targetRef.includes("/")) return targetRef;
-  let localRef = `refs/heads/${targetRef}`, remoteRef = `refs/remotes/origin/${targetRef}`, shortRemoteRef = `origin/${targetRef}`, localSha = null, remoteSha = null, raw = tryRunGit(repoRoot, ["for-each-ref", "--format=%(refname)	%(objectname)", localRef, remoteRef]);
-  if (raw) for (let line of raw.split(/\r?\n/)) {
-    let [r, s] = line.split("	");
-    r === localRef && s && (localSha = s), r === remoteRef && s && (remoteSha = s);
-  }
-  return !localSha && !remoteSha && (localSha = tryRunGit(repoRoot, ["rev-parse", "--verify", `${targetRef}^{commit}`])), localSha && remoteSha ? pickPreferredLocalOrRemote(repoRoot, localSha, remoteSha, targetRef, shortRemoteRef) : remoteSha ? shortRemoteRef : targetRef;
-}
-function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
-  if (targetRef.includes("/")) {
-    let mb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]);
-    if (mb) return mb;
-    throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef}; fetch the default branch first.`);
-  }
-  let remoteRef = `refs/remotes/origin/${targetRef}`, localSha = readRefShaFast(repoRoot, `refs/heads/${targetRef}`), remoteSha = localSha ? readRefShaFast(repoRoot, remoteRef) : null, dirs = localSha && localSha === remoteSha ? resolveGitDirsFast(repoRoot) : null, sameLocalAndRemote = !!(dirs && !existsSync6(join6(dirs.gitDir, targetRef)) && !existsSync6(join6(dirs.commonDir, targetRef)) && refDefinitelyAbsentFast(repoRoot, `refs/tags/${targetRef}`)), localMb = tryRunGit(repoRoot, ["merge-base", targetRef, headRef]), remoteMb = sameLocalAndRemote || refDefinitelyAbsentFast(repoRoot, remoteRef) ? null : tryRunGit(repoRoot, ["merge-base", remoteRef, headRef]);
-  if (localMb && remoteMb) return pickPreferredLocalOrRemote(repoRoot, localMb, remoteMb, localMb, remoteMb);
-  if (remoteMb || localMb) return remoteMb ?? localMb;
-  throw new Error(`Cannot find the merge-base of ${headRef} with ${targetRef} or ${remoteRef}; fetch the default branch first.`);
-}
-
-// src/adapters/fs/l2-rules.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml = __toESM(require_dist(), 1);
-import { readFileSync as readFileSync5, statSync as statSync4 } from "node:fs";
-var MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64, COMPILED_GLOB_CACHE = /* @__PURE__ */ new Map(), L2_FILE_CACHE = /* @__PURE__ */ new Map();
-function compileGlob(pattern) {
-  let fn = COMPILED_GLOB_CACHE.get(pattern);
-  return fn || (fn = (0, import_picomatch.default)(pattern, { dot: !0, posixSlashes: !0 }), COMPILED_GLOB_CACHE.size >= MAX_COMPILED_GLOBS && COMPILED_GLOB_CACHE.delete(COMPILED_GLOB_CACHE.keys().next().value), COMPILED_GLOB_CACHE.set(pattern, fn)), fn;
-}
-var PicomatchGlobMatcher = class {
-  match(pattern, path) {
-    return compileGlob(pattern)(path);
-  }
-}, cloneL2RuleSet = (r) => ({ version: 1, path_globs: [...r.path_globs], command_patterns: [...r.command_patterns], change_types: [...r.change_types] }), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
-function parseL2RulesYaml(raw, sourceLabel) {
-  let parsed = (0, import_yaml.parse)(raw);
-  if (typeof parsed != "object" || parsed === null || parsed.version !== 1)
-    throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
-  let rules = parsed;
-  if (!Array.isArray(rules.path_globs) || !Array.isArray(rules.command_patterns) || !Array.isArray(rules.change_types))
-    throw new Error(`L2 rules file missing required sections: ${sourceLabel}`);
-  let check = (section, entries, key, extra) => {
-    for (let rawEntry of entries) {
-      let e = rawEntry;
-      if (!e || typeof e != "object" || !nonEmptyStr(e.id) || !nonEmptyStr(e[key]) || typeof e.reason != "string")
-        throw new Error(`Invalid ${section} entry in L2 rules: ${sourceLabel}`);
-      extra(e[key]), Object.freeze(e);
-    }
-  };
-  return check("path_globs", rules.path_globs, "pattern", (p) => {
-    compileGlob(p);
-  }), check("command_patterns", rules.command_patterns, "regex", (r) => new RegExp(r, "i")), check("change_types", rules.change_types, "type", (t) => {
-    if (!VALID_TYPES.has(t)) throw new Error(`Invalid change_types entry in L2 rules: ${sourceLabel}`);
-  }), cloneL2RuleSet(rules);
-}
-function loadL2RulesFromYaml(filePath) {
-  let st = statSync4(filePath), cached = L2_FILE_CACHE.get(filePath);
-  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cloneL2RuleSet(cached.rules);
-  let rules = parseL2RulesYaml(readFileSync5(filePath, "utf8"), filePath);
-  return L2_FILE_CACHE.size >= MAX_L2_FILE_CACHE && L2_FILE_CACHE.delete(L2_FILE_CACHE.keys().next().value), L2_FILE_CACHE.set(filePath, { size: st.size, mtimeMs: st.mtimeMs, rules }), cloneL2RuleSet(rules);
-}
-
-// src/adapters/fs/package-asset.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync7, readFileSync as readFileSync6 } from "node:fs";
-import { dirname as dirname4, join as join7, resolve as resolve4 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
-var CURRENT_FILE = fileURLToPath2(import.meta.url), CURRENT_DIR = dirname4(CURRENT_FILE), PACKAGE_ROOT = CURRENT_FILE.endsWith(".ts") ? resolve4(CURRENT_DIR, "..", "..", "..") : resolve4(CURRENT_DIR, ".."), BUILTIN_RUBRIC_ASSET_REL_PATHS = [
-  "policy/rubrics/reviewer-lean-diff.md",
-  "policy/rubrics/reviewer-new-comments.md",
-  "policy/rubrics/oracle-plan-sharpen.md",
-  "policy/rubrics/oracle-decide-premortem.md"
-], PACKAGED_ASSET_REL_PATHS = [
-  "policy/default.yaml",
-  "policy/l2-rules.yaml",
-  "prompts/reviewer.md",
-  "prompts/oracle-plan.md",
-  "prompts/oracle-decide.md",
-  "prompts/oracle-arbitrate.md",
-  ...BUILTIN_RUBRIC_ASSET_REL_PATHS
-];
-function resolvePackagedAsset(...segments) {
-  let candidate = join7(PACKAGE_ROOT, ...segments);
-  return existsSync7(candidate) ? candidate : null;
-}
-var cachedDiskAssets = null;
-function getEmbeddedPackagedAssets() {
-  if (typeof define_OWLGATE_EMBEDDED_ASSETS_default < "u" && define_OWLGATE_EMBEDDED_ASSETS_default)
-    return define_OWLGATE_EMBEDDED_ASSETS_default;
-  if (cachedDiskAssets) return cachedDiskAssets;
-  let assets = {};
-  for (let rel of PACKAGED_ASSET_REL_PATHS) {
-    let abs = join7(PACKAGE_ROOT, ...rel.split("/"));
-    existsSync7(abs) && (assets[rel] = readFileSync6(abs, "utf8"));
-  }
-  return cachedDiskAssets = Object.freeze(assets);
-}
-
-// src/adapters/fs/policy.ts
-var POLICY_REL_PATH = ".owlgate/policy.yaml", EMBEDDED_DEFAULT_POLICY_PATH = "<embedded:policy/default.yaml>", REVIEW_SCALAR_KEYS = ["arbitrate_after", "max_rounds", "rotate_after_rounds", "rotate_after_tokens", "timeout_minutes", "max_concurrent_per_agent"], ORACLE_SCALAR_KEYS = ["plan_max_rounds"], DELEGATION_KEYS = ["enabled", "quiet_window", "script", "default_lease_ttl", "max_decisions_per_lease", "allowed_paths"], isValidFamily = (v) => v === "prefer_cross" || v === "require_cross" || v === "any", formatIssues = (issues) => issues.map((i) => `${i.path}: ${i.message}`).join("; "), formatPolicyValidationError = (prefix, filePath, issues) => `${prefix} ${filePath}: ${formatIssues(issues)}`, resolveEffectiveRepoPolicyRoot = (repoRoot) => existsSync8(join8(repoRoot, POLICY_REL_PATH)) ? repoRoot : resolvePrimaryRepoRoot(repoRoot) ?? repoRoot, resolveEffectiveRepoPolicyPath = (repoRoot) => join8(resolveEffectiveRepoPolicyRoot(repoRoot), POLICY_REL_PATH), getEmbeddedDefaultPolicyRaw = () => getEmbeddedPackagedAssets()["policy/default.yaml"] ?? null;
-function resolveGlobalPolicyPath(env, platform = process.platform) {
-  let active = env ?? process.env, override = active.OWLGATE_GLOBAL_POLICY_PATH?.trim();
-  if (override) return override;
-  let isWin = platform === "win32", pathMod = isWin ? win32 : posix, baseEnv = active[isWin ? "APPDATA" : "XDG_CONFIG_HOME"]?.trim();
-  if (baseEnv && pathMod.isAbsolute(baseEnv)) return pathMod.join(baseEnv, "owlgate", "policy.yaml");
-  let home = active[isWin ? "USERPROFILE" : "HOME"]?.trim() || (env === void 0 ? homedir4() : "");
-  return !home || !pathMod.isAbsolute(home) ? null : isWin ? win32.join(home, "AppData", "Roaming", "owlgate", "policy.yaml") : posix.join(home, ".config", "owlgate", "policy.yaml");
-}
-function isOwlgateDevCheckout(repoRoot) {
-  let pkgPath = join8(repoRoot, "package.json");
-  if (!existsSync8(pkgPath)) return !1;
-  try {
-    return JSON.parse(readFileSync7(pkgPath, "utf8")).name === "owlgate";
-  } catch {
-    return !1;
-  }
-}
-function resolveDefaultPolicyPath(repoRoot) {
-  if (isOwlgateDevCheckout(repoRoot)) {
-    let p = join8(repoRoot, "policy", "default.yaml");
-    if (existsSync8(p)) return p;
-  }
-  return resolvePackagedAsset("policy", "default.yaml");
-}
-var failLoad = (source, path, error, issues) => ({ ok: !1, source, path, error, issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message })) });
-function parseYamlRaw(raw, filePath, source) {
-  try {
-    return { ok: !0, parsed: (0, import_yaml2.parse)(raw) };
-  } catch (err) {
-    let msg = err instanceof Error ? err.message : String(err);
-    return { ok: !1, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
-  }
-}
-function readYaml(filePath, source) {
-  let buf;
-  try {
-    buf = readFileSync7(filePath);
-  } catch (err) {
-    let msg = err instanceof Error ? err.message : String(err);
-    return { ok: !1, err: failLoad(source, filePath, `Failed to read policy file ${filePath}: ${msg}`, [{ path: "/", keyword: "io", message: msg }]) };
-  }
-  let parsed = parseYamlRaw(buf.toString("utf8"), filePath, source);
-  return parsed.ok ? { ok: !0, parsed: parsed.parsed, sha256: createHash4("sha256").update(buf).digest("hex") } : parsed;
-}
-var validateParsedOverlay = (parsed, sha256, filePath, source) => {
-  let checked = validateOwlGatePolicyOverlay2(parsed);
-  if (!checked.ok) return { ok: !1, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
-  if (source === "repo") {
-    let forbidden = findForbiddenRepoDelegationKeys(checked.value);
-    if (forbidden.length > 0) {
-      let issues = forbidden.map((k) => ({ path: `/${k.replace(/\./g, "/")}`, keyword: "scope", message: `${k} is global-only and cannot be configured in repo policy` }));
-      return { ok: !1, err: failLoad(source, filePath, `Invalid repo policy ${filePath}: personal delegation keys (${forbidden.join(", ")}) must be configured in global policy only.`, issues) };
-    }
-  }
-  let qw = checked.value.delegation?.quiet_window;
-  if (qw && !isValidIanaTimezone(qw.timezone)) {
-    let issues = [{ path: "/delegation/quiet_window/timezone", keyword: "timezone", message: `invalid IANA timezone "${qw.timezone}"` }];
-    return { ok: !1, err: failLoad(source, filePath, `Invalid policy config in ${filePath}: invalid IANA timezone "${qw.timezone}".`, issues) };
-  }
-  return { ok: !0, overlay: checked.value, sha256 };
-}, parseOverlayRaw = (raw, filePath, source) => {
-  let y = parseYamlRaw(raw, filePath, source);
-  return y.ok ? validateParsedOverlay(y.parsed, createHash4("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
-};
-function parsePolicyOverlayFile(filePath, source) {
-  let y = readYaml(filePath, source);
-  return y.ok ? validateParsedOverlay(y.parsed, y.sha256, filePath, source) : y;
-}
-function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
-  let layerCf = isPlainObject(layer.cross_family) ? layer.cross_family : void 0, cf = isPlainObject(acc.cross_family) ? { ...acc.cross_family } : { reviewer: "prefer_cross", oracle: "prefer_cross" };
-  for (let k of ["reviewer", "oracle"]) isValidFamily(layerCf?.[k]) && (cf[k] = layerCf[k], fieldSources[`cross_family.${k}`] = source);
-  acc.cross_family = cf;
-  for (let [section, keys, keepEmpty] of [["review", REVIEW_SCALAR_KEYS, !0], ["oracle", ORACLE_SCALAR_KEYS, !1]]) {
-    if (!isPlainObject(layer[section])) continue;
-    let dst = isPlainObject(acc[section]) ? { ...acc[section] } : {};
-    for (let k of keys) layer[section][k] !== void 0 && (dst[k] = layer[section][k], fieldSources[`${section}.${k}`] = source);
-    section === "review" && Array.isArray(layer[section].generated_paths) && (dst.generated_paths = structuredClone(layer[section].generated_paths), fieldSources["review.generated_paths"] = source), (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
-  }
-  if (isPlainObject(layer.roles)) {
-    let roles = isPlainObject(acc.roles) ? { ...acc.roles } : {};
-    for (let rk of ["oracle", "reviewer"]) Array.isArray(layer.roles[rk]) && (roles[rk] = structuredClone(layer.roles[rk]), fieldSources[`roles.${rk}`] = source);
-    acc.roles = roles;
-  }
-  if (isPlainObject(layer.quota) && isPlainObject(layer.quota.agents)) {
-    let prevQuota = isPlainObject(acc.quota) ? { ...acc.quota } : {}, prevAgents = isPlainObject(prevQuota.agents) ? { ...prevQuota.agents } : {};
-    for (let [rawAgent, rawRule] of Object.entries(layer.quota.agents)) {
-      if (!isPlainObject(rawRule)) continue;
-      let agentKey = rawAgent.trim().toLowerCase();
-      if (!agentKey) continue;
-      let nextRule = {};
-      typeof rawRule.session == "number" && (nextRule.session = rawRule.session), typeof rawRule.weekly == "number" && (nextRule.weekly = rawRule.weekly), prevAgents[agentKey] = nextRule, fieldSources[`quota.agents.${agentKey}`] = source;
-    }
-    Object.keys(prevAgents).length > 0 && (acc.quota = { agents: prevAgents });
-  }
-  if (isPlainObject(layer.delegation)) {
-    let prevDel = isPlainObject(acc.delegation) ? { ...acc.delegation } : {};
-    for (let k of DELEGATION_KEYS)
-      layer.delegation[k] !== void 0 && (layer.delegation[k] === null ? delete prevDel[k] : prevDel[k] = structuredClone(layer.delegation[k]), fieldSources[`delegation.${k}`] = source);
-    Object.keys(prevDel).length > 0 ? acc.delegation = prevDel : delete acc.delegation;
-  }
-  if (isPlainObject(layer.rubrics)) {
-    let prevRub = isPlainObject(acc.rubrics) ? { ...acc.rubrics } : {};
-    if (typeof layer.rubrics.max_tokens_per_stage == "number" && (prevRub.max_tokens_per_stage = layer.rubrics.max_tokens_per_stage, fieldSources["rubrics.max_tokens_per_stage"] = source), isPlainObject(layer.rubrics.items)) {
-      let prevItems = isPlainObject(prevRub.items) ? { ...prevRub.items } : {};
-      for (let [id, rawEntry] of Object.entries(layer.rubrics.items)) {
-        if (!isPlainObject(rawEntry)) continue;
-        let cur = isPlainObject(prevItems[id]) ? { ...prevItems[id] } : {};
-        typeof rawEntry.enforcement == "string" && (cur.enforcement = rawEntry.enforcement), Array.isArray(rawEntry.paths) && (cur.paths = structuredClone(rawEntry.paths)), prevItems[id] = cur, fieldSources[`rubrics.items.${id}`] = source;
-      }
-      Object.keys(prevItems).length > 0 && (prevRub.items = prevItems);
-    }
-    Object.keys(prevRub).length > 0 && (acc.rubrics = prevRub);
-  }
-  Array.isArray(layer.rules) && (acc.rules = structuredClone(layer.rules), fieldSources.rules = source);
-}
-var DEFAULT_POLICY_CACHE = /* @__PURE__ */ new Map(), cachedEmbeddedDefaultPolicy = null, cachedBaselineL2 = null;
-function loadPolicy(repoRoot, options) {
-  let defaultPath, base = null, defYaml = null, cacheSt = null;
-  if (options?.defaultPolicyOverride)
-    defaultPath = options.defaultPolicyOverride.path, defYaml = parseYamlRaw(options.defaultPolicyOverride.raw, defaultPath, "default");
-  else {
-    let resolvedDefault = resolveDefaultPolicyPath(repoRoot);
-    if (resolvedDefault) {
-      defaultPath = resolvedDefault;
-      try {
-        cacheSt = statSync5(defaultPath);
-      } catch {
-      }
-      let hit = cacheSt ? DEFAULT_POLICY_CACHE.get(defaultPath) : void 0;
-      cacheSt && hit && hit.size === cacheSt.size && hit.mtimeMs === cacheSt.mtimeMs ? base = hit.policy : defYaml = readYaml(defaultPath, "default");
-    } else {
-      let embedded = getEmbeddedDefaultPolicyRaw();
-      if (embedded === null) return failLoad("default", join8(repoRoot, "policy", "default.yaml"), "Built-in default policy not found (expected policy/default.yaml).", [{ path: "/", keyword: "missing", message: "default policy file not found" }]);
-      defaultPath = EMBEDDED_DEFAULT_POLICY_PATH, cachedEmbeddedDefaultPolicy ? base = cachedEmbeddedDefaultPolicy : defYaml = parseYamlRaw(embedded, defaultPath, "default");
-    }
-  }
-  if (!base) {
-    if (!defYaml.ok) return defYaml.err;
-    let defChecked = validateOwlGatePolicy2(defYaml.parsed);
-    if (!defChecked.ok) return failLoad("default", defaultPath, formatPolicyValidationError("Invalid policy config in", defaultPath, defChecked.issues), defChecked.issues);
-    base = Object.freeze(defChecked.value), defaultPath === EMBEDDED_DEFAULT_POLICY_PATH ? cachedEmbeddedDefaultPolicy = base : cacheSt && (DEFAULT_POLICY_CACHE.size >= 32 && DEFAULT_POLICY_CACHE.clear(), DEFAULT_POLICY_CACHE.set(defaultPath, { size: cacheSt.size, mtimeMs: cacheSt.mtimeMs, policy: base }));
-  }
-  let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS);
-  Array.isArray(base.review?.generated_paths) && (rev.generated_paths = structuredClone(base.review.generated_paths));
-  let ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
-    version: 1,
-    cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
-    roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
-    ...Object.keys(rev).length > 0 ? { review: rev } : {},
-    ...Object.keys(ora).length > 0 ? { oracle: ora } : {},
-    ...base.quota?.agents && Object.keys(base.quota.agents).length > 0 ? { quota: structuredClone(base.quota) } : {},
-    ...baseDelegation && Object.keys(baseDelegation).length > 0 ? { delegation: baseDelegation } : {},
-    ...base.rubrics && (base.rubrics.max_tokens_per_stage !== void 0 || base.rubrics.items && Object.keys(base.rubrics.items).length > 0) ? { rubrics: structuredClone(base.rubrics) } : {},
-    rules: structuredClone(base.rules)
-  }, fieldSources = {
-    "cross_family.reviewer": "default",
-    "cross_family.oracle": "default",
-    "roles.oracle": "default",
-    "roles.reviewer": "default",
-    rules: "default",
-    ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
-    ...Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" } : {},
-    ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
-    ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
-    ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
-    ...base.rubrics?.max_tokens_per_stage !== void 0 ? { "rubrics.max_tokens_per_stage": "default" } : {},
-    ...Object.fromEntries(Object.keys(base.rubrics?.items ?? {}).map((k) => [`rubrics.items.${k}`, "default"]))
-  }, warnings = [], globalRelaxations = [], layers = {}, globalHash = null, repoHash = null, topSource = "default", topPath = defaultPath, policyBeforeRepo = base, globalPath = options?.ignoreGlobal ? null : options?.globalPolicyPath !== void 0 ? options.globalPolicyPath : resolveGlobalPolicyPath(options?.env, options?.platform);
-  if (globalPath && existsSync8(globalPath)) {
-    let gParsed = parsePolicyOverlayFile(globalPath, "global");
-    if (!gParsed.ok) return gParsed.err;
-    globalHash = gParsed.sha256, applyPolicyOverlayLayer(acc, fieldSources, gParsed.overlay, "global");
-    let afterGlobal = validateOwlGatePolicy2(acc);
-    if (!afterGlobal.ok) return failLoad("global", globalPath, `Invalid merged policy after global layer ${globalPath}: ${formatIssues(afterGlobal.issues)}`, afterGlobal.issues);
-    if (gParsed.overlay.rules !== void 0 && !hasL2HumanGuardRule(afterGlobal.value))
-      return failLoad("global", globalPath, `Global policy ${globalPath} cannot remove the L2 human escalation rule (INV-18).`, [{ path: "/rules", keyword: "gate_relaxation", message: "global rules must keep { when: { risk: L2 }, then: { action: human } }" }]);
-    let rel = detectPolicyRelaxation({ previous: base, next: afterGlobal.value }, new PicomatchGlobMatcher());
-    rel.length > 0 && (globalRelaxations.push(...rel), warnings.push(`Global policy ${globalPath} relaxed default gates: ${rel.join("; ")}`)), policyBeforeRepo = structuredClone(afterGlobal.value), layers = { ...layers, global: globalPath }, topSource = "global", topPath = globalPath;
-  }
-  let inheritedFromPrimary = !1, repoParsed = null, repoPath = "";
-  if (options?.repoPolicyOverride !== void 0)
-    options.repoPolicyOverride !== null && (repoPath = options.repoPolicyOverride.path, repoParsed = parseOverlayRaw(options.repoPolicyOverride.raw, repoPath, "repo"));
-  else {
-    let effRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
-    repoPath = join8(effRoot, POLICY_REL_PATH), inheritedFromPrimary = !isSameFsPath(effRoot, repoRoot), existsSync8(repoPath) && (repoParsed = parsePolicyOverlayFile(repoPath, "repo"));
-  }
-  if (repoParsed) {
-    if (!repoParsed.ok) return { ...repoParsed.err, ...inheritedFromPrimary ? { inheritedFromPrimary: !0 } : {} };
-    repoHash = repoParsed.sha256, applyPolicyOverlayLayer(acc, fieldSources, repoParsed.overlay, "repo"), layers = { ...layers, repo: repoPath }, topSource = "repo", topPath = repoPath, inheritedFromPrimary && warnings.push(`Current worktree inherited primary repo policy: ${repoPath}`);
-  }
-  let finalChecked = validateOwlGatePolicy2(acc);
-  if (!finalChecked.ok) {
-    let err = failLoad(topSource, topPath, `Invalid merged policy config in ${topPath}: ${formatIssues(finalChecked.issues)}`, finalChecked.issues);
-    return topSource === "repo" && inheritedFromPrimary ? { ...err, inheritedFromPrimary: !0 } : err;
-  }
-  if (repoParsed) {
-    let delRelax = detectDelegationRelaxation(policyBeforeRepo, finalChecked.value, new PicomatchGlobMatcher());
-    if (delRelax.length > 0) {
-      let err = failLoad(
-        "repo",
-        topPath,
-        `Repo policy ${topPath} cannot relax global delegation boundary: ${delRelax.join("; ")}`,
-        [{ path: "/delegation", keyword: "gate_relaxation", message: delRelax.join("; ") }]
-      );
-      return inheritedFromPrimary ? { ...err, inheritedFromPrimary: !0 } : err;
-    }
-  }
-  let inheritedRepoRelaxations = [];
-  if (inheritedFromPrimary && repoParsed) {
-    let rel = detectPolicyRelaxation({ previous: policyBeforeRepo, next: finalChecked.value }, new PicomatchGlobMatcher());
-    rel.length > 0 && (inheritedRepoRelaxations = rel, warnings.push(`Primary repo policy ${topPath} relaxed default gates: ${rel.join("; ")}`));
-  }
-  return {
-    ok: !0,
-    source: topSource,
-    path: topPath,
-    policy: finalChecked.value,
-    layers,
-    hashes: { global: globalHash, repo: repoHash },
-    fieldSources,
-    warnings,
-    globalRelaxations,
-    ...inheritedRepoRelaxations.length > 0 ? { inheritedRepoRelaxations } : {}
-  };
-}
-function resolvePolicyForHook(repoRoot, options) {
-  let mkWarn = (err, label, layer) => ({
-    path: err.path,
-    layer,
-    detail: err.error,
-    notifyTitle: `owlgate: invalid ${label} policy (ignored ${label} layer; gating active)`,
-    notifyBody: `${err.error}. Fix ${err.path} and run \`owlgate config show\` to verify.`,
-    issues: err.issues
-  }), toOk = (r, gw2, irw2) => ({
-    passThrough: !1,
-    source: r.source,
-    path: r.path,
-    policy: r.policy,
-    layers: r.layers,
-    fieldSources: r.fieldSources,
-    globalRelaxations: r.globalRelaxations,
-    ...r.inheritedRepoRelaxations ? { inheritedRepoRelaxations: r.inheritedRepoRelaxations } : {},
-    ...gw2 ? { globalWarning: gw2 } : {},
-    ...irw2 ? { inheritedRepoWarning: irw2 } : {}
-  }), cur = loadPolicy(repoRoot, options);
-  if (cur.ok) return toOk(cur);
-  let gw, irw, opts = { ...options };
-  for (let i = 0; i < 2 && !cur.ok; i += 1) {
-    if (cur.source === "global" && !gw)
-      gw = mkWarn(cur, "global", "global"), opts = { ...opts, ignoreGlobal: !0 };
-    else if (cur.inheritedFromPrimary && !irw)
-      irw = mkWarn(cur, "primary repo", "primary_repo"), opts = { ...opts, repoPolicyOverride: null };
-    else break;
-    cur = loadPolicy(repoRoot, opts);
-  }
-  return cur.ok ? toOk(cur, gw, irw) : { passThrough: !0, path: cur.path, errorDetail: cur.error, notifyTitle: "owlgate: invalid policy config (allowed through)", notifyBody: `${cur.error}. Fix it and run \`owlgate policy test\` to verify.`, issues: cur.issues };
-}
-function mergeL2RuleSetsMonotonic(baseline, extra) {
-  let dedupe = (base, add, keyFn) => {
-    let seen = new Set(base.map(keyFn)), out = [...base];
-    for (let item of add) {
-      let k = keyFn(item);
-      seen.has(k) || (seen.add(k), out.push(item));
-    }
-    return out;
-  };
-  return {
-    version: 1,
-    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
-    command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
-    change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`)
-  };
-}
-function loadTrustedBaselineL2Rules() {
-  let packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  if (packaged) return loadL2RulesFromYaml(packaged);
-  if (cachedBaselineL2) return cloneL2RuleSet(cachedBaselineL2);
-  let embedded = getEmbeddedPackagedAssets()["policy/l2-rules.yaml"];
-  if (embedded) return cloneL2RuleSet(cachedBaselineL2 = parseL2RulesYaml(embedded, "<embedded:policy/l2-rules.yaml>"));
-  throw new Error("Trusted baseline policy/l2-rules.yaml is missing from both package and embedded assets.");
-}
-var isDelegationRelaxationOnlyError = (issues) => issues.length > 0 && issues.every((i) => i.path === "/delegation" && i.keyword === "gate_relaxation");
-function loadBundledL2Rules(repoRoot) {
-  let baseline = loadTrustedBaselineL2Rules();
-  if (!repoRoot) return baseline;
-  let repoRules = join8(repoRoot, "policy", "l2-rules.yaml");
-  return existsSync8(repoRules) ? mergeL2RuleSetsMonotonic(baseline, loadL2RulesFromYaml(repoRules)) : baseline;
-}
 
 // src/adapters/fs/policy-writer.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml3 = __toESM(require_dist(), 1);
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 import { createHash as createHash5, randomBytes as randomBytes2 } from "node:crypto";
-import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync9, realpathSync as realpathSync2, renameSync, rmSync as rmSync2, statSync as statSync7, writeFileSync as writeFileSync2 } from "node:fs";
-import { basename as basename3, dirname as dirname6, join as join9, resolve as resolve6 } from "node:path";
+import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync9, realpathSync as realpathSync2, renameSync, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync2 } from "node:fs";
+import { basename as basename3, dirname as dirname7, join as join10, resolve as resolve7 } from "node:path";
 
 // src/kernel/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -11739,8 +11852,8 @@ function resolveRubricsConfig(policy) {
 // src/adapters/fs/file-lock.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync8, rmSync, statSync as statSync6, writeSync } from "node:fs";
-import { dirname as dirname5, resolve as resolve5 } from "node:path";
+import { closeSync, mkdirSync as mkdirSync2, openSync, readFileSync as readFileSync8, rmSync, statSync as statSync7, writeSync } from "node:fs";
+import { dirname as dirname6, resolve as resolve6 } from "node:path";
 var HELD_POLICY_LOCKS = /* @__PURE__ */ new Set(), LOCK_STALE_MS = 3e4, LOCK_MAX_ATTEMPTS = 25, LOCK_RETRY_WAIT_MS = 20, SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4)), errMsg = (err) => err instanceof Error ? err.message : String(err), sleepSyncMs = (ms) => {
   try {
     Atomics.wait(SLEEP_BUF, 0, 0, ms);
@@ -11766,13 +11879,13 @@ function readLockOwner(lockPath) {
   }
 }
 function withPolicyFileLocks(targetPaths, onTargetDirReady, fn) {
-  let uniqueSorted = [...new Set(targetPaths.map((p) => resolve5(p)))].sort(), acquired = [];
+  let uniqueSorted = [...new Set(targetPaths.map((p) => resolve6(p)))].sort(), acquired = [];
   try {
     for (let target of uniqueSorted) {
       let lockPath = `${target}.lock`;
       if (HELD_POLICY_LOCKS.has(lockPath)) return { ok: !1, code: "POLICY_CONFLICT", error: `Policy file ${target} is currently locked by another concurrent write.` };
       try {
-        mkdirSync2(dirname5(lockPath), { recursive: !0 });
+        mkdirSync2(dirname6(lockPath), { recursive: !0 });
       } catch (err) {
         return { ok: !1, code: "IO_ERROR", error: `Failed to create policy directory for ${target}: ${errMsg(err)}` };
       }
@@ -11792,7 +11905,7 @@ function withPolicyFileLocks(targetPaths, onTargetDirReady, fn) {
           }
           if (err?.code !== "EEXIST") return { ok: !1, code: "IO_ERROR", error: `Failed to acquire lock ${lockPath}: ${errMsg(err)}` };
           try {
-            if (Date.now() - statSync6(lockPath).mtimeMs > LOCK_STALE_MS) {
+            if (Date.now() - statSync7(lockPath).mtimeMs > LOCK_STALE_MS) {
               let owner = readLockOwner(lockPath);
               if (owner?.pid === void 0 || !isPidAlive(owner.pid)) {
                 rmSync(lockPath, { force: !0 });
@@ -11832,9 +11945,9 @@ var errMsg2 = (err) => err instanceof Error ? err.message : String(err), fail = 
   }
 };
 function canonicalizePolicyFilePath(filePath, platform = process.platform) {
-  let cur = resolve6(filePath), tail = [];
+  let cur = resolve7(filePath), tail = [];
   for (; !existsSync9(cur); ) {
-    let p = dirname6(cur);
+    let p = dirname7(cur);
     if (p === cur) break;
     tail.unshift(basename3(cur)), cur = p;
   }
@@ -11842,7 +11955,7 @@ function canonicalizePolicyFilePath(filePath, platform = process.platform) {
     existsSync9(cur) && (cur = realpathSync2.native(cur));
   } catch {
   }
-  let full = tail.length > 0 ? join9(cur, ...tail) : cur;
+  let full = tail.length > 0 ? join10(cur, ...tail) : cur;
   return platform === "win32" || /^[A-Za-z]:[\\/]/.test(full) || full.startsWith("\\\\") ? full.replace(/\//g, "\\").toLowerCase() : full;
 }
 function checkExpectedHashValue(filePath, actual, expectHash) {
@@ -11850,8 +11963,8 @@ function checkExpectedHashValue(filePath, actual, expectHash) {
 }
 function ensureRepoBackupExcluded(repoRoot) {
   try {
-    let excludePath = resolve6(repoRoot, execFileSync3("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
-    mkdirSync3(dirname6(excludePath), { recursive: !0 });
+    let excludePath = resolve7(repoRoot, execFileSync4("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: repoRoot, encoding: "utf8" }).trim());
+    mkdirSync3(dirname7(excludePath), { recursive: !0 });
     let existing = existsSync9(excludePath) ? readFileSync9(excludePath, "utf8") : "", lines = new Set(existing.split(/\r?\n/).map((l) => l.trim())), missing = [".owlgate/policy.yaml.bak", ".owlgate/policy.yaml.lock"].filter((p) => !lines.has(p));
     missing.length > 0 && writeFileSync2(excludePath, `${existing && !existing.endsWith(`
 `) ? `${existing}
@@ -11862,14 +11975,14 @@ function ensureRepoBackupExcluded(repoRoot) {
   }
 }
 var excludeCallbackFor = (repoRoot) => repoRoot ? (target) => {
-  target === resolve6(join9(repoRoot, POLICY_REL_PATH)) && ensureRepoBackupExcluded(repoRoot);
+  target === resolve7(join10(repoRoot, POLICY_REL_PATH)) && ensureRepoBackupExcluded(repoRoot);
 } : void 0;
 function writePolicyFileAtomic(filePath, content, repoRootForExclude) {
-  mkdirSync3(dirname6(filePath), { recursive: !0 });
+  mkdirSync3(dirname7(filePath), { recursive: !0 });
   let mode = null;
   if (existsSync9(filePath)) {
     if (process.platform !== "win32") try {
-      mode = statSync7(filePath).mode & 511;
+      mode = statSync8(filePath).mode & 511;
     } catch {
     }
     copyFileSync(filePath, `${filePath}.bak`), tryChmod(`${filePath}.bak`, mode), repoRootForExclude && ensureRepoBackupExcluded(repoRootForExclude);
@@ -11912,9 +12025,9 @@ function resolveTargetPath(repoRoot, scope, env, platform) {
   }
   if (!repoRoot) return fail("POLICY_CONFIG_ERROR", "repoRoot is required for repo policy scope.");
   let effectiveRepoRoot = resolveEffectiveRepoPolicyRoot(repoRoot);
-  return { ok: !0, path: join9(effectiveRepoRoot, POLICY_REL_PATH), effectiveRepoRoot };
+  return { ok: !0, path: join10(effectiveRepoRoot, POLICY_REL_PATH), effectiveRepoRoot };
 }
-var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname6(targetPath), {
+var reloadEffectiveForScope = (input, targetPath, repoRawOverride) => loadPolicy(input.repoRoot ?? dirname7(targetPath), {
   ...input.env ? { env: input.env } : {},
   ...input.platform ? { platform: input.platform } : {},
   ...input.scope === "global" ? { repoPolicyOverride: null } : repoRawOverride !== void 0 ? { repoPolicyOverride: { raw: repoRawOverride, path: targetPath } } : {}
@@ -12150,7 +12263,7 @@ function promotePolicyKeys(input) {
 // src/apps/plugin/v1-panel-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile3 } from "node:child_process";
-import { existsSync as existsSync15, realpathSync as realpathSync6 } from "node:fs";
+import { existsSync as existsSync14, realpathSync as realpathSync6 } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir as homedir8, tmpdir } from "node:os";
 import { join as join17 } from "node:path";
@@ -12158,10 +12271,10 @@ import { join as join17 } from "node:path";
 // src/adapters/fs/path.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { realpathSync as realpathSync3 } from "node:fs";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 function expandLeadingTilde(input, homeDir, platform = process.platform) {
   let trimmed = input.trim();
-  return trimmed === "~" ? homeDir : trimmed.startsWith("~/") || platform === "win32" && trimmed.startsWith("~\\") ? join10(homeDir, trimmed.slice(2)) : trimmed;
+  return trimmed === "~" ? homeDir : trimmed.startsWith("~/") || platform === "win32" && trimmed.startsWith("~\\") ? join11(homeDir, trimmed.slice(2)) : trimmed;
 }
 function normalizePathFormat(input) {
   if (!input) return "";
@@ -12190,9 +12303,9 @@ function normalizeWorktreePathKey(p) {
 // src/adapters/fs/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var import_yaml4 = __toESM(require_dist(), 1);
-import { execFileSync as execFileSync4 } from "node:child_process";
-import { existsSync as existsSync10, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync10, realpathSync as realpathSync4, statSync as statSync8, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname7, join as join11, posix as posix2, sep, win32 as win322 } from "node:path";
+import { execFileSync as execFileSync5 } from "node:child_process";
+import { existsSync as existsSync10, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync10, realpathSync as realpathSync4, statSync as statSync9, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname8, join as join12, posix as posix2, sep, win32 as win322 } from "node:path";
 var REPO_RUBRICS_REL_DIR = ".owlgate/rubrics", FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/, SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
 function resolveGlobalRubricsDir(env, platform = process.platform) {
   let policyPath = resolveGlobalPolicyPath(env, platform);
@@ -12242,7 +12355,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   if (!existsSync10(dirPath)) return { docs, warnings };
   let dirReal;
   try {
-    if (!statSync8(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
+    if (!statSync9(dirPath).isDirectory()) return { docs, warnings: [`Rubrics path is not a directory: ${dirPath}`] };
     dirReal = realpathSync4.native(dirPath);
   } catch (err) {
     return { docs, warnings: [`Failed to inspect rubrics directory ${dirPath}: ${err instanceof Error ? err.message : String(err)}`] };
@@ -12255,13 +12368,13 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
   }
   let seenIds = /* @__PURE__ */ new Set();
   for (let name of entries) {
-    let abs = join11(dirPath, name), fileReal;
+    let abs = join12(dirPath, name), fileReal;
     try {
       if (fileReal = realpathSync4.native(abs), !isRealPathInsideRoot(dirReal, fileReal)) {
         warnings.push(`Rejected rubric outside allowed directory (symlink escape): ${abs}`);
         continue;
       }
-      if (!statSync8(fileReal).isFile()) continue;
+      if (!statSync9(fileReal).isFile()) continue;
     } catch (err) {
       warnings.push(`Failed to resolve rubric ${abs}: ${err instanceof Error ? err.message : String(err)}`);
       continue;
@@ -12286,7 +12399,7 @@ function loadDirectoryRubrics(dirPath, expectedNamespace) {
 function readGitBlobsBatched(repoRoot, shas) {
   let out = /* @__PURE__ */ new Map(), buf;
   try {
-    buf = execFileSync4("git", ["cat-file", "--batch"], { cwd: repoRoot, input: `${shas.join(`
+    buf = execFileSync5("git", ["cat-file", "--batch"], { cwd: repoRoot, input: `${shas.join(`
 `)}
 `, maxBuffer: 64 * 1024 * 1024, windowsHide: !0, timeout: 15e3, stdio: ["pipe", "pipe", "pipe"] });
   } catch (err) {
@@ -12373,8 +12486,8 @@ function loadRubricCatalog(options) {
     if (options.repoMode === "git_ref")
       options.gitRef?.trim() && append(loadRepoRubricsAtRef(options.repoRoot, options.gitRef.trim()));
     else {
-      let localDir = join11(options.repoRoot, REPO_RUBRICS_REL_DIR), effRoot = existsSync10(localDir) ? options.repoRoot : resolvePrimaryRepoRoot(options.repoRoot) ?? options.repoRoot;
-      append(loadDirectoryRubrics(join11(effRoot, REPO_RUBRICS_REL_DIR), "repo"));
+      let localDir = join12(options.repoRoot, REPO_RUBRICS_REL_DIR), effRoot = existsSync10(localDir) ? options.repoRoot : resolvePrimaryRepoRoot(options.repoRoot) ?? options.repoRoot;
+      append(loadDirectoryRubrics(join12(effRoot, REPO_RUBRICS_REL_DIR), "repo"));
     }
   return { docs, warnings };
 }
@@ -12382,7 +12495,7 @@ function createStarterRubricFile(repoRoot, rawSlug) {
   let slug = rawSlug.trim().toLowerCase();
   if (!SLUG_RE.test(slug))
     return { ok: !1, error: `Invalid rubric name "${rawSlug}" (expected lowercase letters, digits, and hyphens).` };
-  let dir = join11(repoRoot, REPO_RUBRICS_REL_DIR), filePath = join11(dir, `${slug}.md`);
+  let dir = join12(repoRoot, REPO_RUBRICS_REL_DIR), filePath = join12(dir, `${slug}.md`);
   if (existsSync10(filePath))
     return { ok: !1, error: `Rubric file already exists: ${filePath}` };
   let id = `repo/${slug}`, template = [
@@ -12404,7 +12517,7 @@ function createStarterRubricFile(repoRoot, rawSlug) {
   ].join(`
 `);
   try {
-    return mkdirSync4(dirname7(filePath), { recursive: !0 }), writeFileSync3(filePath, template, { encoding: "utf8", flag: "wx" }), { ok: !0, id, path: filePath };
+    return mkdirSync4(dirname8(filePath), { recursive: !0 }), writeFileSync3(filePath, template, { encoding: "utf8", flag: "wx" }), { ok: !0, id, path: filePath };
   } catch (err) {
     return { ok: !1, error: `Failed to create rubric template ${filePath}: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -12430,8 +12543,8 @@ function formatRubricCatalogViews(docs) {
 // src/adapters/fs/session-tokens.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import fs, { existsSync as existsSync11 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join12, resolve as resolve7 } from "node:path";
+import { homedir as homedir6 } from "node:os";
+import { join as join13, resolve as resolve8 } from "node:path";
 
 // src/adapters/fs/session-token-parsers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -12587,7 +12700,7 @@ function scanJsonlDirCached(kind, dir, state, parse) {
       try {
         for (let name of fs.readdirSync(dir)) {
           if (!name.endsWith(".jsonl")) continue;
-          let item = loadJsonlItem(kind, join12(dir, name), parse);
+          let item = loadJsonlItem(kind, join13(dir, name), parse);
           item && out.push(item);
         }
       } catch {
@@ -12608,7 +12721,7 @@ function pickClosest(items, startedMs, accept) {
 var LocalTranscriptTokenResolver = class {
   homeDir;
   env;
-  constructor(homeDir = homedir5(), env = process.env) {
+  constructor(homeDir = homedir6(), env = process.env) {
     this.homeDir = homeDir, this.env = env;
   }
   readPrefixCached(filePath, maxBytes) {
@@ -12630,27 +12743,27 @@ var LocalTranscriptTokenResolver = class {
   }
   listClaudeFiles(worktreePath, state) {
     let encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
-    return scanJsonlDirCached("claude", join12(this.homeDir, ".claude", "projects", encoded), state, (path, st, head) => {
+    return scanJsonlDirCached("claude", join13(this.homeDir, ".claude", "projects", encoded), state, (path, st, head) => {
       let m2 = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), ts = m2 ? Date.parse(m2[1]) : st.birthtimeMs, sessionId = extractClaudeSessionId(path, head);
       return Number.isFinite(ts) ? { path, startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
     });
   }
   listCodexFilesForDate(d, state) {
     let pad = (n) => String(n).padStart(2, "0"), key = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
-    return scanJsonlDirCached("codex", join12(this.homeDir, ".codex", "sessions", key), state, (path, st, head) => {
+    return scanJsonlDirCached("codex", join13(this.homeDir, ".codex", "sessions", key), state, (path, st, head) => {
       let tsM = /"timestamp"\s*:\s*"([^"]+)"/.exec(head), cwdM = /"cwd"\s*:\s*"([^"]+)"/.exec(head), ts = tsM ? Date.parse(tsM[1]) : Number.NaN, sessionId = extractCodexSessionId(path, head);
       return cwdM && Number.isFinite(ts) ? { path, cwdNorm: canonicalSessionCwd(cwdM[1]), startMs: ts, mtimeMs: st.mtimeMs, size: st.size, ...sessionId ? { sessionId } : {} } : null;
     });
   }
   listPiFiles(worktreePath, state) {
-    let encoded = `--${(/^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/") ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve7(worktreePath)).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`, dirs = [], seenDirs = /* @__PURE__ */ new Set(), addDir = (d, requireCwdMatch) => {
+    let encoded = `--${(/^[A-Za-z]:[\\/]/.test(worktreePath) || worktreePath.startsWith("/") ? worktreePath.replace(/[\\/]+$/, "") || worktreePath : resolve8(worktreePath)).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`, dirs = [], seenDirs = /* @__PURE__ */ new Set(), addDir = (d, requireCwdMatch) => {
       let t = d?.trim();
       !t || seenDirs.has(t) || (seenDirs.add(t), dirs.push({ dir: t, requireCwdMatch }));
     }, rawSessionDir = this.env.PI_CODING_AGENT_SESSION_DIR?.trim(), rawAgentDir = this.env.PI_CODING_AGENT_DIR?.trim(), envSessionDir = rawSessionDir ? expandLeadingTilde(rawSessionDir, this.homeDir) : void 0, envAgentDir = rawAgentDir ? expandLeadingTilde(rawAgentDir, this.homeDir) : void 0, defaultDirs = /* @__PURE__ */ new Set([
-      ...envAgentDir ? [join12(envAgentDir, "sessions", encoded)] : [],
-      join12(this.homeDir, ".pi", "agent", "sessions", encoded)
+      ...envAgentDir ? [join13(envAgentDir, "sessions", encoded)] : [],
+      join13(this.homeDir, ".pi", "agent", "sessions", encoded)
     ]);
-    envSessionDir && addDir(envSessionDir, !defaultDirs.has(envSessionDir)), envAgentDir && addDir(join12(envAgentDir, "sessions", encoded), !1), addDir(join12(this.homeDir, ".pi", "agent", "sessions", encoded), !1);
+    envSessionDir && addDir(envSessionDir, !defaultDirs.has(envSessionDir)), envAgentDir && addDir(join13(envAgentDir, "sessions", encoded), !1), addDir(join13(this.homeDir, ".pi", "agent", "sessions", encoded), !1);
     let seenFiles = /* @__PURE__ */ new Set(), out = [];
     for (let { dir, requireCwdMatch } of dirs) {
       let items = scanJsonlDirCached(requireCwdMatch ? "pi:req" : "pi:opt", dir, state, (path, st, head) => {
@@ -12662,7 +12775,7 @@ var LocalTranscriptTokenResolver = class {
     return out;
   }
   listAgyBrainDirs(state) {
-    let brainRoot = join12(this.homeDir, ".gemini", "antigravity-cli", "brain"), loadAgy = (convId, transcriptPath) => {
+    let brainRoot = join13(this.homeDir, ".gemini", "antigravity-cli", "brain"), loadAgy = (convId, transcriptPath) => {
       try {
         let st = fs.statSync(transcriptPath, { throwIfNoEntry: !1 });
         if (!st?.isFile()) return null;
@@ -12686,7 +12799,7 @@ var LocalTranscriptTokenResolver = class {
         try {
           for (let convId of fs.readdirSync(brainRoot)) {
             if (!convId || convId.startsWith(".")) continue;
-            let entry = loadAgy(convId, join12(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl"));
+            let entry = loadAgy(convId, join13(brainRoot, convId, ".system_generated", "logs", "transcript.jsonl"));
             entry && out.push(entry);
           }
         } catch {
@@ -12698,7 +12811,7 @@ var LocalTranscriptTokenResolver = class {
   matchAgySessionId(r, startMs, endMs, needles) {
     let stored = r.sessionId?.trim() || "";
     if (stored) {
-      let directPath = join12(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
+      let directPath = join13(this.homeDir, ".gemini", "antigravity-cli", "brain", stored, ".system_generated", "logs", "transcript.jsonl");
       if (existsSync11(directPath)) return stored;
     }
     if (needles.length === 0) return null;
@@ -12786,8 +12899,8 @@ var LocalTranscriptTokenResolver = class {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash6 } from "node:crypto";
 import { mkdirSync as mkdirSync5 } from "node:fs";
-import { homedir as homedir6, hostname } from "node:os";
-import { dirname as dirname8, join as join13 } from "node:path";
+import { homedir as homedir7, hostname } from "node:os";
+import { dirname as dirname9, join as join14 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // src/adapters/sqlite/report-queries.ts
@@ -12880,7 +12993,7 @@ function settleDelegatedDecisionTx(runner, ops, input) {
 }
 
 // src/adapters/sqlite/store.ts
-var defaultV1StateDir = (env = process.env) => env.OWLGATE_STATE_DIR?.trim() || join13(homedir6(), ".local", "state", "owlgate"), defaultV1DbPath = (env = process.env) => env.OWLGATE_V1_DB_PATH?.trim() || join13(defaultV1StateDir(env), "owlgate.v1.sqlite");
+var defaultV1StateDir = (env = process.env) => env.OWLGATE_STATE_DIR?.trim() || join14(homedir7(), ".local", "state", "owlgate"), defaultV1DbPath = (env = process.env) => env.OWLGATE_V1_DB_PATH?.trim() || join14(defaultV1StateDir(env), "owlgate.v1.sqlite");
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
   case_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('reviewer','oracle')), kind TEXT NOT NULL,
@@ -13016,7 +13129,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
       } catch {
       }
     } else {
-      dbPath !== ":memory:" && mkdirSync5(dirname8(dbPath), { recursive: !0 }), this.db = new DatabaseSync(dbPath), this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
+      dbPath !== ":memory:" && mkdirSync5(dirname9(dbPath), { recursive: !0 }), this.db = new DatabaseSync(dbPath), this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
       let readPragmaInt = (name) => Number(this.db.prepare(`PRAGMA ${name}`).get()?.[name] ?? 0), curUserVer = readPragmaInt("user_version"), curSchemaVer = readPragmaInt("schema_version");
       if (curUserVer === 0 || curUserVer !== computeSchemaUserVersion(curSchemaVer)) {
         this.db.exec(SCHEMA_SQL);
@@ -13426,7 +13539,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
 // src/apps/shared/git-policy-ref.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync12, readFileSync as readFileSync12 } from "node:fs";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   let tryBase = (ref) => {
     try {
@@ -13613,7 +13726,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return;
   if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: !0 };
-  let workingL2Path = join14(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync12(workingL2Path) ? readFileSync12(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
+  let workingL2Path = join15(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync12(workingL2Path) ? readFileSync12(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
 `);
   return { previous: prevRes.policy, next: workingCopyPolicy, ...norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: !0 } : {} };
 }
@@ -13621,103 +13734,6 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
 // src/apps/shared/delegation-state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomUUID } from "node:crypto";
-
-// src/adapters/probe/index.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-import { execFile as execFile2, execFileSync as execFileSync5 } from "node:child_process";
-import { existsSync as existsSync13 } from "node:fs";
-import { homedir as homedir7 } from "node:os";
-import { dirname as dirname9, isAbsolute, join as join15, relative, resolve as resolve8 } from "node:path";
-var DEFAULT_TIMEOUT_MS = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, probeCache = /* @__PURE__ */ new Map();
-function resolveTrustedProbeBaseDir(env) {
-  let globalPolicyPath = resolveGlobalPolicyPath(env);
-  if (globalPolicyPath && isAbsolute(globalPolicyPath)) return dirname9(globalPolicyPath);
-  let home = env?.HOME?.trim() || env?.USERPROFILE?.trim() || homedir7();
-  return join15(home, ".config", "owlgate");
-}
-function resolveProbeScriptPath(rawScript, env) {
-  let trimmed = rawScript.trim();
-  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    let home = env?.HOME?.trim() || env?.USERPROFILE?.trim() || homedir7();
-    return join15(home, trimmed.slice(2));
-  }
-  if (isAbsolute(trimmed)) return trimmed;
-  let baseDir = resolveTrustedProbeBaseDir(env), candidate = resolve8(baseDir, trimmed), rel = relative(baseDir, candidate);
-  return rel.startsWith("..") || isAbsolute(rel) ? join15(baseDir, ".invalid-probe-traversal") : candidate;
-}
-function resolveProbeCommand(resolved) {
-  let isJs = /\.(mjs|cjs|js)$/i.test(resolved), isPy = /\.py$/i.test(resolved), isPs1 = /\.ps1$/i.test(resolved);
-  return isJs ? [process.execPath, [resolved]] : isPy ? [process.platform === "win32" ? "python" : "python3", [resolved]] : isPs1 ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]] : [resolved, []];
-}
-function buildProbeEnv(opts) {
-  return {
-    ...opts.env ?? process.env,
-    OWLGATE_NOW_ISO: new Date(opts.nowMs).toISOString(),
-    OWLGATE_TIMEZONE: opts.tz,
-    ...opts.repo ? { OWLGATE_REPO: opts.repo } : {}
-  };
-}
-function prepareProbe(opts) {
-  let nowMs = opts.nowMs ?? Date.now(), timeoutMs = Math.max(200, Math.min(5e3, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS), resolved = resolveProbeScriptPath(opts.script, opts.env), tz = opts.timezone?.trim() || "UTC", repo = opts.repo?.trim() || "", cacheKey = `${resolved}::${tz}::${repo}`;
-  if (!opts.bypassCache && cacheTtlMs > 0) {
-    let hit = probeCache.get(cacheKey);
-    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return { hit: hit.result };
-  }
-  if (!existsSync13(resolved)) {
-    let res = { ok: !1, error: `Script not found: ${resolved}`, durationMs: 0 };
-    return cacheTtlMs > 0 && probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res }), { hit: res };
-  }
-  let [cmd, args] = resolveProbeCommand(resolved), childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
-  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, cmd, args, childEnv };
-}
-function finalizeProbeResult(prep, result) {
-  return prep.cacheTtlMs > 0 && probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, result }), result;
-}
-function parseProbeSuccess(stdout, startedAt) {
-  let durationMs = Math.max(0, Date.now() - startedAt), text = stdout ?? "", parsed = parseAvailabilityScriptOutput(text);
-  return parsed ? { ok: !0, state: parsed.state, reason: parsed.reason, durationMs } : {
-    ok: !1,
-    error: `Invalid script output (expected online|resting|default or JSON): ${text.trim().slice(0, 120) || "(empty)"}`,
-    durationMs
-  };
-}
-function parseProbeFailure(err, stderr, timeoutMs, startedAt) {
-  let durationMs = Math.max(0, Date.now() - startedAt), e = err, timedOut = e.killed === !0 || e.code === "ETIMEDOUT", rawErr = stderr ?? e.stderr, stderrText = typeof rawErr == "string" ? rawErr.trim() : Buffer.isBuffer(rawErr) ? rawErr.toString("utf8").trim() : "";
-  return { ok: !1, error: timedOut ? `Script timed out after ${timeoutMs}ms` : stderrText || e.message || String(err), durationMs };
-}
-function runDelegationScriptProbeSync(opts) {
-  let prep = prepareProbe(opts);
-  if (prep.hit) return prep.hit;
-  let startedAt = Date.now();
-  try {
-    let stdout = execFileSync5(prep.cmd, prep.args, {
-      timeout: prep.timeoutMs,
-      maxBuffer: 65536,
-      encoding: "utf8",
-      env: prep.childEnv,
-      windowsHide: !0,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    return finalizeProbeResult(prep, parseProbeSuccess(stdout, startedAt));
-  } catch (err) {
-    return finalizeProbeResult(prep, parseProbeFailure(err, void 0, prep.timeoutMs, startedAt));
-  }
-}
-async function runDelegationScriptProbe(opts) {
-  let prep = prepareProbe(opts);
-  if (prep.hit) return prep.hit;
-  let startedAt = Date.now(), result = await new Promise((done) => {
-    execFile2(
-      prep.cmd,
-      prep.args,
-      { timeout: prep.timeoutMs, maxBuffer: 64 * 1024, encoding: "utf8", env: prep.childEnv, windowsHide: !0 },
-      (err, stdout, stderr) => done(err ? parseProbeFailure(err, stderr, prep.timeoutMs, startedAt) : parseProbeSuccess(stdout, startedAt))
-    );
-  });
-  return finalizeProbeResult(prep, result);
-}
-
-// src/apps/shared/delegation-state.ts
 var toLeaseView = (r) => ({
   leaseId: r.leaseId,
   scopeType: r.scopeType,
@@ -13814,6 +13830,7 @@ function syncAndResolveDelegationSync(input) {
     nowMs: ctx.nowMs,
     timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
     repo: input.repo ?? null,
+    ...input.bypassScriptCache ? { bypassCache: !0 } : {},
     ...input.env ? { env: input.env } : {}
   }) : null;
   return finalizeDelegationStatus(input.store, ctx, scriptProbe);
@@ -13927,7 +13944,7 @@ async function returnOnlineDelegation(input) {
 
 // src/apps/shared/worktree-badge-service.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync14 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 var ACTIVE_LEASE_BUFFER_MS = 5 * 6e4, MIN_ACTIVE_LEASE_TTL_MS = 15 * 6e4, HUMAN_LEASE_TTL_MS = 1440 * 6e4, RECONCILE_GRACE_MS = 1e4;
 function toStableWorktreeSelector(worktreeId, worktreePath) {
   let id = (worktreeId ?? "").trim();
@@ -13975,7 +13992,7 @@ async function resolveWorktreeInfo(orca, primarySelector, worktreePath, cwd) {
 async function restoreWorktreeFromLease(orca, lease, cwd) {
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return !1;
   let selector = toStableWorktreeSelector(lease.worktreeId, lease.worktreePath), info = await resolveWorktreeInfo(orca, selector, lease.worktreePath, cwd);
-  if (!info) return !existsSync14(lease.worktreePath);
+  if (!info) return !existsSync13(lease.worktreePath);
   let restore = computeRestoredWorktreeDisplay(info.displayName, lease), targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
   return restore.action === "noop" && !lease.markedUnread ? !0 : await orca.setWorktreeDisplay({
     worktree: targetSelector,
@@ -14697,7 +14714,7 @@ var policyHasRepoOverride = (pol) => pol ? pol.layers !== void 0 ? !!pol.layers.
     return normRepoPathKey(dirPath);
   }
 }, isNonExactLocalGitRoot = (dirPath) => {
-  if (!dirPath.trim() || !existsSync15(dirPath)) return !1;
+  if (!dirPath.trim() || !existsSync14(dirPath)) return !1;
   try {
     return canonicalLocalPathKey(resolveRepoRoot(dirPath)) !== canonicalLocalPathKey(dirPath);
   } catch {
@@ -14896,7 +14913,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       effectiveHidden.has(k) || (effectiveHidden.add(k), effectiveHiddenRaw.push(p));
     };
     activeWorkspace && isNonExactLocalGitRoot(activeWorkspace) && hidePath(activeWorkspace), repoRoot && repoRoot !== activeWorkspace && isNonExactLocalGitRoot(repoRoot) && hidePath(repoRoot), activeWorkspace && normPrimary && (effectiveHidden.has(normPrimary) || effectiveHiddenRaw.some((hp) => canonicalLocalPathKey(hp) === normPrimary)) && hidePath(activeWorkspace);
-    let linkedBase = activeWorkspace && normPrimary ? rawBaseRepos.map((r) => canonicalLocalPathKey(r.path) === normPrimary ? { ...r, aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], activeWorkspace])) } : r) : rawBaseRepos, activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null, activeHasPolicy = !!(activePolicyPath && existsSync15(activePolicyPath)), repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
+    let linkedBase = activeWorkspace && normPrimary ? rawBaseRepos.map((r) => canonicalLocalPathKey(r.path) === normPrimary ? { ...r, aliasPaths: Array.from(/* @__PURE__ */ new Set([...r.aliasPaths ?? [], activeWorkspace])) } : r) : rawBaseRepos, activePolicyPath = activeWorkspace ? resolveEffectiveRepoPolicyPath(activeWorkspace) : null, activeHasPolicy = !!(activePolicyPath && existsSync14(activePolicyPath)), repos = reconcileActiveRepoIntoProjects(linkedBase, activeWorkspace, {
       activePolicyRepoPath: activeHasPolicy ? activePolicyPath : null,
       activeRepoOverride: activeWorkspace ? activeHasPolicy : void 0,
       coveredPaths: wsScan.coveredPaths,
@@ -14915,7 +14932,7 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       return {
         ...r,
         ...uniqueAliases.length > 0 ? { aliasPaths: uniqueAliases } : {},
-        hasOverride: r.hasOverride ?? existsSync15(resolveEffectiveRepoPolicyPath(r.path))
+        hasOverride: r.hasOverride ?? existsSync14(resolveEffectiveRepoPolicyPath(r.path))
       };
     }), locale = options.locale ?? DEFAULT_LOCALE, hosts = options.hosts && options.hosts.length > 0 ? options.hosts : [{ hostId: "local", label: m.common_local({}, { locale }), kind: "local", reachable: !0, stale: !1 }], resolvedPolicyRepo = join17(tmpdir(), "owlgate-global-only-nonexistent");
     if (repoRoot)
@@ -14928,7 +14945,8 @@ async function buildV1PanelSnapshot(orca, options = {}) {
       store,
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
       repo: repoSlugForDelegation,
-      ...options.nowMs !== void 0 ? { nowMs: options.nowMs } : {}
+      ...options.nowMs !== void 0 ? { nowMs: options.nowMs } : {},
+      ...options.bypassScriptCache ? { bypassScriptCache: !0 } : {}
     }), presence = delegation.presence, diffTarget = activeWorkspace ?? repoRoot, worktreeDiff = diffTarget ? earlyDiffTarget && normRepoPathKey(diffTarget) === normRepoPathKey(earlyDiffTarget) ? earlyDiff : await collectWorktreeDiffSummaryAsync(diffTarget) : null, rubricCat = loadRubricCatalog({ repoRoot, repoMode: repoRoot ? "worktree" : "none" }), rubricsCatalog = formatRubricCatalogViews(rubricCat.docs), since30d = new Date((options.nowMs ?? Date.now()) - 30 * 864e5).toISOString(), entries30d = store.readReviewerCasesHistory({ sinceIso: since30d }), effPrimaryRoots = /* @__PURE__ */ new Map(), cachedEffectivePrimary = (wt) => {
       let k = canonicalProjectPathKey(wt);
       return effPrimaryRoots.has(k) || effPrimaryRoots.set(k, resolveEffectivePrimaryRoot(wt)), effPrimaryRoots.get(k) ?? null;
@@ -15167,7 +15185,7 @@ async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = !1, opt
   return { changedFiles: baseSha ? parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", baseSha, "HEAD"], timeoutMs)) : [], baseRef: baseSha || null, targetRef: baseSha ? "HEAD" : null };
 }
 async function collectWorktreeDiffSummaryAsync(worktreePath) {
-  if (!worktreePath || !existsSync15(join17(worktreePath, ".git"))) return null;
+  if (!worktreePath || !existsSync14(join17(worktreePath, ".git"))) return null;
   try {
     let stats = await collectChangedFileStatsAsync(worktreePath, !0, {
       timeoutMs: SNAPSHOT_DIFF_GIT_TIMEOUT_MS,
@@ -15235,7 +15253,7 @@ function mergeScopedPolicyOverlays(globalOverlay, repoOverlay, meta) {
 var cachedGlobalPolicyEntry = null, fileStatStamp = (fp) => {
   if (!fp) return "none";
   try {
-    let st = statSync9(fp);
+    let st = statSync10(fp);
     return `${fp}:${st.size}:${st.mtimeMs}`;
   } catch {
     return `${fp}:absent`;
@@ -16364,10 +16382,10 @@ function withHappyEyeballsEnv(baseEnv = process.env) {
 }
 var resolveBundledCliEntry = (pluginRoot = resolvePluginRoot()) => {
   let entry = join19(pluginRoot, "bin", "owlgate.mjs");
-  return existsSync16(entry) && (existsSync16(join19(pluginRoot, "dist", "owlgate.mjs")) || existsSync16(join19(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
+  return existsSync15(entry) && (existsSync15(join19(pluginRoot, "dist", "owlgate.mjs")) || existsSync15(join19(pluginRoot, "bin", "owlgate.bundle.mjs"))) ? entry : null;
 }, resolveLocalCliPath = (pluginRoot = resolvePluginRoot(), homeDir = homedir9(), platform = process.platform) => {
   let shimPath = localShimPath(homeDir, platform);
-  return existsSync16(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
+  return existsSync15(shimPath) ? shimPath : resolveBundledCliEntry(pluginRoot);
 };
 function parseNextLinkHeader(linkHeader) {
   for (let part of (linkHeader ?? "").split(",")) {
@@ -16481,7 +16499,7 @@ function repairStaleManagedLocalCliShim(pluginRoot = resolvePluginRoot(), homeDi
   if (!existing.exists) return { repaired: !1, installedPath: null, reason: "absent" };
   if (!existing.managed || !existing.content) return { repaired: !1, installedPath: shimPath, reason: "unmanaged" };
   let targetEntry = extractManagedShimEntry(existing.content, isWin), norm = (p) => isWin ? normalizeWinPath(p) : p.replace(/\/+$/, "");
-  if (targetEntry && existsSync16(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry)))
+  if (targetEntry && existsSync15(targetEntry) && !(ORCA_PLUGINS_DIR_RE.test(targetEntry) && norm(targetEntry) !== norm(entry)))
     return { repaired: !1, installedPath: shimPath, reason: "up_to_date" };
   let res = ensureLocalCliAutoInstalled(pluginRoot, homeDir, platform, nodeExec);
   return !res.installedPath || res.error ? { repaired: !1, installedPath: res.installedPath, reason: "error", ...res.error ? { error: res.error } : {} } : { repaired: res.created, installedPath: res.installedPath, reason: res.created ? "repaired" : "up_to_date" };
@@ -16495,7 +16513,7 @@ async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJs
   }
 }
 function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync16(file)) {
+  if (process.platform !== "win32" && existsSync15(file)) {
     let resolvedFile = file;
     try {
       resolvedFile = realpathSync8(file);
@@ -16504,16 +16522,16 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
     try {
       let appMatch = /^(.*\/[^/]+\.app\/Contents)\/Resources\/bin\/[^/]+$/.exec(resolvedFile.replace(/\\/g, "/"));
       if (appMatch?.[1]) {
-        let cDir = appMatch[1], [cliJs, helperNode, appBin] = [join19(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join19(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join19(cDir, "MacOS", "Orca")], useHelper = existsSync16(helperNode);
-        if (existsSync16(cliJs) && (useHelper || existsSync16(appBin))) {
+        let cDir = appMatch[1], [cliJs, helperNode, appBin] = [join19(cDir, "Resources", "app.asar.unpacked", "out", "cli", "index.js"), join19(cDir, "Helpers", "Orca Agents.app", "Contents", "MacOS", "Orca Agents"), join19(cDir, "MacOS", "Orca")], useHelper = existsSync15(helperNode);
+        if (existsSync15(cliJs) && (useHelper || existsSync15(appBin))) {
           let cleanEnv = { ...baseEnv };
           return delete cleanEnv.NODE_OPTIONS, delete cleanEnv.NODE_REPL_EXTERNAL_MODULE, delete cleanEnv.BUN_OPTIONS, useHelper || (cleanEnv.ELECTRON_RUN_AS_NODE = "1"), { file: useHelper ? helperNode : appBin, args: [DNS_RESULT_ORDER_FLAG, HAPPY_EYEBALLS_TIMEOUT_FLAG, cliJs, ...args], env: cleanEnv };
         }
       }
-      let st = statSync10(resolvedFile);
+      let st = statSync11(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
         let script = readFileSync13(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
-        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync16(execMatch[1]) && existsSync16(execMatch[2])) {
+        if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync15(execMatch[1]) && existsSync15(execMatch[2])) {
           let cleanEnv = { ...baseEnv };
           for (let token of unsetMatch[1].trim().split(/\s+/)) /^[A-Za-z_][A-Za-z0-9_]*$/.test(token) && delete cleanEnv[token];
           let userDataMatch = /^\s*export\s+ORCA_USER_DATA_PATH='([^']+)'\s*$/m.exec(script);
@@ -16592,7 +16610,7 @@ async function updateLocalOwlGatePluginAsync(pluginKey, orcaBin = resolveOrcaCli
 // src/apps/plugin/orca-env/hosts.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash7 } from "node:crypto";
-import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
+import { existsSync as existsSync16, readFileSync as readFileSync14 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 import { join as join20 } from "node:path";
 function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir10()) {
@@ -16601,7 +16619,7 @@ function orcaEnvironmentsFile(platform = process.platform, env = process.env, ho
 }
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync17(filePath)) return null;
+    if (!existsSync16(filePath)) return null;
     let parsed = JSON.parse(readFileSync14(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return null;
     let str2 = (v) => typeof v == "string" ? v.trim() : "", normalized = parsed.environments.filter(isPlainObject).map((row) => ({
@@ -16618,7 +16636,7 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 }
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
-    if (!existsSync17(filePath)) return [];
+    if (!existsSync16(filePath)) return [];
     let parsed = JSON.parse(readFileSync14(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return [];
     let out = [];
@@ -16832,7 +16850,7 @@ function hasHostMethod(host, method, opts = {}) {
 function supportsHostApiMinor(api, minMinor) {
   return api ? api.major > 1 || api.major === 1 && api.minor >= minMinor : !0;
 }
-var STATUSBAR_TICK_SAFETY_MS = 50, MAX_STATUSBAR_PRE_WINDOW_TICK_MS = 3e5;
+var STATUSBAR_TICK_SAFETY_MS = 50, MAX_STATUSBAR_PRE_WINDOW_TICK_MS = 3e5, STATUSBAR_SCRIPT_POLL_MS = 6e4;
 function normalizeValidQuietWindow(raw) {
   if (!raw) return null;
   let start = typeof raw.start == "string" ? raw.start.trim() : "", end = typeof raw.end == "string" ? raw.end.trim() : "", timezone = typeof raw.timezone == "string" ? raw.timezone.trim() : "";
@@ -16911,23 +16929,45 @@ function buildStatusTooltip(head, gateSummary, locale) {
   return gateSummary ? [head, gateSummary, m.statusbar_tip_click_footer({}, o)].join(`
 `) : m.statusbar_tip_inline_toggle({ head }, o);
 }
+function hasConfiguredDelegationScript(snap) {
+  if (!snap) return !1;
+  let del = snap.delegation;
+  return del && (del.enabled === !1 || del.reasonCode === "disabled_in_repo") ? !1 : del?.route === "script_resting" || del?.route === "script_online" ? !0 : del ? typeof del.script == "string" && del.script.trim().length > 0 : (typeof snap.policy?.delegation?.script == "string" ? snap.policy.delegation.script.trim() : "") ? !0 : (typeof snap.globalPolicy?.delegation?.script == "string" ? snap.globalPolicy.delegation.script.trim() : "").length > 0;
+}
 function computeNextStatusBarTick(snap, nowMs) {
   if (!snap || !Number.isFinite(nowMs)) return { kind: null, delayMs: null };
   let currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
   if (snap.cliMissing || snap.dataStale || currentHost?.stale || snap.paused)
     return { kind: null, delayMs: null };
-  let resolved = resolveStatusBarDelegation(snap, nowMs);
-  if (resolved.kind === "delegated_lease" || resolved.kind === "delegated_quiet_window") {
+  let resolved = resolveStatusBarDelegation(snap, nowMs), scriptConfigured = hasConfiguredDelegationScript(snap), scriptDelayMs = STATUSBAR_SCRIPT_POLL_MS + STATUSBAR_TICK_SAFETY_MS;
+  if (resolved.kind === "delegated_lease") {
     let mod = resolved.remainingMs % 6e4, untilChange = mod === 0 ? 6e4 : mod;
     return { kind: resolved.kind, delayMs: Math.min(6e4, untilChange) + STATUSBAR_TICK_SAFETY_MS };
   }
-  return resolved.kind === "online_override" && resolved.remainingMs > 0 ? {
-    kind: resolved.kind,
-    delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.remainingMs + STATUSBAR_TICK_SAFETY_MS)
-  } : resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0 ? {
-    kind: resolved.kind,
-    delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS)
-  } : { kind: resolved.kind, delayMs: null };
+  if (resolved.kind === "delegated_quiet_window") {
+    let mod = resolved.remainingMs % 6e4, untilChange = mod === 0 ? 6e4 : mod;
+    return {
+      kind: resolved.kind,
+      delayMs: Math.min(6e4, untilChange) + STATUSBAR_TICK_SAFETY_MS,
+      ...scriptConfigured ? { refreshScript: !0 } : {}
+    };
+  }
+  if (resolved.kind === "delegated_script" || resolved.kind === "online_script")
+    return { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: !0 };
+  if (resolved.kind === "online_override" && resolved.remainingMs > 0)
+    return {
+      kind: resolved.kind,
+      delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.remainingMs + STATUSBAR_TICK_SAFETY_MS)
+    };
+  if (resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0) {
+    let windowDelayMs = Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS);
+    return scriptConfigured && windowDelayMs > scriptDelayMs ? { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: !0 } : {
+      kind: resolved.kind,
+      delayMs: windowDelayMs,
+      ...scriptConfigured ? { refreshScript: !0 } : {}
+    };
+  }
+  return resolved.kind === "online" && scriptConfigured ? { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: !0 } : { kind: resolved.kind, delayMs: null };
 }
 function deriveStatusBarUpdate(snap, _activeWorktreePath, locale = DEFAULT_LOCALE, nowMs) {
   let o = { locale }, mk = (text, tone, tooltip) => ({
@@ -18415,7 +18455,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
 // src/apps/plugin/orca-env/install-jump.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync18, readFileSync as readFileSync15 } from "node:fs";
+import { existsSync as existsSync17, readFileSync as readFileSync15 } from "node:fs";
 import { join as join21 } from "node:path";
 import { gzipSync } from "node:zlib";
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3, REMOTE_BUNDLED_INSTALLER_JS = [
@@ -18463,7 +18503,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
   for (let [list, req] of [[BUNDLED_CLI_REQUIRED_FILES, !0], [BUNDLED_CLI_OPTIONAL_FILES, !1]])
     for (let rel of list) {
       let abs = join21(pluginRoot, ...rel.split("/"));
-      if (!existsSync18(abs)) {
+      if (!existsSync17(abs)) {
         if (req) return { ok: !1, error: `Bundled CLI file not found in plugin: ${rel}` };
         continue;
       }
@@ -18793,6 +18833,7 @@ function createConfigMutationHelpers(ctx) {
     snapshot
   }), mutationTouchesDelegation = (mutation) => mutation ? (mutation.kind === "save" ? patchedPolicyKeys(mutation.patch) : mutation.keys).some((k) => k === "delegation" || k.startsWith("delegation.")) : !1, finishConfigMutation = async (cCtx, res, okMsg, failMsg, mutation) => {
     if (!res.ok && !res.conflict) return { ok: !1, error: res.error ?? failMsg };
+    cCtx.parsed.kind === "local" && mutationTouchesDelegation(mutation) && clearDelegationProbeCache();
     let emitOk = (policy, snapshot2) => (ctx.orca.panels.post("v1.snapshot.updated", snapshot2), { ok: !0, message: okMsg, policy, snapshot: snapshot2 }), cachedBase = ctx.lastSnapshotByHost.get(cCtx.targetHost) ?? ctx.goodHostSnap.get(cCtx.targetHost)?.snap, hasLiveBase = !!(cachedBase && !cachedBase.cliMissing);
     if (cCtx.parsed.kind === "paired" && res.ok && mutation && hasLiveBase && !mutationTouchesDelegation(mutation)) {
       let baseSnap = cachedBase, inPlace = buildInPlaceUpdatedPolicy(cCtx, res, mutation, baseSnap);
@@ -19416,12 +19457,12 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/shared/guidance-ops.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync22 } from "node:fs";
+import { existsSync as existsSync21 } from "node:fs";
 
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync20, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync17, realpathSync as realpathSync10, renameSync as renameSync3, statSync as statSync12, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync19, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync17, realpathSync as realpathSync10, renameSync as renameSync3, statSync as statSync13, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir11 } from "node:os";
 import { dirname as dirname12, join as join23, resolve as resolve10 } from "node:path";
 
@@ -19429,7 +19470,7 @@ import { dirname as dirname12, join as join23, resolve as resolve10 } from "node
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash10 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync19, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync11 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync18, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync12 } from "node:fs";
 import { basename as basename5, delimiter, dirname as dirname11, isAbsolute as isAbsolute2, join as join22, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash10("sha256").update(identity).digest("hex")}`;
@@ -19443,7 +19484,7 @@ function canonicalCodexHooksJsonPath(hooksJsonPath) {
 function realFile(p) {
   try {
     let r = realpathSync9(p);
-    return statSync11(r).isFile() ? r : null;
+    return statSync12(r).isFile() ? r : null;
   } catch {
     return null;
   }
@@ -19472,7 +19513,7 @@ function defaultTrustedGitRoots(homeDir, extraRoots = []) {
 }
 function findUntrustedGitRoot(start, trustedRoots) {
   for (let dir = resolve9(start); ; ) {
-    if (existsSync19(join22(dir, ".git"))) {
+    if (existsSync18(join22(dir, ".git"))) {
       let realDir = dir;
       try {
         realDir = realpathSync9(dir);
@@ -19560,7 +19601,7 @@ function resolveExecutable(trustedPath, name, opts) {
     let candidate = join22(dir, name), real = realFile(candidate);
     if (!(!real || findUntrustedGitRoot(dir, trustedRoots) || findUntrustedGitRoot(dirname11(real), trustedRoots)))
       try {
-        if ((statSync11(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
+        if ((statSync12(real).mode & 73) !== 0) return opts?.preserveInvocationPath ? candidate : real;
       } catch {
       }
   }
@@ -19609,7 +19650,7 @@ function findSkippedCodexGitRoot(pathValue, trustedRoots) {
     let real = realFile(join22(entry, "codex"));
     if (!real) continue;
     try {
-      if ((statSync11(real).mode & 73) === 0) continue;
+      if ((statSync12(real).mode & 73) === 0) continue;
     } catch {
       continue;
     }
@@ -19636,7 +19677,7 @@ function hasUntrustedBinary(dir, name, trustedRoots) {
   let real = realFile(join22(dir, name));
   if (!real) return !1;
   try {
-    if ((statSync11(real).mode & 73) === 0) return !1;
+    if ((statSync12(real).mode & 73) === 0) return !1;
   } catch {
     return !1;
   }
@@ -19784,7 +19825,7 @@ function dedupePaths(paths) {
   for (let p of paths) {
     let key = resolve10(p);
     try {
-      existsSync20(p) && (key = realpathSync10(p));
+      existsSync19(p) && (key = realpathSync10(p));
     } catch {
     }
     seen.has(key) || (seen.add(key), out.push(p));
@@ -19793,20 +19834,20 @@ function dedupePaths(paths) {
 }
 function discoverAntigravityHookPaths(opts) {
   let dir = join23(resolveHome(opts), ".gemini", "config"), filePath = join23(dir, "hooks.json");
-  return existsSync20(filePath) || existsSync20(dir) || opts?.agentInstalled ? [filePath] : [];
+  return existsSync19(filePath) || existsSync19(dir) || opts?.agentInstalled ? [filePath] : [];
 }
 function discoverClaudeSettingsPaths(opts) {
   let env = resolveEnv(opts), candidates = [], envConfigDir = env.CLAUDE_CONFIG_DIR?.trim();
   envConfigDir && candidates.push(join23(envConfigDir, "settings.json"));
   let defaultDir = join23(resolveHome(opts), ".claude");
-  (existsSync20(defaultDir) || opts?.agentInstalled) && candidates.push(join23(defaultDir, "settings.json"));
+  (existsSync19(defaultDir) || opts?.agentInstalled) && candidates.push(join23(defaultDir, "settings.json"));
   let profilesRoot = join23(resolveOrcaUserDataDir(opts), "claude-profiles");
-  if (existsSync20(profilesRoot))
+  if (existsSync19(profilesRoot))
     try {
       for (let e of readdirSync4(profilesRoot, { withFileTypes: !0 })) {
         if (!e.isDirectory()) continue;
         let sf = join23(profilesRoot, e.name, "home", "settings.json");
-        existsSync20(sf) && candidates.push(sf);
+        existsSync19(sf) && candidates.push(sf);
       }
     } catch {
     }
@@ -19814,7 +19855,7 @@ function discoverClaudeSettingsPaths(opts) {
 }
 function discoverCodexHookLocations(opts) {
   let codexHome = resolve10(resolveEnv(opts).CODEX_HOME?.trim() || join23(resolveHome(opts), ".codex"));
-  return { hooksJsonPath: join23(codexHome, "hooks.json"), configTomlPath: join23(codexHome, "config.toml"), present: existsSync20(codexHome) || !!opts?.agentInstalled };
+  return { hooksJsonPath: join23(codexHome, "hooks.json"), configTomlPath: join23(codexHome, "config.toml"), present: existsSync19(codexHome) || !!opts?.agentInstalled };
 }
 var resolveOpenCodeGlobalConfigDir = (opts) => {
   let xdg = resolveEnv(opts).XDG_CONFIG_HOME?.trim();
@@ -19822,11 +19863,11 @@ var resolveOpenCodeGlobalConfigDir = (opts) => {
 };
 function discoverOpenCodePluginPaths(opts) {
   let globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join23(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
-  (existsSync20(globalPlugin) || existsSync20(globalDir) || opts?.agentInstalled) && candidates.push(globalPlugin);
+  (existsSync19(globalPlugin) || existsSync19(globalDir) || opts?.agentInstalled) && candidates.push(globalPlugin);
   let extraDir = resolveEnv(opts).OPENCODE_CONFIG_DIR?.trim();
   if (extraDir) {
     let extraPlugin = join23(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
-    if (existsSync20(extraPlugin)) try {
+    if (existsSync19(extraPlugin)) try {
       inspectOpenCodePluginSource(readFileSync17(extraPlugin, "utf8")).owned && candidates.push(extraPlugin);
     } catch {
     }
@@ -19839,10 +19880,10 @@ var resolvePiAgentDir = (opts) => {
 };
 function discoverPiExtensionPaths(opts) {
   let agentDir = resolvePiAgentDir(opts), extPath = join23(agentDir, "extensions", OWLGATE_PI_EXTENSION_FILENAME);
-  return existsSync20(extPath) || existsSync20(agentDir) || opts?.agentInstalled ? [extPath] : [];
+  return existsSync19(extPath) || existsSync19(agentDir) || opts?.agentInstalled ? [extPath] : [];
 }
 function readJsonObjectStrict(filePath) {
-  if (!existsSync20(filePath)) return {};
+  if (!existsSync19(filePath)) return {};
   let raw = readFileSync17(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed;
@@ -19858,8 +19899,8 @@ function writeTextAtomic(filePath, content) {
   let dir = dirname12(filePath);
   mkdirSync7(dir, { recursive: !0 });
   let prevMode = null;
-  if (existsSync20(filePath)) try {
-    prevMode = statSync12(filePath).mode & 511;
+  if (existsSync19(filePath)) try {
+    prevMode = statSync13(filePath).mode & 511;
   } catch {
   }
   let tmpPath = join23(dir, `.owlgate-tmp-${process.pid}-${randomBytes5(4).toString("hex")}`);
@@ -19871,7 +19912,7 @@ function writeTextAtomic(filePath, content) {
     renameSync3(tmpPath, filePath);
   } catch (err) {
     try {
-      existsSync20(tmpPath) && unlinkSync(tmpPath);
+      existsSync19(tmpPath) && unlinkSync(tmpPath);
     } catch {
     }
     throw err;
@@ -19907,7 +19948,7 @@ function pinnedLauncherPresent(hooksDoc) {
         if (Array.isArray(hs))
           for (let h of hs) {
             let cmd = h?.command, m2 = typeof cmd == "string" ? cmd.match(PINNED_LAUNCHER_RE) : null;
-            if (m2 && (!existsSync20(m2[1]) || !existsSync20(m2[2]))) return !1;
+            if (m2 && (!existsSync19(m2[1]) || !existsSync19(m2[2]))) return !1;
           }
       }
   return !0;
@@ -19923,7 +19964,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     let spec = JSON_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync20(filePath)) return { path: filePath, installed: !1 };
+      if (!existsSync19(filePath)) return { path: filePath, installed: !1 };
       try {
         return { path: filePath, installed: spec.inspect(readJsonObjectStrict(filePath)).installed };
       } catch {
@@ -19934,7 +19975,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId];
     return spec.discover(opts).map((filePath) => {
-      if (!existsSync20(filePath)) return { path: filePath, installed: !1 };
+      if (!existsSync19(filePath)) return { path: filePath, installed: !1 };
       try {
         return { path: filePath, installed: spec.inspect(readFileSync17(filePath, "utf8")).installed };
       } catch {
@@ -19945,12 +19986,12 @@ function inspectClientGuidanceHooks(agentId, opts) {
   let codex = discoverCodexHookLocations(opts);
   if (!codex.present) return [];
   let notInstalled = [{ path: codex.hooksJsonPath, installed: !1, trusted: !1 }];
-  if (!existsSync20(codex.hooksJsonPath)) return notInstalled;
+  if (!existsSync19(codex.hooksJsonPath)) return notInstalled;
   try {
     let parsed = readJsonObjectStrict(codex.hooksJsonPath), inspected = inspectCodexHooks(parsed);
     if (!inspected.installed || !pinnedLauncherPresent(parsed)) return notInstalled;
     let trust = "untrusted";
-    if (existsSync20(codex.configTomlPath))
+    if (existsSync19(codex.configTomlPath))
       try {
         trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync17(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
       } catch {
@@ -19972,7 +20013,7 @@ function installClientGuidanceHooks(agentId, opts) {
   }
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId], targetPath = spec.targetPath(opts);
-    if (existsSync20(targetPath))
+    if (existsSync19(targetPath))
       try {
         if (!spec.inspect(readFileSync17(targetPath, "utf8")).owned)
           return warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped overwrite: ${targetPath}`), { updatedPaths, preservedInertSlots: 0, warnings };
@@ -20007,7 +20048,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "antigravity" || agentId === "claude") {
     let spec = JSON_HOOK_AGENTS[agentId];
     for (let filePath of spec.discover(opts)) {
-      if (!existsSync20(filePath)) continue;
+      if (!existsSync19(filePath)) continue;
       let current = tryReadJson(filePath, warnings);
       if (!current) continue;
       let res = spec.remove(current);
@@ -20018,7 +20059,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
   if (agentId === "opencode" || agentId === "pi") {
     let spec = FILE_HOOK_AGENTS[agentId];
     for (let filePath of spec.discover(opts))
-      if (existsSync20(filePath))
+      if (existsSync19(filePath))
         try {
           if (!spec.inspect(readFileSync17(filePath, "utf8")).owned) {
             warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped removal: ${filePath}`);
@@ -20031,7 +20072,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
     return { updatedPaths, preservedInertSlots, warnings };
   }
   let codex = discoverCodexHookLocations(opts);
-  if (existsSync20(codex.hooksJsonPath)) {
+  if (existsSync19(codex.hooksJsonPath)) {
     let current = tryReadJson(codex.hooksJsonPath, warnings);
     if (current) {
       let res = removeCodexHooks(current, platform);
@@ -20043,10 +20084,10 @@ function uninstallClientGuidanceHooks(agentId, opts) {
 
 // src/adapters/sqlite/readonly.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync21 } from "node:fs";
+import { existsSync as existsSync20 } from "node:fs";
 import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 function readRemindDbState(dbPath, query2) {
-  if (!dbPath || dbPath === ":memory:" || !existsSync21(dbPath)) return null;
+  if (!dbPath || dbPath === ":memory:" || !existsSync20(dbPath)) return null;
   let db = null;
   try {
     db = new DatabaseSync2(dbPath, { readOnly: !0 });
@@ -20123,7 +20164,7 @@ function withV1Store(dbPath, fn) {
 function resolveWorkerLivenessMaxAgeMs(dirs, env, explicitTimeoutMinutes) {
   if (explicitTimeoutMinutes !== void 0) return explicitTimeoutMinutes * 6e4 + DEFAULT_WORKER_LIVENESS_MARGIN_MS;
   for (let dir of dirs) {
-    if (!dir || !existsSync22(dir)) continue;
+    if (!dir || !existsSync21(dir)) continue;
     let policyRoot = dir;
     try {
       policyRoot = resolveRepoRoot(dir);
@@ -20230,7 +20271,7 @@ async function executeGuidanceAction(input) {
 
 // src/apps/plugin/hook.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync24 } from "node:fs";
+import { existsSync as existsSync23 } from "node:fs";
 
 // src/kernel/hook-match.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -20295,7 +20336,7 @@ function matchGatedShellCommand(command) {
 
 // src/apps/shared/review-gate.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync23 } from "node:fs";
+import { existsSync as existsSync22 } from "node:fs";
 
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -20650,7 +20691,7 @@ function loadL2RulesForGate(repoRoot, headSha, useTarget) {
 function evaluateLocalReviewGate(input) {
   let t0 = performance.now(), elapsed = () => Math.round((performance.now() - t0) * 100) / 100, store = null;
   try {
-    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync23(dbPath) ? null : store = new SqliteV1Store(dbPath)), policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
+    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync22(dbPath) ? null : store = new SqliteV1Store(dbPath)), policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
       if (useTarget) {
         let refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
         return refPol.ok ? (hookPol = refPol.hook, null) : {
@@ -20948,12 +20989,12 @@ function formatGateNotification(gate, locale = DEFAULT_LOCALE) {
 function extractRepoPathFromEvent(event, options) {
   if (options?.repoRoot) return options.repoRoot;
   let cwd = event.input?.cwd;
-  if (typeof cwd == "string" && existsSync24(cwd)) return cwd;
+  if (typeof cwd == "string" && existsSync23(cwd)) return cwd;
   if (event.workspaceId) {
     let resolved = options?.resolveWorkspacePath?.(event.workspaceId);
-    if (resolved && existsSync24(resolved)) return resolved;
+    if (resolved && existsSync23(resolved)) return resolved;
     let sep2 = event.workspaceId.indexOf("::"), maybePath = sep2 !== -1 ? event.workspaceId.slice(sep2 + 2) : "";
-    if (maybePath && existsSync24(maybePath)) return maybePath;
+    if (maybePath && existsSync23(maybePath)) return maybePath;
   }
   return null;
 }
@@ -21739,7 +21780,15 @@ function createSnapshotHelpers(ctx) {
     liveWsRepo ? ctx.activeWorkspaceByHost.set(targetHost, liveWsRepo) : parsed.kind === "paired" && !ctx.activeWorkspaceByHost.has(targetHost) && req.repoRoot && ctx.activeWorkspaceByHost.set(targetHost, req.repoRoot);
     let activeWorkspaceRepo = liveWsRepo ?? ctx.activeWorkspaceByHost.get(targetHost) ?? (isLocalWsStale() ? null : req.repoRoot) ?? ctx.selectedRepoByHost.get(targetHost) ?? null, repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
     if (parsed.kind === "local") {
-      let rawLocal = await buildV1PanelSnapshot(ctx.orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: ctx.nowFn(), locale: ctx.state.currentLocale, ...ctx.localDbOpts }), authLocalRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null, canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo)), snap2 = decorateSnapshot(rawLocal, canCommitLocal);
+      let rawLocal = await buildV1PanelSnapshot(ctx.orca, {
+        repoRoot,
+        activeWorkspaceRepo,
+        hosts,
+        nowMs: ctx.nowFn(),
+        locale: ctx.state.currentLocale,
+        ...req.bypassScriptCache ? { bypassScriptCache: !0 } : {},
+        ...ctx.localDbOpts
+      }), authLocalRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null, canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo)), snap2 = decorateSnapshot(rawLocal, canCommitLocal);
       return ctx.storage.logDiag({ level: snap2.policy.error ? "warn" : "info", event: "v1.snapshot", hostId: targetHost, durationMs: ctx.nowFn() - startedAt, detail: `pipelines=${snap2.pipelines.length} repo=${snap2.repoRoot ?? "none"}${snap2.policy.error ? ` policyErr=${snap2.policy.error}` : ""}` }), canCommitLocal && !req.skipAutoSync && ctx.state.localShimRepairPending && ctx.maybeRepairLocalCliShim({ liveSnap: snap2 }).catch(() => {
       }), snap2;
     }
@@ -21781,7 +21830,7 @@ function createSnapshotHelpers(ctx) {
   }, buildSnapshotForHost = async (req) => {
     if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     let entryLocalWsSeq = ctx.state.localWorkspaceSeq, targetHost = req.updateActiveHost ? ctx.storage.setActiveHost(req.hostId, req.repoRoot) : ctx.resolveTargetHost(req.hostId);
-    if (!req.updateActiveHost && req.repoRoot && req.rememberRepo !== !1 && ctx.selectedRepoByHost.set(targetHost, req.repoRoot), req.force && ctx.storage.invalidatePolicyTestCache(targetHost), ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
+    if (!req.updateActiveHost && req.repoRoot && req.rememberRepo !== !1 && ctx.selectedRepoByHost.set(targetHost, req.repoRoot), req.force && ctx.storage.invalidatePolicyTestCache(targetHost), (req.force || req.bypassScriptCache) && targetHost === "local" && clearDelegationProbeCache(), ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     let parsed = parseHostKey(targetHost), resolveEffectiveRepo = () => req.repoRoot ? req.repoRoot : parsed.kind === "local" && req.workspaceSeq === void 0 && ctx.state.localWorkspaceSeq !== entryLocalWsSeq ? ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null : req.preloadedWsHost?.hostId === targetHost && req.preloadedWsHost.repoRoot ? req.preloadedWsHost.repoRoot : ctx.selectedRepoByHost.get(targetHost) ?? (parsed.kind === "local" ? ctx.activeWorkspaceByHost.get(targetHost) ?? null : null), adoptLocalSnap = (snap) => {
       if (parsed.kind !== "local" || ctx.isObsoleteWsReq(req.workspaceSeq) || ctx.state.localWorkspaceSeq !== entryLocalWsSeq) return snap;
       let authRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
@@ -21822,7 +21871,7 @@ function createSnapshotHelpers(ctx) {
     }
     let runFetch = (key, force, originLocalWsSeq = entryLocalWsSeq) => dedupeInFlight(ctx.inFlightSnapshot, key, force, () => {
       let fetchSeq = ctx.isObsoleteWsReq(req.workspaceSeq) || parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWsSeq ? -1 : (ctx.hostFetchSeq.get(targetHost) ?? 0) + 1;
-      return fetchSeq > 0 && ctx.hostFetchSeq.set(targetHost, fetchSeq), fetchSnapshotForHost(targetHost, parsed, { ...req, originLocalWsSeq }, fetchSeq);
+      return fetchSeq > 0 && ctx.hostFetchSeq.set(targetHost, fetchSeq), fetchSnapshotForHost(targetHost, parsed, { ...req, ...req.force || req.bypassScriptCache ? { bypassScriptCache: !0 } : {}, originLocalWsSeq }, fetchSeq);
     });
     if (parsed.kind === "paired") {
       if (req.force) invalidatePairedEnvRepos(parsed.envName);
@@ -21919,7 +21968,8 @@ function createSnapshotHelpers(ctx) {
           hostId: "local",
           ...opts.preloadedWsHost ? { preloadedWsHost: opts.preloadedWsHost } : {},
           ...opts.maxAgeMs !== void 0 ? { maxAgeMs: opts.maxAgeMs } : {},
-          ...opts.workspaceSeq !== void 0 ? { workspaceSeq: opts.workspaceSeq } : {}
+          ...opts.workspaceSeq !== void 0 ? { workspaceSeq: opts.workspaceSeq } : {},
+          ...opts.bypassScriptCache ? { bypassScriptCache: !0 } : {}
         });
         !ctx.state.workerDisposed && ctx.state.activeHostId === "local" && !ctx.isObsoleteWsReq(opts.workspaceSeq) && (opts.workspaceSeq !== void 0 || ctx.state.localWorkspaceSeq === localWsSeqAtPush) && ctx.orca.panels.post("v1.snapshot.updated", snap);
       } catch {
@@ -22136,14 +22186,16 @@ function createStorageHelpers(ctx) {
     })), ctx.state.workerDisposed) return;
     let tick = computeNextStatusBarTick(snap, nowMs);
     if (tick.delayMs !== null) {
-      let scheduledKind = tick.kind, scheduledHostId = snap?.hostId ?? ctx.state.activeHostId;
+      let scheduledKind = tick.kind, scheduledRefreshScript = tick.refreshScript === !0, scheduledHostId = snap?.hostId ?? ctx.state.activeHostId;
       ctx.state.statusBarTickTimer = setTimeout(() => {
         if (ctx.state.statusBarTickTimer = null, ctx.state.workerDisposed) return;
         let tickNowMs = ctx.nowFn();
         if (tickNowMs <= nowMs || ctx.state.activeHostId !== scheduledHostId) return;
         let curSnap = ctx.lastSnapshotByHost.get(scheduledHostId) ?? ctx.goodHostSnap.get(scheduledHostId)?.snap ?? null, nextKind = computeNextStatusBarTick(curSnap, tickNowMs).kind;
-        syncStatusBar(curSnap), curSnap?.hostId === "local" && scheduledKind !== null && nextKind !== scheduledKind && ctx.snapshots.pushSnapshotUpdate().catch(() => {
-        });
+        if (syncStatusBar(curSnap), !curSnap || nextKind === null) return;
+        let kindChanged = scheduledKind !== null && nextKind !== scheduledKind, liveAt = ctx.goodHostSnap.get(scheduledHostId)?.liveAt, refMs = typeof curSnap.refreshedAt == "string" ? Date.parse(curSnap.refreshedAt) : Number.NaN, lastRefreshMs = typeof liveAt == "number" && Number.isFinite(liveAt) ? liveAt : Number.isFinite(refMs) ? refMs : nowMs, scriptRefreshDue = scheduledRefreshScript && hasConfiguredDelegationScript(curSnap) && tickNowMs - lastRefreshMs >= STATUSBAR_SCRIPT_POLL_MS;
+        curSnap.hostId === "local" ? (kindChanged || scriptRefreshDue) && ctx.snapshots.pushSnapshotUpdate({ bypassScriptCache: !0 }).catch(() => {
+        }) : (scriptRefreshDue || kindChanged && (scheduledKind === "delegated_lease" || scheduledKind === "online_override" || hasConfiguredDelegationScript(curSnap))) && ctx.snapshots.schedulePairedBackgroundStatusRefresh(curSnap.hostId);
       }, tick.delayMs), unrefTimer(ctx.state.statusBarTickTimer);
     }
   }, setActiveHost = (hostId, repoRoot) => {
@@ -22539,7 +22591,7 @@ function createPluginWorker(deps = {}) {
       timingTracker: new HostTimingTracker(20),
       wtIdx: createWorktreeIndex(() => ctx.storage.enqueuePersist(STORAGE.wtIndex, () => ctx.wtIdx.toPayload())),
       nowFn,
-      existsSyncFn: deps.existsSync ?? existsSync25,
+      existsSyncFn: deps.existsSync ?? existsSync24,
       discoverHostsFn: deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts)),
       listModelsFn: deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
         hostApi: orca.host,
@@ -22592,7 +22644,7 @@ function createPluginWorker(deps = {}) {
       }
     };
     storage = createStorageHelpers(ctx), hosts = createHostHelpers(ctx), snapshots = createSnapshotHelpers(ctx), fetchHostQuotas = createQuotaFetcher(ctx), cliAutoUpdateCtrl = createCliAutoUpdateController(ctx), activeWorkerCleanups.add(async () => {
-      state.agentStatusTimer !== null && (clearTimeout(state.agentStatusTimer), state.agentStatusTimer = null), state.wsIndexRefreshTimer !== null && (clearTimeout(state.wsIndexRefreshTimer), state.wsIndexRefreshTimer = null), state.statusBarTickTimer !== null && (clearTimeout(state.statusBarTickTimer), state.statusBarTickTimer = null);
+      state.agentStatusTimer !== null && (clearTimeout(state.agentStatusTimer), state.agentStatusTimer = null), state.wsIndexRefreshTimer !== null && (clearTimeout(state.wsIndexRefreshTimer), state.wsIndexRefreshTimer = null), state.statusBarTickTimer !== null && (clearTimeout(state.statusBarTickTimer), state.statusBarTickTimer = null), clearDelegationProbeCache();
       for (let timer of ctx.remoteBgRefreshTimers.values()) clearTimeout(timer);
       for (ctx.remoteBgRefreshTimers.clear(), ctx.pendingRemoteBgRefreshHosts.clear(); workerDisposables.length > 0; )
         try {
