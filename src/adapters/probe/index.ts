@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseAvailabilityScriptOutput, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
@@ -10,6 +10,7 @@ const DEFAULT_CACHE_TTL_MS = 60_000;
 
 interface CachedProbe {
   readonly fetchedAtMs: number;
+  readonly fileSig: string | null;
   readonly result: DelegationScriptProbeResult;
 }
 
@@ -79,8 +80,17 @@ type PreparedProbe =
   | { readonly hit: DelegationScriptProbeResult }
   | {
     readonly hit: null; readonly nowMs: number; readonly timeoutMs: number; readonly cacheTtlMs: number;
-    readonly cacheKey: string; readonly cmd: string; readonly args: string[]; readonly childEnv: NodeJS.ProcessEnv;
+    readonly cacheKey: string; readonly fileSig: string; readonly cmd: string; readonly args: string[]; readonly childEnv: NodeJS.ProcessEnv;
   };
+
+function readProbeFileSignature(resolved: string): string | null {
+  try {
+    const st = statSync(resolved);
+    return `${st.mtimeMs}:${st.size}:${st.mode}`;
+  } catch {
+    return null;
+  }
+}
 
 function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   const nowMs = opts.nowMs ?? Date.now();
@@ -90,25 +100,28 @@ function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   const tz = opts.timezone?.trim() || "UTC";
   const repo = opts.repo?.trim() || "";
   const cacheKey = `${resolved}::${tz}::${repo}`;
+  const fileSig = readProbeFileSignature(resolved);
   if (!opts.bypassCache && cacheTtlMs > 0) {
     const hit = probeCache.get(cacheKey);
-    if (hit && nowMs - hit.fetchedAtMs < cacheTtlMs) return { hit: hit.result };
+    if (hit && hit.fileSig === fileSig && nowMs >= hit.fetchedAtMs && nowMs - hit.fetchedAtMs < cacheTtlMs) {
+      return { hit: hit.result };
+    }
   }
-  if (!existsSync(resolved)) {
+  if (fileSig === null) {
     const res: DelegationScriptProbeResult = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
-    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, result: res });
+    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res });
     return { hit: res };
   }
   const [cmd, args] = resolveProbeCommand(resolved);
   const childEnv = buildProbeEnv({ nowMs, tz, repo, ...(opts.env ? { env: opts.env } : {}) });
-  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, cmd, args, childEnv };
+  return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, fileSig, cmd, args, childEnv };
 }
 
 function finalizeProbeResult(
   prep: Exclude<PreparedProbe, { readonly hit: DelegationScriptProbeResult }>,
   result: DelegationScriptProbeResult,
 ): DelegationScriptProbeResult {
-  if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, result });
+  if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result });
   return result;
 }
 

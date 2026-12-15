@@ -1,4 +1,5 @@
 import { plugin, read, set } from "orca";
+import { STATUSBAR_SCRIPT_POLL_MS } from "../host-capabilities.js";
 import { m } from "../i18n/index.js";
 import type {
   V1ConfigShowResponse, V1DiagnosticsListResponse, V1GuidanceStatusResponse,
@@ -13,7 +14,7 @@ import {
   applyScopedHit, cachedDiagByHost, clearAutoFollowRefresh,
   clearRemoteAgentRefresh, clearTimer, curHost, curLocale, curScopeRaw,
   diagStateAtom, draftAtom, errMsg, guidanceCache, guidanceStateAtom,
-  hasRunningPipeline, isFreshAge, isHostSnap, isPanelVisible, isSettingsTabActive,
+  hasAutoRefreshDelegationScript, hasRunningPipeline, isFreshAge, isHostSnap, isPanelVisible, isSettingsTabActive,
   lastFetchErrorAtom, liveSnapshotAtom, loadingAtom, LOADING_INDICATOR_DELAY_MS,
   lookupCachedScopedPolicy, modelsAtom, modelsCache, modelsStateAtom,
   normalizeSettingsTab, PANEL_GUIDANCE_TTL_MS, PANEL_MODEL_TTL_MS,
@@ -315,8 +316,13 @@ export async function refreshSnapshot(
 }
 
 timerRuntime.onKeepAliveTick = () => {
-  const h = curHost();
-  if ((h !== "local" || hasRunningPipeline(readDisplayedSnapshot(), h)) && !read(refreshingAtom) && !timerRuntime.pendingAutoFollowRefresh) {
+  const h = curHost(), snap = readDisplayedSnapshot();
+  if (read(refreshingAtom) || timerRuntime.pendingAutoFollowRefresh) return;
+  if (h !== "local" || hasRunningPipeline(snap, h)) {
+    void refreshSnapshot(undefined, false, { silent: true });
+    return;
+  }
+  if (hasAutoRefreshDelegationScript(snap, h) && Date.now() - timerRuntime.snapshotReceivedAtMs >= STATUSBAR_SCRIPT_POLL_MS) {
     void refreshSnapshot(undefined, false, { silent: true });
   }
 };
