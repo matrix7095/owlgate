@@ -1,6 +1,6 @@
 {
   "name": "owlgate",
-  "version": "4.5.3",
+  "version": "4.5.4",
   "packageManager": "pnpm@12.29.0",
   "description": "Code review and bounded decision support for coding agents in Orca.",
   "type": "module",
