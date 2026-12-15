@@ -8,6 +8,7 @@ Use this file when changing OwlGate itself. For an agent using OwlGate in anothe
 2. Identify the caller, the decision it needs, the action it may take and the evidence that proves success. State the smallest relevant check before editing. Follow the plan gate below.
 3. For CLI changes start at `src/apps/cli/command-spec.ts` and the [JSON protocol](docs/protocol.md). For plugin changes read the [panel system](docs/design/panel-design-system.md). For public copy and assets follow [identity](docs/design/identity.md) and the [showcase playbook](docs/guide/maintaining-showcase.md).
 4. Preserve the owner's model, effort and delegation settings. An active OwlGate worker (`OWLGATE_ACTIVE=1`) follows its assigned read-only task and must never recursively start a review or Oracle session.
+5. For agent-facing changes, show which human handoff the feature removes and where the owner must still decide. Keep the [workflow examples](docs/guide/agent-workflow.md) executable and label previews, sample data and measured results separately.
 
 ## Before coding non-trivial changes
 

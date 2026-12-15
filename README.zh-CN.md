@@ -2,13 +2,29 @@
 
 > [English README](./README.md)
 
-**让另一个 Agent 帮你审代码。** OwlGate 在 Orca 里安排代码审查。你休息时，它也可以帮编程助手做小决定。高风险改动仍由你拍板。
+**开工前审方案，推送前查代码。夜里遇到小决定，工作也能继续。**
 
-[快速开始](#快速开始) · [Agent 使用指引](./skills/owlgate/SKILL.md) · [夜间托管](#夜间托管) · [命令索引](#命令索引) · [参与开发](./CONTRIBUTING.md)
+OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。它调用你在 Orca 里使用的 Claude Code、Codex 和 Antigravity 等编程助手，省去在多个会话间转发方案、代码改动和审查意见的步骤。
 
-两台主机的项目路径相同，面板就读错了缓存。下面的示例里，Reviewer 找到原因，作者在缓存键里加上主机 ID，复审通过。
+[快速开始](#快速开始) · [Agent 使用指引](./skills/owlgate/SKILL.md) · [模型分工](#在-orca-里分工协作) · [命令索引](#命令索引) · [参与开发](./CONTRIBUTING.md)
+
+| 任务 | 编程助手要解决的问题 | 入口 |
+| --- | --- | --- |
+| [方案审核](#方案审核) | 动手前，有哪些情况没考虑到？ | `owlgate oracle plan <file>` |
+| [代码审查](#代码审查) | 这次提交修好上轮发现的问题了吗？ | `owlgate review` |
+| [智能托管](#智能托管) | 负责人休息时，谁可以帮我做小决定？ | `owlgate presence status` |
+
+两台主机的项目路径相同，面板读错了缓存。Reviewer 发现缓存键缺少主机 ID。作者修复后，第二轮审查核实了改动。
 
 ![审查示例。Oracle 批准方案，Reviewer 拦截首次提交，作者修复后通过复审。](./docs/media/review-zh.gif)
+
+### 哪些任务需要我？
+
+打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
+
+![Orca 机器页示例，三个工作区里只有一个需要人工处理。](./docs/media/host-zh.png)
+
+[查看筛选结果](./docs/media/attention-zh.png) · [完整示例](./docs/guide/agent-workflow.zh-CN.md)
 
 ## 快速开始
 
@@ -19,7 +35,7 @@
 **首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。下面以一个固定版本为例。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.3.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.4.tar.gz
 ```
 
 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
@@ -47,15 +63,42 @@ owlgate why HEAD
 
 开发 OwlGate 本身时，遵循 [AGENTS.md](./AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](./docs/protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
 
-## 夜间托管
+## 方案审核
+
+动手前，把目标、限制和验证方法交给 Oracle。[示例方案](./skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？
+
+在 Orca 里运行 `owlgate oracle plan <file> --json`。收到 `REVISE` 就修改阻塞项。收到 `APPROVE` 后，带着仍需关注的问题开始实现。批准只针对方案。[查看方案意见](./docs/media/plan-zh.png)。
+
+## 代码审查
+
+提交修复并确认工作区干净后，运行 `owlgate review --json`。Reviewer 检查提交差异。作者修复阻塞项，再提交并复审。推送前核对审查结论和提交编号。命令成功也包括跳过审查的情况。
+
+[查看复审结果](./docs/media/fix-zh.png) · [设置平台必需检查](./docs/guide/forges.md)
+
+## 智能托管
 
 **别让一个小决定卡住一整晚。** 凌晨一点二十，编程助手遇到了一个选择。复用现有函数，还是另写一个？在你授权的时段内，助手可以请 Oracle 比较两种做法，选定后继续写测试。
 
-![托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](./docs/media/delegation-zh.gif)
+![夜间托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](./docs/media/delegation-zh.gif)
 
-先用 `owlgate presence status` 查看托管状态。托管生效时，助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有证据充分、取舍明确时，Oracle 才会代选。高风险或拿不准的决定留给你。早上用 `owlgate report` 查看待处理事项。
+先用 `owlgate presence status` 查看托管状态。托管生效时，正在工作的助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有收到 `DECIDE` 才按选择继续。高风险或拿不准的决定仍由你确认。早上用 `owlgate report` 查看待处理事项。
 
-[设置范围和时限](./docs/guide/overnight-autopilot.md) · [首次使用指南](./docs/guide/getting-started.md)
+[下载选项示例](./skills/owlgate/examples/options.yaml) · [查看 8 小时托管设置](./docs/media/lease-zh.png) · [托管指南](./docs/guide/overnight-autopilot.md)
+
+## 在 Orca 里分工协作
+
+举个例子。你在 Antigravity 里用 Gemini 4 Carbon 起草方案，让 Claude 的 Fable 5.2 优先审方案，Codex 的 GPT-6.3-Astra 优先查代码。Orca 运行各个会话，OwlGate 根据策略、可用模型和剩余额度选人。默认优先选择不同模型家族。
+
+<details>
+<summary>查看示例配置和真实开发案例</summary>
+
+![分工示例。Antigravity 起草，Claude 审方案，Codex 查提交。](./docs/media/model-routing-zh.png)
+
+[查看策略页示例](./docs/media/policy-zh.png)。作者由你在 Orca 中选择，面板配置 Oracle 和 Reviewer。
+
+[PR #236](https://github.com/matrix7095/owlgate/pull/236) 用的是另一种组合。本地审查记录显示，Claude Opus 审核方案，Codex 实现，Gemini 4 Carbon 审查提交。GitHub 上可以核对平台检查和合并结果。[查看案例](./docs/guide/agent-workflow.zh-CN.md#一次真实的开发记录)。
+
+</details>
 
 ## 命令索引
 

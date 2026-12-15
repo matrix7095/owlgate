@@ -362,12 +362,16 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
       ["README.md", input.readmeEn, ""],
       ["README.zh-CN.md", input.readmeZh, "-zh"],
     ] as const) {
-      const images = new Set(Array.from(text.matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
+      const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*\r?$/gm, "");
+      const images = new Set(Array.from(prose.matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
         .filter((match) => match[1]?.trim()).map((match) => match[2]));
-      for (const demo of ["review", "delegation"]) {
-        const path = `docs/media/${demo}${suffix}.gif`;
+      for (const demo of [`review${suffix}.gif`, `delegation${suffix}.gif`, `host${suffix}.png`, `model-routing${suffix}.png`]) {
+        const path = `docs/media/${demo}`;
         if (!images.has(path)) errors.push(`${name} needs a localized demo with alt text: ${path}`);
         if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
+      }
+      for (const match of prose.matchAll(/\]\(\.\/((?:docs\/media|skills\/owlgate\/examples)\/[^)#\r\n]+)\)/g)) {
+        if (!input.guides.files.has(match[1]!)) errors.push(`${name} links to a missing example: ${match[1]}`);
       }
     }
     for (const [label, content] of [

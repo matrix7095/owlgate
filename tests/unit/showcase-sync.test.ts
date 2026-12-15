@@ -126,7 +126,8 @@ describe("tools/showcase-sync", () => {
         architecture: "`owlgate version`, `src/apps/cli/index.ts`, `.owlgate/policy.yaml`, `~/.local/state/owlgate/owlgate.v1.sqlite`, `~/.local/bin/owlgate`, `/usr/local/bin/owlgate`",
         gettingStarted: "`owlgate init` and `owlgate --help`",
         files: new Set(["src/apps/cli/index.ts", "docs/media/review.gif", "docs/media/delegation.gif",
-          "docs/media/review-zh.gif", "docs/media/delegation-zh.gif"]),
+          "docs/media/review-zh.gif", "docs/media/delegation-zh.gif", "docs/media/host.png", "docs/media/host-zh.png",
+          "docs/media/model-routing.png", "docs/media/model-routing-zh.png"]),
       },
       readmeEn: [
         "# OwlGate",
@@ -134,6 +135,8 @@ describe("tools/showcase-sync", () => {
         "> [中文文档](./README.zh-CN.md)",
         "![Review](./docs/media/review.gif)",
         "![Delegation](./docs/media/delegation.gif)",
+        "![Host](./docs/media/host.png)",
+        "![Model routing](./docs/media/model-routing.png)",
         "",
         "| `owlgate init` | init |",
         "| `owlgate version` | version |",
@@ -159,6 +162,8 @@ describe("tools/showcase-sync", () => {
         "| `owlgate init` | 初始化 |",
         "![审查](./docs/media/review-zh.gif)",
         "![托管](./docs/media/delegation-zh.gif)",
+        "![机器](./docs/media/host-zh.png)",
+        "![模型](./docs/media/model-routing-zh.png)",
         "| `owlgate version` | 版本 |",
       ].join("\n"),
       manifest: {

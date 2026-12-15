@@ -2,7 +2,19 @@
   "name": "owlgate",
   "version": "4.5.4",
   "packageManager": "pnpm@12.29.0",
-  "description": "Code review and bounded decision support for coding agents in Orca.",
+  "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca. Route reviews across Codex, Claude Code and Antigravity.",
+  "keywords": [
+    "orca",
+    "orca-plugin",
+    "coding-agents",
+    "multi-agent",
+    "plan-review",
+    "code-review",
+    "git-hooks",
+    "pre-push",
+    "agent-skills",
+    "delegation"
+  ],
   "type": "module",
   "license": "MIT",
   "repository": {

@@ -1,11 +1,13 @@
 ---
 name: owlgate
-description: Use OwlGate in Orca to preview review policy, check a plan or commit, investigate a blocker, or ask Oracle about a routine choice during authorized delegation.
+description: Use OwlGate in Orca for multi-agent plan review before coding, independent code review before git push, or a reversible choice during authorized overnight delegation. Preview policy, investigate blockers and check which tasks need a human.
 ---
 
 # OwlGate for coding agents
 
-Use OwlGate to run **Oracle** (plan review, resting L1 decision, dispute arbitration) and **Reviewer** (commit diff review + `owlgate/review` commit status) inside Orca.
+Use Oracle for a plan review, a delegated choice or a dispute. Use Reviewer for the committed diff. Run dispatches inside an Orca terminal or chat with the CLI installed. Orca runs the agents. OwlGate records the decision and attempts to publish the review status. The Git host controls merging.
+
+Start from the [sample plan](./examples/plan.md) or [decision options](./examples/options.yaml). Resolve these paths relative to this skill. Copy the input outside the worktree and replace the examples with the real constraints, paths, commands and verification steps before dispatch.
 
 Read [principles.md](./principles.md) for execution boundaries. Respect the target repository's instructions. Do not enable delegation, change model preferences or install hooks on the owner's behalf without authorization.
 
@@ -68,7 +70,7 @@ Check the exit code as well as the JSON. For errors, read `error.code` and avail
    owlgate presence resting --for 4h --repo
    owlgate presence test-script
    owlgate oracle decide <options.yaml>
-   owlgate decide-review <case_id> --accept|--rollback
+   owlgate decide-review --help
    owlgate presence online
    owlgate presence revoke [--repo]
    ```
