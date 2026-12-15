@@ -73,6 +73,10 @@ jobs:
         if: ${{ !matrix.full }}
         run: pnpm run test
 
+      - name: Install the source archive and npm tarball in separate prefixes
+        if: matrix.full
+        run: pnpm run check:install
+
       - name: Ensure generated contracts and i18n outputs are clean
         if: matrix.full
         run: git diff --exit-code src/contracts/ src/apps/plugin/i18n/generated/

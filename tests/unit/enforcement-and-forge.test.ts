@@ -85,6 +85,7 @@ describe("Phase 4: Hook command matcher & local review gate (<500ms, zero networ
         const t0 = performance.now();
         const res = evaluateToolBeforeHook({ tool: "Bash", input: { command: cmd } }, hookOpts);
         const elapsed = performance.now() - t0;
+        console.log(`[phase4-hook-latency] ${cmd}=${elapsed.toFixed(1)}ms`);
         expect(res?.deny).toContain(headSha.slice(0, 7));
         expect(res?.deny).toContain("owlgate review --skip --reason");
         expect(elapsed).toBeLessThan(500);

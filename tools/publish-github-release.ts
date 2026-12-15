@@ -156,9 +156,11 @@ function isNpmVersionPublished(pkgName: string, version: string, cwd: string): b
   }
 }
 
+const npmEnabled = () => Boolean(process.env["NPM_TOKEN"]?.trim()) || process.env["OWLGATE_NPM_TRUSTED"] === "true";
+
 function publishToNpmIfConfigured(pkgName: string, version: string, cwd: string): void {
-  if (!process.env["NPM_TOKEN"]?.trim()) {
-    console.log("NPM_TOKEN not set; skipping npm publish (GitHub Release published).");
+  if (!npmEnabled()) {
+    console.log("Npm publication not configured; skipping npm publish (GitHub Release published).");
     return;
   }
   if (isNpmVersionPublished(pkgName, version, cwd)) {
@@ -190,7 +192,7 @@ if (isMain) {
     const tagCommit = fetchAndResolveRemoteTagCommit(tag, root);
     verifyCommittedBundle("FETCH_HEAD", version, root);
     if (releaseState === "published") {
-      if (process.env["NPM_TOKEN"]?.trim() && !isNpmVersionPublished(pkgName, version, root)) {
+      if (npmEnabled() && !isNpmVersionPublished(pkgName, version, root)) {
         if (tagCommit !== headCommit) {
           throw new Error(`Remote tag ${tag} points to ${tagCommit}, which does not match HEAD ${headCommit} for npm retry.`);
         }

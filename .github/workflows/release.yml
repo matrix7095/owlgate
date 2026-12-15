@@ -35,6 +35,7 @@ jobs:
         with:
           node-version: "24"
           cache: pnpm
+          registry-url: https://registry.npmjs.org
 
       - name: Install & Verify (publish path)
         run: |
@@ -48,6 +49,7 @@ jobs:
           ')"
           if [ "$has_changesets" = "0" ]; then
             pnpm run verify
+            pnpm run check:install
           else
             echo "Pending changesets detected; deferring full verification to version-packages:ci."
           fi
@@ -64,3 +66,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PAT || secrets.GITHUB_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          OWLGATE_NPM_TRUSTED: ${{ vars.OWLGATE_NPM_TRUSTED }}

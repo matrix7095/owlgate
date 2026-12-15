@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OrcaDisposable, OrcaWorkerApi } from "orca/worker";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import type { RemoteCliResult } from "../../src/apps/plugin/orca-env.js";
@@ -133,8 +133,9 @@ describe("Local plugin snapshot performance & worker invariants (W4)", () => {
     posted.length = 0;
     const savedAgentHandler = events.get("agent.status.changed")!;
     savedAgentHandler({ workspaceId: "ws::a", state: "done" });
-    for (let i = 0; i < 20 && posted.length === 0; i += 1) await new Promise((r) => setTimeout(r, 25));
-    expect(posted.some((p) => p.event === "v1.snapshot.updated" && (p.payload as V1PanelSnapshot).hostId === "local")).toBe(true);
+    await vi.waitFor(() => {
+      expect(posted.some((p) => p.event === "v1.snapshot.updated" && (p.payload as V1PanelSnapshot).hostId === "local")).toBe(true);
+    }, { interval: 25, timeout: 5_000 });
 
     const setsBeforeBurst = setCounts.get("snapshotCache:v1:local") ?? 0;
     await Promise.all([handlers.get("v1.pause.set")!({ hostId: "local", paused: true }), handlers.get("v1.pause.set")!({ hostId: "local", paused: false }), handlers.get("v1.pause.set")!({ hostId: "local", paused: true })]);

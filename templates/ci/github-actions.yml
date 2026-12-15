@@ -12,16 +12,26 @@ jobs:
   check-owlgate-review:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify owlgate/review commit status is success
+      - name: Verify the source commit (requires Node.js 24)
         env:
-          GH_TOKEN: ${{ github.token }}
+          STATUS_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          API_URL: ${{ github.api_url }}
           REPO: ${{ github.repository }}
         run: |
-          STATE=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/status" \
-            --jq '.statuses[] | select(.context == "owlgate/review") | .state' | head -n 1)
-          echo "owlgate/review state for ${HEAD_SHA}: ${STATE:-missing}"
-          if [ "${STATE}" != "success" ]; then
-            echo "Commit ${HEAD_SHA} does not have owlgate/review=success. Run 'owlgate review' locally."
-            exit 1
-          fi
+          node --input-type=module <<'JS'
+          const env = process.env
+          const sha = env.HEAD_SHA
+          if (!/^[0-9a-f]{40}$/i.test(sha || "")) throw Error("Expected the full source commit SHA")
+          const url = env.API_URL + "/repos/" + env.REPO + "/commits/" + sha + "/status"
+          const headers = { Authorization: "Bearer " + env.STATUS_TOKEN }
+          const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15000) })
+          if (!response.ok) throw Error("Status API returned " + response.status)
+          const data = await response.json()
+          if (data.sha !== sha) throw Error("Unexpected status SHA")
+          const rows = data.statuses
+          const matches = rows.filter(row => row.context === "owlgate/review")
+          if (matches.length !== 1 || matches[0].state !== "success") {
+            throw Error("Expected one successful owlgate/review status on " + sha)
+          }
+          JS

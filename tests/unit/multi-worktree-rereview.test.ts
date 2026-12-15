@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -521,6 +521,8 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       execFileSync("git", ["commit", "-am", "feat"], { cwd: dir, stdio: "ignore" });
       const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
 
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.setTimerTickMode("nextTimerAsync");
       const seedTwoBusy = (prefix: string) => {
         const seededAt = new Date().toISOString();
         for (const idx of [1, 2]) {
@@ -648,6 +650,7 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
       expect(holder.getCase("rev-reuse-1")?.status).toBe("block");
       settleBusy("reuse-2", s3At);
     } finally {
+      vi.useRealTimers();
       holder.close();
       rmSync(dir, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });
