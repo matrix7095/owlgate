@@ -2,6 +2,7 @@ import {
   Badge, Box, Button, Code, Collapsible, env, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
   type OrcaNode,
 } from "orca";
+import { formatRiskMatchesInline } from "../../../kernel/risk.js";
 import { needsAttention, classifyPipelineAttention, resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type { DelegationDecisionRecord } from "../../../ports/store.js";
 import {
@@ -9,7 +10,7 @@ import {
   type LocalePreference, type SupportedLocale,
 } from "../i18n/index.js";
 import type {
-  FindingView, ModelOptionView, PipelineGroupState, PipelineStepView, PipelineTotals, PolicyTestView, ProjectQualityReportView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
+  FindingView, ModelOptionView, PipelineGroupState, PipelineStepRiskMatchView, PipelineStepView, PipelineTotals, PolicyTestView, ProjectQualityReportView, RepoOptionView, V1PanelSnapshot, WorktreePipelineView,
 } from "../v1-panel-service.js";
 import { normalizeWorktreePath } from "../worktree-path.js";
 import { parseCompensationSummary } from "./delegation.js";
@@ -297,17 +298,69 @@ const StepJumpControl = ({ step, worktreePath, alive, jumpingStepKey, suppressAc
 
 function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string {
   const o = { locale };
+  if (step.attention === "reviewer_question") {
+    return step.terminalHandle ? m.timeline_next_question({}, o) : m.timeline_next_question_no_handle({}, o);
+  }
+  if (step.attention === "invalid_conclusion") return m.timeline_next_invalid({}, o);
+  if (step.risk && step.risk.matches.length > 0) {
+    return m.timeline_next_l2_block({ detail: formatRiskMatchesInline(step.risk.matches) }, o);
+  }
   if (step.role === "oracle") {
     if (step.kind === "decide") return m.timeline_next_decide({}, o);
     if (step.kind === "plan") return m.timeline_next_plan({}, o);
     if (step.kind === "arbitrate") return m.timeline_next_arbitrate({}, o);
   }
-  if (step.attention === "reviewer_question") {
-    return step.terminalHandle ? m.timeline_next_question({}, o) : m.timeline_next_question_no_handle({}, o);
-  }
-  if (step.attention === "invalid_conclusion") return m.timeline_next_invalid({}, o);
   if (step.conclusion === "BLOCK") return m.timeline_next_blockers({}, o);
   return m.timeline_next_review({}, o);
+}
+
+function RiskMatchesBlock({
+  matches, blocking, worktreePath, locale, onOpenFile,
+}: {
+  readonly matches: readonly PipelineStepRiskMatchView[];
+  readonly blocking: boolean;
+  readonly worktreePath?: string;
+  readonly locale: SupportedLocale;
+  readonly onOpenFile?: (worktreePath: string, file: string, line: number | null) => void;
+}) {
+  if (matches.length === 0) return null;
+  const o = { locale };
+  return (
+    <Stack gap="xs">
+      <Text size="xs" weight="semibold" tone={blocking ? "danger" : "warning"}>
+        {blocking ? m.timeline_risk_block_heading({}, o) : m.timeline_risk_warn_heading({}, o)}
+      </Text>
+      {matches.map((rm, idx) => (
+        <Stack key={`${rm.id}:${rm.reviewMode}:${idx}`} gap="none">
+          <HRow wrap>
+            <Code>{rm.id}</Code>
+            {rm.reason ? <Grow><Text size="xs">{rm.reason}</Text></Grow> : null}
+          </HRow>
+          {rm.matchedPaths.length > 0 ? (
+            <HRow wrap>
+              <Text size="xs" muted>{m.timeline_risk_files_label({}, o)}</Text>
+              {rm.matchedPaths.map((fp, fIdx) => (
+                worktreePath && onOpenFile ? (
+                  <Button
+                    key={`${fp}:${fIdx}`}
+                    variant="ghost"
+                    tone="accent"
+                    size="xs"
+                    tooltip={m.timeline_open_file_tip({ loc: fp }, o)}
+                    onPress={() => onOpenFile(worktreePath, fp, null)}
+                  >
+                    {fp}
+                  </Button>
+                ) : (
+                  <Code key={`${fp}:${fIdx}`}>{fp}</Code>
+                )
+              ))}
+            </HRow>
+          ) : null}
+        </Stack>
+      ))}
+    </Stack>
+  );
 }
 
 function StepDetailBox({
@@ -381,6 +434,15 @@ function StepDetailBox({
       {triggerParts.length > 0 || sha ? (
         <HRow wrap><Text size="xs" muted>{m.timeline_trigger_prefix({ text: triggerParts.join(" · ") || step.trigger.kind }, o)}</Text>{sha ? <Code>{sha}</Code> : null}</HRow>
       ) : null}
+      {step.risk && step.risk.matches.length > 0 ? (
+        <RiskMatchesBlock
+          matches={step.risk.matches}
+          blocking={step.risk.reviewBlocking}
+          worktreePath={worktreePath}
+          locale={locale}
+          {...(onOpenFile ? { onOpenFile } : {})}
+        />
+      ) : null}
       {raisedItems.length > 0 ? (
         <Stack gap="xs">
           {raisedItems.map((f) => renderFindingBlock(f, "raised"))}
@@ -413,7 +475,7 @@ function StepDetailBox({
           ))}
         </Stack>
       ) : null}
-      {step.summary && raisedItems.length === 0 && remainingItems.length === 0 && resolvedItems.length === 0 ? <Text size="xs">{step.summary}</Text> : null}
+      {step.summary && raisedItems.length === 0 && remainingItems.length === 0 && resolvedItems.length === 0 && !(step.risk && step.risk.reviewBlocking && step.risk.matches.length > 0) ? <Text size="xs">{step.summary}</Text> : null}
       {!cliMissing && step.caseId && (step.verdict === "block" || step.verdict === "revise" || step.verdict === "human" || step.verdict === "error" || step.verdict === "tampered") ? (
         <WhyCommandRow caseId={step.caseId} hostId={hostId} hostLabel={hostLabel} locale={locale} {...(onCopyCommand ? { onCopyCommand } : {})} />
       ) : null}
@@ -437,7 +499,7 @@ function StepDetailBox({
           </Stack>
         );
       })() : null}
-      {step.attention !== "reviewer_question" ? (
+      {step.attention !== "reviewer_question" && (step.sessionId !== null || step.terminalHandle !== null) ? (
         <StepJumpControl
           step={step}
           worktreePath={worktreePath}
@@ -643,7 +705,9 @@ export function TimelineView({
       ? m.timeline_empty_preview_skip({}, o)
       : emptyPreview?.action === "human"
         ? m.timeline_empty_preview_human({}, o)
-        : m.timeline_empty_preview_review({}, o);
+        : emptyPreview?.riskWarnings && emptyPreview.riskWarnings.length > 0
+          ? m.timeline_empty_preview_review_warn({}, o)
+          : m.timeline_empty_preview_review({}, o);
     return (
       <Stack gap="sm">
         <Stack gap="sm">
@@ -664,6 +728,13 @@ export function TimelineView({
                   {[emptyPreview.ruleIndex != null ? m.timeline_rule_index({ index: emptyPreview.ruleIndex }, o) : null, emptyPreview.reason || null,
                     emptyPreview.agent && emptyPreview.model ? formatStepAgentModel({ agent: emptyPreview.agent, model: emptyPreview.model }, models) : null].filter(Boolean).join(" · ")}
                 </Text>
+                {emptyPreview.riskMatches && emptyPreview.riskMatches.length > 0 ? (
+                  <RiskMatchesBlock
+                    matches={emptyPreview.riskMatches}
+                    blocking={Boolean(emptyPreview.reviewBlocking || emptyPreview.action === "human")}
+                    locale={locale}
+                  />
+                ) : null}
               </Box>
             ) : null}
             {current ? (
@@ -701,7 +772,8 @@ export function TimelineView({
             const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
             const vTone = stepVerdictTone(step.verdict), agentModel = formatStepAgentModel(step, models);
             const stepLbl = formatStepLabel(step, locale);
-            const metaLine = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), formatStepResultSnippet(step, locale)].filter((x) => x && x !== "—").join(" · ") || "—";
+            const warnIds = step.risk && !step.risk.reviewBlocking && step.risk.ruleIds.length > 0 ? step.risk.ruleIds.join(", ") : "";
+            const metaLine = [formatDurationCompact(step.durationMs), formatTokensCompact(step.tokens), warnIds, formatStepResultSnippet(step, locale)].filter((x) => x && x !== "—").join(" · ") || "—";
             return (
               <ListItem key={step.key} current={isExpanded} onPress={() => onToggleStep(step.key)}>
                 <Stack gap="none">
@@ -739,10 +811,11 @@ export function TimelineView({
             const needsHuman = current && index === 0 && wtState === "human" && step.verdict === "human";
             const openQuestion = needsHuman && step.attention === "reviewer_question" && Boolean(step.terminalHandle);
             const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
+            const showCollapsedRiskWarning = current && index === 0 && !isExpanded && !needsHuman && Boolean(step.risk && !step.risk.reviewBlocking && step.risk.matches.length > 0);
             const showCollapsedWhy = current && index === 0 && !isExpanded && !snap.cliMissing && Boolean(step.caseId) && (wtState === "human" || wtState === "blocked");
             const showInlineJump = (current && isRunning && !isExpanded) || openQuestion;
             const highlightRunning = current && isRunning;
-            if (!needsHuman && !showCollapsedWhy && !showInlineJump && !isExpanded && !highlightRunning) {
+            if (!needsHuman && !showCollapsedRiskWarning && !showCollapsedWhy && !showInlineJump && !isExpanded && !highlightRunning) {
               plainBatch.push(step);
               return;
             }
@@ -755,6 +828,13 @@ export function TimelineView({
                     {renderStepItem(step)}
                   </List>
                   {needsHuman ? <Box paddingX="xs"><Text size="xs">{humanNextStep(step, locale)}</Text></Box> : null}
+                  {showCollapsedRiskWarning ? (
+                    <Box paddingX="xs">
+                      <Text size="xs" tone="warning">
+                        {m.timeline_risk_warn_inline({ detail: formatRiskMatchesInline(step.risk!.matches) }, o)}
+                      </Text>
+                    </Box>
+                  ) : null}
                   {showCollapsedWhy ? (
                     <Box paddingX="xs">
                       <WhyCommandRow caseId={step.caseId} hostId={hostId} hostLabel={hostLabel} locale={locale} {...(onCopyCommand ? { onCopyCommand } : {})} />
@@ -774,7 +854,7 @@ export function TimelineView({
                     </Box>
                   ) : null}
                 </Box>
-                {!isExpanded && !highlightRunning && (needsHuman || showCollapsedWhy || showInlineJump) && index < currentPipeline!.steps.length - 1 ? <Separator /> : null}
+                {!isExpanded && !highlightRunning && (needsHuman || showCollapsedRiskWarning || showCollapsedWhy || showInlineJump) && index < currentPipeline!.steps.length - 1 ? <Separator /> : null}
                 {isExpanded ? (
                   <StepDetailBox
                     step={step}

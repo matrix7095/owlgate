@@ -1,4 +1,7 @@
-import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../kernel/case-summary.js";
+import {
+  extractOracleSummary, extractReviewerSummary, extractRoundRiskDetails, parseRoundResultJson, type StoredRiskDetails,
+} from "../../kernel/case-summary.js";
+import type { RiskRuleMatch } from "../../kernel/risk.js";
 import type { CaseRecord, FindingRecord, FindingSeverity, FindingStatus, RoundRecord } from "../../ports/store.js";
 import { normalizeWorktreePathKey as normalizeWorktreePath } from "./pipeline-compact.js";
 export { compactWorktreePipelines, resolveBlockerCounts, type BlockerFindingCounts, type CompactPipelinesOptions } from "./pipeline-compact.js";
@@ -6,6 +9,8 @@ export { compactWorktreePipelines, resolveBlockerCounts, type BlockerFindingCoun
 export type StepVerdict = "running" | "block" | "pass" | "approve" | "revise" | "decided" | "ruled" | "skipped" | "human" | "error" | "tampered";
 export type PipelineGroupState = "running" | "pass" | "blocked" | "human" | "idle";
 export type PipelineAttentionKind = "human" | "error";
+export type PipelineStepRiskMatchView = RiskRuleMatch;
+export type PipelineStepRiskView = StoredRiskDetails;
 export interface FindingView {
   readonly caseId?: string; readonly id: string; readonly severity: FindingSeverity; readonly claim: string;
   readonly file: string | null; readonly line: number | null; readonly acceptanceCriteria: string | null;
@@ -24,6 +29,7 @@ export interface PipelineStepView {
   readonly conclusion: string | null; readonly summary: string | null; readonly trigger: PipelineStepTriggerView;
   readonly raised: readonly string[]; readonly resolved: readonly string[]; readonly remaining?: readonly string[];
   readonly targetCaseId?: string | null; readonly ruledFindingIds?: readonly string[]; readonly rulings?: readonly PipelineStepRulingView[];
+  readonly risk?: PipelineStepRiskView;
   readonly sessionId: string | null; readonly terminalHandle: string | null; readonly sessionAlive: boolean;
 }
 export interface PipelineTotals {
@@ -364,15 +370,19 @@ function buildStepsForCase(input: PipelineCaseInput, nowMs: number, hasLinkedArb
     const rulings = c.kind === "arbitrate" ? extractStepRulings(parsed) : [];
     const ruledFindingIds = rulings.map((x) => x.findingId);
     const checklist = deriveRoundChecklist(r.round, isLast, verdict, parsed, findings, findingsById);
+    const risk = extractRoundRiskDetails(parsed);
     return {
       key: `${c.caseId}#${r.round}`, caseId: c.caseId, role: c.role, kind: c.kind, label: stepLabel(c.role, c.kind, r.round), round: r.round,
       agent: r.agent, model: r.model, effort: r.effort, family: r.family, startedAt: r.startedAt, endedAt: r.endedAt,
       durationMs, tokens: isSkipped ? null : (input.roundTokens?.[idx] ?? null), verdict, conclusion: extractConclusion(parsed, c.status),
       ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
-      summary: c.role === "reviewer" ? (extractReviewerSummary(r) ?? (verdict === "skipped" ? r.reason.trim() || null : null)) : extractOracleSummary(r, isLast ? findings : []),
+      summary: c.role === "reviewer"
+        ? (extractReviewerSummary(r) ?? (verdict === "skipped" || verdict === "human" ? r.reason.trim() || null : null))
+        : extractOracleSummary(r, isLast ? findings : []),
       trigger: { kind: r.trigger, ruleIndex: r.ruleIndex, reason: r.reason, headSha: r.headSha },
       raised: checklist.raised, resolved: checklist.resolved, ...(checklist.remaining.length ? { remaining: checklist.remaining } : {}),
       ...(targetCaseId ? { targetCaseId } : {}), ...(ruledFindingIds.length ? { ruledFindingIds } : {}), ...(rulings.length ? { rulings } : {}),
+      ...(risk ? { risk } : {}),
       sessionId: input.matchedSessionIdByRound?.[idx] ?? r.sessionId ?? null, terminalHandle: r.terminalHandle ?? null, sessionAlive,
     };
   });

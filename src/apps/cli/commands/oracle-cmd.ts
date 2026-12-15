@@ -21,7 +21,7 @@ import { formatPickNotes, formatUnavailableCandidatesNote } from "../../../kerne
 import { resolveOrcaCallerHandle } from "../../../kernel/orca-handle.js";
 import { pickOracleModel, resolveCrossFamilyConfig, resolveOracleConfig, resolveReviewConfig } from "../../../kernel/policy.js";
 import { shouldAutoArbitrateRound, stepReviewLoop } from "../../../kernel/review-loop.js";
-import type { RiskChangeType } from "../../../kernel/risk.js";
+import { collectUniqueMatchedPaths, type RiskChangeType } from "../../../kernel/risk.js";
 import { enforcePlanRubricSeverityCap, resolveEffectiveRubrics } from "../../../kernel/rubrics.js";
 import { formatWorkerTerminalTitle } from "../../../kernel/worktree-badge.js";
 import { acquireWorktreeBadge, settleWorktreeBadge } from "../worktree-badge-service.js";
@@ -649,16 +649,29 @@ export async function handleOracle(
         const caseId = `dec-${randomUUID().slice(0, 8)}`, nowIso = new Date(nowMs).toISOString();
         const blockedCase = makeCaseRecord({ caseId, role: "oracle", kind: "decide", repo, branch, worktreePath, status: "human", round: 1, planPath: optAbs, createdAt: nowIso, updatedAt: nowIso });
         store.upsertCase(blockedCase);
+        const matchedFiles = collectUniqueMatchedPaths(pep.risk.matches);
         store.upsertRound({
           caseId, round: 1, headSha: null, trigger: "manual", ruleIndex: null, reason: pep.reason ?? "PEP blocked",
           agent: null, model: null, effort: null, family: null, cliVersion: ctx.cliVersion ?? null, promptHash: null,
           orcaRunId: null, orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
-          result: JSON.stringify({ kind: "decide", result: "ESCALATE_HUMAN", rationale: pep.reason, blocked_by: pep.blockedBy, matched_rule_ids: pep.matchedRuleIds }),
+          result: JSON.stringify({
+            kind: "decide", result: "ESCALATE_HUMAN", rationale: pep.reason, blocked_by: pep.blockedBy,
+            matched_rule_ids: pep.matchedRuleIds,
+            ...(pep.risk.matches.length > 0 ? {
+              risk: pep.risk.tier, review_blocking: true, risk_reasons: pep.risk.reasons,
+              risk_matches: pep.risk.matches, matched_files: matchedFiles,
+            } : {}),
+          }),
           startedAt: nowIso, endedAt: nowIso,
         });
         return {
           exitCode: 3,
-          output: okOutput("oracle decide", { caseId, presence: preRoute.presence, route: "pep_blocked", result: "ESCALATE_HUMAN", blockedBy: pep.blockedBy, matchedRuleIds: pep.matchedRuleIds, reason: pep.reason }).output,
+          output: okOutput("oracle decide", {
+            caseId, presence: preRoute.presence, route: "pep_blocked", result: "ESCALATE_HUMAN",
+            blockedBy: pep.blockedBy, matchedRuleIds: pep.matchedRuleIds,
+            ...(pep.risk.matches.length > 0 ? { risk: pep.risk.tier, riskReasons: pep.risk.reasons, riskMatches: pep.risk.matches, matchedFiles } : {}),
+            reason: pep.reason,
+          }).output,
           plainText: `ESCALATE_HUMAN (pep_blocked: ${pep.reason})\n`,
         };
       }

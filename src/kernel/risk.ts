@@ -3,9 +3,16 @@ import { assertNever } from "./assert-never.js";
 import { normalizeRepoPath } from "./utils.js";
 
 export type RiskTier = "L0" | "L1" | "L2";
+export type L2ReviewMode = "block" | "warn";
 export type RiskChangeType = "schema_change" | "data_deletion" | "external_send" | "secret_file" | "gate_relaxation" | "regular";
 export interface GlobMatcher { match(pattern: string, path: string): boolean; }
-export interface L2PathRule { readonly id: string; readonly pattern: string; readonly reason: string; }
+export interface L2PathRule {
+  readonly id: string;
+  readonly pattern: string;
+  readonly reason: string;
+  readonly review_mode?: L2ReviewMode;
+  readonly exclude?: readonly string[];
+}
 export interface L2CommandRule { readonly id: string; readonly regex: string; readonly reason: string; }
 export interface L2ChangeTypeRule { readonly id: string; readonly type: RiskChangeType; readonly reason: string; }
 export interface L2RuleSet {
@@ -17,9 +24,22 @@ export interface RiskAssessmentInput {
   readonly changedPaths: readonly string[]; readonly commands?: readonly string[]; readonly changeTypes?: readonly RiskChangeType[];
   readonly policyDiff?: PolicyRelaxationInput; readonly modelProposedTier?: RiskTier;
 }
+export interface RiskRuleMatch {
+  readonly id: string;
+  readonly reason: string;
+  readonly matchedPaths: readonly string[];
+  readonly reviewMode: L2ReviewMode;
+}
 export interface RiskAssessment {
-  readonly tier: RiskTier; readonly deterministicTier: RiskTier; readonly autoDecisionAllowed: boolean;
-  readonly matchedRuleIds: readonly string[]; readonly reasons: readonly string[];
+  readonly tier: RiskTier;
+  readonly deterministicTier: RiskTier;
+  readonly autoDecisionAllowed: boolean;
+  readonly reviewBlocking: boolean;
+  readonly matchedRuleIds: readonly string[];
+  readonly reasons: readonly string[];
+  readonly matches: readonly RiskRuleMatch[];
+  readonly blockingMatches: readonly RiskRuleMatch[];
+  readonly warningMatches: readonly RiskRuleMatch[];
 }
 
 const TIER_RANK: Readonly<Record<RiskTier, number>> = { L0: 0, L1: 1, L2: 2 };
@@ -182,26 +202,87 @@ function getCompiledCommandRegex(pattern: string): RegExp {
   return re;
 }
 
+const isPolicyRelaxationPath = (p: string): boolean =>
+  p === ".owlgate/policy.yaml"
+  || p.startsWith(".owlgate/policy.yaml.")
+  || p === "policy/l2-rules.yaml"
+  || p === "policy/default.yaml";
+
+export function collectUniqueMatchedPaths(matches: readonly Pick<RiskRuleMatch, "matchedPaths">[]): readonly string[] {
+  const out: string[] = [], seen = new Set<string>();
+  for (const m of matches) {
+    for (const p of m.matchedPaths) {
+      if (p && !seen.has(p)) { seen.add(p); out.push(p); }
+    }
+  }
+  return out;
+}
+
+export function formatRiskRuleMatchInline(m: RiskRuleMatch): string {
+  const files = m.matchedPaths.length > 0 ? ` (${m.matchedPaths.join(", ")})` : "";
+  return `${m.id}: ${m.reason}${files}`;
+}
+
+export function formatRiskMatchesInline(matches: readonly RiskRuleMatch[]): string {
+  return matches.map(formatRiskRuleMatchInline).join("; ");
+}
+
+export function formatRiskMatchesCompact(matches: readonly RiskRuleMatch[]): string {
+  return matches
+    .map((m) => (m.matchedPaths.length > 0 ? `${m.id} (${m.matchedPaths.join(", ")})` : `${m.id}: ${m.reason}`))
+    .join("; ");
+}
+
 export function assessRisk(input: RiskAssessmentInput, rules: L2RuleSet, glob: GlobMatcher): RiskAssessment {
-  const matchedRuleIds: string[] = [], reasons: string[] = [];
+  const matchedRuleIds: string[] = [], reasons: string[] = [], matches: RiskRuleMatch[] = [];
+  const normalizedPaths: string[] = [], seenPaths = new Set<string>();
+  for (const rawPath of input.changedPaths) {
+    const norm = normalizeRepoPath(rawPath);
+    if (norm && !seenPaths.has(norm)) { seenPaths.add(norm); normalizedPaths.push(norm); }
+  }
   for (const r of rules.path_globs) {
-    const hit = input.changedPaths.find((p) => glob.match(r.pattern, normalizeRepoPath(p)));
-    if (hit) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason} (${hit})`); }
+    const hits = normalizedPaths.filter(
+      (p) => glob.match(r.pattern, p) && !(r.exclude?.some((ex) => glob.match(ex, p))),
+    );
+    if (hits.length > 0) {
+      const reviewMode: L2ReviewMode = r.review_mode ?? "block";
+      matchedRuleIds.push(r.id);
+      reasons.push(`${r.id}: ${r.reason} (${hits.join(", ")})`);
+      matches.push({ id: r.id, reason: r.reason, matchedPaths: hits, reviewMode });
+    }
   }
   const commands = input.commands ?? [];
   if (commands.length > 0) {
     for (const r of rules.command_patterns) {
       const re = getCompiledCommandRegex(r.regex);
-      if (commands.some((c) => re.test(c))) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason}`); }
+      if (commands.some((c) => re.test(c))) {
+        matchedRuleIds.push(r.id);
+        reasons.push(`${r.id}: ${r.reason}`);
+        matches.push({ id: r.id, reason: r.reason, matchedPaths: [], reviewMode: "block" });
+      }
     }
   }
   const changeTypes = input.changeTypes ?? [];
   for (const r of rules.change_types) {
-    if (changeTypes.includes(r.type)) { matchedRuleIds.push(r.id); reasons.push(`${r.id}: ${r.reason}`); }
+    if (changeTypes.includes(r.type)) {
+      matchedRuleIds.push(r.id);
+      reasons.push(`${r.id}: ${r.reason}`);
+      matches.push({ id: r.id, reason: r.reason, matchedPaths: [], reviewMode: "block" });
+    }
   }
   if (input.policyDiff) {
     const relaxations = detectPolicyRelaxation(input.policyDiff, glob);
-    if (relaxations.length > 0) { matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"); reasons.push(...relaxations); }
+    if (relaxations.length > 0) {
+      const policyPaths = normalizedPaths.filter(isPolicyRelaxationPath);
+      matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION");
+      reasons.push(...relaxations);
+      matches.push({
+        id: "L2-BUILTIN-GATE-RELAXATION",
+        reason: relaxations.join("; "),
+        matchedPaths: policyPaths,
+        reviewMode: "block",
+      });
+    }
   }
   const deterministicTier: RiskTier = matchedRuleIds.length > 0 ? "L2" : "L0";
   let tier: RiskTier = deterministicTier;
@@ -210,5 +291,18 @@ export function assessRisk(input: RiskAssessmentInput, rules: L2RuleSet, glob: G
     if (p === "L0" || p === "L1" || p === "L2") { if (TIER_RANK[p] > TIER_RANK[deterministicTier]) tier = p; }
     else assertNever(p, "unknown RiskTier");
   }
-  return { tier, deterministicTier, autoDecisionAllowed: tier !== "L2", matchedRuleIds, reasons };
+  const blockingMatches = matches.filter((m) => m.reviewMode === "block");
+  const warningMatches = matches.filter((m) => m.reviewMode === "warn");
+  const reviewBlocking = blockingMatches.length > 0 || (tier === "L2" && matches.length === 0);
+  return {
+    tier,
+    deterministicTier,
+    autoDecisionAllowed: tier !== "L2",
+    reviewBlocking,
+    matchedRuleIds,
+    reasons,
+    matches,
+    blockingMatches,
+    warningMatches,
+  };
 }

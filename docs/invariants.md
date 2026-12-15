@@ -7,7 +7,7 @@ Adding, removing, or modifying any invariant requires an ADR under `docs/adr/` a
 | ID | Invariant |
 |---|---|
 | `INV-01` | **v1 已废止**（见 ADR-0003）：v1 取消 HMAC 证明与 `owlgate/attest` 标签，改用平台 `owlgate/review` 提交状态。 |
-| `INV-02` | 命中 `policy/l2-rules.yaml` 的变更永远不会被自动决策（`kernel/risk.ts` 确定性判定 L2，`kernel/policy.ts` 输出 `action: human`）。 |
+| `INV-02` | 命中 `policy/l2-rules.yaml` 的变更永远不会被自动决策（`kernel/risk.ts` 确定性判定 `L2` 且 `autoDecisionAllowed: false`，`oracle decide` 对全部 L2 类别确定性硬拦截；`owlgate review` 中门禁完整性、真实凭据、高危命令/变更类型及 `review_mode: block` 规则确定性输出 `action: human`，标记 `review_mode: warn` 的高风险业务代码路径永不匹配 `action: skip` 且始终派发 AI Reviewer 并透出结构化风险提醒；见 ADR-0016）。 |
 | `INV-03` | 模型输出不能调低确定性分级（`kernel/risk.ts` 保持确定性 L2 上限，不接受模型降级）。 |
 | `INV-04` | **v1 已废止**（见 ADR-0003）：v1 删除 `WAIVE_AND_MERGE` 与独立 `arbitrator` 角色，由 Oracle 逐条 `upheld`/`overruled` 裁决取代。 |
 | `INV-05` | **v1 已废止**（见 ADR-0003）：v1 取消四元组结算模型，改用事后核验 `HEAD === head_sha` 且 `git status --porcelain` 为空（退出码 5）。 |

@@ -659,6 +659,7 @@ export declare const m: {
   readonly timeline_empty_preview_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_preview_review_warn: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_skip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_try: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -687,6 +688,7 @@ export declare const m: {
   readonly timeline_next_blockers: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_decide: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_invalid: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_next_l2_block: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly timeline_next_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_question: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_next_question_no_handle: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -714,6 +716,10 @@ export declare const m: {
   readonly timeline_return_current: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_return_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_return_project: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_risk_block_heading: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_risk_files_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_risk_warn_heading: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_risk_warn_inline: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
   readonly timeline_rule_index: (params: { readonly index: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ruling_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_sev_blocker: (params?: Record<string, never>, opts?: I18nOptions) => string;

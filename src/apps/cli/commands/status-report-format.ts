@@ -1,7 +1,10 @@
 import { sanitizeTerminalLine } from "../text-format.js";
 import { basename } from "node:path";
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
-import { extractOracleSummary, extractReviewerSummary, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import {
+  extractOracleSummary, extractReviewerSummary, extractRoundRiskDetails, parseRoundResultJson, type StoredRiskDetails,
+} from "../../../kernel/case-summary.js";
+import { formatRiskMatchesInline } from "../../../kernel/risk.js";
 import type { CaseKind, CaseRecord, CaseRole, CaseStatus, FindingRecord, RoundRecord, RubricStatsRecord } from "../../../ports/store.js";
 import type { DelegationStatusView } from "../../shared/delegation-state.js";
 import type { PipelineCaseInput, WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
@@ -19,10 +22,12 @@ export interface StatusCaseRowBase {
 export interface StatusReviewerRow extends StatusCaseRowBase {
   readonly round: number; readonly arbitrated: boolean; readonly lastReviewedSha: string | null; readonly userSkipped: boolean;
   readonly openFindings: number; readonly summary: string | null; readonly reason: string | null;
+  readonly risk?: StoredRiskDetails;
 }
 export interface StatusOracleRow extends StatusCaseRowBase {
   readonly kind: CaseKind; readonly title: string; readonly conclusion: string; readonly planPath: string | null;
   readonly round: number; readonly summary: string | null;
+  readonly risk?: StoredRiskDetails;
 }
 export interface StatusTextInput {
   readonly repoFilter: string | null; readonly presence: DelegationStatusView["presence"]; readonly delegation: DelegationStatusView;
@@ -100,16 +105,21 @@ export function buildStatusRows(
       sameFamily: isSameFamily(last?.reason), sessionId: resolvedLastSessionId, terminalHandle: last?.terminalHandle ?? null,
       startedAt: last?.startedAt ?? c.createdAt, endedAt: last?.endedAt ?? null, durationMs, totalTokens: tok.caseTokens, updatedAt: c.updatedAt,
     };
+    const lastRisk = extractRoundRiskDetails(parseRoundResultJson(last?.result));
     if (c.role === "reviewer") {
       reviewers.push({
         ...common, round: c.round, arbitrated: arbReviewIds.has(c.caseId), lastReviewedSha: c.lastReviewedSha,
         userSkipped: isSkippedRev && (last?.reason ?? "").startsWith("User skipped"),
         openFindings: findings.filter((f) => f.status === "open" || f.status === "upheld").length,
         summary: extractReviewerSummary(last), reason: last?.reason?.trim() || null,
+        ...(lastRisk ? { risk: lastRisk } : {}),
       });
     } else {
       const title = c.kind === "plan" && c.planPath ? basename(c.planPath) : c.kind === "arbitrate" && c.planPath ? `Arbitrate ${c.planPath}` : last?.reason || c.caseId;
-      oracles.push({ ...common, kind: c.kind, title, conclusion: oracleConclusion(c, last), planPath: c.planPath, round: c.round, summary: extractOracleSummary(last, findings) });
+      oracles.push({
+        ...common, kind: c.kind, title, conclusion: oracleConclusion(c, last), planPath: c.planPath, round: c.round,
+        summary: extractOracleSummary(last, findings), ...(lastRisk ? { risk: lastRisk } : {}),
+      });
     }
   }
   return { pipelineInputs, reviewers, oracles };
@@ -146,9 +156,19 @@ export function formatStatusPlainText(input: StatusTextInput): string {
     ...(worktreeDiff ? [`Worktree diff: ${worktreeDiff.scope} (${worktreeDiff.files} file(s), +${worktreeDiff.added}/-${worktreeDiff.deleted})`] : []),
     ...(projectReports.length > 0 ? [`Project quality (30d): ${projectReports.length} project(s)`] : []),
     "", `Reviewer (${reviewers.length}):`,
-    ...(reviewers.length ? reviewers.map((r) => `  - ${r.branch ?? "-"} [${r.status}${r.sameFamily ? ", same-family" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`) : ["  (none)"]),
+    ...(reviewers.length
+      ? reviewers.flatMap((r) => [
+          `  - ${r.branch ?? "-"} [${r.status}${r.sameFamily ? ", same-family" : ""}] r${r.round} ${r.model ?? "-"} (${r.caseId})`,
+          ...(r.risk && r.risk.matches.length > 0 ? [`      ${r.risk.reviewBlocking ? "L2 block" : "L2 warning"}: ${formatRiskMatchesInline(r.risk.matches)}`] : []),
+        ])
+      : ["  (none)"]),
     "", `Oracle (${oracles.length}):`,
-    ...(oracles.length ? oracles.map((o) => `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.status} ${o.model ?? "-"} (${o.caseId})`) : ["  (none)"]),
+    ...(oracles.length
+      ? oracles.flatMap((o) => [
+          `  - [${o.kind}] ${o.planPath ?? o.branch ?? o.caseId} -> ${o.status} ${o.model ?? "-"} (${o.caseId})`,
+          ...(o.risk && o.risk.matches.length > 0 ? [`      ${o.risk.reviewBlocking ? "L2 block" : "L2 warning"}: ${formatRiskMatchesInline(o.risk.matches)}`] : []),
+        ])
+      : ["  (none)"]),
     ...warnings.map((w) => `Warning: ${w}`),
   ];
   return `${lines.map(sanitizeTerminalLine).join("\n")}\n`;

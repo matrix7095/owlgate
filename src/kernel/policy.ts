@@ -7,7 +7,7 @@ import {
 import { inferModelFamily, isProvenCrossFamily } from "./model-family.js";
 import { classifyModelQuota, getAgentQuotaThreshold, resolveQuotaConfig, type ModelQuotaInfo, type ResolvedQuotaConfig } from "./quota.js";
 import { isWithinSessionRotationBounds } from "./review-loop.js";
-import type { GlobMatcher, RiskTier } from "./risk.js";
+import { formatRiskMatchesCompact, formatRiskMatchesInline, type GlobMatcher, type RiskAssessment, type RiskRuleMatch, type RiskTier } from "./risk.js";
 import { normalizeRepoPath } from "./utils.js";
 
 export type PolicyEvent = "push" | "pr_create" | "pr_merge" | "manual";
@@ -23,6 +23,7 @@ export interface ReviewSessionState {
 }
 export interface PolicyInput {
   readonly event: PolicyEvent; readonly changedFiles: readonly ChangedFileStat[]; readonly risk: RiskTier;
+  readonly riskAssessment?: RiskAssessment;
   readonly authorAgent: string | null; readonly authorFamily: string | null;
   readonly available: readonly AvailableModel[]; readonly reviewState: ReviewSessionState | null;
   readonly busyAgents?: ReadonlySet<string>;
@@ -35,10 +36,10 @@ export interface ModelPick {
 }
 export type PolicyDecision =
   | { readonly action: "skip"; readonly reason: string; readonly ruleIndex: number }
-  | { readonly action: "human"; readonly reason: string; readonly ruleIndex: number }
-  | { readonly action: "review"; readonly role: "reviewer"; readonly pick: ModelPick; readonly reuseSession: boolean; readonly reason: string; readonly ruleIndex: number }
+  | { readonly action: "human"; readonly reason: string; readonly ruleIndex: number; readonly riskMatches?: readonly RiskRuleMatch[] }
+  | { readonly action: "review"; readonly role: "reviewer"; readonly pick: ModelPick; readonly reuseSession: boolean; readonly reason: string; readonly ruleIndex: number; readonly riskWarnings?: readonly RiskRuleMatch[] }
   | { readonly action: "arbitrate"; readonly role: "oracle"; readonly pick: ModelPick; readonly reason: string }
-  | { readonly action: "no_model"; readonly role: "oracle" | "reviewer"; readonly reason: string; readonly ruleIndex?: number };
+  | { readonly action: "no_model"; readonly role: "oracle" | "reviewer"; readonly reason: string; readonly ruleIndex?: number; readonly riskWarnings?: readonly RiskRuleMatch[] };
 
 export interface ResolvedReviewConfig {
   readonly arbitrate_after: number; readonly max_rounds: number; readonly rotate_after_rounds: number;
@@ -298,20 +299,29 @@ export function shouldReuseSession(policy: OwlGatePolicy, reviewState: ReviewSes
   return isWithinSessionRotationBounds({ round: reviewState.round, reviewerAlive: reviewState.reviewerAlive, totalTokens: reviewState.totalTokens, prevAgent: reviewState.agent ?? null, prevModel: reviewState.model ?? null, selectedAgent: selected?.agent ?? null, selectedModel: selected?.model ?? null, rotateAfterRounds: cfg.rotate_after_rounds, rotateAfterTokens: cfg.rotate_after_tokens });
 }
 
+const humanWithRisk = (ruleIndex: number, baseReason: string, matches: readonly RiskRuleMatch[]): PolicyDecision => {
+  const detail = matches.length > 0 ? formatRiskMatchesInline(matches) : "";
+  return { action: "human", ruleIndex, reason: detail ? `${baseReason}: ${detail}` : baseReason, ...(matches.length > 0 ? { riskMatches: matches } : {}) };
+};
+
 export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatcher): PolicyDecision {
-  if (input.risk === "L2") {
+  const ra = input.riskAssessment;
+  const isHardBlockingL2 = input.risk === "L2" && (ra === undefined ? true : ra.reviewBlocking || ra.tier !== "L2");
+  if (isHardBlockingL2) {
     const l2Idx = policy.rules.findIndex((r) =>
       "when" in r && r.when.risk === "L2" && r.when.paths === undefined && r.when.lines_changed === undefined
       && (r.when.event === undefined || r.when.event === input.event) && r.then.action === "human");
-    return {
-      action: "human", ruleIndex: l2Idx,
-      reason: l2Idx >= 0 ? describeRule(policy.rules[l2Idx]!, l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order",
-    };
+    const baseReason = l2Idx >= 0 ? describeRule(policy.rules[l2Idx]!, l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order";
+    return humanWithRisk(l2Idx, baseReason, ra ? (ra.blockingMatches.length > 0 ? ra.blockingMatches : ra.matches) : []);
   }
+  const isWarningOnlyL2 = input.risk === "L2", riskWarnings = isWarningOnlyL2 ? (ra?.warningMatches ?? []) : [];
+  const warningSuffix = riskWarnings.length > 0 ? `; High-risk review warning: ${formatRiskMatchesCompact(riskWarnings)}` : "";
   const extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths;
   const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob);
   const matchFirst = (lines: number) => {
-    const idx = policy.rules.findIndex((r) => "default" in r || matchesCondition(r.when, input, lines, glob));
+    const idx = policy.rules.findIndex((r) =>
+      "default" in r || ((!isWarningOnlyL2 || (r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === undefined && r.then.action === "human")))
+        && matchesCondition(r.when, input, lines, glob)));
     return idx >= 0 ? { rule: policy.rules[idx]!, index: idx } : null;
   };
   let eff = matchFirst(rawLines);
@@ -323,11 +333,11 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
   const baseReason = matchedRule ? describeRule(matchedRule, ruleIndex) : "No explicit rule matched; defaulting to review";
   switch (thenAction.action) {
     case "skip": return { action: "skip", reason: baseReason, ruleIndex };
-    case "human": return { action: "human", reason: baseReason, ruleIndex };
+    case "human": return humanWithRisk(ruleIndex, baseReason, riskWarnings);
     case "review": {
       const reviewerMode = resolveCrossFamilyConfig(policy).reviewer, quotaCfg = resolveQuotaConfig(policy);
       const cands = thenAction.model !== undefined ? policy.roles.reviewer.filter((c) => c.model === thenAction.model) : policy.roles.reviewer;
-      const noModel = (detail: string): PolicyDecision => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}` });
+      const noModel = (detail: string): PolicyDecision => ({ action: "no_model", role: "reviewer", ruleIndex, reason: `${baseReason}; ${detail}${warningSuffix}`, ...(riskWarnings.length > 0 ? { riskWarnings } : {}) });
       if (thenAction.model !== undefined && cands.length > 0 && cands.every((c) => c.enabled === false)) {
         return noModel(`Rule-specified model ${thenAction.model} is disabled (enabled: false)`);
       }
@@ -363,7 +373,8 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
         selected: { readonly pick: ModelPick; readonly crossFamily: boolean | null; readonly detail: string }, reuseSession: boolean, extraNote?: string,
       ): PolicyDecision => ({
         action: "review", role: "reviewer", pick: { ...selected.pick, crossFamily: selected.crossFamily }, reuseSession, ruleIndex,
-        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== undefined ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}`,
+        reason: `${baseReason}; ${selected.detail}${extraNote ? `; ${extraNote}` : ""}${thenAction.effort !== undefined ? ` (rule #${ruleIndex} overrides effort to ${selected.pick.effort})` : ` (using candidate effort ${selected.pick.effort})`}${warningSuffix}`,
+        ...(riskWarnings.length > 0 ? { riskWarnings } : {}),
       });
 
       const fresh = selectReviewer(false);

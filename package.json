@@ -1,6 +1,6 @@
 {
   "name": "owlgate",
-  "version": "4.5.8",
+  "version": "4.6.0",
   "packageManager": "pnpm@12.29.0",
   "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca. Route reviews across Codex, Claude Code and Antigravity.",
   "keywords": [

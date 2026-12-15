@@ -98,8 +98,9 @@ function hasNonExemptChanges(repoRoot: string, files: readonly ChangedFileStat[]
   if (!loaded.ok) return true;
   const glob = new PicomatchGlobMatcher();
   let risk: "L0" | "L1" | "L2" = "L0";
-  try { risk = assessRisk({ changedPaths: files.map((f) => f.path) }, loadBundledL2Rules(repoRoot), glob).tier; } catch {}
-  return decide(loaded.policy, { event: "push", changedFiles: files, risk, authorAgent: null, authorFamily: null, available: [], reviewState: null }, glob).action !== "skip";
+  let riskAssessment: ReturnType<typeof assessRisk> | undefined;
+  try { riskAssessment = assessRisk({ changedPaths: files.map((f) => f.path) }, loadBundledL2Rules(repoRoot), glob); risk = riskAssessment.tier; } catch {}
+  return decide(loaded.policy, { event: "push", changedFiles: files, risk, ...(riskAssessment ? { riskAssessment } : {}), authorAgent: null, authorFamily: null, available: [], reviewState: null }, glob).action !== "skip";
 }
 
 export function handleRemind(

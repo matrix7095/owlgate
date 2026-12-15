@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot } from "../../../adapters/git/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
+import { formatRiskMatchesInline } from "../../../kernel/risk.js";
 import { normalizeWorktreePathKey } from "../../shared/pipeline-compact.js";
 import {
   buildWorktreePipelines, latestCaseSteps, needsAttention, resolvePipelineAttention,
@@ -27,6 +28,7 @@ function summarize(p: WorktreePipelineView, current: string) {
     state: state === "pass" && step ? step.verdict : state,
     caseId: step?.caseId ?? null, kind: step?.kind ?? null, round: step?.round ?? null,
     headSha: step?.trigger.headSha ?? null, needsAttention: needsAttention(p),
+    ...(step?.risk ? { risk: step.risk } : {}),
     next: nextAction(state, step), inspect: whyCommand(step?.caseId) ?? null,
   };
 }
@@ -34,7 +36,11 @@ function summarize(p: WorktreePipelineView, current: string) {
 function nextAction(state: string, step?: PipelineStepView): string | null {
   if (state === "tampered") return "Inspect HEAD and local changes before retrying.";
   if (state === "error" || step?.attention === "invalid_conclusion") return "Inspect the failed round before retrying.";
-  if (state === "human") return step?.attention === "reviewer_question" ? "Answer the reviewer in Orca." : "Review the request in Orca.";
+  if (state === "human") {
+    if (step?.attention === "reviewer_question") return "Answer the reviewer in Orca.";
+    if (step?.risk && step.risk.matches.length > 0) return `L2 human review required: ${formatRiskMatchesInline(step.risk.matches)}`;
+    return "Review the request in Orca.";
+  }
   if (state === "blocked") return step?.kind === "plan" ? "Revise the plan and rerun Oracle." : "Resolve the blockers before another review.";
   return null;
 }
@@ -91,6 +97,9 @@ export function handleBriefStatus(args: ParsedArgs, ctx: CliRuntimeContext): Cli
       const context = label.length + branch.length <= 45 || !branch ? label + branch : label;
       lines.push(`${row.current ? "*" : " "} ${row.state.toUpperCase().padEnd(9)} ${context}${task}${age ? " · " + age + " ago" : ""}`);
       if (row.next) lines.push(`    ${row.next}${row.inspect ? "  " + row.inspect : ""}`);
+      if (row.risk && !row.risk.reviewBlocking && row.risk.matches.length > 0) {
+        lines.push(`    High-risk review warning (${row.risk.tier}): ${formatRiskMatchesInline(row.risk.matches)}${!row.next && row.inspect ? "  " + row.inspect : ""}`);
+      }
     }
     return {
       ...result,

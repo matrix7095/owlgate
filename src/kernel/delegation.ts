@@ -226,12 +226,17 @@ export function evaluateDelegationPep(
   for (const rawPath of input.affectedPaths) {
     const canon = canonicalizeRepoRelativePath(rawPath);
     if (!canon.ok) {
+      const invalidMatch = { id: "L2-INVALID-PATH", reason: canon.reason, matchedPaths: [], reviewMode: "block" as const };
       const invalidRisk: RiskAssessment = {
         tier: "L2",
         deterministicTier: "L2",
         autoDecisionAllowed: false,
+        reviewBlocking: true,
         matchedRuleIds: ["L2-INVALID-PATH"],
         reasons: [canon.reason],
+        matches: [invalidMatch],
+        blockingMatches: [invalidMatch],
+        warningMatches: [],
       };
       return deny("l2_risk", invalidRisk, `PEP rejected invalid path: ${canon.reason}`, "pep_invalid_path", {
         matchedRuleIds: ["L2-INVALID-PATH"],

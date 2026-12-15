@@ -8,7 +8,7 @@ import {
 } from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
 import { appendFullReviewDiff, filterGeneratedUnifiedDiff, INLINE_DIFF_LIMIT } from "./review-diff.js";
-import type { GlobMatcher } from "./risk.js";
+import type { GlobMatcher, RiskRuleMatch } from "./risk.js";
 import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
 export interface ReviewerConclusionValidation { readonly ok: true; readonly conclusion: ReviewerConclusion; }
@@ -29,7 +29,8 @@ export interface ReviewerSpecInput {
   readonly incrementalChangedFiles?: readonly string[]; readonly conclusionPath: string; readonly approvedPlanPath?: string | null;
   readonly planAdvisoryWatchpoints?: readonly PlanAdvisoryWatchpoint[]; readonly priorFindings?: readonly PriorFindingContext[];
   readonly reservedFindingIds?: readonly string[]; readonly overruledFindings?: readonly OverruledFindingContext[];
-  readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly rubricsSection?: string | null; readonly retryErrors?: readonly string[];
+  readonly initialDiff?: string | null; readonly incrementalDiff?: string | null; readonly rubricsSection?: string | null;
+  readonly riskWarnings?: readonly RiskRuleMatch[]; readonly retryErrors?: readonly string[];
   readonly extraGeneratedPaths?: readonly string[]; readonly glob?: GlobMatcher;
 }
 export interface FilterOverruledResult { readonly conclusion: ReviewerConclusion; readonly ignoredOverruledIds: readonly string[]; }
@@ -343,6 +344,16 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       const label = fullDiff && fullDiff.length > INLINE_DIFF_LIMIT
         ? JSON.stringify(file).slice(1, -1).replaceAll("`", "\\u0060").replaceAll("<", "\\u003c") : file;
       lines.push(`- \`${label}\``);
+    }
+  }
+  if (input.riskWarnings?.length) {
+    lines.push("", "## High-Risk Focus Areas (L2 Review Warning)", useInc
+      ? "Deterministic risk rules matched high-risk business code paths on this branch. Pay extra attention to correctness, data safety, locking/compatibility, authorization boundaries, and payment/billing invariants for any changes in the incremental diff that touch or interact with these files (respect incremental scope rules and apply the normal Blocker Admission Gate with concrete code evidence):"
+      : "Deterministic risk rules matched high-risk business code paths on this branch. Pay extra attention to correctness, data safety, locking/compatibility, authorization boundaries, and payment/billing invariants in these files (apply the normal Blocker Admission Gate with concrete code evidence):");
+    const escFile = (f: string) => f.replaceAll("`", "\\u0060").replaceAll("<", "\\u003c");
+    for (const w of input.riskWarnings) {
+      lines.push(`- [${w.id}] ${w.reason}`);
+      if (w.matchedPaths.length > 0) lines.push(`  - files: ${w.matchedPaths.map((f) => `\`${escFile(f)}\``).join(", ")}`);
     }
   }
   if (input.priorFindings?.length) {
