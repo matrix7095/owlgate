@@ -1,3 +1,4 @@
+import { formatRiskMatchesCompact } from "../../../kernel/risk.js";
 import { resolveBlockerCounts, resolvePipelineAttentionVerdict } from "../../shared/pipeline-view.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "../i18n/index.js";
 import { AGENT_LABELS } from "../policy-utils.js";
@@ -255,6 +256,10 @@ export function formatStepResultSnippet(step: PipelineStepView, locale: Supporte
   if (step.raised.length > 0) return step.verdict === "approve" || step.verdict === "pass"
     ? m.timeline_advisories_count({ count: step.raised.length }, o)
     : m.timeline_snippet_found({ count: step.raised.length }, o);
+  if (step.verdict === "human") {
+    if (step.risk && step.risk.matches.length > 0) return formatRiskMatchesCompact(step.risk.matches);
+    if (step.trigger.reason) return step.trigger.reason;
+  }
   return step.verdict === "skipped" && step.trigger.reason ? step.trigger.reason : "";
 }
 

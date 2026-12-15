@@ -1,3 +1,4 @@
+import { extractRoundRiskDetails } from "../../kernel/case-summary.js";
 import { parseCodexTrustReceipt, type CodexTrustReceipt, type GuidanceAgentState, type GuidanceAgentStatus, type GuidanceStatusPayload } from "../../kernel/guidance.js";
 import { isValidDelegationRouteState, type ActiveDelegationLeaseView, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { isPlainObject as isPlainObj } from "../../kernel/utils.js";
@@ -15,7 +16,7 @@ import { resolveBlockerCounts } from "../shared/pipeline-view.js";
 import { PANEL_STATUS_ARGS } from "../shared/panel-status.js";
 import {
   emptyPolicySummary, policyHasRepoOverride,
-  type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
+  type DelegationSnapshotView, type FindingView, type HostOptionView, type PipelineGroupState, type PipelineStepRiskView, type PipelineStepRulingView, type PipelineStepView, type PolicyConflictKind,
   type PolicySavePatch, type PolicySummaryView, type PolicyTestView, type RubricCatalogItemView, type StepVerdict, type V1DelegationTestScriptResponse, type V1PanelSnapshot, type WorktreeDiffSummaryView, type WorktreePipelineView,
 } from "./v1-panel-service.js";
 
@@ -90,6 +91,19 @@ function mapRemoteFinding(raw: Record<string, unknown>): FindingView | null {
   };
 }
 
+function parseRemoteStepRisk(raw: unknown): PipelineStepRiskView | undefined {
+  if (!isPlainObj(raw)) return undefined;
+  const parsed = extractRoundRiskDetails({
+    risk: raw["tier"] ?? raw["risk"],
+    reviewBlocking: raw["reviewBlocking"] ?? raw["review_blocking"],
+    riskRuleIds: raw["ruleIds"] ?? raw["riskRuleIds"] ?? raw["matchedRuleIds"] ?? raw["matched_rule_ids"],
+    riskReasons: raw["reasons"] ?? raw["riskReasons"] ?? raw["risk_reasons"],
+    matchedFiles: raw["matchedFiles"] ?? raw["matched_files"],
+    riskMatches: raw["matches"] ?? raw["riskMatches"] ?? raw["risk_matches"],
+  });
+  return parsed ?? undefined;
+}
+
 function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView | null {
   const [key, caseId] = [asStr(raw["key"]), asStr(raw["caseId"])];
   if (!key || !caseId) return null;
@@ -102,6 +116,7 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
   });
   const [ruledIds, remaining, targetCaseId, round] = [strArr(raw["ruledFindingIds"]), strArr(raw["remaining"]), asStr(raw["targetCaseId"]), asNumOrNull(raw["round"]) ?? 1];
   const attention = raw["role"] === "reviewer" && raw["kind"] === "review" && vRaw === "human" ? raw["attention"] : null;
+  const risk = parseRemoteStepRisk(raw["risk"]);
   return {
     ...(attention === "reviewer_question" || attention === "invalid_conclusion" ? { attention } : {}),
     key, caseId, role, round, kind: asStr(raw["kind"]) ?? (role === "reviewer" ? "review" : "plan"),
@@ -112,6 +127,7 @@ function mapRemotePipelineStep(raw: Record<string, unknown>): PipelineStepView |
     trigger: { kind: asStr(trig["kind"]) ?? "manual", ruleIndex: asNumOrNull(trig["ruleIndex"]), reason: asStr(trig["reason"]) ?? "", headSha: asStr(trig["headSha"]) },
     raised: strArr(raw["raised"]), resolved: strArr(raw["resolved"]), ...(remaining.length > 0 ? { remaining } : {}),
     ...(targetCaseId ? { targetCaseId } : {}), ...(ruledIds.length > 0 ? { ruledFindingIds: ruledIds } : {}), ...(rulings.length > 0 ? { rulings } : {}),
+    ...(risk ? { risk } : {}),
     sessionId: asStr(raw["sessionId"]), terminalHandle: asStr(raw["terminalHandle"]), sessionAlive: raw["sessionAlive"] === true,
   };
 }
@@ -614,6 +630,22 @@ export async function runRemotePolicyTest(envName: string, repoRoot: string, ops
   for (const k of ["action", "reason", "agent", "model", "effort", "family"] as const) if (typeof d[k] === "string") out[k] = d[k];
   if (typeof d["ruleIndex"] === "number" || d["ruleIndex"] === null) out["ruleIndex"] = d["ruleIndex"];
   if (typeof d["crossFamily"] === "boolean" || d["crossFamily"] === null) out["crossFamily"] = d["crossFamily"];
+  if (d["risk"] === "L0" || d["risk"] === "L1" || d["risk"] === "L2") out["risk"] = d["risk"];
+  if (typeof d["reviewBlocking"] === "boolean") out["reviewBlocking"] = d["reviewBlocking"];
+  const parsedRisk = extractRoundRiskDetails(d);
+  if (parsedRisk) {
+    out["risk"] = parsedRisk.tier;
+    out["reviewBlocking"] = parsedRisk.reviewBlocking;
+    out["riskRuleIds"] = parsedRisk.ruleIds;
+    out["riskReasons"] = parsedRisk.reasons;
+    out["riskMatches"] = parsedRisk.matches;
+    out["riskWarnings"] = parsedRisk.matches.filter((m) => m.reviewMode === "warn");
+    out["matchedFiles"] = parsedRisk.matchedFiles;
+  } else {
+    if (Array.isArray(d["riskRuleIds"])) out["riskRuleIds"] = strArr(d["riskRuleIds"]);
+    if (Array.isArray(d["riskReasons"])) out["riskReasons"] = strArr(d["riskReasons"]);
+    if (Array.isArray(d["matchedFiles"])) out["matchedFiles"] = strArr(d["matchedFiles"]);
+  }
   return out as unknown as PolicyTestView;
 }
 

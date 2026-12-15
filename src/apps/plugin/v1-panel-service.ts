@@ -19,7 +19,7 @@ import type { GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload } f
 import { resolveDelegationConfig, type ActiveDelegationLeaseView, type DelegationRouteKind, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
 import { DEFAULT_CROSS_FAMILY_CONFIG, DEFAULT_REVIEW_CONFIG, decide, inferAuthorFamily, resolveCrossFamilyConfig, resolveReviewConfig, type ChangedFileStat } from "../../kernel/policy.js";
 import { resolveModelQuotaFromSnapshots, resolveQuotaConfig } from "../../kernel/quota.js";
-import { assessRisk } from "../../kernel/risk.js";
+import { assessRisk, collectUniqueMatchedPaths } from "../../kernel/risk.js";
 import { DEFAULT_MAX_TOKENS_PER_STAGE, resolveRubricsConfig, type RubricEnforcement, type RubricNamespace, type RubricRole, type RubricStage } from "../../kernel/rubrics.js";
 import type { WorktreeBadgeConfig, WorktreeBadgeStyle } from "../../kernel/worktree-badge.js";
 import { OrcaCliPort } from "../../adapters/orca-cli/index.js";
@@ -34,13 +34,13 @@ import { callHost } from "./host-rpc.js";
 import { DEFAULT_LOCALE, m, type SupportedLocale } from "./i18n/index.js";
 import { formatPolicyRule, type RuleActionTone } from "./policy-format.js";
 import { loadCachedGlobalScopedPolicy } from "./policy-scope-store.js";
-import { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict, type FindingView, type PipelineAttentionKind, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
+import { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict, type FindingView, type PipelineAttentionKind, type PipelineCaseInput, type PipelineGroupState, type PipelineStepRiskMatchView, type PipelineStepRiskView, type PipelineStepRulingView, type PipelineStepTriggerView, type PipelineStepView, type PipelineTotals, type StepVerdict, type WorktreeDiffSummaryView, type WorktreePipelineView } from "../shared/pipeline-view.js";
 import { buildProjectQualityReportViews, canonicalProjectPathKey, type HotspotFileStat, type ProjectQualityReportView, type ProjectRubricBriefStat } from "../shared/project-report.js";
 
 export { buildWorktreePipelines, classifyPipelineAttention, resolvePipelineAttentionVerdict };
 export type {
   HostTimingSnapshot as HostConnectionStatsView, ModelOptionView, RepoOptionView, GuidanceAgentState, GuidanceAgentStatus, GuidanceStatusPayload,
-  FindingView, HotspotFileStat, PipelineAttentionKind, PipelineGroupState, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, ProjectQualityReportView, ProjectRubricBriefStat, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
+  FindingView, HotspotFileStat, PipelineAttentionKind, PipelineGroupState, PipelineStepRiskMatchView, PipelineStepRiskView, PipelineStepRulingView, PipelineStepTriggerView, PipelineStepView, PipelineTotals, ProjectQualityReportView, ProjectRubricBriefStat, StepVerdict, WorktreeBadgeConfig, WorktreeBadgeStyle, WorktreeDiffSummaryView, WorktreePipelineView,
 };
 
 export type PolicyFieldSource = "default" | "global" | "repo";
@@ -166,6 +166,10 @@ export interface ModelCatalogSummaryView { readonly count: number; readonly fetc
 export interface V1PingResult { readonly ok: boolean; readonly durationMs: number; readonly cliVersion?: string | null; readonly error?: string; readonly connectionStats?: HostTimingSnapshot }
 export interface PolicyTestView {
   readonly ok: boolean; readonly action?: string; readonly ruleIndex?: number | null; readonly reason?: string;
+  readonly risk?: "L0" | "L1" | "L2"; readonly reviewBlocking?: boolean;
+  readonly riskRuleIds?: readonly string[]; readonly riskReasons?: readonly string[];
+  readonly riskMatches?: readonly PipelineStepRiskMatchView[]; readonly riskWarnings?: readonly PipelineStepRiskMatchView[];
+  readonly matchedFiles?: readonly string[];
   readonly agent?: string; readonly model?: string; readonly effort?: string; readonly family?: string; readonly crossFamily?: boolean | null; readonly error?: string;
 }
 export interface CliAutoUpdateView {
@@ -843,7 +847,7 @@ export async function runV1PolicyTest(
     const author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0];
     const nowMs = Date.now();
     const decision = decide(loaded.policy, {
-      event: "manual", changedFiles: diffStats.changedFiles, risk: risk.tier, authorAgent: author?.agent ?? null,
+      event: "manual", changedFiles: diffStats.changedFiles, risk: risk.tier, riskAssessment: risk, authorAgent: author?.agent ?? null,
       authorFamily: inferAuthorFamily(author?.agent ?? null, author?.model ?? null),
       available: modelsList.map((m) => {
         const quota = resolveModelQuotaFromSnapshots(m.agent, m.model, m.family, quotas, nowMs);
@@ -851,9 +855,18 @@ export async function runV1PolicyTest(
       }),
       reviewState: null,
     }, glob);
+    const riskFields = {
+      risk: risk.tier,
+      reviewBlocking: risk.reviewBlocking,
+      riskRuleIds: risk.matchedRuleIds,
+      riskReasons: risk.reasons,
+      riskMatches: risk.matches,
+      riskWarnings: risk.warningMatches,
+      matchedFiles: collectUniqueMatchedPaths(risk.matches),
+    };
     return decision.action === "review"
-      ? { ok: true, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily }
-      : { ok: true, action: decision.action, ruleIndex: "ruleIndex" in decision ? (decision.ruleIndex ?? null) : null, reason: decision.reason };
+      ? { ok: true, action: decision.action, ruleIndex: decision.ruleIndex, reason: decision.reason, ...riskFields, agent: decision.pick.agent, model: decision.pick.model, effort: decision.pick.effort, family: decision.pick.family, crossFamily: decision.pick.crossFamily }
+      : { ok: true, action: decision.action, ruleIndex: "ruleIndex" in decision ? (decision.ruleIndex ?? null) : null, reason: decision.reason, ...riskFields };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

@@ -235,4 +235,55 @@ describe("L2 deterministic policy rules: positive & negative examples for every 
       expect(res.matchedRuleIds, `Unexpected L2-CMD-RM-ROOT for: ${cmd}`).not.toContain("L2-CMD-RM-ROOT");
     }
   });
+
+  it("L2-PATH-SECRETS hard-blocks real secret/key files and ignores .env.example, .env.sample, and .env.template", () => {
+    const positives = [
+      ".env",
+      ".env.local",
+      "config/.env.production",
+      "apps/api/.env.example.local",
+      "certs/server.pem",
+      "keys/private.key",
+    ];
+    for (const p of positives) {
+      const res = assessRisk({ changedPaths: [p] }, rules, glob);
+      expect(res.tier, `Expected L2 for ${p}`).toBe("L2");
+      expect(res.reviewBlocking, `Expected hard-block for ${p}`).toBe(true);
+      expect(res.matchedRuleIds).toContain("L2-PATH-SECRETS");
+    }
+
+    const negatives = [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      "config/.env.example",
+      "services/web/.env.sample",
+      "deploy/.env.template",
+      "src/env-parser.ts",
+    ];
+    for (const p of negatives) {
+      const res = assessRisk({ changedPaths: [p] }, rules, glob);
+      expect(res.matchedRuleIds, `Unexpected L2-PATH-SECRETS for ${p}`).not.toContain("L2-PATH-SECRETS");
+      expect(res.tier, `Expected L0 for ${p}`).toBe("L0");
+    }
+  });
+
+  it("collects ALL matched files per rule and classifies review_mode warn vs block accurately", () => {
+    const res = assessRisk(
+      { changedPaths: ["queries/a.sql", "queries/b.sql", "db/migrations/001.sql", "auth/oauth.ts", "billing/invoice.ts"] },
+      rules,
+      glob,
+    );
+    expect(res.tier).toBe("L2");
+    expect(res.reviewBlocking).toBe(false);
+    expect(res.blockingMatches).toEqual([]);
+    const sqlMatch = res.warningMatches.find((m) => m.id === "L2-PATH-SQL");
+    expect(sqlMatch?.matchedPaths).toEqual(["queries/a.sql", "queries/b.sql", "db/migrations/001.sql"]);
+    expect(res.warningMatches.map((m) => m.id)).toEqual([
+      "L2-PATH-MIGRATIONS",
+      "L2-PATH-AUTH",
+      "L2-PATH-BILLING",
+      "L2-PATH-SQL",
+    ]);
+  });
 });

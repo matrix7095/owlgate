@@ -10,8 +10,8 @@ import {
   decide, pickOracleModel, resolveCrossFamilyConfig, totalLinesChanged,
   type ChangedFileStat, type PolicyDecision, type PolicyEvent,
 } from "../../../kernel/policy.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
-import { assessRisk } from "../../../kernel/risk.js";
+import { extractRoundRiskDetails, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import { assessRisk, collectUniqueMatchedPaths, type RiskRuleMatch } from "../../../kernel/risk.js";
 import { countNonGeneratedAddedLines, evaluateRubricPrechecks } from "../../../kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics, type RubricRole, type RubricStage } from "../../../kernel/rubrics.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -66,6 +66,19 @@ function decisionFields(d: PolicyDecision): Record<string, unknown> {
     : { action: d.action, ruleIndex: d.ruleIndex, reason: d.reason };
 }
 
+function formatWhyRiskLines(
+  heading: string,
+  matches: readonly RiskRuleMatch[],
+): readonly string[] {
+  if (matches.length === 0) return [];
+  const lines: string[] = [heading];
+  for (const m of matches) {
+    lines.push(`  - ${m.id} [${m.reviewMode}]: ${m.reason}`);
+    if (m.matchedPaths.length > 0) lines.push(`    files: ${m.matchedPaths.join(", ")}`);
+  }
+  return lines;
+}
+
 function buildHumanSummary(data: Record<string, unknown>): string {
   const str = (k: string): string | null => {
     const val = data[k];
@@ -107,7 +120,7 @@ async function evaluatePolicyForRepo(
   const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
   const discovery = await discoverAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
   const { available, unavailableAgents } = discovery;
-  const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, authorAgent, authorFamily, available, unavailableAgents, reviewState: null }, glob);
+  const decision = decide(loaded.policy, { event, changedFiles, risk: risk.tier, riskAssessment: risk, authorAgent, authorFamily, available, unavailableAgents, reviewState: null }, glob);
   const oPick = pickOracleModel(loaded.policy, available, { authorFamily, unavailableAgents });
   const oracleUnavailNote = !oPick
     ? formatUnavailableCandidatesNote(
@@ -176,9 +189,11 @@ async function evaluatePolicyForRepo(
       id: r.doc.id, namespace: r.doc.namespace, enforcement: r.enforcement, skipReason: r.skipReason,
     })),
   };
+  const matchedFiles = collectUniqueMatchedPaths(risk.matches);
   const data = {
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
-    event, risk: risk.tier, riskRuleIds: risk.matchedRuleIds,
+    event, risk: risk.tier, reviewBlocking: risk.reviewBlocking,
+    riskRuleIds: risk.matchedRuleIds, riskReasons: risk.reasons, riskMatches: risk.matches, riskWarnings: risk.warningMatches, matchedFiles,
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
     changedFiles: changedPaths, authorAgent, authorFamily, ...decisionFields(decision), oracle, rubrics,
   };
@@ -194,9 +209,16 @@ async function evaluatePolicyForRepo(
   const unknown = range?.kind === "unknown" || (range?.kind === "committed" && range.fallback);
   const fileCount = unknown ? "files unknown" : `${changedFiles.length} file${changedFiles.length === 1 ? "" : "s"}`;
   const lineCount = !range || unknown ? "lines unknown" : `${data.totalLinesChanged} lines changed`;
+  const riskHeader = risk.matches.length > 0
+    ? `Risk ${risk.tier} (${risk.reviewBlocking ? "hard block" : "review warning"}) · ${risk.matchedRuleIds.join(", ")}`
+    : `Risk ${risk.tier}${risk.matchedRuleIds.length ? " · " + risk.matchedRuleIds.join(", ") : ""}`;
+  const riskMatchLines = risk.matches.map((m) =>
+    `  - ${m.id} [${m.reviewMode}]: ${m.reason}${m.matchedPaths.length > 0 ? ` (${m.matchedPaths.join(", ")})` : ""}`,
+  );
   const explanation = [
     `Preview · ${source} · ${fileCount} · ${lineCount}`,
-    `Risk ${risk.tier}${risk.matchedRuleIds.length ? " · " + risk.matchedRuleIds.join(", ") : ""}`,
+    riskHeader,
+    ...riskMatchLines,
     "Reviewer policy · " + buildHumanSummary(data),
     ...(selected ? [`Quota: ${formatQuotaWindows(quota)}`] : []),
     oPick ? `Oracle candidate: ${oPick.agent}/${oPick.model} (${oPick.effort}) · ${formatQuotaWindows(oracleQuota)}${formatPickNotes(oPick) ? " · " + formatPickNotes(oPick) : ""}` : `Oracle: ${oracle.reason}`,
@@ -256,7 +278,11 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
     } catch {}
     if (!payload) return errorOutput("why", "INVALID_POLICY_TEST_INPUT", "Unable to parse policy test JSON from stdin. Pipe `owlgate policy test --json` into `owlgate why`.", 2, "owlgate policy test --json");
     const summary = buildHumanSummary(payload);
-    return withWhyText(okOutput("why", { source: "policy_test_stdin", ...payload, summary }), [summary]);
+    const stdinRisk = extractRoundRiskDetails(payload);
+    const stdinRiskLines = stdinRisk
+      ? formatWhyRiskLines(stdinRisk.reviewBlocking ? "L2 rule matches (hard block):" : "High-risk review warnings (L2):", stdinRisk.matches)
+      : [];
+    return withWhyText(okOutput("why", { source: "policy_test_stdin", ...payload, summary }), [summary, ...stdinRiskLines]);
   }
 
   if (target) {
@@ -298,21 +324,37 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         status = planResult === "APPROVE" || planResult === "REVISE" ? planResult.toLowerCase() : "unknown";
       }
       const headSha = r?.headSha ?? c.lastReviewedSha;
+      const riskDetails = extractRoundRiskDetails(result);
+      const riskWarnings = riskDetails ? riskDetails.matches.filter((m) => m.reviewMode === "warn") : [];
       const payload: Record<string, unknown> = {
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
         round: r?.round ?? (byId ? c.round : null), headSha, action: status,
         ...(!byId ? { caseStatus: c.status } : {}),
         ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
+        ...(riskDetails ? {
+          risk: riskDetails.tier, reviewBlocking: riskDetails.reviewBlocking,
+          riskRuleIds: riskDetails.ruleIds, matchedRuleIds: riskDetails.ruleIds,
+          riskReasons: riskDetails.reasons, riskMatches: riskDetails.matches,
+          ...(riskWarnings.length > 0 ? { riskWarnings } : {}),
+          matchedFiles: riskDetails.matchedFiles,
+        } : {}),
         ...(r?.agent ? { agent: r.agent } : {}), ...(r?.model ? { model: r.model } : {}),
         ...(r?.effort ? { effort: r.effort } : {}), ...(r?.family ? { family: r.family } : {}),
       };
       const current = status !== c.status ? ` | Current case: ${c.status}` : "";
       const summary = buildHumanSummary(payload) + current;
       const warnList = status === "unknown" ? ["No recorded verdict for this commit. Check the case history."] : undefined;
+      const riskLines = riskDetails
+        ? formatWhyRiskLines(
+            riskDetails.reviewBlocking ? "L2 rule matches (hard block):" : "High-risk review warnings (L2):",
+            riskDetails.matches,
+          )
+        : [];
       return withWhyText(okOutput("why", { ...payload, summary }, warnList), [
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
+        ...riskLines,
         ...(byId ? [`Worktree: ${c.worktreePath} · round ${c.round} · updated ${c.updatedAt}`] : []),
         ...(byId && !r ? ["No round details recorded."] : []),
         ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
@@ -340,6 +382,10 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         : typeof oracleObj["reason"] === "string" ? `Oracle: ${oracleObj["reason"]}` : null)
     : null;
   const riskRuleIds = Array.isArray(evalData["riskRuleIds"]) ? evalData["riskRuleIds"].filter((x): x is string => typeof x === "string") : [];
+  const evalRisk = extractRoundRiskDetails(evalData);
+  const evalRiskLines = evalRisk
+    ? formatWhyRiskLines(evalRisk.reviewBlocking ? "L2 rule matches (hard block):" : "High-risk review warnings (L2):", evalRisk.matches)
+    : [];
   return withWhyText(
     okOutput("why", { source: "policy_test", ...(target ? { requestedRef: target } : {}), ...evalData, summary }, warnings),
     [
@@ -348,6 +394,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         : "Workspace policy preview (no target specified):",
       `Reviewer policy · ${summary}`,
       `Scope · ${String(evalData["changedFilesCount"] ?? 0)} file(s), ${String(evalData["totalLinesChanged"] ?? 0)} line(s) changed · Risk ${String(evalData["risk"] ?? "L0")}${riskRuleIds.length > 0 ? ` (${riskRuleIds.join(", ")})` : ""}`,
+      ...evalRiskLines,
       ...(oracleLine ? [oracleLine] : []),
     ],
   );

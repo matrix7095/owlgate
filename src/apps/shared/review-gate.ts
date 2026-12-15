@@ -283,6 +283,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       const trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       const decision = decide(effectivePolicy, {
         event: input.event, changedFiles, risk: gateRelaxed ? "L2" : risk.tier,
+        ...(gateRelaxed ? {} : { riskAssessment: risk }),
         authorAgent: null, authorFamily: null, available: [], reviewState: null,
         extraGeneratedPaths: trustedGeneratedPaths,
       }, glob);

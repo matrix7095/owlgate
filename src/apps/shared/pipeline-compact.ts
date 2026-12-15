@@ -47,6 +47,18 @@ const COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400;
 const truncateCompactText = (text: string | null, maxChars = COMPACT_MAX_TEXT_CHARS): string | null =>
   text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`;
 
+const compactStepRisk = (
+  risk: PipelineStepView["risk"],
+  maxText: number,
+): PipelineStepView["risk"] => {
+  if (!risk) return undefined;
+  return {
+    ...risk,
+    reasons: risk.reasons.map((r) => truncateCompactText(r, maxText) ?? ""),
+    matches: risk.matches.map((m) => ({ ...m, reason: truncateCompactText(m.reason, maxText) ?? "" })),
+  };
+};
+
 function utf8ByteLen(text: string): number {
   let bytes = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -123,11 +135,13 @@ function trimPipelineDetail(
     }
     if (opts.maxText === undefined) return s;
     const trimmedReason = truncateCompactText(s.trigger.reason, opts.maxText) ?? "";
+    const risk = compactStepRisk(s.risk, opts.maxText);
     return {
       ...s,
       summary: truncateCompactText(s.summary, opts.maxText),
       trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
       ...(s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, opts.maxText!) ?? "" })) } : {}),
+      ...(risk ? { risk } : {}),
     };
   });
   if (opts.dropFindings) return { ...base, steps, findings: [] };
@@ -169,10 +183,12 @@ export function compactWorktreePipelines(pipelines: readonly WorktreePipelineVie
         for (const id of s.ruledFindingIds) { referencedFindingIds.add(`${targetCase}:${id}`); referencedFindingIds.add(`${s.caseId}:${id}`); }
       }
       const trimmedReason = truncateCompactText(s.trigger.reason, maxText) ?? "";
+      const risk = compactStepRisk(s.risk, maxText);
       return {
         ...s, summary: truncateCompactText(s.summary, maxText),
         trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
         ...(s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, maxText) ?? "" })) } : {}),
+        ...(risk ? { risk } : {}),
       };
     });
     const compactFindings = p.findings
