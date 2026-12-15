@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.7.0
+
+### Minor Changes
+
+- 585fdcf: Click the footer version to inspect review counts and timing for the selected scope. Preview and copy structured evidence from individual reviews without sharing a session log.
+
+### Patch Changes
+
+- cb4943e: Pass configured quiet-window context (`OWLGATE_QUIET_START`, `OWLGATE_QUIET_END`, `OWLGATE_IN_QUIET_WINDOW`) into delegation probe scripts, include the quiet-window signature in the probe cache key so edits and boundary crossings take effect immediately, support `--quiet-window` in `owlgate presence test-script`, and display precedence hints plus contextual save notices in the Orca panel when a quiet window is overridden by a custom script, manual online override, lease, pause, or repo toggle.
+- e4fa8a0: Guard Orca panel human-escalation next-step copy, collapsed warning visibility, step result snippets, and `owlgate status --short` / `--attention` next actions on `risk.reviewBlocking === true` so warn-only L2 rounds that escalate to `human` for non-L2 reasons are not misreported as L2 hard blocks.
+
 ## 4.6.0
 
 ### Minor Changes

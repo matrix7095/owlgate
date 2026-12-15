@@ -666,8 +666,8 @@ var require_Node = __commonJS({
           maxAliasCount: typeof maxAliasCount == "number" ? maxAliasCount : 100
         }, res = toJS.toJS(this, "", ctx);
         if (typeof onAnchor == "function")
-          for (let { count, res: res2 } of ctx.anchors.values())
-            onAnchor(res2, count);
+          for (let { count: count2, res: res2 } of ctx.anchors.values())
+            onAnchor(res2, count2);
         return typeof reviver == "function" ? applyReviver.applyReviver(reviver, { "": res }, "", res) : res;
       }
     };
@@ -748,12 +748,12 @@ var require_Alias = __commonJS({
         let source = node.resolve(doc), anchor = anchors2 && source && anchors2.get(source);
         return anchor ? anchor.count * anchor.aliasCount : 0;
       } else if (identity.isCollection(node)) {
-        let count = 0;
+        let count2 = 0;
         for (let item of node.items) {
           let c = getAliasCount(doc, item, anchors2);
-          c > count && (count = c);
+          c > count2 && (count2 = c);
         }
-        return count;
+        return count2;
       } else if (identity.isPair(node)) {
         let kc = getAliasCount(doc, node.key, anchors2), vc = getAliasCount(doc, node.value, anchors2);
         return Math.max(kc, vc);
@@ -988,20 +988,20 @@ var require_foldFlowLines = __commonJS({
     "use strict";
     init_define_OWLGATE_EMBEDDED_ASSETS();
     var FOLD_FLOW = "flow", FOLD_BLOCK = "block", FOLD_QUOTED = "quoted";
-    function foldFlowLines(text, indent, mode = "flow", { indentAtStart, lineWidth = 80, minContentWidth = 20, onFold, onOverflow } = {}) {
+    function foldFlowLines(text2, indent, mode = "flow", { indentAtStart, lineWidth = 80, minContentWidth = 20, onFold, onOverflow } = {}) {
       if (!lineWidth || lineWidth < 0)
-        return text;
+        return text2;
       lineWidth < minContentWidth && (minContentWidth = 0);
       let endStep = Math.max(1 + minContentWidth, 1 + lineWidth - indent.length);
-      if (text.length <= endStep)
-        return text;
+      if (text2.length <= endStep)
+        return text2;
       let folds = [], escapedFolds = {}, end = lineWidth - indent.length;
       typeof indentAtStart == "number" && (indentAtStart > lineWidth - Math.max(2, minContentWidth) ? folds.push(0) : end = lineWidth - indentAtStart);
       let split, prev, overflow = !1, i = -1, escStart = -1, escEnd = -1;
-      mode === FOLD_BLOCK && (i = consumeMoreIndentedLines(text, i, indent.length), i !== -1 && (end = i + endStep));
-      for (let ch; ch = text[i += 1]; ) {
+      mode === FOLD_BLOCK && (i = consumeMoreIndentedLines(text2, i, indent.length), i !== -1 && (end = i + endStep));
+      for (let ch; ch = text2[i += 1]; ) {
         if (mode === FOLD_QUOTED && ch === "\\") {
-          switch (escStart = i, text[i + 1]) {
+          switch (escStart = i, text2[i + 1]) {
             case "x":
               i += 3;
               break;
@@ -1018,11 +1018,11 @@ var require_foldFlowLines = __commonJS({
         }
         if (ch === `
 `)
-          mode === FOLD_BLOCK && (i = consumeMoreIndentedLines(text, i, indent.length)), end = i + indent.length + endStep, split = void 0;
+          mode === FOLD_BLOCK && (i = consumeMoreIndentedLines(text2, i, indent.length)), end = i + indent.length + endStep, split = void 0;
         else {
           if (ch === " " && prev && prev !== " " && prev !== `
 ` && prev !== "	") {
-            let next = text[i + 1];
+            let next = text2[i + 1];
             next && next !== " " && next !== `
 ` && next !== "	" && (split = i);
           }
@@ -1031,10 +1031,10 @@ var require_foldFlowLines = __commonJS({
               folds.push(split), end = split + endStep, split = void 0;
             else if (mode === FOLD_QUOTED) {
               for (; prev === " " || prev === "	"; )
-                prev = ch, ch = text[i += 1], overflow = !0;
+                prev = ch, ch = text2[i += 1], overflow = !0;
               let j = i > escEnd + 1 ? i - 2 : escStart - 1;
               if (escapedFolds[j])
-                return text;
+                return text2;
               folds.push(j), escapedFolds[j] = !0, end = j + endStep, split = void 0;
             } else
               overflow = !0;
@@ -1042,28 +1042,28 @@ var require_foldFlowLines = __commonJS({
         prev = ch;
       }
       if (overflow && onOverflow && onOverflow(), folds.length === 0)
-        return text;
+        return text2;
       onFold && onFold();
-      let res = text.slice(0, folds[0]);
+      let res = text2.slice(0, folds[0]);
       for (let i2 = 0; i2 < folds.length; ++i2) {
-        let fold = folds[i2], end2 = folds[i2 + 1] || text.length;
+        let fold = folds[i2], end2 = folds[i2 + 1] || text2.length;
         fold === 0 ? res = `
-${indent}${text.slice(0, end2)}` : (mode === FOLD_QUOTED && escapedFolds[fold] && (res += `${text[fold]}\\`), res += `
-${indent}${text.slice(fold + 1, end2)}`);
+${indent}${text2.slice(0, end2)}` : (mode === FOLD_QUOTED && escapedFolds[fold] && (res += `${text2[fold]}\\`), res += `
+${indent}${text2.slice(fold + 1, end2)}`);
       }
       return res;
     }
-    function consumeMoreIndentedLines(text, i, indent) {
-      let end = i, start = i + 1, ch = text[start];
+    function consumeMoreIndentedLines(text2, i, indent) {
+      let end = i, start = i + 1, ch = text2[start];
       for (; ch === " " || ch === "	"; )
         if (i < start + indent)
-          ch = text[++i];
+          ch = text2[++i];
         else {
           do
-            ch = text[++i];
+            ch = text2[++i];
           while (ch && ch !== `
 `);
-          end = i, start = i + 1, ch = text[start];
+          end = i, start = i + 1, ch = text2[start];
         }
       return end;
     }
@@ -1087,15 +1087,15 @@ var require_stringifyString = __commonJS({
     function lineLengthOverLimit(str2, lineWidth, indentLength) {
       if (!lineWidth || lineWidth < 0)
         return !1;
-      let limit = lineWidth - indentLength, strLen = str2.length;
-      if (strLen <= limit)
+      let limit2 = lineWidth - indentLength, strLen = str2.length;
+      if (strLen <= limit2)
         return !1;
       for (let i = 0, start = 0; i < strLen; ++i)
         if (str2[i] === `
 `) {
-          if (i - start > limit)
+          if (i - start > limit2)
             return !0;
-          if (start = i + 1, strLen - start <= limit)
+          if (start = i + 1, strLen - start <= limit2)
             return !1;
         }
       return !0;
@@ -3002,8 +3002,8 @@ var require_Document = __commonJS({
           maxAliasCount: typeof maxAliasCount == "number" ? maxAliasCount : 100
         }, res = toJS.toJS(this.contents, jsonArg ?? "", ctx);
         if (typeof onAnchor == "function")
-          for (let { count, res: res2 } of ctx.anchors.values())
-            onAnchor(res2, count);
+          for (let { count: count2, res: res2 } of ctx.anchors.values())
+            onAnchor(res2, count2);
         return typeof reviver == "function" ? applyReviver.applyReviver(reviver, { "": res }, "", res) : res;
       }
       /**
@@ -3069,9 +3069,9 @@ var require_errors = __commonJS({
 `), lineStr = prev + lineStr;
       }
       if (/[^ ]/.test(lineStr)) {
-        let count = 1, end = error.linePos[1];
-        end?.line === line && end.col > col && (count = Math.max(1, Math.min(end.col - col, 80 - ci)));
-        let pointer = " ".repeat(ci) + "^".repeat(count);
+        let count2 = 1, end = error.linePos[1];
+        end?.line === line && end.col > col && (count2 = Math.max(1, Math.min(end.col - col, 80 - ci)));
+        let pointer = " ".repeat(ci) + "^".repeat(count2);
         error.message += `:
 
 ${lineStr}
@@ -6375,10 +6375,10 @@ var require_parse = __commonJS({
       }, append = (token) => {
         state.output += token.output != null ? token.output : token.value, consume(token.value);
       }, negate = () => {
-        let count = 1;
+        let count2 = 1;
         for (; peek() === "!" && (peek(2) !== "(" || peek(3) === "?"); )
-          advance(), state.start++, count++;
-        return count % 2 === 0 ? !1 : (state.negated = !0, state.start++, !0);
+          advance(), state.start++, count2++;
+        return count2 % 2 === 0 ? !1 : (state.negated = !0, state.start++, !0);
       }, increment = (type) => {
         state[type]++, stack.push(type);
       }, decrement = (type) => {
@@ -6401,11 +6401,11 @@ var require_parse = __commonJS({
       }, extglobClose = (token) => {
         let literal = input.slice(token.startIndex, state.index + 1), body = input.slice(token.startIndex + 2, state.index), analysis = analyzeRepeatedExtglob(body, opts);
         if ((token.type === "plus" || token.type === "star") && analysis.risky) {
-          let safeOutput = analysis.safeOutput ? (token.output ? "" : ONE_CHAR) + (opts.capture ? `(${analysis.safeOutput})` : analysis.safeOutput) : void 0, open = tokens[token.tokensIndex];
-          open.type = "text", open.value = literal, open.output = safeOutput || utils.escapeRegex(literal);
+          let safeOutput = analysis.safeOutput ? (token.output ? "" : ONE_CHAR) + (opts.capture ? `(${analysis.safeOutput})` : analysis.safeOutput) : void 0, open2 = tokens[token.tokensIndex];
+          open2.type = "text", open2.value = literal, open2.output = safeOutput || utils.escapeRegex(literal);
           for (let i = token.tokensIndex + 1; i < tokens.length; i++)
             tokens[i].value = "", tokens[i].output = "", delete tokens[i].suffix;
-          state.output = token.output + open.output, state.backtrack = !0, push({ type: "paren", extglob: !0, value, output: "" }), decrement("parens");
+          state.output = token.output + open2.output, state.backtrack = !0, push({ type: "paren", extglob: !0, value, output: "" }), decrement("parens");
           return;
         }
         let output = token.close + (opts.capture ? ")" : ""), rest;
@@ -6512,14 +6512,14 @@ var require_parse = __commonJS({
         }
         if (value === "{" && opts.nobrace !== !0) {
           increment("braces");
-          let open = {
+          let open2 = {
             type: "brace",
             value,
             output: "(",
             outputIndex: state.output.length,
             tokensIndex: state.tokens.length
           };
-          braces.push(open), push(open);
+          braces.push(open2), push(open2);
           continue;
         }
         if (value === "}") {
@@ -6850,7 +6850,7 @@ var require_picomatch2 = __commonJS({
 
 // src/apps/plugin/worker.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync24 } from "node:fs";
+import { existsSync as existsSync25 } from "node:fs";
 
 // src/adapters/probe/index.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -6974,7 +6974,8 @@ function parseDurationMs(spec) {
 var isValidIanaTimezone = (timezone) => getCachedClockFormatter(timezone) !== null, parseClockMinutes = (hhmm) => {
   let m2 = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
   return m2 ? Number.parseInt(m2[1], 10) * 60 + Number.parseInt(m2[2], 10) : null;
-}, getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
+};
+var getMinutesInTimezone = (nowMs, timezone) => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC"), nowMs);
 function isWithinQuietWindow(nowMs, window) {
   if (!Number.isFinite(nowMs)) return !1;
   let s = window ? parseClockMinutes(window.start) : null, e = window ? parseClockMinutes(window.end) : null;
@@ -7744,9 +7745,9 @@ var normalizeFamily = (v) => {
   let t = v?.trim().toLowerCase();
   return t && t !== "unknown" ? t : null;
 };
-function scanCandidatesWithQuota(candidates, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, opts) {
+function scanCandidatesWithQuota(candidates2, available, excludeFamily, defaultEffort, overrideEffort, quotaConfig, opts) {
   let excluded = (Array.isArray(excludeFamily) ? excludeFamily : excludeFamily !== null ? [excludeFamily] : []).map(normalizeFamily).filter((f) => f !== null), skipped = [], skippedUnavailable = [];
-  for (let c of candidates) {
+  for (let c of candidates2) {
     if (c.enabled === !1) continue;
     let found = available.find((a) => a.agent === c.agent && a.model === c.model), family = found?.family?.trim() ? found.family.trim().toLowerCase() : inferModelFamily(c.model);
     if (excluded.some((ex) => !isProvenCrossFamily(ex, family))) continue;
@@ -7797,21 +7798,21 @@ function attachSelectionNotes(pick, skipped, skippedUnavailable) {
   return { ...pick, ...quotaNote ? { quotaNote } : {}, ...catalogNote ? { catalogNote } : {} };
 }
 function selectCrossFamilyCandidate(inp) {
-  let { candidates, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1, busyAgents, unavailableAgents } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], skippedUnavailableAll = [], hasBusy = !!(busyAgents && busyAgents.size > 0), unavail = unavailableAgents ? { unavailableAgents } : {}, pickHealthy = (ex) => {
+  let { candidates: candidates2, available, mode, authorFamily, defaultEffort, overrideEffort, quotaConfig, treatDegradedAsHealthy = !1, busyAgents, unavailableAgents } = inp, avoid = inp.avoidFamily ?? null, skippedAll = [], skippedUnavailableAll = [], hasBusy = !!(busyAgents && busyAgents.size > 0), unavail = unavailableAgents ? { unavailableAgents } : {}, pickHealthy = (ex) => {
     if (hasBusy) {
-      let idleRes = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail });
+      let idleRes = scanCandidatesWithQuota(candidates2, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail });
       if (idleRes.pick)
         return skippedAll.push(...idleRes.skipped), skippedUnavailableAll.push(...idleRes.skippedUnavailable), idleRes.pick;
     }
-    let res = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...unavail });
+    let res = scanCandidatesWithQuota(candidates2, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !1, treatDegradedAsHealthy, ...unavail });
     return skippedAll.push(...res.skipped), skippedUnavailableAll.push(...res.skippedUnavailable), res.pick;
   }, pickDegraded = (ex) => {
     if (treatDegradedAsHealthy) return null;
     if (hasBusy) {
-      let idle = scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail }).pick;
+      let idle = scanCandidatesWithQuota(candidates2, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...busyAgents ? { busyAgents } : {}, acceptBusy: !1, ...unavail }).pick;
       if (idle) return idle;
     }
-    return scanCandidatesWithQuota(candidates, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...unavail }).pick;
+    return scanCandidatesWithQuota(candidates2, available, ex, defaultEffort, overrideEffort, quotaConfig, { acceptDegraded: !0, treatDegradedAsHealthy, ...unavail }).pick;
   }, ok = (p, crossFamily, branch) => ({ ok: !0, pick: attachSelectionNotes({ ...p, crossFamily }, skippedAll, skippedUnavailableAll), crossFamily, branch }), fail2 = (branch) => ({ ok: !1, branch, skipped: skippedAll, skippedUnavailable: skippedUnavailableAll });
   if (authorFamily === null) {
     let p = (avoid && mode === "prefer_cross" ? pickHealthy(avoid) : null) ?? pickHealthy(null) ?? (avoid && mode === "prefer_cross" ? pickDegraded(avoid) : null) ?? pickDegraded(null);
@@ -7997,7 +7998,7 @@ function resolvePrimaryRepoName(repoRoot) {
   return fallback;
 }
 function collectExternalGitConfigCandidates(platform = process.platform, env = process.env) {
-  let candidates = /* @__PURE__ */ new Set(), homes = [env.HOME, env.USERPROFILE].filter((h) => !!h);
+  let candidates2 = /* @__PURE__ */ new Set(), homes = [env.HOME, env.USERPROFILE].filter((h) => !!h);
   if (homes.length === 0)
     try {
       let hd = homedir();
@@ -8005,21 +8006,21 @@ function collectExternalGitConfigCandidates(platform = process.platform, env = p
     } catch {
     }
   for (let h of homes)
-    candidates.add(join(h, ".gitconfig")), candidates.add(join(h, ".config", "git", "config"));
-  if (env.XDG_CONFIG_HOME && candidates.add(join(env.XDG_CONFIG_HOME, "git", "config")), platform !== "win32")
-    return candidates.add("/etc/gitconfig"), candidates.add("/usr/local/etc/gitconfig"), candidates.add("/opt/homebrew/etc/gitconfig"), { paths: [...candidates], indeterminate: !1 };
+    candidates2.add(join(h, ".gitconfig")), candidates2.add(join(h, ".config", "git", "config"));
+  if (env.XDG_CONFIG_HOME && candidates2.add(join(env.XDG_CONFIG_HOME, "git", "config")), platform !== "win32")
+    return candidates2.add("/etc/gitconfig"), candidates2.add("/usr/local/etc/gitconfig"), candidates2.add("/opt/homebrew/etc/gitconfig"), { paths: [...candidates2], indeterminate: !1 };
   let programData = env.PROGRAMDATA || env.ProgramData || "C:\\ProgramData";
-  candidates.add(join(programData, "Git", "config"));
+  candidates2.add(join(programData, "Git", "config"));
   let pathVal = env.PATH ?? env.Path ?? "", foundGit = !1;
   for (let rawDir of pathVal.split(";")) {
     let dir = rawDir.trim().replace(/^"|"$/g, "");
     if (!dir || !existsSync(join(dir, "git.exe"))) continue;
     foundGit = !0;
     let baseLower = basename(dir).toLowerCase(), parent = dirname(dir), parentLower = basename(parent).toLowerCase(), prefix = baseLower === "bin" && (parentLower === "mingw64" || parentLower === "mingw32" || parentLower === "usr") ? dirname(parent) : baseLower === "cmd" || baseLower === "bin" ? parent : dir;
-    candidates.add(join(prefix, "etc", "gitconfig")), candidates.add(join(prefix, "mingw64", "etc", "gitconfig")), candidates.add(join(prefix, "mingw32", "etc", "gitconfig"));
+    candidates2.add(join(prefix, "etc", "gitconfig")), candidates2.add(join(prefix, "mingw64", "etc", "gitconfig")), candidates2.add(join(prefix, "mingw32", "etc", "gitconfig"));
     break;
   }
-  return { paths: [...candidates], indeterminate: !foundGit };
+  return { paths: [...candidates2], indeterminate: !foundGit };
 }
 function hasExternalOriginOrUrlRewriteConfig(platform = process.platform, env = process.env) {
   let { paths, indeterminate } = collectExternalGitConfigCandidates(platform, env);
@@ -8786,7 +8787,7 @@ function loadBundledL2Rules(repoRoot) {
 }
 
 // src/adapters/probe/index.ts
-var DEFAULT_TIMEOUT_MS = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, probeCache = /* @__PURE__ */ new Map();
+var DEFAULT_TIMEOUT_MS = 2e3, DEFAULT_CACHE_TTL_MS = 6e4, MAX_PROBE_CACHE_ENTRIES = 64, probeCache = /* @__PURE__ */ new Map();
 function clearDelegationProbeCache() {
   probeCache.clear();
 }
@@ -8810,13 +8811,26 @@ function resolveProbeCommand(resolved) {
   let isJs = /\.(mjs|cjs|js)$/i.test(resolved), isPy = /\.py$/i.test(resolved), isPs1 = /\.ps1$/i.test(resolved);
   return isJs ? [process.execPath, [resolved]] : isPy ? [process.platform === "win32" ? "python" : "python3", [resolved]] : isPs1 ? ["pwsh", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", resolved]] : [resolved, []];
 }
+function setProbeCache(key, entry) {
+  if (!probeCache.has(key) && probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+    let oldest = probeCache.keys().next().value;
+    oldest !== void 0 && probeCache.delete(oldest);
+  }
+  probeCache.set(key, entry);
+}
+function normalizeProbeQuietWindow(raw, fallbackTz) {
+  if (!raw) return null;
+  let start = raw.start.trim(), end = raw.end.trim(), s = parseClockMinutes(start), e = parseClockMinutes(end);
+  return s === null || e === null || s === e ? null : { start, end, timezone: raw.timezone.trim() || fallbackTz };
+}
 function buildProbeEnv(opts) {
-  return {
+  let next = {
     ...opts.env ?? process.env,
     OWLGATE_NOW_ISO: new Date(opts.nowMs).toISOString(),
     OWLGATE_TIMEZONE: opts.tz,
     ...opts.repo ? { OWLGATE_REPO: opts.repo } : {}
   };
+  return opts.quietWindow && opts.inQuietWindow !== null ? (next.OWLGATE_QUIET_START = opts.quietWindow.start, next.OWLGATE_QUIET_END = opts.quietWindow.end, next.OWLGATE_IN_QUIET_WINDOW = opts.inQuietWindow ? "1" : "0") : (delete next.OWLGATE_QUIET_START, delete next.OWLGATE_QUIET_END, delete next.OWLGATE_IN_QUIET_WINDOW), next;
 }
 function readProbeFileSignature(resolved) {
   try {
@@ -8827,7 +8841,7 @@ function readProbeFileSignature(resolved) {
   }
 }
 function prepareProbe(opts) {
-  let nowMs = opts.nowMs ?? Date.now(), timeoutMs = Math.max(200, Math.min(5e3, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS), resolved = resolveProbeScriptPath(opts.script, opts.env), tz = opts.timezone?.trim() || "UTC", repo = opts.repo?.trim() || "", cacheKey = `${resolved}::${tz}::${repo}`, fileSig = readProbeFileSignature(resolved);
+  let nowMs = opts.nowMs ?? Date.now(), timeoutMs = Math.max(200, Math.min(5e3, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS)), cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS), resolved = resolveProbeScriptPath(opts.script, opts.env), tz = opts.timezone?.trim() || opts.quietWindow?.timezone?.trim() || "UTC", repo = opts.repo?.trim() || "", quietWindow = normalizeProbeQuietWindow(opts.quietWindow, tz), inQuietWindow = quietWindow ? isWithinQuietWindow(nowMs, quietWindow) : null, qwSig = quietWindow ? `${quietWindow.start}-${quietWindow.end}@${quietWindow.timezone}:${inQuietWindow ? "1" : "0"}` : "none", cacheKey = `${resolved}::${tz}::${repo}::${qwSig}`, fileSig = readProbeFileSignature(resolved);
   if (!opts.bypassCache && cacheTtlMs > 0) {
     let hit = probeCache.get(cacheKey);
     if (hit && hit.fileSig === fileSig && nowMs >= hit.fetchedAtMs && nowMs - hit.fetchedAtMs < cacheTtlMs)
@@ -8835,19 +8849,19 @@ function prepareProbe(opts) {
   }
   if (fileSig === null) {
     let res = { ok: !1, error: `Script not found: ${resolved}`, durationMs: 0 };
-    return cacheTtlMs > 0 && probeCache.set(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res }), { hit: res };
+    return cacheTtlMs > 0 && setProbeCache(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res }), { hit: res };
   }
-  let [cmd, args] = resolveProbeCommand(resolved), childEnv = buildProbeEnv({ nowMs, tz, repo, ...opts.env ? { env: opts.env } : {} });
+  let [cmd, args] = resolveProbeCommand(resolved), childEnv = buildProbeEnv({ nowMs, tz, repo, quietWindow, inQuietWindow, ...opts.env ? { env: opts.env } : {} });
   return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, fileSig, cmd, args, childEnv };
 }
 function finalizeProbeResult(prep, result) {
-  return prep.cacheTtlMs > 0 && probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result }), result;
+  return prep.cacheTtlMs > 0 && setProbeCache(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result }), result;
 }
 function parseProbeSuccess(stdout, startedAt) {
-  let durationMs = Math.max(0, Date.now() - startedAt), text = stdout ?? "", parsed = parseAvailabilityScriptOutput(text);
+  let durationMs = Math.max(0, Date.now() - startedAt), text2 = stdout ?? "", parsed = parseAvailabilityScriptOutput(text2);
   return parsed ? { ok: !0, state: parsed.state, reason: parsed.reason, durationMs } : {
     ok: !1,
-    error: `Invalid script output (expected online|resting|default or JSON): ${text.trim().slice(0, 120) || "(empty)"}`,
+    error: `Invalid script output (expected online|resting|default or JSON): ${text2.trim().slice(0, 120) || "(empty)"}`,
     durationMs
   };
 }
@@ -9065,7 +9079,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_demo_hint_save: ['Save to {path}, click "Use path", then click "Test" (or enter your actual path).', "\u5EFA\u8BAE\u4FDD\u5B58\u5230 {path} \u540E\u70B9\u300C\u586B\u5165\u8DEF\u5F84\u300D\u518D\u70B9\u300C\u6D4B\u8BD5\u300D\uFF1B\u82E5\u4FDD\u5B58\u5230\u5176\u4ED6\u76EE\u5F55\uFF0C\u8BF7\u6539\u4E3A\u5B9E\u9645\u8DEF\u5F84\u3002"],
   delegation_demo_holiday_label: ["China holidays", "\u4E2D\u56FD\u8282\u5047\u65E5"],
   delegation_demo_holiday_summary: ["Delegate on statutory holidays & weekends; use quiet window on makeup workdays", "\u6CD5\u5B9A\u8282\u5047\u65E5\u4E0E\u5468\u672B\u6258\u7BA1\uFF0C\u8C03\u4F11\u8865\u73ED\u4E0E\u5DE5\u4F5C\u65E5\u6309\u9ED8\u8BA4\u65F6\u6BB5"],
-  delegation_demo_protocol: ["{summary}. Supports .mjs / .js / .py / .ps1 or executables returning resting / online / default or one-line JSON within 2s (reads OWLGATE_TIMEZONE, OWLGATE_NOW_ISO).", "{summary}\u3002\u652F\u6301 .mjs / .js / .py / .ps1 \u6216\u53EF\u6267\u884C\u811A\u672C\uFF0C2 \u79D2\u5185\u5411 stdout \u8F93\u51FA resting / online / default \u6216\u5355\u884C JSON\uFF08\u53EF\u8BFB OWLGATE_TIMEZONE\u3001OWLGATE_NOW_ISO\uFF09\u3002"],
+  delegation_demo_protocol: ["{summary}. Supports .mjs / .js / .py / .ps1 or executables returning resting / online / default or one-line JSON within 2s (reads OWLGATE_TIMEZONE, OWLGATE_NOW_ISO, OWLGATE_QUIET_START, OWLGATE_QUIET_END, OWLGATE_IN_QUIET_WINDOW).", "{summary}\u3002\u652F\u6301 .mjs / .js / .py / .ps1 \u6216\u53EF\u6267\u884C\u811A\u672C\uFF0C2 \u79D2\u5185\u5411 stdout \u8F93\u51FA resting / online / default \u6216\u5355\u884C JSON\uFF08\u53EF\u8BFB OWLGATE_TIMEZONE\u3001OWLGATE_NOW_ISO\u3001OWLGATE_QUIET_START\u3001OWLGATE_QUIET_END\u3001OWLGATE_IN_QUIET_WINDOW\uFF09\u3002"],
   delegation_demo_save_failed_copied: ["Save failed; copied {fileName} to clipboard", "\u4FDD\u5B58\u5931\u8D25\uFF0C\u5DF2\u590D\u5236 {fileName} \u5230\u526A\u8D34\u677F"],
   delegation_demo_saved: ["Saved {fileName}", "\u5DF2\u4FDD\u5B58 {fileName}"],
   delegation_demo_show: ["Examples", "\u67E5\u770B\u793A\u4F8B"],
@@ -9095,6 +9109,14 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   delegation_pending_count: ["{count}", "{count} \u9879"],
   delegation_pending_title: ["Pending delegated decisions", "\u5F85\u5BA1\u9605\u6258\u7BA1\u51B3\u7B56"],
   delegation_quiet_window_label: ["Quiet window", "\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5"],
+  delegation_qw_hint_disabled_in_repo: ["Delegation is disabled in the active repo; this global window applies to other enabled repos.", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF0C\u6B64\u9ED8\u8BA4\u65F6\u6BB5\u4EC5\u5BF9\u5DF2\u5F00\u542F\u6258\u7BA1\u7684\u4ED3\u5E93\u751F\u6548\u3002"],
+  delegation_qw_hint_lease: ["Temporary delegation lease is active and takes precedence over quiet window and script.", "\u4E34\u65F6\u6258\u7BA1\u79DF\u7EA6\u751F\u6548\u4E2D\uFF0C\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u4E0E\u81EA\u5B9A\u4E49\u811A\u672C\u3002"],
+  delegation_qw_hint_online_override: ["Manual online override is active; quiet window is suppressed until it expires.", "\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
+  delegation_qw_hint_online_override_active: ["Inside quiet window now, but manual online override keeps this host online until it expires.", "\u5F53\u524D\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u4ECD\u4FDD\u6301\u5728\u7EBF\u3002"],
+  delegation_qw_hint_paused: ["OwlGate dispatch is paused; quiet window will not activate until resumed.", "OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\uFF0C\u6062\u590D\u524D\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
+  delegation_qw_hint_script_online: ["Custom script currently returns online and takes precedence over quiet window; return default to defer to this window.", "\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u5224\u5B9A\u5728\u7EBF\u4E14\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD\u3002"],
+  delegation_qw_hint_script_online_conflict: ["Inside quiet window now, but custom script returns online and overrides it; return default from the script to use this window.", "\u5F53\u524D\u5904\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\u5185\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u8FD4\u56DE\u5728\u7EBF\u5E76\u8986\u76D6\u4E86\u5B83\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u9ED8\u8BA4\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
+  delegation_qw_hint_script_resting: ["Custom script currently delegates and takes precedence over quiet window; return default to defer to this window.", "\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u89E6\u53D1\u6258\u7BA1\u4E14\u4F18\u5148\u7EA7\u9AD8\u4E8E\u9ED8\u8BA4\u6258\u7BA1\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u6309\u9ED8\u8BA4\u65F6\u6BB5\u5224\u65AD\u3002"],
   delegation_reason_disabled_in_repo: ["Delegation is disabled in this repository (delegation.enabled = false).", "\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF08delegation.enabled = false\uFF09\u3002"],
   delegation_reason_lease_active: ["Matched active delegation lease {leaseId} ({remaining}/{max} decisions left).", "\u547D\u4E2D\u751F\u6548\u4E2D\u7684\u6258\u7BA1\u79DF\u7EA6 {leaseId}\uFF08\u5269\u4F59 {remaining}/{max} \u6B21\uFF09\u3002"],
   delegation_reason_lease_budget_exhausted: ["Delegation lease {leaseId} decision limit reached ({used}/{max}).", "\u6258\u7BA1\u79DF\u7EA6 {leaseId} \u51B3\u7B56\u6B21\u6570\u5DF2\u7528\u5C3D\uFF08{used}/{max}\uFF09\u3002"],
@@ -9272,6 +9294,10 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   notice_policy_error_title: ["Policy config error", "\u7B56\u7565\u914D\u7F6E\u9519\u8BEF"],
   notice_saved: ["Configuration saved", "\u914D\u7F6E\u5DF2\u4FDD\u5B58"],
   notice_saved_overwrite: ["Configuration overwritten and saved", "\u914D\u7F6E\u5DF2\u8986\u76D6\u4FDD\u5B58"],
+  notice_saved_quiet_window_overridden_online: ["Saved, but a manual online override is active, so this quiet window stays suppressed until it expires.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u624B\u52A8\u300C\u5207\u56DE\u5728\u7EBF\u300D\u8986\u76D6\u751F\u6548\u4E2D\uFF0C\u5230\u671F\u524D\u9ED8\u8BA4\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
+  notice_saved_quiet_window_overridden_script: ["Saved, but the custom script currently returns online and overrides this quiet window; return default from the script to defer to it.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u81EA\u5B9A\u4E49\u811A\u672C\u5F53\u524D\u8FD4\u56DE\u5728\u7EBF\u5E76\u8986\u76D6\u4E86\u9ED8\u8BA4\u65F6\u6BB5\uFF1B\u811A\u672C\u8FD4\u56DE default \u65F6\u9ED8\u8BA4\u65F6\u6BB5\u624D\u751F\u6548\u3002"],
+  notice_saved_quiet_window_paused: ["Saved, but OwlGate dispatch is paused, so this quiet window will not activate until resumed.", "\u5DF2\u4FDD\u5B58\uFF0C\u4F46 OwlGate \u6D3E\u53D1\u5DF2\u6682\u505C\uFF0C\u6062\u590D\u524D\u9ED8\u8BA4\u65F6\u6BB5\u6682\u4E0D\u89E6\u53D1\u3002"],
+  notice_saved_quiet_window_repo_disabled: ["Saved globally, but delegation is disabled in the active repo; this quiet window applies to other enabled repos.", "\u5168\u5C40\u9ED8\u8BA4\u65F6\u6BB5\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u5F53\u524D\u4ED3\u5E93\u5DF2\u5173\u95ED\u6258\u7BA1\uFF1B\u8BE5\u65F6\u6BB5\u4EC5\u5BF9\u5DF2\u5F00\u542F\u6258\u7BA1\u7684\u4ED3\u5E93\u751F\u6548\u3002"],
   notice_stale_title_never: ["Not updated \xB7 never connected", "\u672A\u66F4\u65B0 \xB7 \u5C1A\u672A\u8FDE\u63A5\u6210\u529F"],
   notice_stale_title_prior: ["Cached at {clock}", "\u6700\u540E\u540C\u6B65 {clock}"],
   notice_update_check_done: ["Update check complete", "\u68C0\u67E5\u5B8C\u6210"],
@@ -9342,6 +9368,41 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   quota_tag_below: [" (low)", "\uFF08\u4F4E\u4E8E\u9608\u503C\uFF09"],
   quota_tag_exhausted: [" (exhausted)", "\uFF08\u5DF2\u8017\u5C3D\uFF09"],
   quota_unavailable: ["Quota unavailable; refresh to retry", "\u989D\u5EA6\u6682\u4E0D\u53EF\u7528\uFF0C\u70B9\u5237\u65B0\u91CD\u8BD5"],
+  review_diag_ambiguous: ["Cannot isolate this round. Only basic stats are available.", "\u65E0\u6CD5\u533A\u5206\u672C\u8F6E\u4F1A\u8BDD\uFF0C\u4EC5\u63D0\u4F9B\u57FA\u7840\u7EDF\u8BA1\u3002"],
+  review_diag_back: ["Back", "\u8FD4\u56DE"],
+  review_diag_basic: ["Copy basic stats", "\u590D\u5236\u57FA\u7840\u7EDF\u8BA1"],
+  review_diag_check: ["I reviewed this excerpt and can share it", "\u6211\u5DF2\u6838\u5BF9\u5E76\u6709\u6743\u5206\u4EAB\u8BE5\u7247\u6BB5"],
+  review_diag_copied: ["Diagnostics copied", "\u5DF2\u590D\u5236\u5BA1\u67E5\u8BCA\u65AD"],
+  review_diag_day: ["Last 24 hours", "\u8FD1 24 \u5C0F\u65F6"],
+  review_diag_deep: ["Select a tool status line", "\u9009\u62E9\u5DE5\u5177\u72B6\u6001\u7247\u6BB5"],
+  review_diag_empty: ["No reviews in this window. Try another time or scope above.", "\u8FD9\u6BB5\u65F6\u95F4\u6CA1\u6709\u5BA1\u67E5\u8BB0\u5F55\u3002\u53EF\u8C03\u6574\u65F6\u95F4\u6216\u9876\u90E8\u8303\u56F4\u3002"],
+  review_diag_event: ["Event {number}", "\u4E8B\u4EF6 {number}"],
+  review_diag_excerpt: ["Copy selected excerpt with trace", "\u590D\u5236\u8F68\u8FF9\u548C\u9009\u4E2D\u7247\u6BB5"],
+  review_diag_host: ["Copy machine summary", "\u590D\u5236\u673A\u5668\u6C47\u603B"],
+  review_diag_limit: ["Local scan limit reached. Only basic stats are available.", "\u8D85\u51FA\u672C\u5730\u8BFB\u53D6\u4E0A\u9650\uFF0C\u4EC5\u63D0\u4F9B\u57FA\u7840\u7EDF\u8BA1\u3002"],
+  review_diag_list: ["Browse rounds ({count})", "\u67E5\u770B\u5168\u90E8 {count} \u8F6E"],
+  review_diag_loading: ["Reading review evidence\u2026", "\u6B63\u5728\u8BFB\u53D6\u5BA1\u67E5\u8BB0\u5F55\u2026"],
+  review_diag_more: ["Next", "\u4E0B\u4E00\u9875"],
+  review_diag_noText: ["Counts only. No conversation text.", "\u53EA\u542B\u7EDF\u8BA1\uFF0C\u4E0D\u542B\u4F1A\u8BDD\u539F\u6587\u3002"],
+  review_diag_none: ["No shareable status lines.", "\u672C\u8F6E\u6CA1\u6709\u53EF\u5206\u4EAB\u7684\u72B6\u6001\u7247\u6BB5\u3002"],
+  review_diag_partial: ["Partial trace \xB7 {count} events. Token values are per request.", "\u90E8\u5206\u8F68\u8FF9 \xB7 {count} \u4E2A\u4E8B\u4EF6\u3002\u7528\u91CF\u6309\u8BF7\u6C42\u8BB0\u5F55\u3002"],
+  review_diag_period: ["Review window", "\u5BA1\u67E5\u65F6\u6BB5"],
+  review_diag_prev: ["Previous", "\u4E0A\u4E00\u9875"],
+  review_diag_preview: ["Preview copy", "\u9884\u89C8\u590D\u5236\u5185\u5BB9"],
+  review_diag_project: ["Copy project summary", "\u590D\u5236\u9879\u76EE\u6C47\u603B"],
+  review_diag_remote: ["Visible snapshot only. Open the source machine for traces.", "\u4EC5\u7EDF\u8BA1\u53EF\u89C1\u5FEB\u7167\u3002\u67E5\u770B\u6267\u884C\u8F68\u8FF9\u8BF7\u5728\u6E90\u673A\u64CD\u4F5C\u3002"],
+  review_diag_round: ["Round {round} \xB7 {agent} \xB7 {time}", "\u7B2C {round} \u8F6E \xB7 {agent} \xB7 {time}"],
+  review_diag_summary: ["Rounds {total} \xB7 Verdicts {valid}", "\u5BA1\u67E5 {total} \u8F6E \xB7 \u6709\u7ED3\u8BBA {valid} \u8F6E"],
+  review_diag_time: ["Median {time} \xB7 {count} timed", "\u8017\u65F6\u4E2D\u4F4D\u6570 {time} \xB7 \u6709\u8017\u65F6 {count} \u8F6E"],
+  review_diag_tip: ["Review diagnostics for {scope}", "\u67E5\u770B\u5F53\u524D{scope}\u7684\u5BA1\u67E5\u8BCA\u65AD"],
+  review_diag_title: ["Review diagnostics", "\u5BA1\u67E5\u8BCA\u65AD"],
+  review_diag_today: ["Today (panel time)", "\u4ECA\u65E5\uFF08\u9762\u677F\u65F6\u95F4\uFF09"],
+  review_diag_trace: ["Copy trace", "\u590D\u5236\u6267\u884C\u8F68\u8FF9"],
+  review_diag_unavailable: ["No verified events. Only basic stats are available.", "\u6CA1\u6709\u53EF\u6838\u5BF9\u7684\u4E8B\u4EF6\uFF0C\u4EC5\u63D0\u4F9B\u57FA\u7840\u7EDF\u8BA1\u3002"],
+  review_diag_unknown: ["This scope is unavailable. Refresh and try again.", "\u5F53\u524D\u8303\u56F4\u4E0D\u53EF\u7528\uFF0C\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002"],
+  review_diag_unsupported: ["This client has no trace reader. Basic stats only.", "\u8BE5\u5BA2\u6237\u7AEF\u6682\u4E0D\u652F\u6301\u8F68\u8FF9\uFF0C\u4EC5\u63D0\u4F9B\u57FA\u7840\u7EDF\u8BA1\u3002"],
+  review_diag_week: ["Last 7 days", "\u8FD1 7 \u5929"],
+  review_diag_worktree: ["Copy worktree summary", "\u590D\u5236\u5DE5\u4F5C\u6811\u6C47\u603B"],
   rubrics_baseline_always: ["Always on", "\u59CB\u7EC8\u751F\u6548"],
   rubrics_baseline_title: ["Core baseline \xB7 Gate & filter", "\u7CFB\u7EDF\u5E95\u5EA7 \xB7 \u6838\u5FC3\u95E8\u7981\u4E0E\u9632\u8BEF\u62A5"],
   rubrics_builtin_decide_premortem_desc: ["Verify intent, prefer reversible options, and test rollback first", "\u4EE3\u4E3A\u51B3\u7B56\u524D\u786E\u8BA4\u610F\u56FE\uFF0C\u4F18\u5148\u6700\u5C0F\u53EF\u9006\u65B9\u6848\u5E76\u6F14\u7EC3\u56DE\u6EDA"],
@@ -9887,7 +9948,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.6.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.7.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10909,15 +10970,15 @@ var ORCA_BIN_CACHE = /* @__PURE__ */ new Map(), ORCA_BIN_FOUND_TTL_MS = 3e4, ORC
 function resolveOrcaCliBin(platform = process.platform, homeDir = homedir5(), env = process.env) {
   let dataDir = env.ORCA_USER_DATA_PATH, appDataRaw = env.APPDATA, localAppDataRaw = env.LOCALAPPDATA, xdgRaw = env.XDG_CONFIG_HOME, cacheKey = `${platform}\0${homeDir}\0${dataDir ?? ""}\0${appDataRaw ?? ""}\0${localAppDataRaw ?? ""}\0${xdgRaw ?? ""}`, now = Date.now(), hit = ORCA_BIN_CACHE.get(cacheKey);
   if (hit && now < hit.expiresAt) return hit.bin;
-  let candidates = [];
-  if (dataDir && candidates.push(...platform === "win32" ? [join9(dataDir, "cli", "bin", "orca.exe"), join9(dataDir, "cli", "bin", "orca.cmd")] : [join9(dataDir, "cli", "bin", "orca")]), platform === "darwin")
-    candidates.push(join9(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join9(homeDir, ".local", "bin", "orca"));
+  let candidates2 = [];
+  if (dataDir && candidates2.push(...platform === "win32" ? [join9(dataDir, "cli", "bin", "orca.exe"), join9(dataDir, "cli", "bin", "orca.cmd")] : [join9(dataDir, "cli", "bin", "orca")]), platform === "darwin")
+    candidates2.push(join9(homeDir, "Library", "Application Support", "orca", "cli", "bin", "orca"), "/Applications/Orca.app/Contents/Resources/cli/bin/orca", "/opt/homebrew/bin/orca", "/usr/local/bin/orca", join9(homeDir, ".local", "bin", "orca"));
   else if (platform === "win32") {
     let appData = appDataRaw ?? join9(homeDir, "AppData", "Roaming"), localAppData = localAppDataRaw ?? join9(homeDir, "AppData", "Local");
-    candidates.push(join9(appData, "orca", "cli", "bin", "orca.exe"), join9(appData, "orca", "cli", "bin", "orca.cmd"), join9(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
+    candidates2.push(join9(appData, "orca", "cli", "bin", "orca.exe"), join9(appData, "orca", "cli", "bin", "orca.cmd"), join9(localAppData, "Programs", "orca", "resources", "bin", "orca.exe"));
   } else
-    candidates.push(join9(xdgRaw ?? join9(homeDir, ".config"), "orca", "cli", "bin", "orca"), join9(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
-  let found = candidates.find((p) => existsSync8(p)), bin = found ?? "orca";
+    candidates2.push(join9(xdgRaw ?? join9(homeDir, ".config"), "orca", "cli", "bin", "orca"), join9(homeDir, ".local", "bin", "orca"), "/usr/local/bin/orca");
+  let found = candidates2.find((p) => existsSync8(p)), bin = found ?? "orca";
   return ORCA_BIN_CACHE.size >= 32 && ORCA_BIN_CACHE.delete(ORCA_BIN_CACHE.keys().next().value), ORCA_BIN_CACHE.set(cacheKey, { bin, expiresAt: now + (found ? ORCA_BIN_FOUND_TTL_MS : ORCA_BIN_FALLBACK_TTL_MS) }), bin;
 }
 function defaultOrcaExec(args) {
@@ -11933,8 +11994,8 @@ function parseRubricPrecheck(rawPre, expectedNamespace, stages, rawId, sourcePat
 // src/kernel/rubrics.ts
 var DEFAULT_MAX_TOKENS_PER_STAGE = 800, RUBRIC_ID_RE = /^(owlgate|user|repo)\/([a-z0-9][a-z0-9-]*)$/;
 var isRubricRole = (v) => v === "reviewer" || v === "oracle", isRubricStage = (v) => v === "review" || v === "plan" || v === "decide" || v === "arbitrate", isRubricEnforcement = (v) => v === "off" || v === "advisory" || v === "blocking", isNonEmptyString2 = (v) => typeof v == "string" && v.trim().length > 0;
-function estimateRubricTokens(text) {
-  let trimmed = text.trim();
+function estimateRubricTokens(text2) {
+  let trimmed = text2.trim();
   return trimmed.length === 0 ? 0 : Math.ceil(trimmed.length / 4);
 }
 function isStageCompatibleWithRole(role, stage) {
@@ -12809,6 +12870,16 @@ function parseCodexUsageTokens(filePath, size) {
 
 // src/adapters/fs/session-tokens.ts
 var MATCH_WINDOW_MS = 12e4, HEAD_BYTES = 16384, AGY_META_BYTES = 512, AGY_NEEDLE_BYTES = 32768, CLAUDE_NEEDLE_BYTES = 65536, PI_NEEDLE_BYTES = 65536, CODEX_NEEDLE_BYTES = 262144, MAX_NEEDLE_CANDIDATES = 6, AGY_MAX_DIRS = 40, DIR_CACHE_TTL_MS = 2e3, MAX_FILE_CACHE = 2048, MAX_DIR_CACHE = 128, UUID_TAIL_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+function computeRoundsDurationMs(rounds, opts = {}) {
+  let total = 0, hasMeasured = !1, nowMs = opts.nowMs ?? Date.now();
+  for (let i = 0; i < rounds.length; i += 1) {
+    let r = rounds[i], startMs = Date.parse(r.startedAt);
+    if (!Number.isFinite(startMs)) continue;
+    let endMs = r.endedAt ? Date.parse(r.endedAt) : opts.running && i === rounds.length - 1 ? nowMs : Number.NaN;
+    Number.isFinite(endMs) && endMs > startMs && (total += endMs - startMs, hasMeasured = !0);
+  }
+  return hasMeasured ? total : null;
+}
 function extractClaudeSessionId(fp, head) {
   let m2 = /"sessionId"\s*:\s*"([^"]+)"/.exec(head);
   if (m2?.[1]?.trim()) return m2[1].trim();
@@ -12897,17 +12968,17 @@ var LocalTranscriptTokenResolver = class {
     if (!st?.isFile()) return "";
     let key = `${filePath}\0${maxBytes}`, cached = SHARED_PREFIX_CACHE.get(key);
     if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.text;
-    let text = "";
+    let text2 = "";
     try {
-      text = readSliceUtf8(filePath, 0, maxBytes);
+      text2 = readSliceUtf8(filePath, 0, maxBytes);
     } catch {
     }
-    return setBounded(SHARED_PREFIX_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, text }), text;
+    return setBounded(SHARED_PREFIX_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, text: text2 }), text2;
   }
   hasNeedle(filePath, maxBytes, needles) {
     if (needles.length === 0) return !1;
-    let text = this.readPrefixCached(filePath, maxBytes);
-    return needles.some((n) => text.includes(n));
+    let text2 = this.readPrefixCached(filePath, maxBytes);
+    return needles.some((n) => text2.includes(n));
   }
   listClaudeFiles(worktreePath, state) {
     let encoded = worktreePath.replace(/[^a-zA-Z0-9-]/g, "-");
@@ -13434,12 +13505,12 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     return counts;
   }
   tryBeginRunningCaseWithSlot(record, opts) {
-    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts.agent.trim().toLowerCase(), limit = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), value;
+    let { caseId, round, updatedAt } = record, key = "round-owner:" + caseId, agentKey = opts.agent.trim().toLowerCase(), limit2 = Math.max(1, Math.floor(opts.maxConcurrentPerAgent)), value;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       let activeCount = this.countActiveRunningAgents(opts.freshCutoffIso, caseId).get(agentKey) ?? 0;
-      if (activeCount >= limit)
-        return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit };
+      if (activeCount >= limit2)
+        return this.db.exec("COMMIT"), { acquired: !1, activeCount, limit: limit2 };
       let previous = round > 1 ? this.getCase(caseId) : null;
       value = JSON.stringify({ caseId, round, updatedAt, host: hostname(), pid: process.pid, agent: agentKey, previous }), this.upsertCase(record), this.setSetting(key, value), this.db.exec("COMMIT");
     } catch (error) {
@@ -13484,16 +13555,16 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
       ["status = ?", filter.status],
       ["julianday(updated_at) >= julianday(?)", filter.sinceIso]
     ]) val && (clauses.push(clause), params.push(val));
-    let where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", orderCol = filter.sinceIso ? "julianday(updated_at)" : "updated_at", limit = filter.limit ? "LIMIT ?" : "";
-    return filter.limit && params.push(Math.max(1, Math.floor(filter.limit))), this.allRows(`SELECT * FROM cases ${where} ORDER BY ${orderCol} DESC, rowid DESC ${limit}`, ...params).map(mapCaseRow);
+    let where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", orderCol = filter.sinceIso ? "julianday(updated_at)" : "updated_at", limit2 = filter.limit ? "LIMIT ?" : "";
+    return filter.limit && params.push(Math.max(1, Math.floor(filter.limit))), this.allRows(`SELECT * FROM cases ${where} ORDER BY ${orderCol} DESC, rowid DESC ${limit2}`, ...params).map(mapCaseRow);
   }
   readStatusHistory(repo) {
     return this.readStatusWindow(repo, 100).entries;
   }
-  readStatusWindow(repo, limit) {
+  readStatusWindow(repo, limit2) {
     this.db.exec("BEGIN");
     try {
-      let sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`, rows = this.db.prepare(sql).all(...repo ? [repo] : [], limit === "all" ? -1 : limit + 1), hasMore = limit !== "all" && rows.length > limit;
+      let sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`, rows = this.db.prepare(sql).all(...repo ? [repo] : [], limit2 === "all" ? -1 : limit2 + 1), hasMore = limit2 !== "all" && rows.length > limit2;
       hasMore && rows.pop();
       let entries = rows.map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] })), batchSize = 500;
       for (let offset = 0; offset < entries.length; offset += batchSize) {
@@ -13681,8 +13752,8 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
   listDelegationDecisions(filter = {}) {
     let clauses = [], params = [];
     filter.sinceIso && (clauses.push("julianday(created_at) >= julianday(?)"), params.push(filter.sinceIso)), filter.reviewStatus && (clauses.push("review_status = ?"), params.push(filter.reviewStatus));
-    let where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", orderCol = filter.sinceIso ? "julianday(created_at)" : "created_at", limit = filter.limit ? "LIMIT ?" : "";
-    return filter.limit && params.push(Math.max(1, Math.floor(filter.limit))), this.allRows(`SELECT * FROM delegation_decisions ${where} ORDER BY ${orderCol} DESC, rowid DESC ${limit}`, ...params).map(mapDecisionRow);
+    let where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", orderCol = filter.sinceIso ? "julianday(created_at)" : "created_at", limit2 = filter.limit ? "LIMIT ?" : "";
+    return filter.limit && params.push(Math.max(1, Math.floor(filter.limit))), this.allRows(`SELECT * FROM delegation_decisions ${where} ORDER BY ${orderCol} DESC, rowid DESC ${limit2}`, ...params).map(mapDecisionRow);
   }
   updateDelegationDecisionReview(caseId, status, reviewedAt) {
     return this.runCached("UPDATE delegation_decisions SET review_status = ?, reviewed_at = ? WHERE case_id = ?", status, reviewedAt, caseId), this.getDelegationDecision(caseId);
@@ -13997,6 +14068,7 @@ function syncAndResolveDelegationSync(input) {
     script: ctx.cfg.script,
     nowMs: ctx.nowMs,
     timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+    quietWindow: ctx.cfg.quiet_window,
     repo: input.repo ?? null,
     ...input.bypassScriptCache ? { bypassCache: !0 } : {},
     ...input.env ? { env: input.env } : {}
@@ -14008,6 +14080,7 @@ async function syncAndResolveDelegation(input) {
     script: ctx.cfg.script,
     nowMs: ctx.nowMs,
     timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+    quietWindow: ctx.cfg.quiet_window,
     repo: input.repo ?? null,
     bypassCache: input.bypassScriptCache === !0,
     ...input.env ? { env: input.env } : {}
@@ -14074,6 +14147,7 @@ async function returnOnlineDelegation(input) {
       script: cfg.script,
       nowMs,
       timezone: cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+      quietWindow: cfg.quiet_window,
       repo: input.repo ?? null,
       ...input.env ? { env: input.env } : {}
     }) : null, baseRoute = resolveDelegationRoute({
@@ -14183,7 +14257,7 @@ async function persistLeaseAndApply(store, key, nextRaw, rollbackRaw, apply) {
 async function reconcileWorktreeBadgesIfNeeded(store, resolveOrca, opts = {}) {
   let allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
   if (allRows.length === 0) return 0;
-  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, caseCache = /* @__PURE__ */ new Map(), corruptRows = [], candidates = [];
+  let nowMs = opts.nowMs ?? Date.now(), forceClearAll = opts.forceClearAll === !0, onlyNorm = opts.onlyWorktreePath ? normalizeWorktreePath(opts.onlyWorktreePath) : null, excludeNorm = opts.excludeWorktreePath ? normalizeWorktreePath(opts.excludeWorktreePath) : null, caseCache = /* @__PURE__ */ new Map(), corruptRows = [], candidates2 = [];
   for (let row of allRows) {
     let lease = parseWorktreeBadgeLease(row.value);
     if (!lease) {
@@ -14191,15 +14265,15 @@ async function reconcileWorktreeBadgesIfNeeded(store, resolveOrca, opts = {}) {
       continue;
     }
     let normWt = normalizeWorktreePath(lease.worktreePath);
-    onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) && candidates.push({ key: row.key, raw: row.value, lease });
+    onlyNorm && normWt !== onlyNorm || excludeNorm && normWt === excludeNorm || shouldReconcileLease(store, lease, nowMs, forceClearAll, caseCache) && candidates2.push({ key: row.key, raw: row.value, lease });
   }
   for (let row of corruptRows)
     deleteLeaseIfUnchanged(store, row.key, row.raw);
-  if (candidates.length === 0) return 0;
+  if (candidates2.length === 0) return 0;
   let orca = resolveOrca();
   if (!orca.getWorktreeInfo || !orca.setWorktreeDisplay) return 0;
   let cleared = 0;
-  for (let { key, raw, lease } of candidates) {
+  for (let { key, raw, lease } of candidates2) {
     if (!isLeaseUnchanged(store, key, raw)) continue;
     await restoreWorktreeFromLease(orca, lease, lease.worktreePath).catch(() => !1) && deleteLeaseIfUnchanged(store, key, raw) && (cleared += 1);
   }
@@ -14291,17 +14365,17 @@ function normalizeWorktreePathKey2(p) {
   return s = isUnc ? `//${s.slice(2).replace(/\/+/g, "/")}` : s.replace(/\/+/g, "/"), /^[A-Za-z]:\/+$/.test(s) ? `${s[0].toLowerCase()}:/` : (s !== "//" && (s = s.replace(/\/+$/, "")), /^[A-Za-z]:(\/|$)/.test(s) || isUnc ? s.toLowerCase() : s);
 }
 function estimateLegacyBlockerCountsFromFindings(findings, steps) {
-  let approvedPlanCases = new Set((steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)), blockers = 0, resolved = 0, open = 0, advisories = 0;
+  let approvedPlanCases = new Set((steps ?? []).filter((s) => s.kind === "plan" && s.verdict === "approve").map((s) => s.caseId)), blockers = 0, resolved = 0, open2 = 0, advisories = 0;
   for (let f of findings) {
     let isSoftLandedPlanNote = f.status === "open" && !!(f.caseId && approvedPlanCases.has(f.caseId));
-    f.severity === "blocker" && !isSoftLandedPlanNote ? (blockers += 1, f.status === "resolved" || f.status === "overruled" ? resolved += 1 : (f.status === "open" || f.status === "upheld") && (open += 1)) : advisories += 1;
+    f.severity === "blocker" && !isSoftLandedPlanNote ? (blockers += 1, f.status === "resolved" || f.status === "overruled" ? resolved += 1 : (f.status === "open" || f.status === "upheld") && (open2 += 1)) : advisories += 1;
   }
-  return { blockers, resolved, open, advisories };
+  return { blockers, resolved, open: open2, advisories };
 }
 function resolveBlockerCounts(totals, findings, steps) {
   return typeof totals.blockers == "number" ? { blockers: totals.blockers, resolved: totals.blockersResolved ?? 0, open: totals.blockersOpen ?? 0, advisories: totals.advisories ?? 0 } : findings && findings.length > 0 ? estimateLegacyBlockerCountsFromFindings(findings, steps) : { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
-var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_PIPELINES_BYTES = 18e4, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text, maxChars = COMPACT_MAX_TEXT_CHARS) => text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}\u2026`, compactStepRisk = (risk, maxText) => {
+var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_PIPELINES_BYTES = 18e4, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text2, maxChars = COMPACT_MAX_TEXT_CHARS) => text2 === null || text2.length <= maxChars ? text2 : `${text2.slice(0, Math.max(1, maxChars - 1))}\u2026`, compactStepRisk = (risk, maxText) => {
   if (risk)
     return {
       ...risk,
@@ -14309,14 +14383,14 @@ var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_PIPELINES_BYTES = 18e4, COMPACT_MAX_
       matches: risk.matches.map((m2) => ({ ...m2, reason: truncateCompactText(m2.reason, maxText) ?? "" }))
     };
 };
-function utf8ByteLen(text) {
+function utf8ByteLen(text2) {
   let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    let code = text.charCodeAt(i);
+  for (let i = 0; i < text2.length; i += 1) {
+    let code = text2.charCodeAt(i);
     if (code <= 127) bytes += 1;
     else if (code <= 2047) bytes += 2;
-    else if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
-      let next = text.charCodeAt(i + 1);
+    else if (code >= 55296 && code <= 56319 && i + 1 < text2.length) {
+      let next = text2.charCodeAt(i + 1);
       next >= 56320 && next <= 57343 ? (bytes += 4, i += 1) : bytes += 3;
     } else bytes += 3;
   }
@@ -15337,12 +15411,12 @@ var DEFAULT_GIT_TIMEOUT_MS2 = 15e3, SNAPSHOT_DIFF_GIT_TIMEOUT_MS = 5e3, SNAPSHOT
 });
 function countBufferLines(buf) {
   if (buf.length === 0) return 0;
-  let count = 1;
+  let count2 = 1;
   for (let i = 0; i < buf.length; i += 1) {
     if (buf[i] === 0) return 0;
-    buf[i] === 10 && (count += 1);
+    buf[i] === 10 && (count2 += 1);
   }
-  return buf[buf.length - 1] === 10 ? count - 1 : count;
+  return buf[buf.length - 1] === 10 ? count2 - 1 : count2;
 }
 async function countUntrackedLinesSafe(fullPath, maxBytes) {
   try {
@@ -16059,12 +16133,13 @@ async function grantRemoteDelegationLease(envName, opts, ops = {}) {
   } : { ok: !0, lease };
 }
 var revokeRemoteDelegationLease = (envName, repoRoot, ops = {}) => runRemoteSimpleCmd(envName, ["presence", "online", ...repoRoot ? ["--repo", "--repo-root", repoRoot] : []], `Failed to revoke delegation lease on remote ${envName}`, ops);
-async function testRemoteDelegationScript(envName, script, ops = {}, timezone) {
+async function testRemoteDelegationScript(envName, script, ops = {}, timezone, quietWindow) {
   let args = [
     "presence",
     "test-script",
     ...script?.trim() ? ["--script", script.trim()] : [],
-    ...timezone?.trim() ? ["--timezone", timezone.trim()] : []
+    ...timezone?.trim() ? ["--timezone", timezone.trim()] : [],
+    ...quietWindow === null ? ["--quiet-window", "none"] : quietWindow?.start?.trim() && quietWindow?.end?.trim() ? ["--quiet-window", `${quietWindow.start.trim()}-${quietWindow.end.trim()}`] : []
   ], res = await defaultRunRemote(ops)(envName, args), d = res.output?.data;
   return d ? {
     ok: d.ok === !0,
@@ -16081,7 +16156,7 @@ var DECISION_MANUAL_REASONS = [
   ["repo_mismatch", ["current", "expected"], /^Current repository \(([^)]+)\) does not match decision repository \(([^)]+)\)$/, ([current = "", expected = ""], o) => m.worker_decision_reason_repo_mismatch({ current, expected }, o)],
   ["worktree_unverified", ["worktree"], /^Unable to verify repository ownership for worktree (.+)$/, ([worktree = ""], o) => m.worker_decision_reason_worktree_unverified({ worktree }, o)],
   ["branch_mismatch", ["current", "expected"], /^Current branch \(([^)]+)\) does not match decision branch \(([^)]+)\)$/, ([current = "", expected = ""], o) => m.worker_decision_reason_branch_mismatch({ current, expected }, o)],
-  ["missing_attribution_trailer", ["count", "baseSha7", "caseId"], /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/, ([count = "", baseSha7 = "", caseId = ""], o) => m.worker_decision_reason_missing_trailer({ count, baseSha7, caseId }, o)],
+  ["missing_attribution_trailer", ["count", "baseSha7", "caseId"], /^None of the (\d+) commit\(s\) in ([^\s]+)\.\.HEAD contain the attribution trailer \(OwlGate-Decision: ([^)]+)\); refusing to blindly revert the range$/, ([count2 = "", baseSha7 = "", caseId = ""], o) => m.worker_decision_reason_missing_trailer({ count: count2, baseSha7, caseId }, o)],
   ["revert_conflict", ["commits", "detail"], /^Automatic revert of attributed commit\(s\) \(([^)]+)\) hit a conflict and was aborted: ([\s\S]+)$/, ([commits = "", detail = ""], o) => m.worker_decision_reason_revert_conflict({ commits, detail }, o)]
 ];
 function localizeDecisionManualReason(data, locale) {
@@ -16658,7 +16733,7 @@ async function fetchLatestReleaseTag(fetcher = fetch) {
     return { ok: !1, error: err instanceof Error ? err.message : String(err) };
   }
 }
-async function copyToSystemClipboard(text, platform = process.platform) {
+async function copyToSystemClipboard(text2, platform = process.platform) {
   let cmds = platform === "win32" ? [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"]]] : platform === "darwin" ? [["pbcopy", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
   for (let [cmd, args] of cmds)
     if (await new Promise((res) => {
@@ -16668,7 +16743,7 @@ async function copyToSystemClipboard(text, platform = process.platform) {
         child.kill(), res(!1);
       }, 5e3);
       child.on("error", () => finish(!1)), child.on("close", (code) => finish(code === 0)), child.stdin.on("error", () => {
-      }), child.stdin.end(text, "utf8");
+      }), child.stdin.end(text2, "utf8");
     })) return !0;
   return !1;
 }
@@ -17021,9 +17096,9 @@ var inferWorktreeProjectName = (w) => (w.project ?? w.repoName ?? "").trim() || 
   let t = p.replace(/[\\/]+$/, ""), s = Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\"));
   return s > 0 ? t.slice(0, s) : "";
 };
-function dedupeAliasPaths(primaryPath, candidates) {
+function dedupeAliasPaths(primaryPath, candidates2) {
   let [seen, out] = [/* @__PURE__ */ new Set([normRepoPathKey(primaryPath)]), []];
-  for (let c of candidates) {
+  for (let c of candidates2) {
     if (!c?.trim()) continue;
     let k = normRepoPathKey(c);
     seen.has(k) || (seen.add(k), out.push(c));
@@ -17234,10 +17309,10 @@ function computeNextStatusBarTick(snap, nowMs) {
   return resolved.kind === "online" && scriptConfigured ? { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: !0 } : { kind: resolved.kind, delayMs: null };
 }
 function deriveStatusBarUpdate(snap, _activeWorktreePath, locale = DEFAULT_LOCALE, nowMs) {
-  let o = { locale }, mk = (text, tone, tooltip) => ({
+  let o = { locale }, mk = (text2, tone, tooltip) => ({
     id: "owlgate",
     icon: "gauge",
-    text,
+    text: text2,
     tone,
     tooltip
   });
@@ -19679,10 +19754,10 @@ function registerDelegationHandlers(ctx) {
     if (parsed.kind === "local") {
       let loaded = loadPolicy(process.cwd(), { repoPolicyOverride: null }), cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null, scriptPath = req?.script?.trim() || cfg?.script;
       if (!scriptPath) return { ok: !1, error: m.worker_script_missing({}, ctx.lo(locale)) };
-      let res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, bypassCache: !0 });
+      let tz = req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, quietWindow = req?.quietWindow !== void 0 ? req.quietWindow ? { ...req.quietWindow, timezone: req.quietWindow.timezone.trim() || tz } : null : cfg?.quiet_window ?? null, res = await runDelegationScriptProbe({ script: scriptPath, timezone: tz, quietWindow, bypassCache: !0 });
       return { script: scriptPath, ...res };
     }
-    return ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed), testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone);
+    return ctx.state.cacheHydrated || await ctx.storage.ensureCacheHydrated(), await ctx.hosts.ensurePairedHostIdentity(parsed), testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone, req?.quietWindow);
   }), ctx.on("v1.delegation.reviewDecision", async (req) => {
     let locale = ctx.reqLocale(req), targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (!req?.caseId?.trim()) return { ok: !1, error: m.worker_decision_missing_id({}, ctx.lo(locale)) };
@@ -20145,21 +20220,21 @@ function discoverAntigravityHookPaths(opts) {
   return existsSync19(filePath) || existsSync19(dir) || opts?.agentInstalled ? [filePath] : [];
 }
 function discoverClaudeSettingsPaths(opts) {
-  let env = resolveEnv(opts), candidates = [], envConfigDir = env.CLAUDE_CONFIG_DIR?.trim();
-  envConfigDir && candidates.push(join23(envConfigDir, "settings.json"));
+  let env = resolveEnv(opts), candidates2 = [], envConfigDir = env.CLAUDE_CONFIG_DIR?.trim();
+  envConfigDir && candidates2.push(join23(envConfigDir, "settings.json"));
   let defaultDir = join23(resolveHome(opts), ".claude");
-  (existsSync19(defaultDir) || opts?.agentInstalled) && candidates.push(join23(defaultDir, "settings.json"));
+  (existsSync19(defaultDir) || opts?.agentInstalled) && candidates2.push(join23(defaultDir, "settings.json"));
   let profilesRoot = join23(resolveOrcaUserDataDir(opts), "claude-profiles");
   if (existsSync19(profilesRoot))
     try {
       for (let e of readdirSync4(profilesRoot, { withFileTypes: !0 })) {
         if (!e.isDirectory()) continue;
         let sf = join23(profilesRoot, e.name, "home", "settings.json");
-        existsSync19(sf) && candidates.push(sf);
+        existsSync19(sf) && candidates2.push(sf);
       }
     } catch {
     }
-  return dedupePaths(candidates);
+  return dedupePaths(candidates2);
 }
 function discoverCodexHookLocations(opts) {
   let codexHome = resolve10(resolveEnv(opts).CODEX_HOME?.trim() || join23(resolveHome(opts), ".codex"));
@@ -20170,17 +20245,17 @@ var resolveOpenCodeGlobalConfigDir = (opts) => {
   return xdg ? join23(xdg, "opencode") : join23(resolveHome(opts), ".config", "opencode");
 };
 function discoverOpenCodePluginPaths(opts) {
-  let globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join23(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates = [];
-  (existsSync19(globalPlugin) || existsSync19(globalDir) || opts?.agentInstalled) && candidates.push(globalPlugin);
+  let globalDir = resolveOpenCodeGlobalConfigDir(opts), globalPlugin = join23(globalDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME), candidates2 = [];
+  (existsSync19(globalPlugin) || existsSync19(globalDir) || opts?.agentInstalled) && candidates2.push(globalPlugin);
   let extraDir = resolveEnv(opts).OPENCODE_CONFIG_DIR?.trim();
   if (extraDir) {
     let extraPlugin = join23(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
     if (existsSync19(extraPlugin)) try {
-      inspectOpenCodePluginSource(readFileSync17(extraPlugin, "utf8")).owned && candidates.push(extraPlugin);
+      inspectOpenCodePluginSource(readFileSync17(extraPlugin, "utf8")).owned && candidates2.push(extraPlugin);
     } catch {
     }
   }
-  return dedupePaths(candidates);
+  return dedupePaths(candidates2);
 }
 var resolvePiAgentDir = (opts) => {
   let envDir = resolveEnv(opts).PI_CODING_AGENT_DIR?.trim(), home = resolveHome(opts);
@@ -21517,9 +21592,194 @@ function registerNavigationAndEventHandlers(ctx) {
 
 // src/apps/plugin/worker/handlers-ops.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { mkdirSync as mkdirSync8, writeFileSync as writeFileSync6 } from "node:fs";
+
+// src/apps/plugin/worker/review-diagnostics.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { existsSync as existsSync24 } from "node:fs";
+
+// src/apps/plugin/review-diagnostics.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function startOfPeriod(period, now) {
+  return period === "today" ? new Date(now).setHours(0, 0, 0, 0) : now - (period === "week" ? 7 : 1) * 864e5;
+}
+
+// src/apps/plugin/worker/review-trace.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { open, readdir, realpath, stat as stat2 } from "node:fs/promises";
 import { homedir as homedir12 } from "node:os";
 import { join as join24 } from "node:path";
+var MAX_BYTES = 32 * 1024 * 1024, MAX_FILES = 6, MAX_EVENTS = 180, MAX_LOOKUPS = 4096, MAX_DISCOVERY_MS = 3e3, unavailable = { events: [], reason: "unavailable" }, limit = { events: [], reason: "limit" }, uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i, object = (v) => v !== null && typeof v == "object" && !Array.isArray(v) ? v : {}, text = (v) => typeof v == "string" ? v : "", count = (v) => typeof v == "number" && Number.isSafeInteger(v) && v >= 0 ? v : void 0;
+function messageContent(item) {
+  let content = item.content;
+  return Array.isArray(content) ? content.map((part) => text(object(part).text)).join(`
+`) : text(content);
+}
+function matchesTask(body, r) {
+  let task = body.match(/Your task ID is:\s*([\w-]+)/g);
+  return task?.length === 1 && task[0].split(/\s+/).at(-1) === r.orcaTaskId && !!r.orcaDispatchId && body.split(/[^\w-]+/).includes(r.orcaDispatchId) && !!r.headSha && body.includes("- case_id: `" + r.caseId + "`\n- round: `" + r.round + "`") && body.includes("- head_sha: `" + r.headSha + "`");
+}
+function statusExcerpt(output) {
+  return output.match(/^(?:Process exited with code \d{1,3}|Total output lines: \d{1,8}|Wall time: \d{1,6}(?:\.\d{1,4})? seconds)$/m)?.[0];
+}
+function parseSegment(contents, r, includeExcerpts) {
+  let codex = r.agent === "codex", start = Date.parse(r.startedAt), end = Date.parse(r.endedAt ?? ""), events = [], excerpts = [], calls = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Map(), usage = /* @__PURE__ */ new Set(), matched = !1, active = !1, toolCount = 0;
+  for (let [line] of contents.matchAll(/[^\n]+/g)) {
+    if (!line.trim()) continue;
+    let row = object(JSON.parse(line)), kind = row.type, p = codex ? object(row.payload) : row, time = Date.parse(text(codex ? row.timestamp : row.created_at));
+    if (codex ? kind === "response_item" && p.type === "message" && p.role === "user" : kind === "USER_INPUT") {
+      if (active = !1, !codex && row.source !== "USER_EXPLICIT" || !matchesTask(messageContent(p).replace(/\r\n/g, `
+`), r)) continue;
+      if (matched || !(time >= start && time <= end)) return { events: [], reason: "ambiguous" };
+      matched = active = !0;
+      continue;
+    }
+    if (codex && (kind === "session_meta" || kind === "event_msg" && ["task_started", "task_complete", "turn_aborted"].includes(text(p.type))) && (active = !1), !active || !(time >= start && time <= end) || events.length >= MAX_EVENTS) continue;
+    let atMs = time - start, tool = (name, args, id2) => {
+      let call = ++toolCount;
+      id2 && calls.set(id2, call);
+      let key = args ? JSON.stringify([name, args]) : "", repeatedCall = key ? seen.get(key) : void 0;
+      key && seen.set(key, call);
+      let category = /^(read_file|view_file|read)$/.test(name) ? "read" : /^(run_command|exec_command|shell|shell_command)$/.test(name) ? "shell" : /^(grep_search|search|find_by_name)$/.test(name) ? "search" : "other";
+      events.push({ kind: "tool", atMs, call, tool: category, ...repeatedCall ? { repeatedCall } : {} });
+    };
+    if (codex && kind === "response_item") {
+      let callId = text(p.call_id);
+      if (p.type === "function_call" || p.type === "custom_tool_call")
+        tool(text(p.name), p.arguments ?? p.input, callId);
+      else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
+        let call = calls.get(callId);
+        if (!call) continue;
+        let out = text(p.output);
+        events.push({ kind: "result", atMs, call, .../output truncated|tokens truncated/i.test(out) ? { truncated: !0 } : {} });
+        let excerpt = includeExcerpts && statusExcerpt(out);
+        excerpt && excerpts.length < 5 && excerpts.push({ event: events.length, text: excerpt });
+      } else p.role === "assistant" && p.type === "message" && events.push({ kind: "reply", atMs });
+    }
+    let agyResponse = !codex && kind === "PLANNER_RESPONSE" && row.source === "MODEL";
+    if (agyResponse && usage.has(String(count(p.step_index)))) continue;
+    if (agyResponse && Array.isArray(p.tool_calls))
+      for (let t of p.tool_calls) {
+        if (events.length >= MAX_EVENTS) break;
+        tool(text(object(t).name), object(t).args);
+      }
+    if (events.length >= MAX_EVENTS || !(agyResponse || codex && kind === "token_usage_record")) continue;
+    let id = codex ? text(p.response_id) : String(count(p.step_index) ?? "");
+    if (!id || usage.has(id)) continue;
+    usage.add(id);
+    let u = codex ? object(p.usage) : p, inputTokens = count(u.input_tokens), output = count(u.output_tokens), cache = count(u[codex ? "cached_input_tokens" : "cache_read_tokens"]);
+    inputTokens !== void 0 && output !== void 0 && events.push({ kind: "usage", atMs, input: inputTokens, output, ...cache !== void 0 ? { cacheRead: cache } : {} });
+  }
+  return matched && events.length ? { reason: "partial", events, ...includeExcerpts ? { excerpts } : {} } : null;
+}
+async function candidates(home, r) {
+  let agy = r.agent === "antigravity", start = Date.parse(r.startedAt), root = agy ? join24(home, ".gemini", "antigravity-cli", "brain") : join24(home, ".codex", "sessions"), files = [], deadline = Date.now() + MAX_DISCOVERY_MS, lookups = 0;
+  async function nearRound(path) {
+    if (++lookups > MAX_LOOKUPS || Date.now() > deadline) throw new RangeError("lookup limit");
+    let meta = await stat2(path);
+    return Math.abs(meta.birthtimeMs - start) <= 12e4 || Math.abs(meta.mtimeMs - Date.parse(r.endedAt)) <= 12e4;
+  }
+  if (await realpath(root) !== root) return [];
+  if (agy) {
+    let log = (id) => join24(root, id, ".system_generated", "logs", "transcript_full.jsonl");
+    if (r.sessionId) return uuid.test(r.sessionId) ? [log(r.sessionId)] : [];
+    for (let dir of await readdir(root, { withFileTypes: !0 })) {
+      if (!dir.isDirectory() || !uuid.test(dir.name)) continue;
+      let file = log(dir.name);
+      if (await realpath(file).catch(() => null) === file && await nearRound(file) && files.push(file), files.length > MAX_FILES) break;
+    }
+  } else
+    for (let offset of [0, -1, 1]) {
+      let day = new Date(start + offset * 864e5), folder = join24(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+      if (await realpath(folder).catch(() => null) === folder)
+        for (let entry of await readdir(folder, { withFileTypes: !0 })) {
+          if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
+          let file = join24(folder, entry.name);
+          (r.sessionId ? entry.name.endsWith(r.sessionId + ".jsonl") : await nearRound(file)) && files.push(file);
+        }
+    }
+  return files;
+}
+async function readReviewTrace(r, includeExcerpts, home = homedir12()) {
+  if (r.agent !== "codex" && r.agent !== "antigravity") return { reason: "unsupported", events: [] };
+  if (!r.endedAt || !r.orcaTaskId || !r.orcaDispatchId || !r.headSha) return unavailable;
+  try {
+    let files = await candidates(await realpath(home), r);
+    if (files.length > MAX_FILES) return limit;
+    let remaining = MAX_BYTES, found = null;
+    for (let path of files) {
+      if (await realpath(path) !== path || !(await stat2(path)).isFile()) return unavailable;
+      let file = await open(path, "r");
+      try {
+        let s = await file.stat();
+        if (!s.isFile() || (remaining -= s.size) < 0) return limit;
+        let buffer = Buffer.alloc(s.size), { bytesRead } = await file.read(buffer, 0, s.size, 0);
+        if (bytesRead !== s.size) return unavailable;
+        let result = parseSegment(buffer.toString("utf8"), r, includeExcerpts);
+        if (!result) continue;
+        if (found) return { reason: "ambiguous", events: [] };
+        found = result;
+      } finally {
+        await file.close();
+      }
+    }
+    return found ?? unavailable;
+  } catch (error) {
+    return error instanceof RangeError ? limit : unavailable;
+  }
+}
+
+// src/apps/plugin/worker/review-diagnostics.ts
+function eligible(r) {
+  let result = parseRoundResultJson(r.result);
+  if (!r.agent || result?.skipped === !0 || result?.carried_forward_from) return null;
+  let verdict = result?.verdict;
+  return { agent: r.agent, outcome: verdict === "PASS" || verdict === "BLOCK" ? verdict : null };
+}
+function readLedger(file, fn) {
+  if (!existsSync24(file)) return null;
+  try {
+    let db = new SqliteV1Store(file, { readOnly: !0 });
+    try {
+      return fn(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return null;
+  }
+}
+function listDiagnosticRounds(file, now) {
+  return readLedger(file, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, repo, role }) => {
+    let evidence = role === "reviewer" && eligible(r);
+    return evidence ? [{
+      caseId: r.caseId,
+      round: r.round,
+      agent: evidence.agent,
+      path: worktreePath,
+      repo,
+      startedAt: r.startedAt,
+      durationMs: computeRoundsDurationMs([r]),
+      outcome: evidence.outcome
+    }] : [];
+  }));
+}
+function registerReviewDiagnostics(ctx) {
+  let file = ctx.deps.v1DbPath ?? defaultV1DbPath();
+  ctx.on("reviewDiagnostics.list", async (req) => req?.hostId === "local" && ctx.state.activeHostId === "local" ? listDiagnosticRounds(file, ctx.nowFn()) : null), ctx.on("reviewDiagnostics.trace", async (req) => {
+    let unavailable2 = { events: [], reason: "unavailable" };
+    if (req?.hostId !== "local" || ctx.state.activeHostId !== "local") return unavailable2;
+    let record = readLedger(file, (db) => {
+      let c = db.getCase(req.caseId), r = db.getRound(req.caseId, req.round);
+      return c?.role === "reviewer" && c.worktreePath === req.path && r && r.startedAt === req.startedAt && Date.parse(r.startedAt) >= startOfPeriod("week", ctx.nowFn()) && eligible(r) ? r : null;
+    });
+    return record ? readReviewTrace(record, req.excerpts === !0) : unavailable2;
+  });
+}
+
+// src/apps/plugin/worker/handlers-ops.ts
+import { mkdirSync as mkdirSync8, writeFileSync as writeFileSync6 } from "node:fs";
+import { homedir as homedir13 } from "node:os";
+import { join as join25 } from "node:path";
 function createQuotaFetcher(ctx) {
   return async (targetHost, force, cachedOnly = !1) => {
     let cached = ctx.quotaCacheByHost.get(targetHost);
@@ -21559,7 +21819,7 @@ function createQuotaFetcher(ctx) {
   };
 }
 function registerOpsHandlers(ctx) {
-  ctx.on("v1.workspaceHost", () => ctx.hosts.resolveActiveWorkspaceHost()), ctx.on(
+  registerReviewDiagnostics(ctx), ctx.on("v1.workspaceHost", () => ctx.hosts.resolveActiveWorkspaceHost()), ctx.on(
     "v1.activeHost.set",
     async (req) => ({ ok: !0, hostId: ctx.storage.setActiveHost(req?.hostId, req?.repoRoot) })
   ), ctx.on(
@@ -21753,14 +22013,14 @@ function registerOpsHandlers(ctx) {
     let hostId = ctx.resolveTargetHost(req?.hostId);
     return { hostId, ...ctx.storage.buildHostDiagReport(hostId) };
   }), ctx.on("diagnostics.copy", async (req) => {
-    let text = typeof req?.text == "string" ? req.text : "";
-    return { ok: text.length > 0 && text.length <= DIAG_COPY_MAX_CHARS ? await ctx.copyClipboardFn(redactSecrets(text)) : !1 };
+    let text2 = typeof req?.text == "string" ? req.text : "";
+    return { ok: text2.length > 0 && text2.length <= DIAG_COPY_MAX_CHARS ? await ctx.copyClipboardFn(redactSecrets(text2)) : !1 };
   }), ctx.on("diagnostics.export", async (req) => {
     await ctx.storage.ensureDiagHydrated();
     try {
-      let targetHost = ctx.resolveTargetHost(req?.hostId), content = typeof req?.text == "string" && req.text.trim() ? redactSecrets(req.text) : ctx.storage.buildHostDiagReport(targetHost).reportText, logsDir = ctx.deps.exportLogsDir ?? join24(homedir12(), ".local", "state", "owlgate", "logs");
+      let targetHost = ctx.resolveTargetHost(req?.hostId), content = typeof req?.text == "string" && req.text.trim() ? redactSecrets(req.text) : ctx.storage.buildHostDiagReport(targetHost).reportText, logsDir = ctx.deps.exportLogsDir ?? join25(homedir13(), ".local", "state", "owlgate", "logs");
       mkdirSync8(logsDir, { recursive: !0 });
-      let filePath = join24(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+      let filePath = join25(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
       return writeFileSync6(filePath, content, "utf8"), ctx.storage.logDiag({ level: "info", event: "diagnostics.export", hostId: targetHost, detail: `exported to ${filePath}` }), { ok: !0, path: filePath };
     } catch (err) {
       return { ok: !1, error: errText(err) };
@@ -22293,16 +22553,16 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 // src/apps/plugin/snapshot-persist.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 var MAX_PERSISTED_PIPELINES = 16, MAX_PERSISTED_STEPS_PER_PIPELINE = 2, MAX_PERSISTED_TEXT_CHARS = 120, MAX_PERSISTED_SNAPSHOT_BYTES = 48e3;
-function utf8ByteLength(text) {
+function utf8ByteLength(text2) {
   let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    let code = text.charCodeAt(i);
+  for (let i = 0; i < text2.length; i += 1) {
+    let code = text2.charCodeAt(i);
     if (code <= 127)
       bytes += 1;
     else if (code <= 2047)
       bytes += 2;
-    else if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
-      let next = text.charCodeAt(i + 1);
+    else if (code >= 55296 && code <= 56319 && i + 1 < text2.length) {
+      let next = text2.charCodeAt(i + 1);
       next >= 56320 && next <= 57343 ? (bytes += 4, i += 1) : bytes += 3;
     } else
       bytes += 3;
@@ -22456,7 +22716,7 @@ function pruneSnapshotForPersistence(snap, maxBytes = MAX_PERSISTED_SNAPSHOT_BYT
       pipelines: [],
       persistPruned: !0
     };
-  }, candidates = [
+  }, candidates2 = [
     () => assemble(MAX_PERSISTED_PIPELINES, MAX_PERSISTED_STEPS_PER_PIPELINE, !1),
     () => assemble(8, 1, !1, 5, 80),
     () => assemble(4, 1, !0, 3, 60),
@@ -22465,7 +22725,7 @@ function pruneSnapshotForPersistence(snap, maxBytes = MAX_PERSISTED_SNAPSHOT_BYT
     () => assembleMetadataBounded("cap_repos"),
     () => assembleMetadataBounded("minimal")
   ];
-  for (let build of candidates) {
+  for (let build of candidates2) {
     let pruned = build();
     if (utf8ByteLength(JSON.stringify(pruned)) <= maxBytes) return pruned;
   }
@@ -22901,7 +23161,7 @@ function createPluginWorker(deps = {}) {
       timingTracker: new HostTimingTracker(20),
       wtIdx: createWorktreeIndex(() => ctx.storage.enqueuePersist(STORAGE.wtIndex, () => ctx.wtIdx.toPayload())),
       nowFn,
-      existsSyncFn: deps.existsSync ?? existsSync24,
+      existsSyncFn: deps.existsSync ?? existsSync25,
       discoverHostsFn: deps.discoverHosts ?? ((opts) => discoverOrcaCliHostsAsync(void 0, opts)),
       listModelsFn: deps.listModels ?? ((env) => listModelsViaOrca(env, void 0, void 0, {
         hostApi: orca.host,
@@ -22914,7 +23174,7 @@ function createPluginWorker(deps = {}) {
       fetchLatestTagFn: deps.fetchLatestReleaseTag ?? (() => fetchLatestReleaseTag()),
       inspectLocalPluginFn: deps.inspectLocalPlugin ?? (() => inspectLocalOwlGatePluginAsync()),
       updateLocalPluginFn: deps.updateLocalPlugin ?? ((pluginKey) => updateLocalOwlGatePluginAsync(pluginKey)),
-      copyClipboardFn: deps.copyToClipboard ?? ((text) => copyToSystemClipboard(text)),
+      copyClipboardFn: deps.copyToClipboard ?? ((text2) => copyToSystemClipboard(text2)),
       trackDisposable: (d) => {
         d && typeof d == "object" && typeof d.dispose == "function" && workerDisposables.push(d);
       },
