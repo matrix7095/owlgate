@@ -7843,13 +7843,13 @@ function detectRuntimeLocale() {
   }
   return DEFAULT_LOCALE;
 }
-function formatLocalHostLabel(hostId, label, locale = DEFAULT_LOCALE) {
+function formatLocalHostLabel(hostId, label, locale = DEFAULT_LOCALE, compact = !1) {
   let localWord = m.common_local({}, { locale });
   if (hostId !== "local") return (label ?? hostId.replace(/^env:/, "")).trim() || hostId;
   let raw = (label ?? "").trim();
   if (!raw || raw === "\u672C\u5730" || raw === "Local") return localWord;
   let match = /^(?:本地|Local)\s*[（(](.+)[）)]$/.exec(raw);
-  return match?.[1] ? `${localWord} (${match[1].trim()})` : raw;
+  return compact && match ? localWord : match?.[1] ? `${localWord} (${match[1].trim()})` : raw;
 }
 
 // src/apps/plugin/host-key.ts
@@ -7877,7 +7877,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.5.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.5.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -12473,10 +12473,14 @@ function sumPiUsageObj(u) {
 }
 function sumJsonlUsageById(filePath, extract, lineFilter) {
   try {
-    let byId = /* @__PURE__ */ new Map(), total = 0;
-    for (let line of readFileSync11(filePath, "utf8").split(`
-`)) {
-      if (!line.includes('"usage"') || lineFilter && !lineFilter(line)) continue;
+    let byId = /* @__PURE__ */ new Map(), total = 0, bytes = readFileSync11(filePath), offset = 0;
+    for (; offset < bytes.length; ) {
+      let marker = bytes.indexOf('"usage"', offset);
+      if (marker < 0) break;
+      let start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1, newline = bytes.indexOf(10, marker), end = newline < 0 ? bytes.length : newline;
+      offset = end + 1;
+      let line = bytes.toString("utf8", start, end);
+      if (lineFilter && !lineFilter(line)) continue;
       let parsed;
       try {
         parsed = JSON.parse(line);
@@ -13203,11 +13207,16 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     return filter.limit && params.push(Math.max(1, Math.floor(filter.limit))), this.allRows(`SELECT * FROM cases ${where} ORDER BY ${orderCol} DESC, rowid DESC ${limit}`, ...params).map(mapCaseRow);
   }
   readStatusHistory(repo) {
+    return this.readStatusWindow(repo, 100).entries;
+  }
+  readStatusWindow(repo, limit) {
     this.db.exec("BEGIN");
     try {
-      let sql = repo ? "SELECT * FROM cases WHERE repo = ? ORDER BY updated_at DESC, rowid DESC LIMIT 100" : "SELECT * FROM cases ORDER BY updated_at DESC, rowid DESC LIMIT 100", entries = (repo ? this.db.prepare(sql).all(repo) : this.db.prepare(sql).all()).map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] }));
-      if (entries.length) {
-        let byId = new Map(entries.map((entry) => [entry.c.caseId, entry])), ids = [...byId.keys()], filter = `WHERE case_id IN (${ids.map(() => "?").join(",")})`;
+      let sql = `SELECT * FROM cases ${repo ? "WHERE repo = ?" : ""} ORDER BY updated_at DESC, rowid DESC LIMIT ?`, rows = this.db.prepare(sql).all(...repo ? [repo] : [], limit === "all" ? -1 : limit + 1), hasMore = limit !== "all" && rows.length > limit;
+      hasMore && rows.pop();
+      let entries = rows.map((r) => ({ c: mapCaseRow(r), rounds: [], findings: [] })), batchSize = 500;
+      for (let offset = 0; offset < entries.length; offset += batchSize) {
+        let byId = new Map(entries.slice(offset, offset + batchSize).map((entry) => [entry.c.caseId, entry])), ids = [...byId.keys()], filter = `WHERE case_id IN (${ids.map(() => "?").join(",")})`;
         for (let row of this.db.prepare(`SELECT * FROM rounds ${filter} ORDER BY case_id, round`).all(...ids)) {
           let round = mapRoundRow(row);
           byId.get(round.caseId).rounds.push(round);
@@ -13217,7 +13226,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
           byId.get(finding.caseId).findings.push(finding);
         }
       }
-      return this.db.exec("COMMIT"), entries;
+      return this.db.exec("COMMIT"), { entries, hasMore };
     } catch (error) {
       throw this.db.exec("ROLLBACK"), error;
     }
@@ -14146,21 +14155,22 @@ function resolveBlockerCounts(totals, findings, steps) {
   return typeof totals.blockers == "number" ? { blockers: totals.blockers, resolved: totals.blockersResolved ?? 0, open: totals.blockersOpen ?? 0, advisories: totals.advisories ?? 0 } : findings && findings.length > 0 ? estimateLegacyBlockerCountsFromFindings(findings, steps) : { blockers: totals.findings, resolved: totals.resolved, open: totals.open, advisories: 0 };
 }
 var COMPACT_MAX_PIPELINES = 20, COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400, truncateCompactText = (text, maxChars = COMPACT_MAX_TEXT_CHARS) => text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}\u2026`;
-function compactWorktreePipelines(pipelines, options = {}) {
-  let maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES, maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS, maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS, activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey2(options.activeRepoRoot) : "", isPinned = (p) => {
+function selectCompactPipelines(pipelines, options = {}) {
+  let maxPipelines = options.maxPipelines ?? COMPACT_MAX_PIPELINES;
+  if (pipelines.length <= maxPipelines) return pipelines;
+  let activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey2(options.activeRepoRoot) : "", isPinned = (p) => {
     if (p.state === "running" || p.state === "human") return !0;
     if (!activeNorm) return !1;
     let wtNorm = normalizeWorktreePathKey2(p.worktreePath), repoNorm = normalizeWorktreePathKey2(p.repo);
     return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
-  }, keptPipelines;
-  if (pipelines.length <= maxPipelines) keptPipelines = [...pipelines];
-  else {
-    let pinned = [], rest = [];
-    for (let p of pipelines) (isPinned(p) ? pinned : rest).push(p);
-    let selectedSet = /* @__PURE__ */ new Set([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
-    keptPipelines = pipelines.filter((p) => selectedSet.has(p));
-  }
-  return keptPipelines.map((p) => {
+  }, pinned = [], rest = [];
+  for (let p of pipelines) (isPinned(p) ? pinned : rest).push(p);
+  let selectedSet = /* @__PURE__ */ new Set([...pinned, ...rest.slice(0, Math.max(0, maxPipelines - pinned.length))]);
+  return pipelines.filter((p) => selectedSet.has(p));
+}
+function compactWorktreePipelines(pipelines, options = {}) {
+  let maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS, maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
+  return selectCompactPipelines(pipelines, options).map((p) => {
     let keptSteps;
     if (p.steps.length <= maxSteps) keptSteps = p.steps;
     else {
@@ -14283,6 +14293,7 @@ function resolvePipelineAttention(p) {
     let oc = pool.find((s) => s.kind === kind);
     oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev)) && active.push(oc);
   }
+  active.sort((a, b) => stepTimeMs(b) - stepTimeMs(a) || a.caseId.localeCompare(b.caseId));
   let human = active.find((s) => s.verdict === "human");
   if (human) return { verdict: "human", step: human };
   if (rev?.verdict === "block" && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled"))
