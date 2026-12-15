@@ -11,6 +11,7 @@ const section = (name: string, n: number) =>
 const large = section("a.ts", 17_000);
 const guide = "Source sizes (Changed Files index, UTF-16 units)";
 const fallback = "Use the complete pinned comparison";
+const focusedRead = "read the relevant lines first";
 
 describe("large full-review reading", () => {
   it("keeps the inline boundary in JS code units after filtering", () => {
@@ -20,10 +21,12 @@ describe("large full-review reading", () => {
       const output = spec(diff);
       expect(output.includes("<<<UNTRUSTED_DIFF>>>")).toBe(size <= 16_000);
       expect(output.includes(guide)).toBe(size > 16_000);
+      expect(output.includes(focusedRead)).toBe(size > 16_000);
     }
     const small = spec(section("a.ts", 1) + section("x.bundle.js", 20_000), ["a.ts", "x.bundle.js"]);
     expect(small).toContain("<<<UNTRUSTED_DIFF>>>");
     expect(small).not.toContain(guide);
+    expect(small).not.toContain(focusedRead);
   });
 
   it("retains original indices across generated sections and never reprints the patch", () => {
@@ -32,9 +35,18 @@ describe("large full-review reading", () => {
     expect(output).toContain(`${guide}: 1=${large.length}, 3=${other.length}`);
     expect(output).toContain("x.bundle.js");
     expect(output).not.toContain("x".repeat(100));
-    expect(output).toContain("last verified");
-    expect(output).toContain("literal");
-    expect(output).toContain(`git diff ${base}..${head}`);
+  });
+
+  it("focuses supplemental reads without narrowing coverage, with or without a size guide", () => {
+    for (const output of [spec(large), spec(large, ["a.ts", "missing"])]) {
+      expect(output).toContain(focusedRead);
+      expect(output).toContain("Expand to full files");
+      expect(output).toContain("Read every source change");
+      expect(output).toContain("last verified");
+      expect(output).toContain("literal");
+      expect(output).toContain(`git diff ${base}..${head}`);
+      expect(output).toContain("check the complete pinned comparison");
+    }
   });
 
   it("includes deletion and mode changes in the reading order", () => {
@@ -76,6 +88,7 @@ describe("large full-review reading", () => {
       expect(output).toContain(`truncated; run \`git diff ${prior}..${head}\``);
       expect(output).not.toContain(guide);
       expect(output).not.toContain(fallback);
+      expect(output).not.toContain(focusedRead);
     }
   });
 
