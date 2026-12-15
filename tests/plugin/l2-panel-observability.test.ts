@@ -6,6 +6,7 @@ import { formatStepResultSnippet } from "../../src/apps/plugin/panel/format.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import { buildPairedEnvSnapshot, runRemotePolicyTest } from "../../src/apps/plugin/remote-host-service.js";
 import { runV1PolicyTest, type PipelineStepView, type PolicyTestView, type V1PanelSnapshot, type WorktreePipelineView } from "../../src/apps/plugin/v1-panel-service.js";
+import { formatRiskMatchesCompact, formatRiskMatchesInline } from "../../src/kernel/risk.js";
 import { assertDesignSystemInvariants, assertValidOrcaTree } from "./helpers/orca-layout-validator.js";
 import { collectText, findNodes, loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
 import { cloneGitRepoTemplate, createGitRepoTemplate, type GitRepoTemplate } from "../helpers/git-template.js";
@@ -296,11 +297,16 @@ describe("Orca panel L2 observability, PolicyTestView risk preservation, and Ses
         assertValidOrcaTree(collapsed, `l2-hard-block:collapsed:${locale}`);
         assertDesignSystemInvariants(collapsed, `l2-hard-block:collapsed:${locale}`, { locale });
         const cText = collectText(collapsed);
+        const blockDetail = formatRiskMatchesInline(instantStep.risk!.matches);
+        expect(cText).toContain(m.timeline_next_l2_block({ detail: blockDetail }, lo));
+        expect(cText).not.toContain(m.timeline_risk_warn_inline({ detail: blockDetail }, lo));
+        expect(cText).not.toContain(m.timeline_risk_warn_inline({ detail: "" }, lo));
         expect(cText).toContain("L2-PATH-SECRETS");
         expect(cText).toContain("L2-BUILTIN-GATE-RELAXATION");
         expect(cText).toContain("config/.env.production");
         expect(cText).toContain("keys/app.key");
         expect(cText).not.toContain(m.timeline_next_review({}, lo));
+        expect(formatStepResultSnippet(instantStep, locale)).toBe(formatRiskMatchesCompact(instantStep.risk!.matches));
 
         const row = findNodes(collapsed, (n) => n.type === "ListItem" && collectText(n).includes("R1"))[0];
         expect(row).toBeDefined();
@@ -481,6 +487,218 @@ describe("Orca panel L2 observability, PolicyTestView risk preservation, and Ses
         expect(txt).toContain("queries/orders.sql");
       } finally {
         hEmpty.dispose();
+      }
+    },
+  );
+
+  it.each(["en", "zh-CN"] as const)(
+    "renders timeline_next_blockers and collapsed high-risk warning (not L2 block) for warn-only L2 MAX_ROUNDS_REACHED rounds (%s)",
+    async (locale) => {
+      const lo = { locale };
+      const warnRisk = {
+        tier: "L2" as const,
+        reviewBlocking: false,
+        ruleIds: ["L2-PATH-SQL"],
+        reasons: ["L2-PATH-SQL: Raw SQL files can alter schemas or data and require high-risk review. (queries/orders.sql)"],
+        matchedFiles: ["queries/orders.sql"],
+        matches: [
+          {
+            id: "L2-PATH-SQL",
+            reason: "Raw SQL files can alter schemas or data and require high-risk review.",
+            matchedPaths: ["queries/orders.sql"],
+            reviewMode: "warn" as const,
+          },
+        ],
+      };
+      const maxRoundsStep: PipelineStepView = {
+        key: "rev-sql-max#6",
+        caseId: "rev-sql-max",
+        role: "reviewer",
+        kind: "review",
+        label: "Review R6",
+        round: 6,
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        startedAt: "2026-12-15T09:50:00.000Z",
+        endedAt: "2026-12-15T09:51:00.000Z",
+        durationMs: 60_000,
+        tokens: 15_000,
+        verdict: "human",
+        conclusion: "BLOCK",
+        summary: "Blocking SQL defect remains after max rounds.",
+        trigger: { kind: "manual", ruleIndex: 2, reason: "Matched default rule #2", headSha: "aa11bb22" },
+        raised: [],
+        resolved: [],
+        risk: warnRisk,
+        sessionId: "sess-sql-max",
+        terminalHandle: null,
+        sessionAlive: false,
+      };
+      const pipe: WorktreePipelineView = {
+        worktreePath: "/repo/ratfish",
+        repo: "/repo",
+        branch: "feat/sql-max-rounds",
+        updatedAt: "2026-12-15T09:51:00.000Z",
+        state: "human",
+        totals: { durationMs: 60_000, tokens: 15_000, findings: 1, resolved: 0, open: 1 },
+        steps: [maxRoundsStep],
+        findings: [],
+      };
+      const h = mountPanel({
+        requests: {
+          "v1.snapshot": { ...baseSnap, repoRoot: "/repo/ratfish", pipelines: [pipe] },
+          "v1.workspaceHost": {
+            hostId: baseSnap.hostId,
+            workspaceId: "ws-1",
+            repoRoot: "/repo/ratfish",
+            worktreePath: "/repo/ratfish",
+            displayName: "ratfish",
+            branch: "feat/sql-max-rounds",
+          },
+        },
+        initialStorage: { "panel.locale": locale, panelTab: "timeline", listScope: "worktree", activeHost: baseSnap.hostId, followWorkspace: false },
+        locale,
+      });
+      try {
+        h.setup();
+        await h.flush();
+        const detail = formatRiskMatchesInline(warnRisk.matches);
+        const collapsed = h.render(`l2-warn-human-max:collapsed:${locale}`);
+        assertValidOrcaTree(collapsed, `l2-warn-human-max:collapsed:${locale}`);
+        assertDesignSystemInvariants(collapsed, `l2-warn-human-max:collapsed:${locale}`, { locale });
+        const cText = collectText(collapsed);
+        expect(cText).toContain(m.timeline_next_blockers({}, lo));
+        expect(cText).not.toContain(m.timeline_next_l2_block({ detail }, lo));
+        expect(cText).not.toContain(m.timeline_next_l2_block({ detail: "" }, lo));
+        expect(cText).toContain(m.timeline_risk_warn_inline({ detail }, lo));
+
+        const row = findNodes(collapsed, (n) => n.type === "ListItem" && collectText(n).includes("R6"))[0];
+        expect(row).toBeDefined();
+        h.press(row!);
+        await h.flush();
+
+        const expanded = h.render(`l2-warn-human-max:expanded:${locale}`);
+        assertValidOrcaTree(expanded, `l2-warn-human-max:expanded:${locale}`);
+        assertDesignSystemInvariants(expanded, `l2-warn-human-max:expanded:${locale}`, { locale });
+        const eText = collectText(expanded);
+        expect(eText).toContain(m.timeline_next_blockers({}, lo));
+        expect(eText).not.toContain(m.timeline_next_l2_block({ detail: "" }, lo));
+        expect(eText).toContain(m.timeline_risk_warn_heading({}, lo));
+        expect(eText).not.toContain(m.timeline_risk_block_heading({}, lo));
+        expect(eText).not.toContain(m.timeline_risk_warn_inline({ detail }, lo));
+      } finally {
+        h.dispose();
+      }
+    },
+  );
+
+  it.each(["en", "zh-CN"] as const)(
+    "avoids duplicate rule IDs on empty-summary warn-only human steps and preserves non-BLOCK/question/invalid escalation copy (%s)",
+    async (locale) => {
+      const lo = { locale };
+      const warnRisk = {
+        tier: "L2" as const,
+        reviewBlocking: false,
+        ruleIds: ["L2-PATH-SQL"],
+        reasons: ["L2-PATH-SQL: Raw SQL files can alter schemas or data and require high-risk review. (queries/orders.sql)"],
+        matchedFiles: ["queries/orders.sql"],
+        matches: [
+          {
+            id: "L2-PATH-SQL",
+            reason: "Raw SQL files can alter schemas or data and require high-risk review.",
+            matchedPaths: ["queries/orders.sql"],
+            reviewMode: "warn" as const,
+          },
+        ],
+      };
+      const baseWarnHuman: PipelineStepView = {
+        key: "rev-sql-hum#2",
+        caseId: "rev-sql-hum",
+        role: "reviewer",
+        kind: "review",
+        label: "Review R2",
+        round: 2,
+        agent: "codex",
+        model: "gpt-6.2-astra",
+        effort: "high",
+        family: "openai",
+        startedAt: "2026-12-15T09:50:00.000Z",
+        endedAt: "2026-12-15T09:51:00.000Z",
+        durationMs: 60_000,
+        tokens: 12_000,
+        verdict: "human",
+        conclusion: "ESCALATE_HUMAN",
+        summary: null,
+        trigger: { kind: "manual", ruleIndex: 2, reason: "Matched default rule #2", headSha: "cc33dd44" },
+        raised: [],
+        resolved: [],
+        risk: warnRisk,
+        sessionId: "sess-sql-hum",
+        terminalHandle: null,
+        sessionAlive: false,
+      };
+      expect(formatStepResultSnippet(baseWarnHuman, locale)).toBe("Matched default rule #2");
+      expect(formatStepResultSnippet({ ...baseWarnHuman, trigger: { ...baseWarnHuman.trigger, reason: "" } }, locale)).toBe("");
+
+      const detail = formatRiskMatchesInline(warnRisk.matches);
+      const variants: readonly { readonly name: string; readonly step: PipelineStepView; readonly expectedNext: string }[] = [
+        { name: "empty-summary", step: baseWarnHuman, expectedNext: m.timeline_next_review({}, lo) },
+        {
+          name: "reviewer-question",
+          step: { ...baseWarnHuman, attention: "reviewer_question" },
+          expectedNext: m.timeline_next_question_no_handle({}, lo),
+        },
+        {
+          name: "invalid-conclusion",
+          step: { ...baseWarnHuman, attention: "invalid_conclusion" },
+          expectedNext: m.timeline_next_invalid({}, lo),
+        },
+      ];
+      for (const variant of variants) {
+        const pipe: WorktreePipelineView = {
+          worktreePath: "/repo/ratfish",
+          repo: "/repo",
+          branch: "feat/sql-human",
+          updatedAt: "2026-12-15T09:51:00.000Z",
+          state: "human",
+          totals: { durationMs: 60_000, tokens: 12_000, findings: 0, resolved: 0, open: 0 },
+          steps: [variant.step],
+          findings: [],
+        };
+        const h = mountPanel({
+          requests: {
+            "v1.snapshot": { ...baseSnap, repoRoot: "/repo/ratfish", pipelines: [pipe] },
+            "v1.workspaceHost": {
+              hostId: baseSnap.hostId,
+              workspaceId: "ws-1",
+              repoRoot: "/repo/ratfish",
+              worktreePath: "/repo/ratfish",
+              displayName: "ratfish",
+              branch: "feat/sql-human",
+            },
+          },
+          initialStorage: { "panel.locale": locale, panelTab: "timeline", listScope: "worktree", activeHost: baseSnap.hostId, followWorkspace: false },
+          locale,
+        });
+        try {
+          h.setup();
+          await h.flush();
+          const tree = h.render(`l2-warn-human-${variant.name}:${locale}`);
+          assertValidOrcaTree(tree, `l2-warn-human-${variant.name}:${locale}`);
+          assertDesignSystemInvariants(tree, `l2-warn-human-${variant.name}:${locale}`, { locale });
+          const text = collectText(tree);
+          expect(text).toContain(variant.expectedNext);
+          expect(text).not.toContain(m.timeline_next_l2_block({ detail: "" }, lo));
+          expect(text).toContain(m.timeline_risk_warn_inline({ detail }, lo));
+          const row = findNodes(tree, (n) => n.type === "ListItem" && collectText(n).includes("R2"))[0];
+          expect(row).toBeDefined();
+          const rowText = collectText(row!);
+          expect(rowText.match(/L2-PATH-SQL/g)).toHaveLength(1);
+        } finally {
+          h.dispose();
+        }
       }
     },
   );

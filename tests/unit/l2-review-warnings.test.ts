@@ -41,6 +41,8 @@ function writeAndCommit(cwd: string, files: Record<string, string>, message: str
 function makeFakeOrca(opts: {
   readonly onSpec?: (specText: string, req: OrcaWorkerStartRequest) => void;
   readonly summary?: string;
+  readonly verdict?: "PASS" | "BLOCK";
+  readonly findings?: readonly Record<string, unknown>[];
 } = {}): Partial<OrcaPort> & { readonly startedSpecs: string[] } {
   const startedSpecs: string[] = [];
   let seq = 0;
@@ -65,10 +67,10 @@ function makeFakeOrca(opts: {
         writeFileSync(
           conclusionMatch[1],
           JSON.stringify({
-            verdict: "PASS",
+            verdict: opts.verdict ?? "PASS",
             head_sha: headMatch[1],
             summary: opts.summary ?? "Reviewed high-risk changes; no blocking defects found.",
-            findings: [],
+            findings: opts.findings ?? [],
             resolved_prior_ids: [],
           }),
           "utf8",
@@ -501,7 +503,7 @@ describe("ADR-0016: L2 high-risk review warnings, opt-out tightening, and end-to
       expect(whyBlock.plainText).toContain("L2-PATH-SECRETS [block]:");
       expect(whyBlock.plainText).toContain("config/.env.production, keys/signing.key");
 
-      // owlgate status --attention and default status display exact rules and files
+      // owlgate status --attention, --short, and default status display exact rules and files without warn-only copy
       const stAttention = await runCli(["status", "--attention", "--repo-root", repo], {
         cwd: repo,
         env,
@@ -509,9 +511,22 @@ describe("ADR-0016: L2 high-risk review warnings, opt-out tightening, and end-to
         stateDir,
       });
       expect(stAttention.exitCode).toBe(0);
+      expect(stAttention.plainText).toContain("L2 human review required:");
       expect(stAttention.plainText).toContain("L2-PATH-SECRETS");
       expect(stAttention.plainText).toContain("config/.env.production, keys/signing.key");
       expect(stAttention.plainText).not.toContain("Review the request in Orca.");
+      expect(stAttention.plainText).not.toContain("High-risk review warning");
+
+      const stShort = await runCli(["status", "--short", "--repo-root", repo], {
+        cwd: repo,
+        env,
+        v1DbPath: dbPath,
+        stateDir,
+      });
+      expect(stShort.exitCode).toBe(0);
+      expect(stShort.plainText).toContain("L2 human review required:");
+      expect(stShort.plainText).not.toContain("Review the request in Orca.");
+      expect(stShort.plainText).not.toContain("High-risk review warning");
 
       const stDefault = await runCli(["status", "--repo-root", repo], {
         cwd: repo,
@@ -568,6 +583,150 @@ describe("ADR-0016: L2 high-risk review warnings, opt-out tightening, and end-to
       expect(whyDec.plainText).toContain("L2-PATH-MIGRATIONS");
       expect(whyDec.plainText).toContain("L2-PATH-SQL");
       expect(whyDec.plainText).toContain("queries/orders.sql");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("keeps warn-only L2 human escalations distinct from L2 hard blocks in status --short/--attention and preserves legacy rows without review_blocking", async () => {
+    const repo = cloneGitRepoTemplate(tpl, { prefix: "owlgate-l2-warn-human-" });
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-l2-warn-human-state-"));
+    const dbPath = join(stateDir, "owlgate.v1.sqlite");
+    const env = { OWLGATE_STATE_DIR: stateDir, OWLGATE_V1_DB_PATH: dbPath, HOME: stateDir };
+    try {
+      // Base commit configures max_rounds=1 so a single BLOCK triggers MAX_ROUNDS_REACHED without modifying policy in the feature diff
+      writeAndCommit(
+        repo,
+        {
+          "README.md": "# demo\n",
+          ".owlgate/policy.yaml": [
+            "version: 1",
+            "review:",
+            "  arbitrate_after: 1",
+            "  max_rounds: 1",
+            "",
+          ].join("\n"),
+        },
+        "init",
+      );
+      git(repo, ["checkout", "-b", "feat/sql-max-rounds"]);
+      const headSha = writeAndCommit(
+        repo,
+        { "queries/orders.sql": "DELETE FROM orders;\n" },
+        "feat: add orders query",
+      );
+
+      const maxRoundsRes = await runCli(["review", "--repo-root", repo], {
+        cwd: repo,
+        env,
+        v1DbPath: dbPath,
+        stateDir,
+        orca: makeFakeOrca({
+          verdict: "BLOCK",
+          summary: "Unbounded DELETE in queries/orders.sql.",
+          findings: [
+            {
+              id: "F1",
+              severity: "blocker",
+              file: "queries/orders.sql",
+              line: 1,
+              claim: "DELETE lacks WHERE clause.",
+              evidence: "queries/orders.sql:1",
+              repro: null,
+              acceptance_criteria: "Add a scoped WHERE predicate.",
+              prior_id: null,
+            },
+          ],
+        }),
+        forge: makeFakeForge(),
+        pollIntervalMs: 5,
+      });
+      expect(maxRoundsRes.exitCode).toBe(3);
+      expect(maxRoundsRes.output.error?.code).toBe("MAX_ROUNDS_REACHED");
+
+      for (const flag of ["--short", "--attention"] as const) {
+        const st = await runCli(["status", flag, "--repo-root", repo], {
+          cwd: repo,
+          env,
+          v1DbPath: dbPath,
+          stateDir,
+        });
+        expect(st.exitCode).toBe(0);
+        expect(st.plainText).toContain("Review the request in Orca.");
+        expect(st.plainText).toContain("High-risk review warning (L2):");
+        expect(st.plainText).toContain("L2-PATH-SQL");
+        expect(st.plainText).toContain("queries/orders.sql");
+        expect(st.plainText).not.toContain("L2 human review required");
+      }
+
+      const stJson = await runCli(["status", "--attention", "--json", "--repo-root", repo], {
+        cwd: repo,
+        env,
+        v1DbPath: dbPath,
+        stateDir,
+      });
+      expect(stJson.exitCode).toBe(0);
+      const worktrees = stJson.output.data?.["worktrees"] as ReadonlyArray<Record<string, unknown>>;
+      expect(worktrees).toHaveLength(1);
+      expect(worktrees[0]?.["state"]).toBe("human");
+      expect(worktrees[0]?.["next"]).toBe("Review the request in Orca.");
+      expect((worktrees[0]?.["risk"] as Record<string, unknown> | undefined)?.["reviewBlocking"]).toBe(false);
+
+      // Verify warn-only reviewer_question, invalid_conclusion, and legacy hard-block rows (no review_blocking field)
+      const caseId = String((maxRoundsRes.output.error?.details as Record<string, unknown>)["caseId"]);
+      const store = new SqliteV1Store(dbPath);
+      try {
+        const round = store.getRound(caseId, 1)!;
+        const warnPayloadBase = {
+          risk: "L2",
+          review_blocking: false,
+          matched_rule_ids: ["L2-PATH-SQL"],
+          matched_files: ["queries/orders.sql"],
+          risk_matches: [
+            {
+              id: "L2-PATH-SQL",
+              reason: "Raw SQL files can alter schemas or data and require high-risk review.",
+              matchedPaths: ["queries/orders.sql"],
+              reviewMode: "warn",
+            },
+          ],
+        };
+
+        store.upsertRound({ ...round, result: JSON.stringify({ ...warnPayloadBase, attention: "reviewer_question" }) });
+        const stQuestion = await runCli(["status", "--attention", "--repo-root", repo], { cwd: repo, env, v1DbPath: dbPath, stateDir });
+        expect(stQuestion.exitCode).toBe(0);
+        expect(stQuestion.plainText).toContain("Answer the reviewer in Orca.");
+        expect(stQuestion.plainText).toContain("High-risk review warning (L2):");
+        expect(stQuestion.plainText).not.toContain("L2 human review required");
+
+        store.upsertRound({ ...round, result: JSON.stringify({ ...warnPayloadBase, attention: "invalid_conclusion" }) });
+        const stInvalid = await runCli(["status", "--attention", "--repo-root", repo], { cwd: repo, env, v1DbPath: dbPath, stateDir });
+        expect(stInvalid.exitCode).toBe(0);
+        expect(stInvalid.plainText).toContain("Inspect the failed round before retrying.");
+        expect(stInvalid.plainText).toContain("High-risk review warning (L2):");
+        expect(stInvalid.plainText).not.toContain("L2 human review required");
+
+        // Legacy ledger row without review_blocking defaults to blocking=true via case-summary.ts
+        store.upsertRound({
+          ...round,
+          headSha,
+          result: JSON.stringify({
+            result: "ESCALATE_HUMAN",
+            risk: "L2",
+            matched_rule_ids: ["L2-PATH-SECRETS"],
+            matched_files: ["config/.env.production"],
+          }),
+        });
+        const stLegacy = await runCli(["status", "--attention", "--repo-root", repo], { cwd: repo, env, v1DbPath: dbPath, stateDir });
+        expect(stLegacy.exitCode).toBe(0);
+        expect(stLegacy.plainText).toContain("L2 human review required:");
+        expect(stLegacy.plainText).toContain("L2-PATH-SECRETS");
+        expect(stLegacy.plainText).not.toContain("Review the request in Orca.");
+        expect(stLegacy.plainText).not.toContain("High-risk review warning");
+      } finally {
+        store.close();
+      }
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(stateDir, { recursive: true, force: true });

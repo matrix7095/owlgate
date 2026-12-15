@@ -38,7 +38,7 @@ function nextAction(state: string, step?: PipelineStepView): string | null {
   if (state === "error" || step?.attention === "invalid_conclusion") return "Inspect the failed round before retrying.";
   if (state === "human") {
     if (step?.attention === "reviewer_question") return "Answer the reviewer in Orca.";
-    if (step?.risk && step.risk.matches.length > 0) return `L2 human review required: ${formatRiskMatchesInline(step.risk.matches)}`;
+    if (step?.risk?.reviewBlocking === true && step.risk.matches.length > 0) return `L2 human review required: ${formatRiskMatchesInline(step.risk.matches)}`;
     return "Review the request in Orca.";
   }
   if (state === "blocked") return step?.kind === "plan" ? "Revise the plan and rerun Oracle." : "Resolve the blockers before another review.";
