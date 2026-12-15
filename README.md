@@ -35,7 +35,7 @@ Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent
 **New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). If the tag below is still being published, substitute the latest published tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.5.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.6.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.

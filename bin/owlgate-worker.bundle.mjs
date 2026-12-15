@@ -9546,6 +9546,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_diff_label: ["Diff", "\u6539\u52A8"],
   timeline_diff_working: ["Uncommitted", "\u672A\u63D0\u4EA4"],
   timeline_dispute_prefix: ["Dispute: {text}", "\u4E89\u8BAE\uFF1A{text}"],
+  timeline_empty_bounds: ["See the rule and candidates without starting a review or publishing a status.", "\u53EA\u67E5\u770B\u89C4\u5219\u548C\u5019\u9009\u6A21\u578B\uFF0C\u4E0D\u53D1\u8D77\u5BA1\u67E5\uFF0C\u4E5F\u4E0D\u5199\u5165\u5E73\u53F0\u72B6\u6001\u3002"],
+  timeline_empty_delegate: ["For routine decisions while away, choose Delegate. High-risk decisions stay with you.", "\u4F11\u606F\u524D\u53EF\u7528\u300C\u6258\u7BA1\u300D\u6388\u6743\u5C0F\u51B3\u5B9A\u3002\u9AD8\u98CE\u9669\u51B3\u5B9A\u4ECD\u7531\u4F60\u786E\u8BA4\u3002"],
   timeline_empty_hint_plan: ["Before schema or protocol edits, run", "\u6539\u534F\u8BAE\u6216\u8868\u7ED3\u6784\u524D\uFF0C\u5148\u8DD1"],
   timeline_empty_open_policy: ["View policy \u203A", "\u67E5\u770B\u7B56\u7565 \u203A"],
   timeline_empty_preview_human: ["Next push requires human review", "\u4E0B\u6B21 push \u9700\u4EBA\u5DE5\u786E\u8BA4"],
@@ -9553,6 +9555,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_empty_preview_review: ["Next push triggers code review", "\u4E0B\u6B21 push \u4F1A\u89E6\u53D1\u5BA1\u67E5"],
   timeline_empty_preview_skip: ["Next push skips code review", "\u4E0B\u6B21 push \u4F1A\u8DF3\u8FC7\u5BA1\u67E5"],
   timeline_empty_title: ["No gate runs yet", "\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55"],
+  timeline_empty_try: ["Preview in this repository", "\u5728\u5F53\u524D\u4ED3\u5E93\u8BD5\u8DD1"],
+  timeline_empty_verify: ["After committing, run", "\u63D0\u4EA4\u6539\u52A8\u540E\uFF0C\u8FD0\u884C"],
   timeline_evidence_prefix: ["Evidence: {text}", "\u4F9D\u636E\uFF1A{text}"],
   timeline_filter_all: ["All {count}", "\u5168\u90E8 {count}"],
   timeline_filter_attention: ["Needs attention {count}", "\u5F85\u5904\u7406 {count}"],
@@ -9794,7 +9798,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.5.5", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.5.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

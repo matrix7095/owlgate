@@ -35,7 +35,7 @@ OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。�
 **首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.5.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.6.tar.gz
 ```
 
 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
