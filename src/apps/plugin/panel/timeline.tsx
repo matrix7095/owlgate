@@ -302,7 +302,7 @@ function humanNextStep(step: PipelineStepView, locale: SupportedLocale): string 
     return step.terminalHandle ? m.timeline_next_question({}, o) : m.timeline_next_question_no_handle({}, o);
   }
   if (step.attention === "invalid_conclusion") return m.timeline_next_invalid({}, o);
-  if (step.risk && step.risk.matches.length > 0) {
+  if (step.risk?.reviewBlocking === true && step.risk.matches.length > 0) {
     return m.timeline_next_l2_block({ detail: formatRiskMatchesInline(step.risk.matches) }, o);
   }
   if (step.role === "oracle") {
@@ -814,7 +814,7 @@ export function TimelineView({
             const needsHuman = current && index === 0 && wtState === "human" && step.verdict === "human";
             const openQuestion = needsHuman && step.attention === "reviewer_question" && Boolean(step.terminalHandle);
             const isExpanded = expandedStepKey === step.key, isRunning = step.verdict === "running";
-            const showCollapsedRiskWarning = current && index === 0 && !isExpanded && !needsHuman && Boolean(step.risk && !step.risk.reviewBlocking && step.risk.matches.length > 0);
+            const showCollapsedRiskWarning = current && index === 0 && !isExpanded && Boolean(step.risk && !step.risk.reviewBlocking && step.risk.matches.length > 0);
             const showCollapsedWhy = current && index === 0 && !isExpanded && !snap.cliMissing && Boolean(step.caseId) && (wtState === "human" || wtState === "blocked");
             const showInlineJump = (current && isRunning && !isExpanded) || openQuestion;
             const highlightRunning = current && isRunning;

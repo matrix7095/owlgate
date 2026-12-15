@@ -257,7 +257,7 @@ export function formatStepResultSnippet(step: PipelineStepView, locale: Supporte
     ? m.timeline_advisories_count({ count: step.raised.length }, o)
     : m.timeline_snippet_found({ count: step.raised.length }, o);
   if (step.verdict === "human") {
-    if (step.risk && step.risk.matches.length > 0) return formatRiskMatchesCompact(step.risk.matches);
+    if (step.risk?.reviewBlocking === true && step.risk.matches.length > 0) return formatRiskMatchesCompact(step.risk.matches);
     if (step.trigger.reason) return step.trigger.reason;
   }
   return step.verdict === "skipped" && step.trigger.reason ? step.trigger.reason : "";
