@@ -16,13 +16,17 @@ import { whyCommand } from "./review-output.js";
 function summarize(p: WorktreePipelineView, current: string) {
   const state = resolvePipelineAttentionVerdict(p) ?? p.state;
   const seen = new Set<string>();
-  const step = p.steps.find((s) => {
+  const latest = p.steps.filter((s) => {
     if (seen.has(s.caseId)) return false;
     seen.add(s.caseId);
+    return true;
+  });
+  // An escalated review keeps its BLOCK verdict after the arbitration has ruled.
+  const step = latest.find((s) => {
     if (state === "blocked") return s.verdict === "block" || s.verdict === "revise";
     if (state === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
     return s.verdict === state;
-  });
+  }) ?? (state === "human" ? latest.find(s => s.role === "reviewer" && s.verdict === "block") : undefined);
   return {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),

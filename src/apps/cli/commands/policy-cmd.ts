@@ -265,7 +265,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
     const lookup = (s: SqliteV1Store | null) => {
       const direct = s?.getCase(target);
       if (direct && s) {
-        const blockers = isInteractive && (direct.status === "block" || direct.status === "revise")
+        const blockers = isInteractive && (direct.status === "block" || direct.status === "revise" || direct.status === "human")
           ? s.listFindings(target).filter(f => f.severity === "blocker" && (f.status === "open" || f.status === "upheld")) : [];
         return { caseRecord: direct, round: s.listRounds(target).at(-1) ?? null, byId: true, blockers };
       }

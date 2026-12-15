@@ -75,6 +75,28 @@ it("returns the latest worktree states without transcript, report or mutation wo
   } finally { store.close(); }
 });
 
+it("links an arbitration escalation to the blocked review and shows its outstanding findings", async () => {
+  const store = new SqliteV1Store(v1DbPath);
+  try {
+    record(store, "rev-human", "human", cwd, 2000);
+    const review = store.getCase("rev-human")!;
+    const headSha = "a".repeat(40);
+    store.upsertRound({ caseId: review.caseId, round: 2, headSha, trigger: "manual", ruleIndex: null,
+      reason: "review", agent: null, model: null, effort: null, family: null, orcaRunId: null,
+      orcaTaskId: null, orcaDispatchId: null, terminalHandle: null, sessionId: null,
+      result: JSON.stringify({ verdict: "BLOCK" }), startedAt: review.createdAt, endedAt: review.updatedAt });
+    store.upsertCase({ ...review, caseId: "arb-1", role: "oracle", kind: "arbitrate", status: "decided",
+      planPath: review.caseId, updatedAt: new Date().toISOString() });
+    store.db.exec("INSERT INTO findings(case_id,finding_id,first_round,last_round,severity,claim,status) VALUES ('rev-human','F1',1,2,'blocker','Still blocked','upheld'),('rev-human','F2',1,2,'blocker','Previously blocked','resolved')");
+    const brief = await status("--all", "--attention", "--json");
+    expect(brief.output.data).toMatchObject({ worktrees: [{ state: "human", caseId: review.caseId, round: 2,
+      inspect: "owlgate why rev-human", headSha }] });
+    const why = await runCli(["why", "rev-human"], { cwd, v1DbPath, interactive: true, reviewProgress: () => {} });
+    expect(why.plainText).toContain("F1  Still blocked");
+    expect(why.plainText).not.toContain("Previously blocked");
+  } finally { store.close(); }
+});
+
 it("keeps attention and inspection links bounded to actionable work and safe IDs", () => {
   for (const state of ["human", "blocked", "idle", "running", "pass"] as const) {
     expect(needsAttention({ state })).toBe(state === "human" || state === "blocked");
