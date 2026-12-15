@@ -23,10 +23,10 @@ function readLedger<T>(file: string, fn: (store: SqliteV1Store) => T): T | null 
 }
 
 export function listDiagnosticRounds(file: string, now: number): DiagnosticRound[] | null {
-  return readLedger(file, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, role }) => {
+  return readLedger(file, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, repo, role }) => {
     const evidence = role === "reviewer" && eligible(r);
     if (!evidence) return [];
-    return [{ caseId: r.caseId, round: r.round, agent: evidence.agent, path: worktreePath, startedAt: r.startedAt,
+    return [{ caseId: r.caseId, round: r.round, agent: evidence.agent, path: worktreePath, repo, startedAt: r.startedAt,
       durationMs: computeRoundsDurationMs([r]), outcome: evidence.outcome }];
   }));
 }

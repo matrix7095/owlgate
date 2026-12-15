@@ -567,7 +567,10 @@ export function resolveTimelineScope(
     }
     projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
 
-    return { verifiedSlugByRoot, currentProjectInfo, pipelinesByProject, projectPipelines };
+    const matchesProject = (worktreePath: string, repo = "") =>
+      resolveProjectKeyForPipeline({ worktreePath, repo }, repos, locale, verifiedSlugByRoot).key === currentProjectInfo.key ||
+      (!repo && projectPipelines.some((p) => normalizeWorktreePath(p.worktreePath) === normalizeWorktreePath(worktreePath)));
+    return { verifiedSlugByRoot, currentProjectInfo, pipelinesByProject, projectPipelines, matchesProject };
   };
 
   return { pipelines, repos, hostMatchesActiveWt, targetWorktreePath, targetNorm, currentPipeline, targetIsActiveWt, displayWtName, displayWtBranch, groupByProject };

@@ -73,10 +73,11 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
   const limited = state.host !== "local";
   const target = resolveTimelineScope(snap, snap.hostId, hostLabel, activeWt, selected, locale);
   const project = scope === "project" ? target.groupByProject() : null;
-  const paths = new Set(project?.projectPipelines.map((p) => normalizeWorktreePath(p.worktreePath)) ?? [target.targetNorm]);
   const name = scope === "host" ? hostLabel : project?.currentProjectInfo.name ?? target.displayWtName;
-  const from = limited ? snap.pipelines.flatMap((p) => snapshotRounds(p.worktreePath, p.steps)) : state.rows;
-  const { rows, summary } = summarizeRounds((from ?? []).filter((r) => scope === "host" || paths.has(normalizeWorktreePath(r.path))), scope, period, now, limited);
+  const from = limited ? snap.pipelines.flatMap((p) => snapshotRounds(p.worktreePath, p.repo, p.steps)) : state.rows;
+  const scoped = (from ?? []).filter((r) => scope === "host" ||
+    (project ? project.matchesProject(r.path, r.repo) : target.targetNorm === normalizeWorktreePath(r.path)));
+  const { rows, summary } = summarizeRounds(scoped, scope, period, now, limited);
   const badScope = !from || (scope !== "host" && !target.targetNorm);
   const page = view.page ?? 0, offset = page * 5;
   const row = view.row && rows.find((r) => r.caseId === view.row!.caseId && r.round === view.row!.round && r.path === view.row!.path && r.startedAt === view.row!.startedAt);

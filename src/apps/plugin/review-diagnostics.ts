@@ -7,6 +7,7 @@ export interface DiagnosticRound {
   readonly caseId: string;
   readonly round: number;
   readonly path: string;
+  readonly repo?: string;
   readonly agent: string;
   readonly startedAt: string;
   readonly durationMs: number | null;
@@ -35,11 +36,11 @@ export function startOfPeriod(period: Period, now: number): number {
   return now - (period === "week" ? 7 : 1) * 86_400_000;
 }
 
-export function snapshotRounds(path: string, steps: readonly PipelineStepView[]): DiagnosticRound[] {
+export function snapshotRounds(path: string, repo: string, steps: readonly PipelineStepView[]): DiagnosticRound[] {
   return steps.flatMap((s) => {
     if (s.role !== "reviewer" || !s.agent || s.verdict === "skipped") return [];
     return [{
-      caseId: s.caseId, round: s.round, path, agent: s.agent, startedAt: s.startedAt,
+      caseId: s.caseId, round: s.round, path, repo, agent: s.agent, startedAt: s.startedAt,
       durationMs: s.endedAt ? s.durationMs : null,
       outcome: s.endedAt && ((s.verdict === "pass" && s.conclusion === "PASS") || (s.verdict === "block" && s.conclusion === "BLOCK")) ? s.conclusion : null,
     }];

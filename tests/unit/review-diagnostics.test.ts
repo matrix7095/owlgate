@@ -44,7 +44,7 @@ describe("on-demand review evidence", () => {
         db.upsertRound({ ...round, round: i + 1, result: JSON.stringify(item), endedAt: item ? endedAt : null });
       }
     } finally { db.close(); }
-    expect(listDiagnosticRounds(file, now)).toMatchObject([{ round: 1, durationMs: 5000, outcome: "BLOCK" }, { round: 4, durationMs: null, outcome: null }]);
+    expect(listDiagnosticRounds(file, now)).toMatchObject([{ repo: "fixture/demo", round: 1, durationMs: 5000, outcome: "BLOCK" }, { round: 4, durationMs: null, outcome: null }]);
   });
 
   it("slices a reused session, excludes raw fields, and only opts in to allowlisted status lines", async () => {

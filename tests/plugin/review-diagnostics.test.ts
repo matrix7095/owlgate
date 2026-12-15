@@ -53,6 +53,29 @@ describe("review diagnostics", () => {
       expect(h.requestsSent.some((r) => r.method === "reviewDiagnostics.trace")).toBe(false);
     } finally { h.dispose(); }
   });
+  it("includes aliases and closed project worktrees beyond the timeline without sharing their names", async () => {
+    const h = mount({ "reviewDiagnostics.list": [
+      sample,
+      { ...sample, path: "/repo/rorqual", caseId: "alias" },
+      { ...sample, path: "/closed/old-wt", repo: "/repo", caseId: "closed", startedAt: new Date(Date.now() - 5 * 86400000).toISOString() },
+      { ...sample, path: "/closed/second", repo: "matrix7095/owlgate", caseId: "historical" },
+      { ...sample, path: "/other/krill", repo: "/other", caseId: "unrelated", durationMs: 999999 },
+    ] });
+    try {
+      h.setup(); await h.flush();
+      h.press(button(h, /^v\d/)); await h.flush();
+      h.press(button(h, /^Project$/));
+      h.change(findNodes(h.render(), (n) => n.type === "Select" && n.props["label"] === "Review window")[0]!, "week");
+      expect(collectText(h.render())).toContain("Rounds 4");
+      h.press(button(h, /^Copy project summary$/)); await h.flush();
+      const payload = h.requestsSent.find((r) => r.method === "diagnostics.copy")?.payload as { text: string };
+      expect(JSON.parse(payload.text)).toMatchObject({ rounds: 4, verdicts: 4, timed: 4, medianMs: 5000 });
+      expect(payload.text).not.toMatch(/repo|rorqual|closed|historical|matrix7095|private|krill|caseId/);
+      h.press(button(h, /Browse rounds/));
+      expect(collectText(h.render())).toContain("old-wt");
+      expect(findNodes(h.render(), (n) => n.type === "Button" && collectText(n).startsWith("Round "))).toHaveLength(4);
+    } finally { h.dispose(); }
+  });
   it("keeps paired diagnostics entirely on the visible snapshot", async () => {
     const scenario = loadPanelCheckScenarios().timeline_question_en!;
     const h = mountPanel({ locale: "en", requests: scenario.requests!, initialStorage: scenario.storage! });
