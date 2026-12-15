@@ -1,3 +1,4 @@
+import { registerReviewDiagnostics } from "./review-diagnostics.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -67,6 +68,7 @@ export function createQuotaFetcher(ctx: WorkerContext): WorkerContext["fetchHost
 }
 
 export function registerOpsHandlers(ctx: WorkerContext): void {
+  registerReviewDiagnostics(ctx);
   ctx.on<Record<string, never>, V1WorkspaceHostResponse>("v1.workspaceHost", () => ctx.hosts.resolveActiveWorkspaceHost());
   ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null }, { readonly ok: boolean; readonly hostId: string }>(
     "v1.activeHost.set", async (req) => ({ ok: true, hostId: ctx.storage.setActiveHost(req?.hostId, req?.repoRoot) }),

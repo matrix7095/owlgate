@@ -345,6 +345,14 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     },
     { ...(en ? populatedSnapshotEn : populatedSnapshot), policy: REPO_OVERRIDE_POLICY },
   );
+  const mkDiagnostics = (en: boolean) => mkScenario(
+    { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "host", activeHost: "local", "panel.checkSeed": { reviewDrawerOpen: true } },
+    en ? populatedSnapshotEn : populatedSnapshot,
+    { "reviewDiagnostics.list": [85000, 134000, 388000].map((durationMs, i) => ({
+      caseId: `demo-${i}`, round: 1, path: "/repo/ratfish", agent: "codex", durationMs,
+      startedAt: new Date(nowMs - 600_000 - i * 500_000).toISOString(), outcome: i === 0 ? "BLOCK" : "PASS",
+    })) },
+  );
   const mkLeaseDrawerScenario = (en: boolean) => mkScenario(
     {
       "panel.locale": en ? "en" : "zh-CN",
@@ -432,12 +440,16 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     paused_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPausedSnapshot(true)),
     lease_drawer: mkLeaseDrawerScenario(false),
     lease_drawer_en: mkLeaseDrawerScenario(true),
+    review_drawer: mkDiagnostics(false),
+    review_drawer_en: mkDiagnostics(true),
   };
 }
 
 const DEFAULT_SCENARIOS = buildPanelCheckScenarios(nowDate.getTime());
 
 export default defineCheck({
+  review_drawer: DEFAULT_SCENARIOS.review_drawer,
+  review_drawer_en: DEFAULT_SCENARIOS.review_drawer_en,
   timeline_worktree: DEFAULT_SCENARIOS.timeline_worktree,
   timeline_worktree_en: DEFAULT_SCENARIOS.timeline_worktree_en,
   timeline_worktree_empty: DEFAULT_SCENARIOS.timeline_worktree_empty,

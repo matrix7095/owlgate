@@ -452,41 +452,12 @@ function StepDetailBox({
   );
 }
 
-export function TimelineView({
-  locale = DEFAULT_LOCALE, localePref = "auto", snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
-  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, suppressAccentPrimary = false, lastSuccessClock, emptyPreview,
-  attentionOnly = false, onFilter, returnScope, onReturn,
-  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, onOpenPolicySettings, onCopyCommand,
-  reviewingCaseId = null, onReviewDecision,
-}: TimelineViewProps) {
-  const o = { locale };
-  if (!snap) {
-    const showWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.displayName);
-    if (!isLoading) {
-      return (
-        <Stack gap="xs">
-          <Text size="sm" weight="semibold" truncate>{showWt ? activeWt!.displayName : hostLabel}</Text>
-          <Text size="xs" muted>{m.panel_no_snapshot_body({}, o)}</Text>
-        </Stack>
-      );
-    }
-    return (
-      <Stack gap="md">
-        {showWt ? <Text size="sm" weight="semibold" truncate>{activeWt!.displayName}</Text> : null}
-        <Skeleton shape="text" lines={2} label={m.timeline_skeleton_title({}, o)} />
-        <Separator />
-        <Skeleton shape="block" lines={3} label={m.timeline_skeleton_steps({}, o)} />
-      </Stack>
-    );
-  }
-
+export function resolveTimelineScope(
+  snap: V1PanelSnapshot, hostId: string, hostLabel: string, activeWt: ActiveWorktreeSummary | null,
+  selectedWorktreePath: string | null, locale: SupportedLocale,
+) {
   const hostMatchesActiveWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.path);
   const pipelines = snap.pipelines ?? [], repos = snap.repos ?? [];
-  const pendingDecisions = snap.delegation?.pendingDecisions ?? [];
-  const recentDecisions = snap.delegation?.recentDecisions ?? [];
-  const decisionByCaseId = new Map<string, DelegationDecisionRecord>();
-  for (const d of recentDecisions) decisionByCaseId.set(d.caseId, d);
-  for (const d of pendingDecisions) decisionByCaseId.set(d.caseId, d);
   const targetWorktreePath = selectedWorktreePath || (hostMatchesActiveWt ? activeWt!.path : (pipelines[0]?.worktreePath ?? null));
   const targetNorm = normalizeWorktreePath(targetWorktreePath);
   const currentPipeline = targetNorm ? (pipelines.find((p) => normalizeWorktreePath(p.worktreePath) === targetNorm) ?? null) : null;
@@ -536,6 +507,44 @@ export function TimelineView({
 
     return { verifiedSlugByRoot, currentProjectInfo, pipelinesByProject, projectPipelines };
   };
+
+  return { pipelines, repos, hostMatchesActiveWt, targetWorktreePath, targetNorm, currentPipeline, targetIsActiveWt, displayWtName, displayWtBranch, groupByProject };
+}
+
+export function TimelineView({
+  locale = DEFAULT_LOCALE, localePref = "auto", snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
+  expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, suppressAccentPrimary = false, lastSuccessClock, emptyPreview,
+  attentionOnly = false, onFilter, returnScope, onReturn,
+  onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, onOpenPolicySettings, onCopyCommand,
+  reviewingCaseId = null, onReviewDecision,
+}: TimelineViewProps) {
+  const o = { locale };
+  if (!snap) {
+    const showWt = Boolean(activeWt && activeWt.hostId === hostId && activeWt.displayName);
+    if (!isLoading) {
+      return (
+        <Stack gap="xs">
+          <Text size="sm" weight="semibold" truncate>{showWt ? activeWt!.displayName : hostLabel}</Text>
+          <Text size="xs" muted>{m.panel_no_snapshot_body({}, o)}</Text>
+        </Stack>
+      );
+    }
+    return (
+      <Stack gap="md">
+        {showWt ? <Text size="sm" weight="semibold" truncate>{activeWt!.displayName}</Text> : null}
+        <Skeleton shape="text" lines={2} label={m.timeline_skeleton_title({}, o)} />
+        <Separator />
+        <Skeleton shape="block" lines={3} label={m.timeline_skeleton_steps({}, o)} />
+      </Stack>
+    );
+  }
+
+  const pendingDecisions = snap.delegation?.pendingDecisions ?? [];
+  const recentDecisions = snap.delegation?.recentDecisions ?? [];
+  const decisionByCaseId = new Map<string, DelegationDecisionRecord>();
+  for (const d of recentDecisions) decisionByCaseId.set(d.caseId, d);
+  for (const d of pendingDecisions) decisionByCaseId.set(d.caseId, d);
+  const { pipelines, repos, hostMatchesActiveWt, targetNorm, currentPipeline, targetIsActiveWt, displayWtName, displayWtBranch, groupByProject } = resolveTimelineScope(snap, hostId, hostLabel, activeWt, selectedWorktreePath, locale);
 
   const filterControl = (items: readonly WorktreePipelineView[]) => {
     const count = items.filter(needsAttention).length;
