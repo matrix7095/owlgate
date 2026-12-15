@@ -43,3 +43,9 @@ Commit dependency updates with `pnpm-lock.yaml`. Only esbuild can run its build 
 4. **Fix Hierarchy (P13/P14)**: Fix recurring bugs at the highest feasible layer (Architecture -> Types -> Lint/CI -> Tests -> Docs), register the enforcer in `docs/rules.md`, and add a failing negative sample in `tests/meta/` or `tests/policy/l2/`.
 5. **Inline Exceptions**: Use `// owlgate-allow(<rule-id>): <reason>; expires=YYYY-MM-DD; approved-by=<github-id>`. Expired or unapproved exceptions fail CI.
 6. **Conventional Commits & Changesets**: Use Conventional Commits and run `pnpm run changeset` for user-visible changes. Keep PRs under 600 non-generated lines when possible.
+
+## Release installation checks
+
+Run `pnpm run check:install` on a clean commit after installing build dependencies. The check installs a Git archive of HEAD and the npm tarball into separate temporary prefixes. It verifies the bundled CLI, help output, plugin import graph and Skill examples without installing globally. The release PR checks generated bundle freshness separately.
+
+Keep GitHub Releases as the installation source until the registry owner verifies the public name and the first npm version. For a verified publisher, use an authorized npm publishing credential in the repository secret `NPM_TOKEN`. After registering the applicable workflow with [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/), maintainers can instead opt in using the repository variable `OWLGATE_NPM_TRUSTED=true` on a compatible npm CLI. Check both publishing paths before enabling this mode. Leave both unset to publish only to GitHub.

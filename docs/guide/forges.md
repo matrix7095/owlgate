@@ -21,9 +21,18 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 2. **Local `pre-push` Hook (`owlgate check-push --stdin`)**: Same local gate for manual `git push` from any terminal.
 3. **Required commit status (`owlgate/review`)** blocks merging on the Git host when configured as a required check. Confirm the exact head SHA and check description. An explicitly authorized skip can publish success.
 
-## Optional CI Status Check Templates
+## Optional CI status checks
 
-Use the host's native required status where available. The [CI examples](../../templates/ci/) are starting points. Before relying on a custom check, test that it rejects a missing status, an unrelated success, a stale success and a failed latest status for the same commit and context. The Jenkins example prints instructions only. The [pre-push hook](../../templates/hooks/pre-push) runs locally.
+Prefer a native [required status](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). The [CI examples](../../templates/ci/) require Node.js 24 and a trusted job definition. They read status metadata without checking out pull request code. Keep credentials outside untrusted pipelines.
+
+| Example | Source commit and API | Credential |
+| --- | --- | --- |
+| GitHub Actions | Pull request head, combined status | Built-in token with status read access |
+| Gitea Actions | Pull request head, combined status | Built-in token with repository read access |
+| GitLab CI | Merge request source SHA for merged results, commit SHA otherwise. Request the latest named status by descending ID on GitLab 17.9+. | Supply a masked read-only `OWLGATE_READ_TOKEN` in a trusted pipeline if the job token lacks API access. |
+| Jenkins | GitHub combined status. Configure trusted trigger values `REPO` (owner/repo) and `HEAD_SHA` (full source SHA). | Bind the read-only secret text credential `owlgate-status-read`. |
+
+Require the check on the same repository and commit where OwlGate publishes. If a fork or a merge queue uses a different SHA, do not assume the source status covers the merge commit. Test the provider response and permissions before relying on a template. Missing, unrelated, ambiguous or unsuccessful results must block the job. The [pre-push hook](../../templates/hooks/pre-push) runs locally.
 
 ## Multi-Worktree & Merge Queue Tips
 
