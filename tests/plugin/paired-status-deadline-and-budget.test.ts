@@ -190,6 +190,39 @@ describe("paired status payload budget, transport deadlines, and cache recovery"
       expect(tightOut[0]?.totals.blockersResolved).toBe(20);
       expect(tightOut[0]?.totals.advisories).toBe(80);
     }
+
+    const windowsShortPathUrgent: WorktreePipelineView = {
+      worktreePath: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\owlgate-forward-abc123\\repo",
+      repo: "x",
+      branch: "main",
+      updatedAt: "2026-12-15T01:00:00.000Z",
+      state: "blocked",
+      totals: { durationMs: 0, tokens: 0, findings: 500, resolved: 0, open: 500 },
+      steps: [],
+      findings: Array.from({ length: 500 }, (_, i) => ({
+        caseId: "test",
+        id: String(i),
+        severity: "major",
+        claim: "A".repeat(320),
+        file: null,
+        line: null,
+        acceptanceCriteria: null,
+        evidence: null,
+        repro: null,
+        status: "open",
+        firstRound: 1,
+        lastRound: 1,
+        dispute: null,
+        rulingReason: null,
+      })),
+    };
+    const urgentOut = compactWorktreePipelines([windowsShortPathUrgent], {
+      activeRepoRoot: "C:/Users/runneradmin/AppData/Local/Temp/owlgate-forward-abc123/repo",
+    });
+    const urgentBytes = Buffer.byteLength(JSON.stringify(urgentOut), "utf8");
+    expect(urgentBytes).toBeLessThanOrEqual(COMPACT_MAX_PIPELINES_BYTES);
+    expect(urgentBytes).toBeGreaterThan(100_000);
+    expect(urgentOut[0]?.findings).toHaveLength(500);
   });
 
   it("stops within budget on chunk slice timeout without cold-terminal cleanup or full retry", async () => {
