@@ -40,6 +40,7 @@ export interface SwitchTrack<T> {
 }
 export interface PanelCheckSeed {
   readonly leaseDrawerOpen?: boolean;
+  readonly reviewDrawerOpen?: boolean;
   readonly draftPatch?: Partial<Pick<DraftState, "arbitrateAfter" | "maxRounds" | "rotateRounds" | "rotateTokens">>;
 }
 

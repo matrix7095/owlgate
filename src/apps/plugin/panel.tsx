@@ -7,6 +7,7 @@ import { formatLocalHostLabel, m, resolveLocale } from "./i18n/index.js";
 import { CandidateEditor, CLOSED_PICKER, SourceBadgeOrReset, type RoleKey } from "./panel/candidate-editor.js";
 import { isLaneBusy, runConfigMutation, runOptimisticConfigSave, scopedCacheKey } from "./panel/config-save.js";
 import { formatRemainingLeaseMs, getLeaseTtlPresets } from "./panel/delegation.js";
+import { closeReviewDrawer, drawerHost, resetReviewDetail, ReviewDrawer, toggleReviewDrawer } from "./panel/review-drawer.js";
 import { PanelFooter } from "./panel/footer.js";
 import { formatClockTime } from "./panel/format.js";
 import { DEFAULT_BADGE_CFG, GuidanceCard, WorktreeBadgeCard } from "./panel/guidance-card.js";
@@ -72,7 +73,7 @@ export function setup(ctx: PanelContext): void {
     const previous = read(activeWorktreeAtom);
     const sameTarget = previous && previous.hostId === ev.hostId && previous.workspaceId === ev.workspaceId &&
       normalizeWorktreePath(previous.path) === normalizeWorktreePath(ev.worktreePath ?? ev.repoRoot);
-    if (!sameTarget) { invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); set(expandedStepAtom, null); }
+    if (!sameTarget) { resetReviewDetail(); invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); set(expandedStepAtom, null); }
     if (!read(followWorkspaceAtom)) { applyPassiveWorktree(ev); return; }
     void switchHost(ev.hostId, {
       manual: false, auto: true, workspaceId: ev.workspaceId ?? null, repoRoot: ev.repoRoot, worktreePath: ev.worktreePath ?? ev.repoRoot ?? null,
@@ -100,7 +101,7 @@ export function setup(ctx: PanelContext): void {
       : undefined;
     scheduleRemoteAgentRefresh(activeHostId);
   });
-  ctx.subscriptions.push(snapSub, hostSub, agentSub, statusSub, previewSub, { dispose: () => { clearAllTimers(); timerRuntime.panelVisibleAtom = null; } });
+  ctx.subscriptions.push(snapSub, hostSub, agentSub, statusSub, previewSub, { dispose: () => { closeReviewDrawer(); clearAllTimers(); timerRuntime.panelVisibleAtom = null; } });
   void initPanel();
 }
 
@@ -132,6 +133,21 @@ function PendingHostChange({ target, hostId, disabled, locale }: {
       </HRow>
     </Box>
   );
+}
+
+function setScope(next: ReturnType<typeof normalizeListScope>, reset = false) {
+  resetReviewDetail();
+  if (reset) { invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); }
+  set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview();
+}
+
+function versionAction(hostId: string, scope: ReturnType<typeof normalizeListScope>, locale: ReturnType<typeof resolveLocale>) {
+  const lo = { locale };
+  return {
+    open: drawerHost() === hostId,
+    tip: m.review_diag_tip({ scope: scope === "host" ? m.scope_host({}, lo) : scope === "project" ? m.scope_project({}, lo) : m.scope_worktree({}, lo) }, lo),
+    toggle: () => { set(leaseDrawerOpenAtom, false); void toggleReviewDrawer(hostId); },
+  };
 }
 
 export default function Panel() {
@@ -262,10 +278,8 @@ export default function Panel() {
 
   const activeWt = read(activeWorktreeAtom), selectedWtPath = read(selectedWorktreeAtom);
   const scope = normalizeListScope(read(listScopeAtom)), focus = read(focusScopeAtom);
-  const setScope = (next: typeof scope, reset = false) => {
-    if (reset) { invalidateNavigation(); set(selectedWorktreeAtom, null); set(returnScopeAtom, null); }
-    set(listScopeAtom, next); set(expandedStepAtom, null); syncEmptyWorktreePreview();
-  };
+  const canDiagnose = tab === "timeline" && hostReady && !showSaveBar;
+  const diagnosing = canDiagnose && drawerHost() === hostId && !leaseDrawerOpen;
   const activeWtSummary = activeWt
     ? { hostId: activeWt.hostId, path: activeWt.path, repoRoot: activeWt.repoRoot ?? null, displayName: activeWt.displayName, branch: activeWt.branch ?? null }
     : null;
@@ -275,6 +289,7 @@ export default function Panel() {
   });
   const handleTabChange = (nextRaw: string) => {
     const next = normalizeTab(nextRaw);
+    closeReviewDrawer();
     clearTransientReceipt();
     set(activeTab, next);
     if (timerRuntime.panelVisibleAtom) syncKeepAliveTimer(isPanelVisible());
@@ -478,7 +493,7 @@ export default function Panel() {
             activeWt={activeWtSummary} selectedWorktreePath={selectedWtPath} expandedStepKey={timelinePreview ? null : read(expandedStepAtom)}
             jumpingStepKey={read(jumpingStepKeyAtom)} reviewingCaseId={read(reviewingCaseIdAtom)} models={models} isStaleSnapshot={Boolean(timelinePreview) || isStaleSnapshot}
             hideInlineStale={Boolean(timelinePreview) || persistentNotice?.kind === "stale"}
-            suppressAccentPrimary={hasAnyAccentPrimary}
+            suppressAccentPrimary={hasAnyAccentPrimary || diagnosing}
             lastSuccessClock={lastTimelineSync ? formatClockTime(lastTimelineSync, locale) : null}
             emptyPreview={emptyPreviewState.key === previewKey ? emptyPreviewState.preview : null}
             locale={locale} localePref={localePref}
@@ -502,7 +517,11 @@ export default function Panel() {
           />
         )}
       </Box>
+      {diagnosing && snap ? <ReviewDrawer snap={snap} scope={scope} hostLabel={hostLabel} activeWt={activeWtSummary}
+        selected={selectedWtPath} locale={locale} primary={!hasAnyAccentPrimary}
+        onCopy={(text) => copyTextWithNotice(text, m.review_diag_copied({}, lo), locale)} /> : null}
       <PanelFooter
+        diagnostics={canDiagnose ? versionAction(hostId, scope, locale) : null}
         snap={snap} hostReady={hostReady} locale={locale} isBusy={isBusy} pendingAction={pending}
         cliIsOutdated={cliIsOutdated} cliActionLocked={cliActionLocked} targetCliVersion={targetCliVersion}
         effectivePresence={effectivePresence} activeLease={activeLease} repoPath={repoPath}
@@ -516,7 +535,7 @@ export default function Panel() {
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}
-        onToggleLeaseDrawer={() => { const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
+        onToggleLeaseDrawer={() => { closeReviewDrawer(); const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}
         onSelectLeasePreset={(id) => set(leaseTtlPresetAtom, id)}
         onSelectLeaseScope={(sc) => set(leaseScopeAtom, sc)}

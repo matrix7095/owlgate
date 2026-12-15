@@ -339,7 +339,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Text[muted truncate] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
@@ -544,7 +545,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Text[muted truncate] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
@@ -646,7 +648,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Button[tone="neutral" variant="ghost"] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"
@@ -801,7 +804,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Button[tone="neutral" variant="ghost"] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
@@ -949,7 +953,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Button[tone="neutral" variant="ghost"] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "托管"
@@ -1014,7 +1019,8 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
     Row
       Box
         Row
-          Text[muted truncate] "v1.10.5"
+          Row
+            Button[tone="neutral" variant="ghost"] "v1.10.5"
       Box
         Row
           Button[tone="neutral" variant="outline"] "Delegate"

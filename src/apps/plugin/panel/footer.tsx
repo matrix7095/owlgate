@@ -28,6 +28,7 @@ export function PanelFooter(p: {
   readonly draftOk: boolean;
   readonly draftReason: string | null;
   readonly hasTopAccentPrimary: boolean;
+  readonly diagnostics: { readonly toggle: () => void; readonly tip: string; readonly open: boolean } | null;
   readonly onSaveConfig: () => void;
   readonly onDiscardConfig: () => void;
   readonly onInstallCli: () => void;
@@ -53,6 +54,13 @@ export function PanelFooter(p: {
   const drawerActive = hostReady && leaseDrawerOpen && !allDelegationDisabled;
   const restingOwnsAccent = hostReady && effectivePresence === "resting" && !showSaveBar && !drawerActive;
   const upgradeOwnsAccent = !showSaveBar && !drawerActive && !restingOwnsAccent && !hasTopAccentPrimary;
+
+  const pluginLabel = snap?.pluginVersion ? `v${snap.pluginVersion}` : "—";
+  const details = snap?.cliVersion && snap.cliVersion !== snap.pluginVersion
+    ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo) : null;
+  const version = p.diagnostics && snap?.pluginVersion
+    ? <Btn tip={details ? `${p.diagnostics.tip} · ${details}` : p.diagnostics.tip} tone={p.diagnostics.open ? "accent" : "neutral"} onPress={p.diagnostics.toggle}>{pluginLabel}</Btn>
+    : <Muted truncate>{pluginLabel}</Muted>;
 
   return (
     <Box direction="column" gap="xs" shrink={false}>
@@ -122,10 +130,11 @@ export function PanelFooter(p: {
         <Grow>
           <HRow>
             {snap?.cliMissing ? (
-              <Muted truncate>{`v${snap.pluginVersion}`}</Muted>
+              version
             ) : cliIsOutdated ? (
               <HRow>
-                <Muted truncate>{snap?.cliVersion ? `v${snap.pluginVersion} · CLI ${snap.cliVersion}` : snap?.pluginVersion ? `v${snap.pluginVersion}` : "—"}</Muted>
+                {version}
+                {snap?.cliVersion ? <Muted truncate>{`CLI ${snap.cliVersion}`}</Muted> : null}
                 <Btn
                   v={upgradeOwnsAccent ? "solid" : "outline"}
                   {...(upgradeOwnsAccent ? { tone: "accent" as const } : {})}
@@ -139,7 +148,8 @@ export function PanelFooter(p: {
               </HRow>
             ) : snap?.pluginUpdate?.updateAvailable && !snap.pluginUpdate.isDevInstall ? (
               <HRow>
-                <Muted truncate>{`v${snap.pluginVersion} → v${snap.pluginUpdate.latestVersion}`}</Muted>
+                {version}
+                <Muted truncate>{`v${snap.pluginUpdate.latestVersion}`}</Muted>
                 <Btn
                   v="outline"
                   icon="upload"
@@ -151,13 +161,10 @@ export function PanelFooter(p: {
                 </Btn>
               </HRow>
             ) : (
-              <Muted truncate>
-                {snap?.cliVersion && snap.cliVersion === snap.pluginVersion
-                  ? `v${snap.pluginVersion}`
-                  : snap?.cliVersion
-                    ? m.system_footer_plugin_cli({ plugin: snap.pluginVersion, cli: snap.cliVersion }, lo)
-                    : snap?.pluginVersion ? `v${snap.pluginVersion}` : "—"}
-              </Muted>
+              details && !p.diagnostics ? <Muted truncate>{details}</Muted> : <HRow>
+                {version}
+                {details ? <Muted truncate>{`CLI ${snap?.cliVersion}`}</Muted> : null}
+              </HRow>
             )}
           </HRow>
         </Grow>
