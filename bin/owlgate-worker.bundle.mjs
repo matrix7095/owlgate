@@ -9798,7 +9798,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.5.6", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.5.7", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();

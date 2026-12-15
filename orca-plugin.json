@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "4.5.6",
+  "version": "4.5.7",
   "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca. Route reviews across Codex, Claude Code and Antigravity.",
   "author": {
     "name": "matrix7095",

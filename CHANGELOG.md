@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.5.7
+
+### Patch Changes
+
+- 7e806c6: Include bilingual guides, examples and their illustrations in npm installs. Link to the documentation site and issue tracker from the package.
+
 ## 4.5.6
 
 ### Patch Changes
