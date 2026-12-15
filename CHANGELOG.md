@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.5.8
+
+### Patch Changes
+
+- df5024d: For oversized full reviews, ask reviewers to read the relevant lines of affected functions, callers and tests first, expanding to full files when needed.
+
 ## 4.5.7
 
 ### Patch Changes
