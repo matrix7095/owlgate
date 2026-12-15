@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.5.4
+
+### Patch Changes
+
+- 3f2d10b: Refresh the OwlGate plugin icon, sidebar mark and cover. Add bilingual walkthroughs of code review and overnight decisions for Orca agents.
+
 ## 4.5.3
 
 ### Patch Changes

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "owlgate",
   "name": "OwlGate",
-  "version": "4.5.3",
+  "version": "4.5.4",
   "description": "Code review and bounded decision support for coding agents in Orca.",
   "author": {
     "name": "matrix7095",
