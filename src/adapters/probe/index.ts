@@ -2,11 +2,16 @@ import { execFile, execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { parseAvailabilityScriptOutput, type DelegationScriptProbeResult } from "../../kernel/delegation.js";
+import type { DelegationQuietWindow } from "../../contracts/index.js";
+import {
+  isWithinQuietWindow, parseAvailabilityScriptOutput, parseClockMinutes,
+  type DelegationScriptProbeResult,
+} from "../../kernel/delegation.js";
 import { resolveGlobalPolicyPath } from "../fs/policy.js";
 
 const DEFAULT_TIMEOUT_MS = 2_000;
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const MAX_PROBE_CACHE_ENTRIES = 64;
 
 interface CachedProbe {
   readonly fetchedAtMs: number;
@@ -56,19 +61,56 @@ function resolveProbeCommand(resolved: string): [string, string[]] {
         : [resolved, []];
 }
 
-function buildProbeEnv(opts: { readonly nowMs: number; readonly tz: string; readonly repo: string; readonly env?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
-  return {
+function setProbeCache(key: string, entry: CachedProbe): void {
+  if (!probeCache.has(key) && probeCache.size >= MAX_PROBE_CACHE_ENTRIES) {
+    const oldest = probeCache.keys().next().value;
+    if (oldest !== undefined) probeCache.delete(oldest);
+  }
+  probeCache.set(key, entry);
+}
+
+function normalizeProbeQuietWindow(
+  raw: DelegationQuietWindow | null | undefined,
+  fallbackTz: string,
+): DelegationQuietWindow | null {
+  if (!raw) return null;
+  const start = raw.start.trim(), end = raw.end.trim();
+  const s = parseClockMinutes(start), e = parseClockMinutes(end);
+  if (s === null || e === null || s === e) return null;
+  return { start, end, timezone: raw.timezone.trim() || fallbackTz };
+}
+
+function buildProbeEnv(opts: {
+  readonly nowMs: number;
+  readonly tz: string;
+  readonly repo: string;
+  readonly quietWindow: DelegationQuietWindow | null;
+  readonly inQuietWindow: boolean | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = {
     ...(opts.env ?? process.env),
     OWLGATE_NOW_ISO: new Date(opts.nowMs).toISOString(),
     OWLGATE_TIMEZONE: opts.tz,
     ...(opts.repo ? { OWLGATE_REPO: opts.repo } : {}),
   };
+  if (opts.quietWindow && opts.inQuietWindow !== null) {
+    next["OWLGATE_QUIET_START"] = opts.quietWindow.start;
+    next["OWLGATE_QUIET_END"] = opts.quietWindow.end;
+    next["OWLGATE_IN_QUIET_WINDOW"] = opts.inQuietWindow ? "1" : "0";
+  } else {
+    delete next["OWLGATE_QUIET_START"];
+    delete next["OWLGATE_QUIET_END"];
+    delete next["OWLGATE_IN_QUIET_WINDOW"];
+  }
+  return next;
 }
 
 export interface RunDelegationScriptOptions {
   readonly script: string;
   readonly nowMs?: number;
   readonly timezone?: string | null;
+  readonly quietWindow?: DelegationQuietWindow | null;
   readonly repo?: string | null;
   readonly timeoutMs?: number;
   readonly cacheTtlMs?: number;
@@ -97,9 +139,14 @@ function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   const timeoutMs = Math.max(200, Math.min(5_000, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
   const cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
   const resolved = resolveProbeScriptPath(opts.script, opts.env);
-  const tz = opts.timezone?.trim() || "UTC";
+  const tz = opts.timezone?.trim() || opts.quietWindow?.timezone?.trim() || "UTC";
   const repo = opts.repo?.trim() || "";
-  const cacheKey = `${resolved}::${tz}::${repo}`;
+  const quietWindow = normalizeProbeQuietWindow(opts.quietWindow, tz);
+  const inQuietWindow = quietWindow ? isWithinQuietWindow(nowMs, quietWindow) : null;
+  const qwSig = quietWindow
+    ? `${quietWindow.start}-${quietWindow.end}@${quietWindow.timezone}:${inQuietWindow ? "1" : "0"}`
+    : "none";
+  const cacheKey = `${resolved}::${tz}::${repo}::${qwSig}`;
   const fileSig = readProbeFileSignature(resolved);
   if (!opts.bypassCache && cacheTtlMs > 0) {
     const hit = probeCache.get(cacheKey);
@@ -109,11 +156,11 @@ function prepareProbe(opts: RunDelegationScriptOptions): PreparedProbe {
   }
   if (fileSig === null) {
     const res: DelegationScriptProbeResult = { ok: false, error: `Script not found: ${resolved}`, durationMs: 0 };
-    if (cacheTtlMs > 0) probeCache.set(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res });
+    if (cacheTtlMs > 0) setProbeCache(cacheKey, { fetchedAtMs: nowMs, fileSig: null, result: res });
     return { hit: res };
   }
   const [cmd, args] = resolveProbeCommand(resolved);
-  const childEnv = buildProbeEnv({ nowMs, tz, repo, ...(opts.env ? { env: opts.env } : {}) });
+  const childEnv = buildProbeEnv({ nowMs, tz, repo, quietWindow, inQuietWindow, ...(opts.env ? { env: opts.env } : {}) });
   return { hit: null, nowMs, timeoutMs, cacheTtlMs, cacheKey, fileSig, cmd, args, childEnv };
 }
 
@@ -121,7 +168,7 @@ function finalizeProbeResult(
   prep: Exclude<PreparedProbe, { readonly hit: DelegationScriptProbeResult }>,
   result: DelegationScriptProbeResult,
 ): DelegationScriptProbeResult {
-  if (prep.cacheTtlMs > 0) probeCache.set(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result });
+  if (prep.cacheTtlMs > 0) setProbeCache(prep.cacheKey, { fetchedAtMs: prep.nowMs, fileSig: prep.fileSig, result });
   return result;
 }
 

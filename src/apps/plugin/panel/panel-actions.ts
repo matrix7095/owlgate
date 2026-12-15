@@ -6,7 +6,8 @@ import type {
   WorktreeBadgeConfig, WorktreeBadgeStyle,
 } from "../v1-panel-service.js";
 import { scopedCacheKey, type ConfigSaveContext } from "./config-save.js";
-import type { DelegationScriptDemo, LeaseTtlPreset } from "./delegation.js";
+import { parseQuietWindowText, type DelegationScriptDemo, type LeaseTtlPreset } from "./delegation.js";
+import { IDLE_SCRIPT_TEST } from "./delegation-section.js";
 import { DEFAULT_BADGE_CFG } from "./guidance-card.js";
 import { loadDiagnostics, loadScopedPolicy, refreshSnapshot } from "./panel-loaders.js";
 import { applySnapshot } from "./panel-snapshot.js";
@@ -163,14 +164,21 @@ export async function pingActiveHost(locale: SupportedLocale): Promise<void> {
 export async function testDelegationScript(locale: SupportedLocale): Promise<void> {
   const lo = { locale }, actionHost = curHost(), curDel = read(draftAtom).delegation, scriptPath = curDel.script.trim();
   if (!scriptPath) return;
+  const tz = curDel.timezone.trim() || "Asia/Shanghai";
+  const parsedQw = parseQuietWindowText(curDel.quietWindowText, curDel.timezone, locale);
+  const startedQuietText = curDel.quietWindowText, startedTz = curDel.timezone;
+  const matchesStartedDraft = () => {
+    const latest = read(draftAtom).delegation;
+    return curHost() === actionHost && latest.script.trim() === scriptPath && latest.quietWindowText === startedQuietText && latest.timezone === startedTz;
+  };
   set(scriptTestStateAtom, { testing: true, script: scriptPath, ok: null });
   try {
     const res = await plugin.request<V1DelegationTestScriptResponse>(
       "v1.delegation.testScript",
-      { hostId: actionHost, script: scriptPath, timezone: curDel.timezone.trim() || "Asia/Shanghai", locale },
+      { hostId: actionHost, script: scriptPath, timezone: tz, ...(parsedQw.ok ? { quietWindow: parsedQw.value } : {}), locale },
       { timeoutMs: 10_000 },
     );
-    if (curHost() !== actionHost) return;
+    if (!matchesStartedDraft()) return;
     if (res?.ok) {
       set(scriptTestStateAtom, {
         testing: false, script: scriptPath, ok: true,
@@ -178,7 +186,7 @@ export async function testDelegationScript(locale: SupportedLocale): Promise<voi
       });
     } else set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: res?.error ?? m.delegation_script_test_failed({}, lo) });
   } catch (err) {
-    if (curHost() === actionHost) set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: errMsg(err, m.delegation_script_test_failed({}, lo)) });
+    if (matchesStartedDraft()) set(scriptTestStateAtom, { testing: false, script: scriptPath, ok: false, error: errMsg(err, m.delegation_script_test_failed({}, lo)) });
   }
 }
 
@@ -364,5 +372,6 @@ export function makeConfigSaveCtx(scopeKey: string, locale: SupportedLocale): Co
     invalidateHostRepoScopedCache,
     clearGlobalScopedCache: (h) => deleteRecordKey(scopedPolicyCacheAtom, scopedCacheKey(h, GLOBAL_SCOPE)),
     loadScopedPolicy: (sc, o) => { void loadScopedPolicy(sc, o); },
+    clearScriptTest: () => set(scriptTestStateAtom, IDLE_SCRIPT_TEST),
   };
 }

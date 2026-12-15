@@ -7,6 +7,7 @@ import { formatLocalHostLabel, m, resolveLocale } from "./i18n/index.js";
 import { CandidateEditor, CLOSED_PICKER, SourceBadgeOrReset, type RoleKey } from "./panel/candidate-editor.js";
 import { isLaneBusy, runConfigMutation, runOptimisticConfigSave, scopedCacheKey } from "./panel/config-save.js";
 import { formatRemainingLeaseMs, getLeaseTtlPresets } from "./panel/delegation.js";
+import { IDLE_SCRIPT_TEST } from "./panel/delegation-section.js";
 import { closeReviewDrawer, drawerHost, resetReviewDetail, ReviewDrawer, toggleReviewDrawer } from "./panel/review-drawer.js";
 import { PanelFooter } from "./panel/footer.js";
 import { formatClockTime } from "./panel/format.js";
@@ -531,7 +532,7 @@ export default function Panel() {
         showSaveBar={showSaveBar} canSave={canSave} draftOk={draftCheck.ok} draftReason={draftCheck.ok ? null : draftCheck.reason}
         hasTopAccentPrimary={Boolean(persistentNotice?.hasAccentPrimary)}
         onSaveConfig={() => { set(pendingHostAtom, null); if (!scopeLoading && activePol && draftCheck.ok && draftCheck.hasChanges) runOptimisticConfigSave(saveCtx, draftCheck.patch, activePol, m.notice_saved({}, lo)); }}
-        onDiscardConfig={() => { set(pendingHostAtom, null); const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(pickerAtom, { ...read(pickerAtom), open: null }); }}
+        onDiscardConfig={() => { set(pendingHostAtom, null); const resetPol = livePol ?? activePol; if (resetPol) syncDraftFromPolicy(resetPol, scopeKey, hostId); set(scriptTestStateAtom, IDLE_SCRIPT_TEST); set(pickerAtom, { ...read(pickerAtom), open: null }); }}
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}

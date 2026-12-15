@@ -2,7 +2,7 @@ import type { CliOutput, OwlGatePolicy } from "../../../contracts/index.js";
 import { loadPolicy } from "../../../adapters/fs/policy.js";
 import { runDelegationScriptProbe } from "../../../adapters/probe/index.js";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { DEFAULT_DELEGATION_TIMEZONE, resolveDelegationConfig } from "../../../kernel/delegation.js";
+import { DEFAULT_DELEGATION_TIMEZONE, parseQuietWindowRange, resolveDelegationConfig } from "../../../kernel/delegation.js";
 import { executeDecideReview } from "../../shared/delegation-ops.js";
 import {
   DEFAULT_EMPTY_POLICY, grantBoundedDelegationLease, returnOnlineDelegation,
@@ -55,9 +55,27 @@ export async function handleV1Presence(
       return errorOutput("presence", "NO_SCRIPT_CONFIGURED", "No delegation.script configured (pass `--script <path>` or set `delegation.script` in global policy).", 2, "owlgate config show");
     }
     const timezoneFlag = stringFlag(args.flags, "timezone")?.trim();
+    const effectiveTz = timezoneFlag || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE;
+    let effectiveQuietWindow = cfg.quiet_window;
+    if (args.flags.has("quiet-window")) {
+      const rawQw = stringFlag(args.flags, "quiet-window")?.trim() ?? "";
+      if (!rawQw) {
+        return errorOutput("presence", "INVALID_QUIET_WINDOW", "Expected a quiet window value (HH:MM-HH:MM or none) after --quiet-window.", 2, "owlgate presence test-script --help");
+      }
+      if (/^(none|off)$/i.test(rawQw)) {
+        effectiveQuietWindow = null;
+      } else {
+        const parsedRange = parseQuietWindowRange(rawQw);
+        if (!parsedRange) {
+          return errorOutput("presence", "INVALID_QUIET_WINDOW", `Invalid --quiet-window "${rawQw}" (expected HH:MM-HH:MM with distinct start/end, or none).`, 2, "owlgate presence test-script --help");
+        }
+        effectiveQuietWindow = { ...parsedRange, timezone: effectiveTz };
+      }
+    }
     const probe = await runDelegationScriptProbe({
       script: scriptPath,
-      timezone: timezoneFlag || cfg.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE,
+      timezone: effectiveTz,
+      quietWindow: effectiveQuietWindow,
       repo,
       bypassCache: true,
       ...(ctx.env ? { env: ctx.env } : {}),

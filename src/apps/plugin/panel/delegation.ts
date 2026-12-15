@@ -272,6 +272,11 @@ export function formatDelegationSectionSummary(
 }
 
 export const formatRemainingLeaseMs = formatCompactRemainingMs;
+export {
+  resolveDelegationSaveNotice,
+  resolveQuietWindowOverrideHint,
+  type QuietWindowOverrideHint,
+} from "./delegation-hints.js";
 
 export interface CompensationSummaryView {
   readonly kind: string;

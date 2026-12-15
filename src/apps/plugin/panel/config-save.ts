@@ -8,6 +8,7 @@ import {
 import type {
   PolicySavePatch, PolicySummaryView, V1ActionResult, V1PanelSnapshot,
 } from "../v1-panel-service.js";
+import { resolveDelegationSaveNotice } from "./delegation.js";
 import {
   applyPatchOptimistically, buildDraftFromPolicy, canonicalizeScopeKey,
   expectHash, expectRepoPath, GLOBAL_SCOPE, rebaseDirtyDraftOntoPolicy,
@@ -76,6 +77,7 @@ export interface ConfigSaveContext {
   readonly invalidateHostRepoScopedCache: (hostId: string, exceptScopeKey?: string) => void;
   readonly clearGlobalScopedCache: (hostId: string) => void;
   readonly loadScopedPolicy: (scopeKey: string, opts: { readonly silent?: boolean; readonly preserveDirty?: boolean; readonly skipCache?: boolean }) => void;
+  readonly clearScriptTest?: () => void;
 }
 
 const extractPolicyFromRes = (res: V1ActionResult | null | undefined, actionScope: string, exactRepoMatch: boolean) => {
@@ -288,8 +290,15 @@ export function runOptimisticConfigSave(
       } else if (!sameScope && actionIsGlobal && ctx.isSettingsTabActive() && curScopeNow !== GLOBAL_SCOPE) {
         ctx.loadScopedPolicy(curScopeNow, { silent: true, preserveDirty: true, skipCache: true });
       }
-      if (ordinaryFails.length === 0) ctx.setNotice({ tone: "success", text: lastConfirmed.message ?? lastConfirmed.fallbackOk });
-      else {
+      if (confirmed.some((e) => Boolean(e.patch.delegation))) ctx.clearScriptTest?.();
+      if (ordinaryFails.length === 0) {
+        ctx.setNotice(resolveDelegationSaveNotice({
+          confirmedPatches: confirmed.map((e) => e.patch),
+          snapshot: lastConfirmed.snapshot,
+          fallbackMessage: lastConfirmed.message ?? lastConfirmed.fallbackOk,
+          locale: ctx.locale,
+        }));
+      } else {
         const failedSummary = [...new Set(ordinaryFails.map((e) => e.error ?? m.common_operation_failed({}, lo)))].join("; ");
         ctx.setNotice({ tone: "danger", text: recovered ? m.notice_partial_save_failed({ detail: failedSummary }, lo) : failedSummary });
       }

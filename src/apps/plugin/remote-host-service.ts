@@ -706,11 +706,17 @@ export async function testRemoteDelegationScript(
   script: string | null | undefined,
   ops: RemoteHostOps = {},
   timezone?: string | null,
+  quietWindow?: { readonly start: string; readonly end: string; readonly timezone?: string } | null,
 ): Promise<V1DelegationTestScriptResponse> {
   const args = [
     "presence", "test-script",
     ...(script?.trim() ? ["--script", script.trim()] : []),
     ...(timezone?.trim() ? ["--timezone", timezone.trim()] : []),
+    ...(quietWindow === null
+      ? ["--quiet-window", "none"]
+      : quietWindow?.start?.trim() && quietWindow?.end?.trim()
+        ? ["--quiet-window", `${quietWindow.start.trim()}-${quietWindow.end.trim()}`]
+        : []),
   ];
   const res = await defaultRunRemote(ops)(envName, args);
   const d = res.output?.data;

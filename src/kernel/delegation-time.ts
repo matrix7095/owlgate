@@ -77,6 +77,17 @@ export function parseDurationMs(spec: string): number | null {
 
 export const isValidIanaTimezone = (timezone: string): boolean => getCachedClockFormatter(timezone) !== null;
 export const parseClockMinutes = (hhmm: string): number | null => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim()); return m ? Number.parseInt(m[1]!, 10) * 60 + Number.parseInt(m[2]!, 10) : null; };
+const QUIET_WINDOW_RANGE_RE = /^(\d{1,2}):(\d{2})\s*[-–—~]\s*(\d{1,2}):(\d{2})$/;
+export function parseQuietWindowRange(raw: string): { readonly start: string; readonly end: string } | null {
+  const m = QUIET_WINDOW_RANGE_RE.exec(raw.trim());
+  if (!m) return null;
+  const sh = Number.parseInt(m[1]!, 10), sm = Number.parseInt(m[2]!, 10);
+  const eh = Number.parseInt(m[3]!, 10), em = Number.parseInt(m[4]!, 10);
+  if (sh < 0 || sh > 23 || eh < 0 || eh > 23 || sm < 0 || sm > 59 || em < 0 || em > 59) return null;
+  const start = `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")}`;
+  const end = `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")}`;
+  return start === end ? null : { start, end };
+}
 export const getMinutesInTimezone = (nowMs: number, timezone: string): number => formatMinutesWith(getCachedClockFormatter(timezone) ?? getCachedClockFormatter("UTC")!, nowMs);
 
 export function isWithinQuietWindow(nowMs: number, window: DelegationQuietWindow | null | undefined): boolean {

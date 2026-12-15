@@ -4,6 +4,7 @@ import type { DelegationSnapshotView } from "../v1-panel-service.js";
 import {
   buildDelegationTimezoneOptions, CUSTOM_TIMEZONE_OPTION, DEFAULT_DELEGATION_TIMEZONE,
   detectSystemTimezone, formatDelegationSectionSummary, getDelegationScriptDemos,
+  resolveQuietWindowOverrideHint,
   type DelegationDraftState, type DelegationScriptDemo, type DelegationScriptDemoId,
 } from "./delegation.js";
 import type { DraftState } from "./policy-draft.js";
@@ -24,6 +25,7 @@ export function DelegationSection(p: {
   readonly delegationDraft: DelegationDraftState;
   readonly snapDelegation: DelegationSnapshotView | null | undefined;
   readonly savedScript?: string | null;
+  readonly paused?: boolean;
   readonly isGlobalScope: boolean;
   readonly locked: boolean;
   readonly fieldErrors: Readonly<Record<string, string>>;
@@ -45,7 +47,7 @@ export function DelegationSection(p: {
   readonly onCopyText: (text: string, okText: string) => void;
 }) {
   const {
-    delegationDraft, snapDelegation, savedScript, isGlobalScope, locked, fieldErrors, scriptTest,
+    delegationDraft, snapDelegation, savedScript, paused, isGlobalScope, locked, fieldErrors, scriptTest,
     customTzMode, demoOpen, demoId, locale, renderSourceBadgeOrReset,
     readLatestDelegation, readScriptTest, patchDraft, onSetCustomTzMode,
     onSetScriptTest, onSetDemoOpen, onSetDemoId, onTestDelegationScript,
@@ -90,6 +92,16 @@ export function DelegationSection(p: {
   const selectedTzValue = customTzMode ? CUSTOM_TIMEZONE_OPTION : (delegationDraft.timezone.trim() || DEFAULT_DELEGATION_TIMEZONE);
   const scriptDemos = getDelegationScriptDemos(locale);
   const activeDemo = scriptDemos.find((d) => d.id === demoId) ?? scriptDemos[0]!;
+  const qwOverrideHint = isGlobalScope
+    ? resolveQuietWindowOverrideHint({
+      draft: delegationDraft,
+      snapDelegation,
+      ...(savedScript !== undefined ? { savedScript } : {}),
+      scriptTest,
+      ...(paused !== undefined ? { paused } : {}),
+      locale,
+    })
+    : null;
 
   return (
     <Collapsible
@@ -109,7 +121,10 @@ export function DelegationSection(p: {
                   placeholder="23:00-08:30"
                   {...(quietErr ? { invalid: true } : {})}
                   disabled={locked}
-                  onChange={(v: string) => patchDraft({ delegation: { ...readLatestDelegation(), quietWindowText: v } })}
+                  onChange={(v: string) => {
+                    patchDraft({ delegation: { ...readLatestDelegation(), quietWindowText: v } });
+                    if (readScriptTest().script) onSetScriptTest(IDLE_SCRIPT_TEST);
+                  }}
                 />
               </Field>
             </Box>
@@ -128,6 +143,7 @@ export function DelegationSection(p: {
                     }
                     onSetCustomTzMode(false);
                     patchDraft({ delegation: { ...readLatestDelegation(), timezone: val } });
+                    if (readScriptTest().script) onSetScriptTest(IDLE_SCRIPT_TEST);
                   }}
                 />
               </Field>
@@ -142,9 +158,17 @@ export function DelegationSection(p: {
                 placeholder={m.delegation_custom_tz_placeholder({}, lo)}
                 {...(tzErr ? { invalid: true } : {})}
                 disabled={locked}
-                onChange={(v: string) => patchDraft({ delegation: { ...readLatestDelegation(), timezone: v } })}
+                onChange={(v: string) => {
+                  patchDraft({ delegation: { ...readLatestDelegation(), timezone: v } });
+                  if (readScriptTest().script) onSetScriptTest(IDLE_SCRIPT_TEST);
+                }}
               />
             </Field>
+          ) : null}
+          {qwOverrideHint ? (
+            <Text size="xs" {...(qwOverrideHint.tone === "warning" ? { tone: "warning" as const } : { muted: true })}>
+              {qwOverrideHint.text}
+            </Text>
           ) : null}
           <Stack gap="xs">
             <Field label={m.delegation_custom_script_label({}, lo)}>

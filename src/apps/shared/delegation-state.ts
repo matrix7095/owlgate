@@ -186,6 +186,7 @@ export function syncAndResolveDelegationSync(input: {
       script: ctx.cfg.script,
       nowMs: ctx.nowMs,
       timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+      quietWindow: ctx.cfg.quiet_window,
       repo: input.repo ?? null,
       ...(input.bypassScriptCache ? { bypassCache: true } : {}),
       ...(input.env ? { env: input.env } : {}),
@@ -210,6 +211,7 @@ export async function syncAndResolveDelegation(input: {
       script: ctx.cfg.script,
       nowMs: ctx.nowMs,
       timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+      quietWindow: ctx.cfg.quiet_window,
       repo: input.repo ?? null,
       bypassCache: input.bypassScriptCache === true,
       ...(input.env ? { env: input.env } : {}),
@@ -336,6 +338,7 @@ export async function returnOnlineDelegation(input: {
         script: cfg.script,
         nowMs,
         timezone: cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
+        quietWindow: cfg.quiet_window,
         repo: input.repo ?? null,
         ...(input.env ? { env: input.env } : {}),
       })
