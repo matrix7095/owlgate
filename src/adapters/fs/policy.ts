@@ -336,9 +336,28 @@ export function mergeL2RuleSetsMonotonic(baseline: L2RuleSet, extra: L2RuleSet):
     }
     return out;
   };
+  const pathKey = (r: L2RuleSet["path_globs"][number]) => `${r.id}\0${r.pattern}`;
+  const freezePath = (r: L2RuleSet["path_globs"][number]) => Object.freeze({ ...r, ...(r.exclude ? { exclude: Object.freeze([...r.exclude]) } : {}) });
+  const mergedPaths = baseline.path_globs.map(freezePath);
+  const indexByKey = new Map<string, number>(mergedPaths.map((r, i) => [pathKey(r), i]));
+  for (const item of extra.path_globs) {
+    const k = pathKey(item);
+    const existingIdx = indexByKey.get(k);
+    if (existingIdx === undefined) {
+      indexByKey.set(k, mergedPaths.length);
+      mergedPaths.push(freezePath(item));
+      continue;
+    }
+    // Monotonic merge: never weaken review_mode ("block" -> "warn") or widen baseline exclude;
+    // allow repo overlays to tighten a baseline "warn" rule up to "block".
+    const cur = mergedPaths[existingIdx]!;
+    if ((cur.review_mode ?? "block") === "warn" && (item.review_mode ?? "block") === "block") {
+      mergedPaths[existingIdx] = freezePath({ ...cur, review_mode: "block" });
+    }
+  }
   return {
     version: 1,
-    path_globs: dedupe(baseline.path_globs, extra.path_globs, (r) => `${r.id}\0${r.pattern}`),
+    path_globs: mergedPaths,
     command_patterns: dedupe(baseline.command_patterns, extra.command_patterns, (r) => `${r.id}\0${r.regex}`),
     change_types: dedupe(baseline.change_types, extra.change_types, (r) => `${r.id}\0${r.type}`),
   };

@@ -134,7 +134,7 @@ export function computeReportPlanCoverage(input: {
     if (c.status === "skipped") skipDetails.push({ caseId: c.caseId, branch: c.branch, reason: last?.reason ?? "User skipped" });
     const result = parseRoundResultJson(last?.result);
     const retained = last?.endedAt && ((c.status === "skipped" && result?.["skipped"] === true) ||
-      (c.status === "human" && last.result === null && !last.agent));
+      (c.status === "human" && (last.result === null || result?.["result"] === "ESCALATE_HUMAN") && !last.agent));
     const evidence = retained ? priorVerdicts.get(c.caseId) :
       last?.endedAt && (result?.["verdict"] === "PASS" || result?.["verdict"] === "BLOCK") ? last : null;
     const startedAt = evidence ? Date.parse(evidence.startedAt) : NaN;

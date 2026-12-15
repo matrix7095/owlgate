@@ -855,10 +855,10 @@ describe("worktree badge kernel & lease lifecycle", () => {
       execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
       execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
       execFileSync("git", ["checkout", "-b", "feat/l2-and-plan"], { cwd: repoDir, stdio: "ignore" });
-      mkdirSync(join(repoDir, "auth"), { recursive: true });
-      writeFileSync(join(repoDir, "auth", "login.ts"), "export const login = () => true;\n", "utf8");
+      mkdirSync(join(repoDir, "config"), { recursive: true });
+      writeFileSync(join(repoDir, "config", ".env.production"), "SECRET_KEY=topsecret\n", "utf8");
       execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
-      execFileSync("git", ["commit", "-m", "feat: touch auth L2 path"], { cwd: repoDir, stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "feat: touch hard-blocking L2 secret path"], { cwd: repoDir, stdio: "ignore" });
 
       const forge: ForgePort = {
         kind: "github",
