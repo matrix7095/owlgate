@@ -32,7 +32,14 @@ OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。�
 
 **已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
 
-**首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
+**首次安装。** 从 [npm 安装 OwlGate CLI](https://www.npmjs.com/package/owlgate)，再核对安装版本。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
+
+```sh
+npm install -g owlgate
+owlgate version
+```
+
+如果想固定版本，可以改用 [GitHub 发布包](https://github.com/matrix7095/owlgate/releases/latest)。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。
 
 ```sh
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.6.tar.gz
@@ -61,7 +68,7 @@ owlgate why HEAD
 
 > 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。
 
-开发 OwlGate 本身时，遵循 [AGENTS.md](./AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](./docs/protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
+开发 OwlGate 本身时，遵循 [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](./docs/protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
 
 ## 方案审核
 

@@ -15,6 +15,8 @@ Read [principles.md](./principles.md) for execution boundaries. Respect the targ
 
 Start with `owlgate version` and `owlgate policy test --explain --json` when inspecting an existing setup. Stop after the preview if the user only asked what would happen. A preview neither dispatches Reviewer nor publishes a status.
 
+If the CLI is missing, check for Node.js 24 or later. With the owner's approval, install the public package with `npm install -g owlgate` and verify `owlgate version`. Installation does not initialize a repository or enable delegation.
+
 | Situation | Command | What to do with the result |
 | --- | --- | --- |
 | Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. Plan approval applies only to the plan. |

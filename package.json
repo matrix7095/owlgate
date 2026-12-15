@@ -17,6 +17,14 @@
   ],
   "type": "module",
   "license": "MIT",
+  "homepage": "https://matrix7095.github.io/owlgate/",
+  "bugs": {
+    "url": "https://github.com/matrix7095/owlgate/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/matrix7095/owlgate.git"
@@ -40,6 +48,15 @@
     "templates/",
     "prompts/",
     "skills/",
+    "docs/guide/*.md",
+    "docs/design/*.md",
+    "docs/adr/*.md",
+    "docs/*.md",
+    "docs/media/*.png",
+    "docs/media/*.gif",
+    "ARCHITECTURE.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
     "orca-plugin.json",
     "README.md",
     "README.zh-CN.md",

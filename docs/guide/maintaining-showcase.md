@@ -15,7 +15,7 @@ An Orca scheduled automation runs daily at `04:30` (`Asia/Shanghai`) with a zero
 
 The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.md` records the version last synced. `pnpm run docs:check` checks that this watermark exists and is valid SemVer, and never requires it to equal `package.json` `version` so rolling `Version Packages` PRs stay green.
 
-The release script updates exactly one GitHub tarball installation command per README from `package.json`. Keep that command on its own line. The showcase watermark records the last content review independently. Verify the published tag and run `owlgate version` from a temporary installation after release.
+Keep `npm install -g owlgate` as the first installation option. The release script updates exactly one pinned GitHub tarball fallback per README from `package.json`. Keep each command on its own line. The showcase watermark records the last content review independently. Verify the GitHub tag and npm version separately in temporary prefixes. Allow time for npm indexing before testing the public install.
 
 ## Agent Sync Procedure
 
