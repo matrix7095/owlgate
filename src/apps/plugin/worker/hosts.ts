@@ -3,6 +3,7 @@ import { parseHostKey, toHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
 import type { SupportedLocale } from "../i18n/index.js";
 import { listPairedEnvWorktreesAsync, type OrcaCliHostEntry, type PairedEnvWorktreeEntry } from "../orca-env.js";
+import { withCallTimeout } from "../orca-env/state.js";
 import type { RemoteHostOps } from "../remote-host-service.js";
 import type { V1WorkspaceHostResponse } from "../v1-panel-service.js";
 import { extractPathFromWorktreeId, extractRepoIdFromWorktreeId, normalizeWorktreePath } from "../worktree-path.js";
@@ -90,9 +91,10 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
     if (!ctx.runtimeIdByName.has(key) && !ctx.discoveredEnvNames.has(key)) await loadHostsWithEntries(false);
   };
 
-  const refreshWorkspaceIndex = async (): Promise<void> => {
+  const refreshWorkspaceIndex = async (timeoutMs?: number): Promise<void> => {
     try {
-      const listed = await callHost(ctx.orca.host, "workspace.list", {});
+      const req = callHost(ctx.orca.host, "workspace.list", {});
+      const listed = timeoutMs !== undefined ? await withCallTimeout(req, timeoutMs, "workspace.list") : await req;
       if (!Array.isArray(listed?.workspaces)) return;
       ctx.wtIdx.workspaceLoaded = true;
       ctx.wtIdx.workspacePathById.clear(); ctx.wtIdx.workspaceHostById.clear(); ctx.wtIdx.localRepoIdSet.clear();
@@ -141,7 +143,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       try {
         const entries = await discoverHostEntries(false);
         await Promise.all(entries.filter((h) => h.kind === "environment" && h.envName).map((h) => listWorktreesForEnv(h.envName!, true).catch(() => [])));
-        const cur = await callHost(ctx.orca.host, "workspace.readContext", {}).catch(() => null);
+        const cur = await withCallTimeout(callHost(ctx.orca.host, "workspace.readContext", {}), 5_000, "workspace.readContext").catch(() => null);
         if (cur?.workspaceId?.trim() !== unresolvedWsId) return;
         const resolved = await resolveActiveWorkspaceHost({ skipUnresolvedRefresh: true, preloadedHosts: entries });
         if (resolved.hostId && !resolved.unresolved && resolved.workspaceId === unresolvedWsId) {
@@ -156,7 +158,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
     const obsolete = () => ctx.state.workerDisposed || ctx.state.workspaceChangedSeq !== workspaceSeq;
     const superseded = { hostId: null, workspaceId: null, repoRoot: null, unresolved: true };
     try {
-      const wsCtx = await callHost(ctx.orca.host, "workspace.readContext", {});
+      const wsCtx = await withCallTimeout(callHost(ctx.orca.host, "workspace.readContext", {}), 5_000, "workspace.readContext");
       if (obsolete()) return superseded;
       const wsId = wsCtx?.workspaceId?.trim() || null;
       ctx.state.lastFocusedWorkspaceId = wsId;
@@ -167,7 +169,7 @@ export function createHostHelpers(ctx: WorkerContext): WorkerHostHelpers {
       if (!ctx.wtIdx.workspaceHostById.has(wsId)) {
         if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
         const knownInPaired = ctx.wtIdx.byWorktreeId.has(wsId) || Boolean(parsedRepoId && ctx.wtIdx.byRepoId.has(parsedRepoId));
-        if (!opts.skipWorkspaceListRefresh && (!ctx.wtIdx.workspaceLoaded || (!ctx.wtIdx.workspaceHostById.has(wsId) && !knownInPaired))) await refreshWorkspaceIndex();
+        if (!opts.skipWorkspaceListRefresh && (!ctx.wtIdx.workspaceLoaded || (!ctx.wtIdx.workspaceHostById.has(wsId) && !knownInPaired))) await refreshWorkspaceIndex(5_000);
       }
       const makeRes = (hostId: string | null, repoRoot: string | null, worktreePath: string | null, unresolved?: boolean): V1WorkspaceHostResponse => {
         if (obsolete()) return superseded;

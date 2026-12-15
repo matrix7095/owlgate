@@ -229,15 +229,40 @@ export function execFileAsync(file: string, args: readonly string[], opts: { rea
   const entry = { controller, epoch: envState.syncTerminalEpoch };
   activeExecControllers.add(entry);
   return new Promise((res, rej) => {
-    const child = execFile(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, signal: controller.signal, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearWatchdogs = () => {
+      if (killTimer !== null) { clearTimeout(killTimer); killTimer = null; }
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null; }
+    };
+    const finish = (err: unknown, stdout?: string, stderr?: string) => {
+      if (settled) return;
+      settled = true;
+      clearWatchdogs();
       activeExecControllers.delete(entry);
       if (err) {
         const enriched = err as Error & { stdout?: string; stderr?: string };
         if (enriched.stdout === undefined && stdout) enriched.stdout = String(stdout);
         if (enriched.stderr === undefined && stderr) enriched.stderr = String(stderr);
         rej(enriched);
-      } else res({ stdout: String(stdout), stderr: String(stderr) });
+      } else res({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+    };
+    const child = execFile(spec.file, [...spec.args], { maxBuffer: 16 * 1024 * 1024, env: spec.env, signal: controller.signal, windowsHide: true, ...opts }, (err, stdout, stderr) => {
+      finish(err, stdout, stderr);
     });
+    if (Number.isFinite(opts.timeout) && opts.timeout > 0) {
+      const hardKill = () => { try { child.kill(process.platform === "win32" ? undefined : "SIGKILL"); } catch {} };
+      killTimer = setTimeout(() => { if (!settled) hardKill(); }, opts.timeout + 1_500);
+      killTimer.unref?.();
+      settleTimer = setTimeout(() => {
+        if (settled) return;
+        try { child.stdout?.destroy(); child.stderr?.destroy(); } catch {}
+        hardKill();
+        finish(Object.assign(new Error(`Command timed out after ${opts.timeout}ms`), { killed: true, code: "ETIMEDOUT", signal: "SIGKILL" }));
+      }, opts.timeout + 3_000);
+      settleTimer.unref?.();
+    }
     child.stdin?.end();
   });
 }
@@ -247,6 +272,9 @@ export const isExecTimeoutError = (err: unknown): boolean => {
   const e = err as { killed?: boolean; signal?: string | null; code?: string | number | null };
   return Boolean(e.killed || e.code === "ETIMEDOUT" || e.signal === "SIGTERM" || e.signal === "SIGKILL");
 };
+
+export const isTimeoutErrorDetail = (err: unknown): boolean =>
+  isExecTimeoutError(err) || /\b(?:timed?\s*out|etimedout)\b/i.test(extractExecErrorDetail(err));
 
 export function sanitizeExecMessage(message: string): string {
   const firstLine = message.split(/\r?\n/)[0]?.trim() ?? "";

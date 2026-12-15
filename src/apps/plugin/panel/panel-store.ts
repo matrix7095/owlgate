@@ -293,7 +293,11 @@ export function syncKeepAliveTimer(visible: boolean): void {
       if (snapshot.statusSessionMs < 3_500) return 4_000;
     }
     if (running) return RUNNING_REMOTE_POLL_MS;
-    return isSettingsTabActive() ? VISIBLE_KEEPALIVE_MS : VISIBLE_REMOTE_TIMELINE_POLL_MS;
+    if (isSettingsTabActive()) return VISIBLE_KEEPALIVE_MS;
+    const medianMs = snapshot?.connectionStats?.medianRoundTripMs ?? null;
+    return medianMs !== null && medianMs >= 6_000
+      ? Math.max(VISIBLE_REMOTE_TIMELINE_POLL_MS, Math.min(VISIBLE_KEEPALIVE_MS, Math.round(medianMs * 3)))
+      : VISIBLE_REMOTE_TIMELINE_POLL_MS;
   })();
   if (desiredMs === null) { clearTimer("keepAlive"); return; }
   if (timerRuntime.dirtyHost === curHost()) {

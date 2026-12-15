@@ -1,6 +1,6 @@
 import { hasHostMethod } from "../host-capabilities.js";
 import { callHost } from "../host-rpc.js";
-import { extractExecErrorDetail, isExecTimeoutError, runOrcaJsonAsync } from "./local-cli.js";
+import { extractExecErrorDetail, isExecTimeoutError, isTimeoutErrorDetail, runOrcaJsonAsync } from "./local-cli.js";
 import {
   computePollSleepMs, envProjectSetupsCache, envState, envStatusTerminals, envSyncTerminals,
   envWorktreeCache, hostApiSendTextUnsupported, hostApiSyncTerminals, hostStatusTerminals,
@@ -22,9 +22,9 @@ interface PairedTerminalDriver {
   readonly checkAvailable?: () => { readonly error: string; readonly fallback: boolean } | null;
   readonly getCached: () => { readonly id: string; readonly compatible: boolean } | null;
   readonly evictCached: (id: string) => void;
-  readonly sendCached: (id: string) => Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly error: string; readonly fallback: boolean }>;
-  readonly create: () => Promise<{ readonly ok: true; readonly id: string; readonly reusable: boolean } | { readonly ok: false; readonly error: string; readonly fallback: boolean }>;
-  readonly poll: (id: string, reusable: boolean) => Promise<{ readonly ok: true; readonly lines: readonly string[]; readonly truncated: boolean; readonly keepReusable: boolean } | { readonly ok: false; readonly error: string; readonly fallback: boolean }>;
+  readonly sendCached: (id: string) => Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly error: string; readonly fallback: boolean; readonly timedOut?: boolean }>;
+  readonly create: () => Promise<{ readonly ok: true; readonly id: string; readonly reusable: boolean } | { readonly ok: false; readonly error: string; readonly fallback: boolean; readonly timedOut?: boolean }>;
+  readonly poll: (id: string, reusable: boolean) => Promise<{ readonly ok: true; readonly lines: readonly string[]; readonly truncated: boolean; readonly timedOut?: boolean; readonly keepReusable: boolean } | { readonly ok: false; readonly error: string; readonly fallback: boolean; readonly timedOut?: boolean }>;
   readonly saveReusable: (id: string) => void;
   readonly cleanup: (id: string, reusing: boolean, aborted: boolean) => void;
   readonly closeIfInFlight: (id: string) => void;
@@ -40,7 +40,9 @@ async function runOnPairedTerminal(
   let mode: "create" | "send" | "recreate" = "create", stageMs = 0, readPolls = 0, readMs = 0, spawns = 0;
   const isAborted = () => isSyncAborted(startEpoch);
   const snapMetrics = (): TermMetrics => ({ mode, stageMs, readPolls, readMs, totalMs: Date.now() - tStart, spawns });
-  const fail = (error: string, fallback: boolean, m = mode): UnifiedTermResult => ({ ok: false, fallback, error, metrics: { ...snapMetrics(), mode: m } });
+  const fail = (error: string, fallback: boolean, m = mode, timedOut?: boolean): UnifiedTermResult => ({
+    ok: false, fallback, error, ...(timedOut ? { timedOut: true } : {}), metrics: { ...snapMetrics(), mode: m },
+  });
   const driver = buildDriver({ isAborted, addStageMs: (ms) => { stageMs += ms; }, setStageMs: (ms) => { stageMs = ms; }, addRead: (ms) => { readPolls += 1; readMs += ms; }, addSpawn: (n = 1) => { spawns += n; }, getReadPolls: () => readPolls });
 
   const availErr = driver.checkAvailable?.();
@@ -53,22 +55,22 @@ async function runOnPairedTerminal(
   else if (cached) {
     const sent = await driver.sendCached(cached.id);
     if (sent.status === "ok") { id = cached.id; reusing = true; reusable = true; mode = "send"; }
-    else if (sent.status === "fail") return fail(sent.error, sent.fallback, "send");
+    else if (sent.status === "fail") return fail(sent.error, sent.fallback, "send", sent.timedOut);
     else mode = "recreate";
   }
   if (!reusing) {
     if (isAborted()) return fail(driver.abortBeforeCreateMsg, false);
     const created = await driver.create();
-    if (!created.ok) return fail(created.error, created.fallback);
+    if (!created.ok) return fail(created.error, created.fallback, mode, created.timedOut);
     [id, reusable] = [created.id, created.reusable];
     if (isAborted()) { driver.closeIfInFlight(id); return fail(driver.abortAfterCreateMsg, false); }
   }
   let keepReusable = false;
   try {
     const polled = await driver.poll(id, reusable);
-    if (!polled.ok) return fail(polled.error, polled.fallback);
+    if (!polled.ok) return fail(polled.error, polled.fallback, mode, polled.timedOut);
     if (polled.keepReusable) { driver.saveReusable(id); keepReusable = true; }
-    return { ok: true, lines: polled.lines, truncated: polled.truncated, metrics: snapMetrics() };
+    return { ok: true, lines: polled.lines, truncated: polled.truncated, ...(polled.timedOut ? { timedOut: true } : {}), metrics: snapMetrics() };
   } finally { if (!keepReusable) driver.cleanup(id, reusing, isAborted()); }
 }
 
@@ -76,6 +78,7 @@ export function runPairedTerminalOnce(
   orcaBin: string, envName: string, wt: PersistedEnvWorktree, title: string, command: string,
   opts: {
     readonly timeoutMs: number;
+    readonly deadlineMs?: number;
     readonly pollIntervalMs: number;
     readonly isDone: (lines: readonly string[]) => boolean;
     readonly reuse?: boolean;
@@ -91,6 +94,8 @@ export function runPairedTerminalOnce(
   let pendingRefresh: Promise<Record<string, unknown>> | undefined;
   const startEpoch = opts.startEpoch ?? envState.syncTerminalEpoch;
   const pollState: { cursor: number | null; rewound: boolean } = { cursor: 0, rewound: false };
+  const budgetLeft = () => (opts.deadlineMs === undefined ? opts.timeoutMs : opts.deadlineMs - Date.now());
+  const stepCap = (cap: number) => (opts.deadlineMs === undefined ? cap : Math.min(cap, Math.max(500, opts.deadlineMs - Date.now())));
   return runOnPairedTerminal(startEpoch, (ctx) => {
     const closeHandle = (h: string) => { inFlightSyncTerminals.delete(h); ctx.addSpawn(); trackClose(runJson(orcaBin, subTermArgs("close", envName, h), 6_000)); };
     return {
@@ -99,12 +104,13 @@ export function runPairedTerminalOnce(
       getCached: () => { const c = opts.reuse ? cache.get(envName) : undefined; if (c && !opts.statusToken) touchSyncTerminalIdle(envName); return c ? { id: c.handle, compatible: c.selector === wt.selector && c.isWindows === wt.isWindows } : null; },
       evictCached: (h) => { cache.delete(envName); closeHandle(h); },
       sendCached: async (h) => {
+        if (opts.deadlineMs !== undefined && budgetLeft() <= 0) return { status: "fail", fallback: false, timedOut: true, error: `Remote command timed out on ${envName}.` };
         let sendAttempted = false;
         try {
           pollState.cursor = cache.get(envName)!.cursor;
           if (pollState.cursor === null) {
             ctx.addSpawn();
-            const p = (await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), 12_000)) as TerminalReadResult;
+            const p = (await runJson(orcaBin, subTermArgs("read", envName, h, "--limit", "1"), stepCap(12_000))) as TerminalReadResult;
             if (p?.ok === false) throw new Error("probe");
             pollState.cursor = parseTerminalCursor(p?.result?.terminal?.latestCursor) ?? parseTerminalCursor(p?.result?.terminal?.nextCursor);
           }
@@ -113,10 +119,13 @@ export function runPairedTerminalOnce(
           const tSend = Date.now();
           try {
             for (let i = 0; i < sendLines.length; i += 1) {
+              if (opts.deadlineMs !== undefined && budgetLeft() <= 0) {
+                throw Object.assign(new Error("Command timed out"), { killed: true, code: "ETIMEDOUT" });
+              }
               ctx.addSpawn();
               sendAttempted = true;
               // Raw trailing CR bypasses Orca's Agent prompt-submission pipeline (~2.86s saved/call).
-              const sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]!}\r`), 12_000);
+              const sending = runJson(orcaBin, subTermArgs("send", envName, h, "--text", `${sendLines[i]!}\r`), stepCap(12_000));
               const sent = opts.statusToken ? await Promise.race([sending, sleep(1_000, { unref: true })]) : await sending;
               if (!sent) { pendingRefresh = sending; break; }
               if (sent?.["ok"] === false) {
@@ -128,29 +137,39 @@ export function runPairedTerminalOnce(
           return { status: "ok" };
         } catch (err) {
           cache.delete(envName);
-          if (sendAttempted && !isConfirmedHandleGoneError(err)) { closeHandle(h); return { status: "fail", fallback: false, error: `Failed to send command to reused terminal on ${envName}: ${extractExecErrorDetail(err)}` }; }
+          const timedOut = isExecTimeoutError(err);
+          if (sendAttempted && !isConfirmedHandleGoneError(err)) {
+            closeHandle(h);
+            return { status: "fail", fallback: false, ...(timedOut ? { timedOut: true } : {}), error: `Failed to send command to reused terminal on ${envName}: ${extractExecErrorDetail(err)}` };
+          }
+          if (timedOut && opts.deadlineMs !== undefined && budgetLeft() <= 0) {
+            return { status: "fail", fallback: false, timedOut: true, error: `Remote command timed out on ${envName}.` };
+          }
           pollState.cursor = 0;
           return { status: "retry" };
         }
       },
       create: async () => {
+        if (opts.deadlineMs !== undefined && budgetLeft() <= 0) return { ok: false, fallback: false, timedOut: true, error: `Remote command timed out on ${envName}.` };
         const tCreate = Date.now(); ctx.addSpawn();
         try {
-          const handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title, command, timeoutMs: 12_000, runJson });
+          const handle = await createTrackedSubprocessTerminal({ orcaBin, envName, wt, title, command, timeoutMs: stepCap(12_000), runJson });
           if (!handle) { envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName); return { ok: false, fallback: false, error: `Host ${envName} did not return a terminal handle.` }; }
           return { ok: true, id: handle, reusable: Boolean(opts.reuse) };
         } catch (err) {
-          envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName);
-          return { ok: false, fallback: false, error: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` };
+          const timedOut = isTimeoutErrorDetail(err);
+          if (!timedOut) { envWorktreeCache.delete(envName); envProjectSetupsCache.delete(envName); }
+          return { ok: false, fallback: false, ...(timedOut ? { timedOut: true } : {}), error: `Unable to open terminal on ${envName}: ${extractExecErrorDetail(err)}` };
         } finally { ctx.setStageMs(Date.now() - tCreate); }
       },
       poll: async (handle) => {
         const accumulated: string[] = [];
         const pollStartedAt = Date.now();
+        const deadline = opts.deadlineMs !== undefined ? Math.min(pollStartedAt + opts.timeoutMs, opts.deadlineMs) : pollStartedAt + opts.timeoutMs;
         try {
           const polling = pollSubprocessTerminal({
             orcaBin, envName, handle, runJson, accumulated, state: pollState, rewindInitialCursor: 0, isDone: opts.isDone,
-            deadline: Date.now() + opts.timeoutMs, pollIntervalMs: opts.pollIntervalMs,
+            deadline, pollIntervalMs: opts.pollIntervalMs,
             sleepStep: (a) => opts.statusToken
               ? (a === 0 ? Math.min(80, opts.pollIntervalMs) : a === 1 ? Math.min(150, opts.pollIntervalMs) : opts.pollIntervalMs)
               : computePollSleepMs(a, Date.now() - pollStartedAt, opts.pollIntervalMs),
@@ -159,9 +178,12 @@ export function runPairedTerminalOnce(
           });
           const [polled, receipt] = await Promise.all([polling, pendingRefresh]);
           if (receipt?.["ok"] === false) return { ok: false, fallback: false, error: "Remote status refresh was rejected." };
-          const { done, hasCursors, truncated } = polled;
-          return { ok: true, lines: accumulated, truncated, keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
-        } catch (err) { return { ok: false, fallback: false, error: extractExecErrorDetail(err) }; }
+          const { done, timedOut, hasCursors, truncated } = polled;
+          return { ok: true, lines: accumulated, truncated, ...(timedOut ? { timedOut: true } : {}), keepReusable: Boolean(opts.reuse && done && hasCursors && pollState.cursor !== null && !ctx.isAborted()) };
+        } catch (err) {
+          const timedOut = isExecTimeoutError(err);
+          return { ok: false, fallback: false, ...(timedOut ? { timedOut: true } : {}), error: extractExecErrorDetail(err) };
+        }
       },
       saveReusable: (handle) => {
         inFlightSyncTerminals.delete(handle);
@@ -181,14 +203,16 @@ export function runPairedTerminalOnce(
 
 export function runPairedTerminalViaHostApi(
   hostApi: HostApiBridge, envName: string, wt: HostApiPairedWorktree, title: string, command: string,
-  opts: { readonly statusToken?: string; readonly timeoutMs: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean; readonly startEpoch: number; readonly isReadOnly: boolean; readonly reuse?: boolean; readonly createTimeoutMs?: number },
+  opts: { readonly statusToken?: string; readonly timeoutMs: number; readonly deadlineMs?: number; readonly pollIntervalMs: number; readonly isDone: (lines: readonly string[]) => boolean; readonly startEpoch: number; readonly isReadOnly: boolean; readonly reuse?: boolean; readonly createTimeoutMs?: number },
 ): Promise<UnifiedTermResult> {
   const cache = opts.statusToken ? hostStatusTerminals : hostApiSyncTerminals;
+  const hostCap = (cap: number) => (opts.deadlineMs === undefined ? cap : Math.min(cap, Math.max(50, opts.deadlineMs - Date.now())));
   return runOnPairedTerminal(opts.startEpoch, (ctx) => {
     const closeTerm = (id: string) => { inFlightHostApiTerminals.delete(id); trackClose(withCallTimeout(callHost(hostApi, "terminal.close", { terminalId: id }), 6_000, "terminal.close")); };
     const canUseSendText = () => Boolean(opts.reuse && !hostApiSendTextUnsupported.has(hostApi) && hasHostMethod(hostApi, "terminal.sendText"));
-    const attemptSendText = async (tid: string, isCachedReuse: boolean): Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly fallback: boolean; readonly error: string }> => {
-      const [sendDeadline, tSend] = [Date.now() + (opts.createTimeoutMs ?? 12_000), Date.now()];
+    const attemptSendText = async (tid: string, isCachedReuse: boolean): Promise<{ readonly status: "ok" | "retry" } | { readonly status: "fail"; readonly fallback: boolean; readonly error: string; readonly timedOut?: boolean }> => {
+      if (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs) return { status: "fail", fallback: false, timedOut: true, error: `Host API terminal.sendText timed out on ${envName}.` };
+      const [sendDeadline, tSend] = [Date.now() + hostCap(opts.createTimeoutMs ?? 12_000), Date.now()];
       try {
         let sent: { readonly accepted?: unknown } | null = null;
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -209,17 +233,19 @@ export function runPairedTerminalViaHostApi(
         if (isConfirmedHostApiHandleGoneError(err)) { if (!isCachedReuse) closeTerm(tid); return { status: "retry" }; }
         closeTerm(tid);
         if (isPermanentHostApiMethodUnsupportedError(err)) { hostApiSendTextUnsupported.add(hostApi); return { status: "retry" }; }
-        if (isCachedReuse && opts.isReadOnly) return { status: "retry" };
-        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly, error: `Host API terminal.sendText failed: ${extractExecErrorDetail(err)}` };
+        const timedOut = (err instanceof Error && err.message.includes("timed out")) || isExecTimeoutError(err);
+        if (isCachedReuse && opts.isReadOnly && (opts.deadlineMs === undefined || opts.deadlineMs - Date.now() >= 4_000)) return { status: "retry" };
+        return { status: "fail", fallback: !isCachedReuse && opts.isReadOnly && !timedOut, ...(timedOut ? { timedOut: true } : {}), error: `Host API terminal.sendText failed: ${extractExecErrorDetail(err)}` };
       }
     };
-    const createHostTerminal = async (params: { readonly workspaceId: string; readonly title?: string; readonly command?: string }): Promise<{ readonly ok: true; readonly terminalId: string } | { readonly ok: false; readonly fallback: boolean; readonly error: string }> => {
+    const createHostTerminal = async (params: { readonly workspaceId: string; readonly title?: string; readonly command?: string }): Promise<{ readonly ok: true; readonly terminalId: string } | { readonly ok: false; readonly fallback: boolean; readonly error: string; readonly timedOut?: boolean }> => {
+      if (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs) return { ok: false, fallback: false, timedOut: true, error: `Host API terminal.create timed out on ${envName}.` };
       let createTimedOut = false; const tCreate = Date.now();
       try {
         const rawCreateP = callHost(hostApi, "terminal.create", params);
         void rawCreateP.then((late) => { const lateId = trimOpt(late?.terminalId); if (createTimedOut && lateId) closeTerm(lateId); }, () => {});
         const tid = await trackCreate((async () => {
-          const id = trimOpt((await withCallTimeout(rawCreateP, opts.createTimeoutMs ?? 12_000, "terminal.create"))?.terminalId) ?? "";
+          const id = trimOpt((await withCallTimeout(rawCreateP, hostCap(opts.createTimeoutMs ?? 12_000), "terminal.create"))?.terminalId) ?? "";
           if (id) inFlightHostApiTerminals.set(id, { terminalId: id, hostApi });
           return id;
         })());
@@ -228,7 +254,7 @@ export function runPairedTerminalViaHostApi(
         return { ok: true, terminalId: tid };
       } catch (err) {
         ctx.addStageMs(Date.now() - tCreate); createTimedOut = err instanceof Error && err.message.includes("timed out"); invalidateHostApiWorkspaceCache();
-        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), error: `Host API terminal.create failed: ${extractExecErrorDetail(err)}` };
+        return { ok: false, fallback: opts.isReadOnly ? true : isHostApiUnsupportedError(err), ...(createTimedOut ? { timedOut: true } : {}), error: `Host API terminal.create failed: ${extractExecErrorDetail(err)}` };
       }
     };
     return {
@@ -252,12 +278,14 @@ export function runPairedTerminalViaHostApi(
         return oneShot.ok ? { ok: true, id: oneShot.terminalId, reusable: false } : oneShot;
       },
       poll: async (terminalId, reusable) => {
-        const pollStartedAt = Date.now(), deadline = pollStartedAt + opts.timeoutMs; let pollAttempt = 0; let consecutiveReadTimeouts = 0;
+        const pollStartedAt = Date.now();
+        const deadline = opts.deadlineMs !== undefined ? Math.min(pollStartedAt + opts.timeoutMs, opts.deadlineMs) : pollStartedAt + opts.timeoutMs;
+        let pollAttempt = 0; let consecutiveReadTimeouts = 0;
         let lastLines: readonly string[] = [], lastTruncated = false;
         while (true) {
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           const remainingMs = deadline - Date.now();
-          if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
+          if (remainingMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, timedOut: true, keepReusable: false };
           const tRead = Date.now(); let res: { readonly lines?: readonly string[]; readonly truncated?: boolean } | null;
           try { res = await withCallTimeout(callHost(hostApi, "terminal.read", { terminalId, maxLines: 2000 }), Math.min(12_000, Math.max(1_000, remainingMs)), "terminal.read"); }
           catch (err) {
@@ -275,14 +303,14 @@ export function runPairedTerminalViaHostApi(
               pollAttempt += 1;
               continue;
             }
-            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), error: `Host API terminal.read failed: ${extractExecErrorDetail(err)}` };
+            return { ok: false, fallback: opts.isReadOnly && ctx.getReadPolls() === 1 && isHostApiUnsupportedError(err), ...(isReadTimeout ? { timedOut: true } : {}), error: `Host API terminal.read failed: ${extractExecErrorDetail(err)}` };
           }
           consecutiveReadTimeouts = 0;
           ctx.addRead(Date.now() - tRead);
           lastLines = Array.isArray(res?.lines) ? res.lines : [];
           lastTruncated = Boolean(res?.truncated);
           const done = opts.isDone(lastLines);
-          if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
+          if (done || Date.now() >= deadline) return { ok: true, lines: lastLines, truncated: lastTruncated, ...(!done ? { timedOut: true } : {}), keepReusable: Boolean(done && reusable && !lastTruncated && lastLines.length < HOST_API_SCROLLBACK_ROTATE_LINES && !ctx.isAborted()) };
           if (ctx.isAborted()) return { ok: false, fallback: false, error: "Plugin unloaded; remote read aborted." };
           if (opts.pollIntervalMs <= 0) return { ok: true, lines: lastLines, truncated: lastTruncated, keepReusable: false };
           const waitMs = Math.min(

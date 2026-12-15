@@ -5,7 +5,7 @@ import { callHost } from "../host-rpc.js";
 import { normRepoPathKey } from "../policy-utils.js";
 import { forwardDirectory } from "./status-forward.js";
 import { environmentsConfigFingerprint } from "./hosts.js";
-import { extractExecErrorDetail, runOrcaJsonAsync } from "./local-cli.js";
+import { extractExecErrorDetail, isTimeoutErrorDetail, runOrcaJsonAsync } from "./local-cli.js";
 import {
   collapseWorktreesToProjects, dedupeAliasPaths, inferWorktreeProjectName, isNestedWorktreePath,
   normalizeProjectListToRepos, toWorktreeEntries,
@@ -61,38 +61,54 @@ function parsePairedEnvWorktrees(
 
 const discoveryReads = new Map<string, Promise<Record<string, unknown>>>();
 
-function discover(orcaBin: string, envName: string, run: RunOrcaJsonFn, kind: "worktree" | "project", stamp: string | null) {
+function discover(orcaBin: string, envName: string, run: RunOrcaJsonFn, kind: "worktree" | "project", stamp: string | null, timeoutMs = 10_000) {
   const key = JSON.stringify([orcaBin, envName, coalesceObjKey(run), stamp, envState.hostApiWorkspaceCacheEpoch, kind]);
   let pending = discoveryReads.get(key);
   if (!pending) {
-    pending = run(orcaBin, [kind, kind === "worktree" ? "list" : "setups", "--environment", envName], 10_000)
+    pending = run(orcaBin, [kind, kind === "worktree" ? "list" : "setups", "--environment", envName], Math.max(500, timeoutMs))
       .finally(() => discoveryReads.delete(key));
     discoveryReads.set(key, pending);
   }
   return pending;
 }
 
-export async function resolvePairedEnvWorktreeAsync(
-  orcaBin: string, envName: string, runJson: RunOrcaJsonFn = runOrcaJsonAsync, refreshRepos = false, onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void,
-): Promise<PersistedEnvWorktree | null> {
+export async function resolvePairedEnvWorktreeDetailedAsync(
+  orcaBin: string, envName: string, runJson: RunOrcaJsonFn = runOrcaJsonAsync, refreshRepos = false, onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void, timeoutMs = 10_000,
+): Promise<{ readonly wt: PersistedEnvWorktree | null; readonly error?: string; readonly timedOut?: boolean }> {
   const [stamp, cached] = [environmentsConfigFingerprint(), envWorktreeCache.get(envName)];
   const epoch = envState.hostApiWorkspaceCacheEpoch;
-  if (!refreshRepos && cached?.selector && (stamp === null || cached.stamp === stamp)) { if (cached.worktrees.length > 0) onWorktrees?.(envName, cached.worktrees); return cached; }
+  if (!refreshRepos && cached?.selector && (stamp === null || cached.stamp === stamp)) {
+    if (cached.worktrees.length > 0) onWorktrees?.(envName, cached.worktrees);
+    return { wt: cached };
+  }
   try {
-    const raw = (await discover(orcaBin, envName, runJson, "worktree", stamp)) as Parameters<typeof parsePairedEnvWorktrees>[0] & { readonly ok?: boolean };
-    if (stamp !== environmentsConfigFingerprint()) return null;
+    const raw = (await discover(orcaBin, envName, runJson, "worktree", stamp, timeoutMs)) as Parameters<typeof parsePairedEnvWorktrees>[0] & { readonly ok?: boolean; readonly error?: unknown };
+    if (stamp !== environmentsConfigFingerprint()) return { wt: null, error: "Orca environment configuration changed during workspace lookup." };
     const info = parsePairedEnvWorktrees(raw, stamp);
     if (info) {
       const keepSel = Boolean(cached && refreshRepos && (raw?.result?.worktrees ?? []).some((w) => w?.id && `id:${w.id}` === cached.selector));
       const next = keepSel ? { ...info, selector: cached!.selector, isWindows: cached!.isWindows } : info;
-      if (epoch !== envState.hostApiWorkspaceCacheEpoch) return next;
+      if (epoch !== envState.hostApiWorkspaceCacheEpoch) return { wt: next };
       envWorktreeCache.set(envName, next);
       if (next.worktrees.length > 0) onWorktrees?.(envName, next.worktrees);
-      return next;
+      return { wt: next };
     }
-    if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) { if (epoch === envState.hostApiWorkspaceCacheEpoch) envWorktreeCache.delete(envName); return null; }
-    return refreshRepos ? (cached ?? null) : null;
-  } catch { return refreshRepos ? (cached ?? null) : null; }
+    if (raw?.ok !== false && Array.isArray(raw?.result?.worktrees)) {
+      if (epoch === envState.hostApiWorkspaceCacheEpoch) envWorktreeCache.delete(envName);
+      return { wt: null };
+    }
+    if (refreshRepos && cached) return { wt: cached };
+    return { wt: null, error: raw?.ok === false ? extractExecErrorDetail(raw.error ?? "worktree list failed") : "worktree list returned no result" };
+  } catch (err) {
+    if (refreshRepos && cached) return { wt: cached };
+    return { wt: null, error: extractExecErrorDetail(err), ...(isTimeoutErrorDetail(err) ? { timedOut: true } : {}) };
+  }
+}
+
+export async function resolvePairedEnvWorktreeAsync(
+  orcaBin: string, envName: string, runJson: RunOrcaJsonFn = runOrcaJsonAsync, refreshRepos = false, onWorktrees?: (envName: string, worktrees: readonly PairedEnvWorktreeEntry[]) => void,
+): Promise<PersistedEnvWorktree | null> {
+  return (await resolvePairedEnvWorktreeDetailedAsync(orcaBin, envName, runJson, refreshRepos, onWorktrees)).wt;
 }
 
 const matchesPairedHostIdByExactId = (rawHostId: string | null | undefined, envId?: string | null, runtimeId?: string | null): boolean => {

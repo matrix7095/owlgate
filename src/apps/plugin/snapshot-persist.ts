@@ -99,6 +99,7 @@ function buildPrunedPipelines(
     maxPipelines,
     maxStepsPerPipeline,
     maxTextChars: stripStepText ? 1 : MAX_PERSISTED_TEXT_CHARS,
+    maxJsonBytes: 0,
   });
   const urgent = compacted.filter((p) => p.state === "running" || p.state === "human");
   const rest = compacted.filter((p) => p.state !== "running" && p.state !== "human");

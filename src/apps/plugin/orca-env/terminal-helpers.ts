@@ -117,7 +117,7 @@ export async function pollSubprocessTerminal(opts: {
   readonly accumulated: string[]; readonly state: { cursor: number | null; rewound: boolean }; readonly rewindInitialCursor: number | null;
   readonly isDone: (lines: readonly string[]) => boolean; readonly deadline: number; readonly pollIntervalMs: number;
   readonly sleepStep: (attempt: number) => number; readonly checkAborted?: () => void; readonly onRead?: (elapsedMs: number) => void;
-}): Promise<{ readonly done: boolean; readonly hasCursors: boolean; readonly truncated: boolean }> {
+}): Promise<{ readonly done: boolean; readonly timedOut: boolean; readonly hasCursors: boolean; readonly truncated: boolean }> {
   let pollAttempt = 0;
   let consecutiveReadTimeouts = 0;
   let lastHasCursors = false;
@@ -125,8 +125,8 @@ export async function pollSubprocessTerminal(opts: {
   while (true) {
     opts.checkAborted?.();
     const remainingMs = opts.deadline - Date.now();
-    if (remainingMs <= 0) return { done: false, hasCursors: lastHasCursors, truncated };
-    const readTimeoutMs = Math.min(12_000, Math.max(2_000, remainingMs));
+    if (remainingMs <= 0) return { done: false, timedOut: true, hasCursors: lastHasCursors, truncated };
+    const readTimeoutMs = Math.min(12_000, Math.max(1_000, remainingMs));
     const tRead = Date.now();
     let readRes: TerminalReadResult;
     try {
@@ -162,13 +162,13 @@ export async function pollSubprocessTerminal(opts: {
     const sliceCount = opts.rewindInitialCursor === 0 && hasCursors && base !== null && nextCur >= base && tail.length > nextCur - base ? nextCur - base : tail.length;
     for (let i = 0; i < sliceCount && opts.accumulated.length < MAX_TERMINAL_LINES; i += 1) opts.accumulated.push(tail[i]!);
     if (hasCursors) opts.state.cursor = nextCur;
-    if (opts.isDone(opts.accumulated)) return { done: true, hasCursors, truncated };
+    if (opts.isDone(opts.accumulated)) return { done: true, timedOut: false, hasCursors, truncated };
     if (term?.status === "exited" && !term?.limited && (latestCur === null || opts.state.cursor === latestCur)) {
       throw new Error("Remote sync terminal exited");
     }
-    if (Date.now() >= opts.deadline) return { done: false, hasCursors, truncated };
+    if (Date.now() >= opts.deadline) return { done: false, timedOut: true, hasCursors, truncated };
     if (hasCursors && term?.limited && latestCur !== null && opts.state.cursor !== latestCur && opts.state.cursor !== prevCursor) continue;
-    if (opts.pollIntervalMs <= 0) return { done: false, hasCursors, truncated };
+    if (opts.pollIntervalMs <= 0) return { done: false, timedOut: false, hasCursors, truncated };
     await sleep(opts.sleepStep(pollAttempt++));
   }
 }

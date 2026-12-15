@@ -1,6 +1,8 @@
 import type { Readable } from "node:stream";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 import { PANEL_STATUS_ARGS, STATUS_FRAME_LIMIT, STATUS_SESSION_IDLE_MS } from "../shared/panel-status.js";
+import { compactWorktreePipelines } from "../shared/pipeline-compact.js";
+import type { WorktreePipelineView } from "../shared/pipeline-view.js";
 import { MAX_STATUS_BYTES } from "../shared/status-forward.js";
 import { dispatchCli } from "./dispatch.js";
 
@@ -15,7 +17,7 @@ export function encodePanelStatusFrame(json: string, nonce: string, exitCode: nu
     } }).toString("base64");
   }
   if (payload.length > STATUS_FRAME_LIMIT) return null;
-  const lines = payload.match(/.{1,76}/g)!.join("\n");
+  const lines = payload.match(/.{1,100}/g)!.join("\n");
   return `\n@@OG-BEGIN-${codec}:${nonce}\n${lines}\n@@OG-END:${nonce} ${exitCode}\n`;
 }
 
@@ -25,15 +27,26 @@ export async function servePanelStatus(
   const [initial, encodedRoot] = args;
   if (!initial || !/^[a-f0-9]{16}$/.test(initial) || args.length > 2) return 2;
   const argv: string[] = [...PANEL_STATUS_ARGS, "--json"];
+  let activeRepoRoot: string | null = null;
   if (encodedRoot !== undefined) {
     const root = Buffer.from(encodedRoot, "base64url").toString();
     if (!root.startsWith("/") || root.includes("\0") || Buffer.from(root).toString("base64url") !== encodedRoot) return 2;
+    activeRepoRoot = root;
     argv.push("--repo-root", root);
   }
 
   async function refresh(nonce: string): Promise<boolean> {
     const result = await dispatchCli(argv, { cwd: process.cwd() });
-    const frame = encodePanelStatusFrame(JSON.stringify(result.output), nonce, result.exitCode);
+    let frame = encodePanelStatusFrame(JSON.stringify(result.output), nonce, result.exitCode);
+    const pipelines = result.output.data?.["pipelines"];
+    if (frame === null && Array.isArray(pipelines)) {
+      const resolvedRoot = typeof result.output.data?.["repoRoot"] === "string" ? result.output.data["repoRoot"] : activeRepoRoot;
+      for (const maxJsonBytes of [90_000, 45_000]) {
+        const tightened = compactWorktreePipelines(pipelines as readonly WorktreePipelineView[], { activeRepoRoot: resolvedRoot, maxJsonBytes });
+        frame = encodePanelStatusFrame(JSON.stringify({ ...result.output, data: { ...result.output.data, pipelines: tightened } }), nonce, result.exitCode);
+        if (frame !== null) break;
+      }
+    }
     await write(frame ?? `\n@@OG-END:${nonce} 97\n`);
     return frame !== null;
   }
