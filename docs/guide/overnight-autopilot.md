@@ -8,7 +8,7 @@ Delegation gives a running agent a way to ask for help. It starts no background 
 
 1. **Global / Personal (`~/.config/owlgate/policy.yaml`)**:
    - `delegation.quiet_window`: default quiet hours (`{ start: "23:00", end: "08:30", timezone: "Asia/Shanghai" }`).
-   - `delegation.script`: optional custom availability script (e.g. `~/.config/owlgate/probes/holiday-cn.mjs`) that overrides `quiet_window` by printing `online`, `resting`, `default`, or single-line JSON `{"state":"resting","reason":"National holiday"}` within 2 seconds. Non-zero exit, timeout, or invalid output fails safe back to `quiet_window`. See `templates/probes/holiday-cn.mjs`.
+   - `delegation.script`: optional custom availability script (e.g. `~/.config/owlgate/probes/holiday-cn.mjs`) that overrides `quiet_window` by printing `online`, `resting`, `default`, or single-line JSON `{"state":"resting","reason":"National holiday"}` within 2 seconds. Non-zero exit, timeout, or invalid output fails safe back to `quiet_window`. OwlGate passes `OWLGATE_NOW_ISO`, `OWLGATE_TIMEZONE`, optional `OWLGATE_REPO`, and — when `quiet_window` is configured — additive advisory variables `OWLGATE_QUIET_START`, `OWLGATE_QUIET_END`, and `OWLGATE_IN_QUIET_WINDOW` (`1` or `0`); route precedence stays unchanged (`online`/`resting` overrides `quiet_window`, `default` defers to `quiet_window`). See `templates/probes/holiday-cn.mjs`.
    - Optional YAML-only defaults: `delegation.default_lease_ttl` (default `"8h"`), `delegation.max_decisions_per_lease` (default `5`).
 2. **Repository Boundary (`<repo>/.owlgate/policy.yaml`)**:
    - `delegation.enabled`: boolean switch (default `true`). Setting `false` disables all delegation for that repo.
@@ -35,8 +35,9 @@ owlgate presence online
 # Or revoke the repository lease only. A schedule can still apply.
 owlgate presence revoke --repo
 
-# Test custom availability script (bypasses 60s cache)
+# Test custom availability script (bypasses 60s cache; optionally override quiet window)
 owlgate presence test-script
+owlgate presence test-script --quiet-window 20:00-09:00
 ```
 
 ## 3. Deterministic PEP & Oracle Decide

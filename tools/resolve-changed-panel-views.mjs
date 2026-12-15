@@ -149,7 +149,12 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
       reasons.push(`${file} -> footer, lease drawer, and sticky save bar views`);
       continue;
     }
-    if (file === "src/apps/plugin/panel/delegation.ts" || file === "src/apps/plugin/delegation-demos.ts") {
+    if (
+      file === "src/apps/plugin/panel/delegation.ts" ||
+      file === "src/apps/plugin/panel/delegation-hints.ts" ||
+      file === "src/apps/plugin/panel/delegation-demos.ts" ||
+      file === "src/apps/plugin/delegation-demos.ts"
+    ) {
       locales.add("zh-CN");
       locales.add("en");
       baseViews.add("timeline_worktree");

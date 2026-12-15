@@ -258,6 +258,7 @@ export function SettingsPolicyView(p: {
       <DelegationSection
         delegationDraft={draft.delegation} snapDelegation={snap.delegation}
         savedScript={activePol?.delegation?.script ?? snap.delegation?.script ?? null}
+        paused={snap.paused}
         isGlobalScope={isGlobalScope} locked={locked} fieldErrors={fieldErrors}
         scriptTest={scriptTest} customTzMode={customTzMode} demoOpen={demoOpen} demoId={demoId}
         locale={locale} renderSourceBadgeOrReset={renderSourceBadgeOrReset}

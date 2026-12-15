@@ -18,7 +18,7 @@ import {
   revokeRemoteDelegationLease, setRemotePaused, setRemoteWorktreeBadge, testRemoteDelegationScript,
 } from "../remote-host-service.js";
 import type {
-  V1ActionResult, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse, V1PanelSnapshot,
+  PolicyDelegationQuietWindowView, V1ActionResult, V1DelegationLeaseActionResult, V1DelegationTestScriptResponse, V1PanelSnapshot,
 } from "../v1-panel-service.js";
 import type { SwitchWriteLane, WorkerContext } from "./types.js";
 import { withLocalStore } from "./utils.js";
@@ -210,7 +210,7 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
 
   ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly scopeType?: "repo" | "global"; readonly forDuration?: string | null; readonly untilClock?: string | null; readonly maxDecisions?: number | null; readonly locale?: SupportedLocale }, V1DelegationLeaseActionResult>("v1.delegation.grantLease", (req) => handleGrantDelegationLease(req));
   ctx.on<{ readonly hostId?: string; readonly repoRoot?: string | null; readonly repoOnly?: boolean; readonly locale?: SupportedLocale }, V1ActionResult>("v1.delegation.revokeLease", (req) => handleRevokeDelegationLease(req));
-  ctx.on<{ readonly hostId?: string; readonly script?: string | null; readonly timezone?: string | null; readonly locale?: SupportedLocale }, V1DelegationTestScriptResponse>("v1.delegation.testScript", async (req) => {
+  ctx.on<{ readonly hostId?: string; readonly script?: string | null; readonly timezone?: string | null; readonly quietWindow?: PolicyDelegationQuietWindowView | null; readonly locale?: SupportedLocale }, V1DelegationTestScriptResponse>("v1.delegation.testScript", async (req) => {
     const locale = ctx.reqLocale(req);
     const targetHost = ctx.resolveTargetHost(req?.hostId), parsed = parseHostKey(targetHost);
     if (parsed.kind === "local") {
@@ -218,12 +218,16 @@ export function registerDelegationHandlers(ctx: WorkerContext): void {
       const cfg = loaded.ok ? resolveDelegationConfig(loaded.policy) : null;
       const scriptPath = req?.script?.trim() || cfg?.script;
       if (!scriptPath) return { ok: false, error: m.worker_script_missing({}, ctx.lo(locale)) };
-      const res = await runDelegationScriptProbe({ script: scriptPath, timezone: req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE, bypassCache: true });
+      const tz = req?.timezone?.trim() || cfg?.quiet_window?.timezone || DEFAULT_DELEGATION_TIMEZONE;
+      const quietWindow = req?.quietWindow !== undefined
+        ? (req.quietWindow ? { ...req.quietWindow, timezone: req.quietWindow.timezone.trim() || tz } : null)
+        : (cfg?.quiet_window ?? null);
+      const res = await runDelegationScriptProbe({ script: scriptPath, timezone: tz, quietWindow, bypassCache: true });
       return { script: scriptPath, ...res };
     }
     if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
     await ctx.hosts.ensurePairedHostIdentity(parsed);
-    return testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone);
+    return testRemoteDelegationScript(parsed.envName, req?.script, ctx.hosts.remoteOpsFor(locale), req?.timezone, req?.quietWindow);
   });
   ctx.on<{ readonly hostId?: string; readonly caseId: string; readonly action: "accept" | "rollback"; readonly repoRoot?: string | null; readonly locale?: SupportedLocale }, V1ActionResult>("v1.delegation.reviewDecision", async (req) => {
     const locale = ctx.reqLocale(req);

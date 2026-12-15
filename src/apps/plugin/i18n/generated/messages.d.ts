@@ -83,6 +83,14 @@ export declare const m: {
   readonly delegation_pending_count: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly delegation_pending_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_quiet_window_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_disabled_in_repo: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_lease: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_online_override: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_online_override_active: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_script_online: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_script_online_conflict: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly delegation_qw_hint_script_resting: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_disabled_in_repo: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly delegation_reason_lease_active: (params: { readonly leaseId: string | number; readonly max: string | number; readonly remaining: string | number }, opts?: I18nOptions) => string;
   readonly delegation_reason_lease_budget_exhausted: (params: { readonly leaseId: string | number; readonly max: string | number; readonly used: string | number }, opts?: I18nOptions) => string;
@@ -260,6 +268,10 @@ export declare const m: {
   readonly notice_policy_error_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_saved_overwrite: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_saved_quiet_window_overridden_online: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_saved_quiet_window_overridden_script: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_saved_quiet_window_paused: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly notice_saved_quiet_window_repo_disabled: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_stale_title_never: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly notice_stale_title_prior: (params: { readonly clock: string | number }, opts?: I18nOptions) => string;
   readonly notice_update_check_done: (params?: Record<string, never>, opts?: I18nOptions) => string;
