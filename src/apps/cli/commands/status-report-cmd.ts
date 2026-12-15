@@ -9,7 +9,7 @@ import {
 } from "../../../adapters/git/index.js";
 import type { CaseRecord } from "../../../ports/store.js";
 import { buildWorktreePipelines, compactWorktreePipelines, type WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
-import { normalizeWorktreePathKey } from "../../shared/pipeline-compact.js";
+import { COMPACT_MAX_PIPELINES, normalizeWorktreePathKey, selectCompactPipelines } from "../../shared/pipeline-compact.js";
 import {
   buildProjectQualityReportViews, canonicalProjectPathKey, computeReviewerQualitySummary,
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
@@ -113,8 +113,9 @@ export function handleV1Status(
       }
       return hit;
     };
+    const preselect = compact && !textOnly && new Set(history.map(({ c }) => normalizeWorktreePathKey(c.worktreePath))).size > COMPACT_MAX_PIPELINES;
     const { pipelineInputs, reviewers, oracles } = buildStatusRows(
-      history, tokenResolver, (wt) => textOnly ? null : cachedCheckoutRoots(wt).linkedPrimary, compact || textOnly ? { skipTokens: true } : undefined,
+      history, tokenResolver, (wt) => textOnly ? null : cachedCheckoutRoots(wt).linkedPrimary, preselect || textOnly ? { skipTokens: true } : undefined,
     );
 
     const targetRootForPolicy = resolvedRepoRoot ?? (!requestedRepoRoot ? (history[0]?.c.worktreePath ?? null) : null);
@@ -149,14 +150,14 @@ export function handleV1Status(
     if (resolvedRepoRoot && !worktreeDiff) warnings.push("Cannot compute worktree changes. Check Git and the default branch.");
     const rawPipelines = textOnly ? [] : buildWorktreePipelines(pipelineInputs);
     let pipelines: ReturnType<typeof buildWorktreePipelines>;
-    if (compact && !textOnly) {
-      const skeleton = compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot });
+    if (preselect) {
+      const skeleton = selectCompactPipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot });
       const keptWtKeys = new Set(skeleton.map((p) => normalizeWorktreePathKey(p.worktreePath)));
       const keptHistory = history.filter(({ c }) => keptWtKeys.has(normalizeWorktreePathKey(c.worktreePath)));
       const { pipelineInputs: hydratedInputs } = buildStatusRows(keptHistory, tokenResolver, (wt) => cachedCheckoutRoots(wt).linkedPrimary);
       pipelines = compactWorktreePipelines(buildWorktreePipelines(hydratedInputs), { activeRepoRoot: resolvedRepoRoot });
     } else {
-      pipelines = rawPipelines;
+      pipelines = compact ? compactWorktreePipelines(rawPipelines, { activeRepoRoot: resolvedRepoRoot }) : rawPipelines;
     }
     const cachedEffectivePrimary = (wt: string): string | null => cachedCheckoutRoots(wt).effectivePrimary;
     const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
@@ -225,6 +226,7 @@ export async function handleV1StatusAsync(
   args: ParsedArgs, ctx: CliRuntimeContext, cliVersion?: string,
 ): Promise<CliExecutionResult> {
   if (boolFlag(args.flags, "short") || boolFlag(args.flags, "attention")) return handleBriefStatus(args, ctx);
+  if (args.flags.has("limit")) return errorOutput("status", "INVALID_ARGUMENT", "Use --limit with --short or --attention.", 2, "owlgate status --help");
   const store = new SqliteV1Store(ctx.v1DbPath ?? defaultV1DbPath());
   try {
     await reconcileWorktreeBadgesIfNeeded(store, () => resolveOrcaPort(ctx, ctx.cwd).orca).catch(() => {});

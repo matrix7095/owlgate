@@ -179,7 +179,11 @@ export const worktreeBadgeTrack = mkSwitchTrack<WorktreeBadgeConfig>();
 export const cliAutoUpdateTrack = mkSwitchTrack<boolean>();
 export const cachedDiagByHost = new Map<string, { readonly count: number; readonly warnCount: number; readonly reportText: string }>();
 
-export const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
+export const seqs = { snapshot: 0, hostSwitch: 0, workspaceLookup: 0, hostSwitchApplied: 0, navigation: 0, models: 0, quotas: 0, diag: 0, guidance: 0, scoped: 0 };
+export function invalidateNavigation(): void {
+  ++seqs.navigation;
+  if (read(jumpingStepKeyAtom) !== null) set(jumpingStepKeyAtom, null);
+}
 export type TimerKey = "loading" | "autoFollow" | "keepAlive" | "agentRefresh" | "delegationTick";
 export const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>> = {};
 export const timerRuntime = {
@@ -214,6 +218,7 @@ export function setTimer(key: TimerKey, fn: () => void, ms: number, interval = f
 export const clearAutoFollowRefresh = () => { clearTimer("autoFollow"); timerRuntime.pendingAutoFollowRefresh = null; };
 export const clearRemoteAgentRefresh = () => { clearTimer("agentRefresh"); timerRuntime.agentRefreshDeferred = false; timerRuntime.statusChangeDeferred = false; };
 export const clearAllTimers = () => {
+  invalidateNavigation();
   ++seqs.snapshot; ++seqs.hostSwitch; ++seqs.hostSwitchApplied; ++seqs.workspaceLookup; ++seqs.scoped; ++seqs.diag;
   clearTimer("loading"); clearAutoFollowRefresh();
   clearTimer("keepAlive"); clearRemoteAgentRefresh(); clearTimer("delegationTick");

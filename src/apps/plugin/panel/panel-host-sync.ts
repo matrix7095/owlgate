@@ -18,7 +18,7 @@ import {
   conflictRetryAtom, curHost, curLocale, curLocalePref, curScopeRaw, customTzModeAtom,
   diagStateAtom, displayOverlaySnapshotAtom, draftAtom, expandedStepAtom,
   followWorkspaceAtom, guidanceCache, guidanceStateAtom, hostCache, isFreshAge,
-  isHostSnap, isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
+  invalidateNavigation, isHostSnap, isSettingsTabActive, isSnapValid, knownHostsAtom, lastFetchErrorAtom,
   leaseDrawerOpenAtom, liveSnapshotAtom, loadingAtom, lookupCachedScopedPolicy,
   modelsAtom, modelsCache, modelsStateAtom, noticeAtom, normalizeSettingsTab,
   overlayHostCacheForRepo, parseSnapMs, pendingHostAtom, pendingScopeAtom, returnScopeAtom, focusScopeAtom, persistedSnapshotAtom, pickerAtom,
@@ -140,6 +140,7 @@ export async function switchHost(
     return;
   }
   seqs.hostSwitchApplied += 1;
+  if (target !== activeHost) invalidateNavigation();
   const prevPendingRefresh = timerRuntime.pendingAutoFollowRefresh;
   clearAutoFollowRefresh();
   if (opts.auto) setActiveWorktree(target, wtPath, opts, curSnap);

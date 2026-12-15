@@ -164,6 +164,7 @@ export function resolvePipelineAttention(
     const oc = pool.find((s) => s.kind === kind);
     if (oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev))) active.push(oc);
   }
+  active.sort((a, b) => stepTimeMs(b) - stepTimeMs(a) || a.caseId.localeCompare(b.caseId));
   const human = active.find((s) => s.verdict === "human");
   if (human) return { verdict: "human", step: human };
   if (rev?.verdict === "block" && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled")) {

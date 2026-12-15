@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { extractAntigravityModelFromTranscriptText, readAntigravityActiveModel } from "../../src/adapters/fs/antigravity-model.js";
 import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
-import { parseClaudeUsageTokens } from "../../src/adapters/fs/session-token-parsers.js";
+import { parseClaudeUsageTokens, parsePiUsageTokens } from "../../src/adapters/fs/session-token-parsers.js";
 import { LocalTranscriptTokenResolver } from "../../src/adapters/fs/session-tokens.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
@@ -589,4 +589,30 @@ describe("Runtime log fixes (2026-12-14 audit)", () => {
       rmSync(stateDir, { recursive: true, force: true });
     }
   });
+});
+
+it("decodes only usage lines with the same JSONL boundaries, token totals and duplicate IDs", () => {
+  const root = mkdtempSync(join(tmpdir(), "og-usage-"));
+  try {
+    const file = join(root, "session.jsonl");
+    const data = Buffer.concat([
+      Buffer.from('{"large":"' + "日志".repeat(100000) + '"}\r\n{"message":{"id":"甲","usage":{"output_tokens":5}}}\n'),
+      Buffer.from('bad "usage"\n{"type":"usage","usage":{"totalTokens":3}}\n{"text":"'),
+      Buffer.from([0xff]), Buffer.from('","message":{"id":"甲","usage":{"input_tokens":9}}}\r\n'),
+      Buffer.from('{"message":{"usage":{"cache_read_input_tokens":4}}}'),
+    ]);
+    writeFileSync(file, data);
+    const byId = new Map<string, number>();
+    for (const line of data.toString("utf8").split("\n")) {
+      if (!line.includes('"usage"')) continue;
+      try {
+        const msg = JSON.parse(line).message;
+        if (!msg?.usage) continue;
+        const tokens = (msg.usage.input_tokens ?? 0) + (msg.usage.output_tokens ?? 0) + (msg.usage.cache_read_input_tokens ?? 0);
+        byId.set(msg.id, Math.max(byId.get(msg.id) ?? 0, tokens));
+      } catch { continue; }
+    }
+    expect(parseClaudeUsageTokens(file)).toBe([...byId.values()].reduce((a, b) => a + b, 0));
+    expect(parsePiUsageTokens(file)).toBe(3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
