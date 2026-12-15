@@ -27,6 +27,7 @@ describe("tools/showcase-sync", () => {
     const readme = readFileSync(join(process.cwd(), file), "utf8");
     const { version } = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
     expect(readme.split(/\r?\n/).filter((line) => line.startsWith("npm install -g "))).toEqual([
+      "npm install -g owlgate",
       "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
     ]);
     const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(readme);

@@ -32,7 +32,14 @@ Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent
 
 **Already installed?** Run `owlgate version`. To inspect an existing setup, start with `owlgate policy test --explain`. It previews the rule and candidate models without starting a review or publishing a status.
 
-**New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). If the tag below is still being published, substitute the latest published tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
+**New installation.** Install the [OwlGate CLI from npm](https://www.npmjs.com/package/owlgate) and check the installed version. Install the optional [Orca sidebar](#orca-plugin-panel) separately.
+
+```sh
+npm install -g owlgate
+owlgate version
+```
+
+For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest) instead. If the tag below is still being published, substitute the latest published tag.
 
 ```sh
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.6.tar.gz
@@ -61,7 +68,7 @@ Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGat
 
 > Preview my current changes with `owlgate policy test --explain --json`. Tell me which rule matched and which agent would review them. Stop after the preview.
 
-When building OwlGate itself, follow [AGENTS.md](./AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
+When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
 ## Plan review
 
