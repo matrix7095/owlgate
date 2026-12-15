@@ -856,6 +856,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       await hMissing.flush();
       const missingTree = hMissing.render("edge:cli_missing");
       expect(collectText(missingTree)).toContain("BuildPC");
+      expect(collectText(missingTree)).not.toContain("owlgate policy test --explain");
     } finally {
       hMissing.dispose();
     }
@@ -866,6 +867,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       await hOffline.flush();
       const offlineTree = hOffline.render("edge:offline");
       expect(collectText(offlineTree)).toContain("Gcp");
+      expect(collectText(offlineTree)).not.toContain("owlgate policy test --explain");
     } finally {
       hOffline.dispose();
     }
@@ -1101,6 +1103,14 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
       hEmpty.render("w2:empty:pure-render-repeat");
       expect(hEmpty.requestsSent.filter((r) => r.method === "v1.policyTest").length).toBe(countBeforeRender);
 
+      expect(collectText(emptyTree)).toContain(m.timeline_empty_bounds({}, lo));
+      const copyPreview = mustFind(emptyTree,
+        (n) => n.type === "Button" && collectText(n) === m.common_copy({}, lo), "Copy policy preview");
+      const beforeCopy = hEmpty.requestsSent.length;
+      hEmpty.press(copyPreview);
+      await hEmpty.flush();
+      expect(copied).toEqual(["owlgate policy test --explain"]);
+      expect(hEmpty.requestsSent.slice(beforeCopy).map((r) => r.method)).toEqual(["diagnostics.copy"]);
       const viewPolicyBtn = mustFind(
         emptyTree,
         (n) => n.type === "Button" && collectText(n) === m.timeline_empty_open_policy({}, lo),

@@ -19,6 +19,8 @@ The release script updates exactly one GitHub tarball installation command per R
 
 ## Agent Sync Procedure
 
+Run `pnpm run docs:build` to check both [site languages](../site/README.md). The Pages build reads the two READMEs, both workflow guides, and the packaged Skill examples. When renaming headings, update the builder in the same PR.
+
 1. **Inspect capability delta**:
    ```bash
    node tools/showcase-sync.ts --brief --json

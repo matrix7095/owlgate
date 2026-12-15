@@ -23,6 +23,7 @@ Node.js `>= 24.0.0` built-ins cover SQLite (`node:sqlite`), SHA-256 (`node:crypt
 | `esbuild` | `0.28.2` | Single-file CLI/worker bundles (`dist/owlgate.mjs`, `bin/owlgate.bundle.mjs`, `bin/owlgate-worker.bundle.mjs`) and standalone validator inlining. |
 | `fast-check` | `4.11.0` | Property-based testing for pure kernel invariants. |
 | `json-schema-to-typescript` | `16.0.0` | Generates `src/contracts/types.generated.ts` from `contracts/schemas/*.schema.json`. |
+| `marked` | `18.4.1` | Render trusted repository Markdown to static bilingual documentation at build time. |
 | `tsx` | `4.23.15` | Executes TypeScript build/verification scripts under `tools/`. |
 | `typescript` | `6.0.3` | Strict type-checking (`tsc --noEmit`) and official Compiler AST API for `tools/arch-check.ts` and `tools/generate-contracts.ts`. |
 | `vitest` | `5.1.2` | Fast test runner for unit, architecture, invariant, conformance, contract, policy, plugin, and meta suites. |

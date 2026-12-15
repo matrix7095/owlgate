@@ -8,7 +8,19 @@ Use this workflow when an agent in Orca can ask another agent to inspect its pla
 
 From an existing checkout with the CLI installed, try `owlgate policy test --explain --json`. Inspect `data.action`, `data.ruleIndex` and `data.explanation`. The preview can query Orca. It does not start a review or publish a status. If a user asks for a preview, stop here.
 
+Check the environment and available quota from the project's Orca terminal. These commands query the host without granting delegation.
+
+~~~sh
+owlgate doctor --json
+owlgate quotas --json
+owlgate policy test --explain --json
+~~~
+
+In **Settings → Policy**, inspect the Oracle and Reviewer candidate order. If no candidate is available, check sign-in and quota before changing preferences. Run `owlgate init` only with repository owner authorization. It writes configuration and a pre-push hook and attempts to set required checks on the Git host.
+
 The paths below assume an OwlGate source checkout. In another project copy the sample inputs outside the working tree, replace the example details with your actual change and pass the resulting file paths. Run each command only at the corresponding stage in an Orca session. The three steps can dispatch agents and record results.
+
+The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
 
 ## 1. Plan review before coding
 
@@ -59,3 +71,22 @@ The following is a separate example. Start the author in Antigravity with Gemini
 For a morning handoff, run `owlgate report` or open **Host** and select **Needs attention**. [Compare all worktrees](../media/host.png) with the [filtered list](../media/attention.png). The totals still cover the full host.
 
 Screenshots use isolated example data rendered in Orca. Names, timings, token counts and outcomes illustrate the workflow. Scenario replay uses placeholders for model icons. These are independent examples, not measurements of PR #236.
+
+## Measure outcomes
+
+In an existing project, collect a local summary without reading conversation transcripts.
+
+```sh
+owlgate report --project --days 30 --json
+```
+
+| Question | Evidence under `data` | Interpretation |
+| --- | --- | --- |
+| How many reviews passed on the first round? | `quality.firstPassCount / quality.reviewedCases` | Only cases with a qualifying review round count. |
+| How many decisions were delegated? | Length of `delegationDecisions` | Decisions recorded in the window, not hours saved. |
+| Which cases still need a person? | Length of `humanNeeded` and `totalCases` | Current human status among cases updated in the window. This misses earlier interventions that have since been resolved. |
+| How often was a plan available? | `reviews.withApprovedPlan` and `reviews.total` | Approved plan evidence at review time. Inspect `reviews.unconfirmed` for missing evidence. |
+
+Keep empty denominators as unknown. Compare similar tasks across the same time span. For each task, record the time from a request for human input to the owner's reply, manual handoffs and verified fixes. Record missing observations separately. A fast first pass alone does not establish review quality.
+
+Compare a first run with an existing setup. Record the number of volunteers who get a valid policy preview, how many tried, and the median time to that preview. Never publish a raw report. It can contain local paths, project identifiers or decision details.

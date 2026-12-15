@@ -994,6 +994,16 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[muted] "Preview for current diff"
             Text[weight="medium"] "Next push triggers code review"
             Text[muted truncate] "Rule #2 · src/** changed · Codex · gpt-6.2-astra"
+          Stack
+            Text[weight="semibold"] "Preview in this repository"
+            Text[muted] "See the rule and candidates without starting a review or publishing a status."
+            Row
+              Code "owlgate policy test --explain"
+              Button[variant="ghost"] "Copy"
+            Row
+              Text[muted] "After committing, run"
+              Code "owlgate review"
+            Text[muted] "For routine decisions while away, choose Delegate. High-risk decisions stay with you."
           Row
             Text[muted] "Before schema or protocol edits, run"
             Code "owlgate oracle plan"
