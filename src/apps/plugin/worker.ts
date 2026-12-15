@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { OrcaWorkerApi } from "orca/worker";
+import { clearDelegationProbeCache } from "../../adapters/probe/index.js";
 import { isPlainObject as isObj } from "../../kernel/utils.js";
 import type { WorktreeBadgeConfig } from "../../kernel/worktree-badge.js";
 import { DiagnosticRingBuffer, HostTimingTracker } from "./diagnostics.js";
@@ -175,6 +176,7 @@ export function createPluginWorker(deps: PluginWorkerDeps = {}): (orca: OrcaWork
       if (state.agentStatusTimer !== null) { clearTimeout(state.agentStatusTimer); state.agentStatusTimer = null; }
       if (state.wsIndexRefreshTimer !== null) { clearTimeout(state.wsIndexRefreshTimer); state.wsIndexRefreshTimer = null; }
       if (state.statusBarTickTimer !== null) { clearTimeout(state.statusBarTickTimer); state.statusBarTickTimer = null; }
+      clearDelegationProbeCache();
       for (const timer of ctx.remoteBgRefreshTimers.values()) clearTimeout(timer);
       ctx.remoteBgRefreshTimers.clear();
       ctx.pendingRemoteBgRefreshHosts.clear();

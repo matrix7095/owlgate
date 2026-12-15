@@ -36,6 +36,13 @@ export function supportsHostApiMinor(
 
 const STATUSBAR_TICK_SAFETY_MS = 50;
 const MAX_STATUSBAR_PRE_WINDOW_TICK_MS = 300_000;
+export const STATUSBAR_SCRIPT_POLL_MS = 60_000;
+
+export interface StatusBarTickPlan {
+  readonly kind: StatusBarDelegationKind | null;
+  readonly delayMs: number | null;
+  readonly refreshScript?: boolean;
+}
 
 export type StatusBarDelegationKind =
   | "disabled_in_repo"
@@ -209,20 +216,58 @@ function buildStatusTooltip(head: string, gateSummary: string | null, locale: Su
   return [head, gateSummary, m.statusbar_tip_click_footer({}, o)].join("\n");
 }
 
+export function hasConfiguredDelegationScript(snap: V1PanelSnapshot | null | undefined): boolean {
+  if (!snap) return false;
+  const del = snap.delegation;
+  if (del && (del.enabled === false || del.reasonCode === "disabled_in_repo")) {
+    return false;
+  }
+  if (del?.route === "script_resting" || del?.route === "script_online") return true;
+  if (del) {
+    return typeof del.script === "string" && del.script.trim().length > 0;
+  }
+  const fromPolicy = typeof snap.policy?.delegation?.script === "string" ? snap.policy.delegation.script.trim() : "";
+  if (fromPolicy) return true;
+  const fromGlobal = typeof snap.globalPolicy?.delegation?.script === "string" ? snap.globalPolicy.delegation.script.trim() : "";
+  return fromGlobal.length > 0;
+}
+
+export function isDelegationScriptPollingActive(
+  snap: V1PanelSnapshot | null | undefined,
+  nowMs: number,
+): boolean {
+  return computeNextStatusBarTick(snap ?? null, nowMs).refreshScript === true;
+}
+
 export function computeNextStatusBarTick(
   snap: V1PanelSnapshot | null,
   nowMs: number,
-): { readonly kind: StatusBarDelegationKind | null; readonly delayMs: number | null } {
+): StatusBarTickPlan {
   if (!snap || !Number.isFinite(nowMs)) return { kind: null, delayMs: null };
   const currentHost = snap.hosts.find((h) => h.hostId === snap.hostId);
   if (snap.cliMissing || snap.dataStale || currentHost?.stale || snap.paused) {
     return { kind: null, delayMs: null };
   }
   const resolved = resolveStatusBarDelegation(snap, nowMs);
-  if (resolved.kind === "delegated_lease" || resolved.kind === "delegated_quiet_window") {
+  const scriptConfigured = hasConfiguredDelegationScript(snap);
+  const scriptDelayMs = STATUSBAR_SCRIPT_POLL_MS + STATUSBAR_TICK_SAFETY_MS;
+
+  if (resolved.kind === "delegated_lease") {
     const mod = resolved.remainingMs % 60_000;
     const untilChange = mod === 0 ? 60_000 : mod;
     return { kind: resolved.kind, delayMs: Math.min(60_000, untilChange) + STATUSBAR_TICK_SAFETY_MS };
+  }
+  if (resolved.kind === "delegated_quiet_window") {
+    const mod = resolved.remainingMs % 60_000;
+    const untilChange = mod === 0 ? 60_000 : mod;
+    return {
+      kind: resolved.kind,
+      delayMs: Math.min(60_000, untilChange) + STATUSBAR_TICK_SAFETY_MS,
+      ...(scriptConfigured ? { refreshScript: true } : {}),
+    };
+  }
+  if (resolved.kind === "delegated_script" || resolved.kind === "online_script") {
+    return { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: true };
   }
   if (resolved.kind === "online_override" && resolved.remainingMs > 0) {
     return {
@@ -231,10 +276,18 @@ export function computeNextStatusBarTick(
     };
   }
   if (resolved.kind === "online_scheduled" && resolved.msUntilStart !== null && resolved.msUntilStart > 0) {
+    const windowDelayMs = Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS);
+    if (scriptConfigured && windowDelayMs > scriptDelayMs) {
+      return { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: true };
+    }
     return {
       kind: resolved.kind,
-      delayMs: Math.min(MAX_STATUSBAR_PRE_WINDOW_TICK_MS, resolved.msUntilStart + STATUSBAR_TICK_SAFETY_MS),
+      delayMs: windowDelayMs,
+      ...(scriptConfigured ? { refreshScript: true } : {}),
     };
+  }
+  if (resolved.kind === "online" && scriptConfigured) {
+    return { kind: resolved.kind, delayMs: scriptDelayMs, refreshScript: true };
   }
   return { kind: resolved.kind, delayMs: null };
 }

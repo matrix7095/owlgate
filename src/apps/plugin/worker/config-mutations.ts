@@ -1,3 +1,4 @@
+import { clearDelegationProbeCache } from "../../../adapters/probe/index.js";
 import { parseHostKey } from "../host-key.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import { normRepoPathKey } from "../orca-env.js";
@@ -197,6 +198,9 @@ export function createConfigMutationHelpers(ctx: WorkerContext) {
     cCtx: ResolvedConfigCtx, res: RemoteConfigMutationResult, okMsg: string, failMsg: string, mutation?: ConfigMutation,
   ): Promise<V1ActionResult> => {
     if (!res.ok && !res.conflict) return { ok: false, error: res.error ?? failMsg };
+    if (cCtx.parsed.kind === "local" && mutationTouchesDelegation(mutation)) {
+      clearDelegationProbeCache();
+    }
     const emitOk = (policy: PolicySummaryView, snapshot: V1PanelSnapshot): V1ActionResult => {
       ctx.orca.panels.post("v1.snapshot.updated", snapshot);
       return { ok: true, message: okMsg, policy, snapshot };

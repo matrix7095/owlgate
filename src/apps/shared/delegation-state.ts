@@ -177,6 +177,7 @@ export function syncAndResolveDelegationSync(input: {
   readonly policy: OwlGatePolicy | null;
   readonly repo?: string | null;
   readonly nowMs?: number;
+  readonly bypassScriptCache?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): DelegationStatusView {
   const ctx = prepareDelegationContext(input.store, input.policy, input.repo, input.nowMs);
@@ -186,6 +187,7 @@ export function syncAndResolveDelegationSync(input: {
       nowMs: ctx.nowMs,
       timezone: ctx.cfg.quiet_window?.timezone ?? DEFAULT_DELEGATION_TIMEZONE,
       repo: input.repo ?? null,
+      ...(input.bypassScriptCache ? { bypassCache: true } : {}),
       ...(input.env ? { env: input.env } : {}),
     })
     : null;
