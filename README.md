@@ -6,7 +6,7 @@
 
 OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions.
 
-[Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
+[Documentation](https://matrix7095.github.io/owlgate/) · [Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
 
 | Task | What the agent asks | Where to start |
 | --- | --- | --- |

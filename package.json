@@ -75,6 +75,7 @@
     "check:workflows": "node tools/check-workflows.ts",
     "check:pr-governance": "node --import tsx tools/check-pr-governance.ts",
     "docs:check": "node tools/showcase-sync.ts --check",
+    "docs:build": "node tools/build-docs.mjs",
     "docs:brief": "node tools/showcase-sync.ts --brief --json",
     "docs:precheck": "node tools/showcase-sync.ts --precheck",
     "verify": "node tools/verify.ts",
@@ -99,6 +100,7 @@
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "json-schema-to-typescript": "16.0.0",
+    "marked": "18.4.1",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "vitest": "5.1.2"

@@ -253,6 +253,8 @@ const DecisionReviewActions = ({ caseId, reviewingCaseId, consequenceTip, locale
   </HRow>
 );
 
+const PREVIEW_COMMAND = "owlgate policy test --explain";
+
 const WhyCommandRow = ({ caseId, hostId, hostLabel, locale, onCopyCommand }: {
   readonly caseId: string; readonly hostId: string; readonly hostLabel: string;
   readonly locale: SupportedLocale; readonly onCopyCommand?: (cmd: string) => void;
@@ -654,6 +656,27 @@ export function TimelineView({
                     emptyPreview.agent && emptyPreview.model ? formatStepAgentModel({ agent: emptyPreview.agent, model: emptyPreview.model }, models) : null].filter(Boolean).join(" · ")}
                 </Text>
               </Box>
+            ) : null}
+            {current ? (
+              <Stack gap="xs">
+                <Text size="sm" weight="semibold">{m.timeline_empty_try({}, o)}</Text>
+                <Text size="xs" muted>{m.timeline_empty_bounds({}, o)}</Text>
+                <HRow wrap>
+                  {hostId !== "local" ? <Text size="xs" muted>{m.timeline_why_remote_label({ host: hostLabel }, o)}</Text> : null}
+                  <Code>{PREVIEW_COMMAND}</Code>
+                  {onCopyCommand ? (
+                    <Button variant="ghost" size="xs" icon="copy" onPress={() => onCopyCommand(PREVIEW_COMMAND)}>
+                      {m.common_copy({}, o)}
+                    </Button>
+                  ) : null}
+                </HRow>
+                {emptyPreview?.action === "review" && emptyPreview.ok && !snap.paused ? (
+                  <HRow wrap><Text size="xs" muted>{m.timeline_empty_verify({}, o)}</Text><Code>owlgate review</Code></HRow>
+                ) : null}
+                {snap.delegation?.enabled && !snap.paused && snap.presence === "online" ? (
+                  <Text size="xs" muted>{m.timeline_empty_delegate({}, o)}</Text>
+                ) : null}
+              </Stack>
             ) : null}
             {!snap.cliMissing ? (
               <HRow wrap><Text size="xs" muted>{m.timeline_empty_hint_plan({}, o)}</Text><Code>owlgate oracle plan</Code></HRow>

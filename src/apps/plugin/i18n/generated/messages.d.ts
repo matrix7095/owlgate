@@ -617,6 +617,8 @@ export declare const m: {
   readonly timeline_diff_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_diff_working: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_dispute_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_empty_bounds: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_delegate: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_hint_plan: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_open_policy: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_human: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -624,6 +626,8 @@ export declare const m: {
   readonly timeline_empty_preview_review: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_preview_skip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_try: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_empty_verify: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_evidence_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_filter_all: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_filter_attention: (params: { readonly count: string | number }, opts?: I18nOptions) => string;

@@ -8,7 +8,19 @@
 
 在装有 CLI 的仓库中运行 `owlgate policy test --explain --json`。查看 `data.action`、`data.ruleIndex` 和 `data.explanation`。试跑可以查询 Orca，不会启动审查或发布提交状态。用户只要求预览时，到此停下。
 
+在 Orca 的项目终端中先检查环境，再查看模型和额度。以下命令会查询当前主机，不会授予托管权限。
+
+~~~sh
+owlgate doctor --json
+owlgate quotas --json
+owlgate policy test --explain --json
+~~~
+
+在设置的「策略」页核对 Oracle 和 Reviewer 的候选顺序。如果没有可用模型，先检查客户端登录和额度，再决定是否调整配置。只在仓库负责人授权后运行 `owlgate init`，它会改动配置和推送钩子，并尝试修改平台必需检查。
+
 下文路径以 OwlGate 源码仓库为例。在其他项目使用时，把示例复制到仓库外，换成实际改动和路径。在 Orca 会话里按工作阶段分别执行。以下命令可以派发 Agent 并记录结果。
+
+工作区没有审查记录时，可以复制试跑命令，在选定主机的目标仓库运行。点击复制不会执行命令。
 
 ## 1. 方案审核
 
@@ -59,3 +71,22 @@ owlgate oracle decide skills/owlgate/examples/options.yaml --json
 早上用 `owlgate report` 看晨报，或在「机器」页选择「待处理」。对比[全部工作区](../media/host-zh.png)和[筛选后的列表](../media/attention-zh.png)。顶部合计仍覆盖整台主机。
 
 截图由 Orca 用隔离的演示数据渲染。名称、时间、用量和结果仅用于演示。场景回放中模型图标显示为占位。各图展示独立示例，与 PR #236 的实测数据无关。
+
+## 衡量提效
+
+在已有项目中运行下面的命令。默认只看本地记录，不读取会话原文。
+
+```sh
+owlgate report --project --days 30 --json
+```
+
+| 问题 | 读取 `data` 下的字段 | 统计范围 |
+| --- | --- | --- |
+| 有多少审查首轮通过？ | `quality.firstPassCount / quality.reviewedCases` | 仅统计有有效审查轮次的记录。 |
+| 有多少次托管决定？ | `delegationDecisions` 的条数 | 统计窗口内记录的决定。无法据此推算节省的工时。 |
+| 哪些记录仍需人工？ | `humanNeeded` 的条数和 `totalCases` | 近期更新记录中当前需要人工的数量。之前介入、后来解决的记录不在其中。 |
+| 有多少审查附有方案？ | `reviews.withApprovedPlan` 和 `reviews.total` | 按审查开始时的批准证据统计。证据缺失见 `reviews.unconfirmed`。 |
+
+分母为零时记为未知。对比相同时长内的同类任务，逐项记录从请求人工到收到回复的等待时长、手动转发次数和确认修复的问题。缺失数据单独标记。首轮通过率不能单独证明审查质量。
+
+分开统计首次使用和已有环境。记录成功试跑人数、尝试人数和首次试跑耗时中位数。报告可能包含本地路径、项目标识和决策详情。只分享经过检查的汇总数据。
