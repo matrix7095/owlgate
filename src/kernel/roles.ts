@@ -7,6 +7,7 @@ import {
   runConvergenceFreezeCore, validateBlockerVerdictConsistency,
 } from "./oracle-roles.js";
 import { isGeneratedArtifactPath } from "./policy.js";
+import { appendFullReviewDiff, filterGeneratedUnifiedDiff, INLINE_DIFF_LIMIT } from "./review-diff.js";
 import type { GlobMatcher } from "./risk.js";
 import { extractUnifiedDiffPath, normalizeRepoPath, splitUnifiedDiffSections } from "./utils.js";
 
@@ -292,17 +293,7 @@ export function enforceRoundConvergenceFreeze(conclusion: ReviewerConclusion, in
   return { conclusion: { ...conclusion, verdict: effective.some((f) => f.severity === "blocker") ? "BLOCK" : "PASS", findings: effective, summary: `${conclusion.summary}${suffix}` }, downgraded, rekeyedIds };
 }
 
-export function filterGeneratedUnifiedDiff(rawDiff: string, extraGeneratedPaths?: readonly string[], glob?: GlobMatcher): string {
-  const trimmed = rawDiff.trim();
-  if (!trimmed) return "";
-  if (!trimmed.startsWith("diff --git ")) return rawDiff;
-  const kept: string[] = [], omitted: string[] = [];
-  for (const section of splitUnifiedDiffSections(rawDiff)) {
-    const path = extractUnifiedDiffPath(section);
-    if (path && isGeneratedArtifactPath(path, extraGeneratedPaths, glob)) omitted.push(path); else kept.push(section);
-  }
-  return omitted.length === 0 || kept.length === 0 ? rawDiff : `${kept.join("").trimEnd()}\n# Omitted generated artifact diff(s): ${omitted.join(", ")}\n`;
-}
+export { filterGeneratedUnifiedDiff } from "./review-diff.js";
 
 export function reviewDiffMode(input: Pick<ReviewerSpecInput, "round" | "lastReviewedSha" | "incrementalScope">) {
   if (!input.lastReviewedSha) return "full";
@@ -313,6 +304,8 @@ export function reviewDiffMode(input: Pick<ReviewerSpecInput, "round" | "lastRev
 export function buildReviewerSpec(input: ReviewerSpecInput): string {
   const mode = reviewDiffMode(input);
   const isReReview = mode === "re_review", useInc = mode !== "full";
+  const fullDiff = !useInc && input.initialDiff?.trim()
+    ? filterGeneratedUnifiedDiff(input.initialDiff, input.extraGeneratedPaths, input.glob) : null;
   const lines = appendSpecMetaHeader(input.template, "## Review Task Metadata", [
     `- case_id: \`${input.caseId}\``, `- round: \`${input.round}\``, `- base_sha: \`${input.baseSha}\``, `- head_sha: \`${input.headSha}\``,
     ...(input.lastReviewedSha ? [`- last_reviewed_sha: \`${input.lastReviewedSha}\``] : []), `- conclusion_path: \`${input.conclusionPath}\``,
@@ -343,7 +336,15 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
     if (input.reservedFindingIds?.length) lines.push("", "## Reserved Finding IDs (Do Not Reuse for New Findings)", `These IDs already exist on this case (including resolved, non-blocking, and overruled findings): ${input.reservedFindingIds.map((id) => `\`${id}\``).join(", ")}. Assign a fresh ID not in this list for any new finding.`);
     const incFiles = input.incrementalChangedFiles?.length ? input.incrementalChangedFiles : input.incrementalDiff ? Array.from(parseUnifiedDiffChangedRanges(input.incrementalDiff, 0).keys()) : [];
     lines.push("", "## Incremental Changed Files", ...(incFiles.length === 0 ? ["- (none — same commit or empty incremental diff)"] : incFiles.map((f) => `- \`${f}\``)));
-  } else lines.push("", "## Changed Files", ...(input.changedFiles.length === 0 ? ["- (none)"] : input.changedFiles.map((f) => `- \`${f}\``)));
+  } else {
+    lines.push("", "## Changed Files");
+    if (!input.changedFiles.length) lines.push("- (none)");
+    for (const file of input.changedFiles) {
+      const label = fullDiff && fullDiff.length > INLINE_DIFF_LIMIT
+        ? JSON.stringify(file).slice(1, -1).replaceAll("`", "\\u0060").replaceAll("<", "\\u003c") : file;
+      lines.push(`- \`${label}\``);
+    }
+  }
   if (input.priorFindings?.length) {
     lines.push("", "## Prior Round Open Findings (Re-Review)");
     for (const f of input.priorFindings) {
@@ -356,11 +357,7 @@ export function buildReviewerSpec(input: ReviewerSpecInput): string {
       `The following findings were already arbitrated and ruled non-blocking (\`overruled\`) by Oracle on this branch against the same base commit. Do NOT re-raise them ${input.lastReviewedSha ? "unless the new incremental diff introduces a materially new regression" : "unless this commit introduces a materially new regression"}:`,
       ...input.overruledFindings.map((f) => `- [${f.id}] (${f.severity}) \`${formatFindingLoc(f.file, f.line)}\`: ${f.claim}${f.rulingReason ? ` — Oracle ruling: ${f.rulingReason}` : ""}`));
   }
-  if (!useInc && input.initialDiff?.trim()) {
-    const filtered = filterGeneratedUnifiedDiff(input.initialDiff, input.extraGeneratedPaths, input.glob), title = `## Diff (\`${input.baseSha.slice(0, 7)}..${input.headSha.slice(0, 7)}\`)`;
-    if (filtered.length <= 16_000) appendUntrustedBlock(lines, title, "DIFF", filtered, "diff");
-    else lines.push("", title, `Filtered source diff exceeds 16,000 characters (${filtered.length} chars); inspect changed source files directly via \`git diff ${input.baseSha}..${input.headSha}\`.`);
-  }
+  if (fullDiff) appendFullReviewDiff(lines, input, fullDiff);
   if (input.incrementalDiff?.trim()) {
     const filtered = filterGeneratedUnifiedDiff(input.incrementalDiff, input.extraGeneratedPaths, input.glob);
     const trimmed = filtered.length > 16_000 ? `${filtered.slice(0, 16_000)}\n... (truncated; run \`git diff ${input.lastReviewedSha ?? input.baseSha}..${input.headSha}\` for full changes)` : filtered;
