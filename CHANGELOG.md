@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.4.3
+
+### Patch Changes
+
+- 16c5312: Guide reviewers through oversized full diffs in file and hunk order, with size hints and instructions to resume truncated reads.
+
 ## 4.4.2
 
 ### Patch Changes
