@@ -1,60 +1,105 @@
-# OwlGate
+# <img src="./assets/icon.png" alt="" width="44" height="44"> OwlGate
 
 > [English README](./README.md)
 
-**OwlGate v1** 是面向 **Orca**（`>= 1.4.292`）的 **Oracle + Reviewer 策略层与插件**。
+**让另一个 Agent 帮你审代码。** OwlGate 在 Orca 里安排代码审查。你休息时，它也可以帮编程助手做小决定。高风险改动仍由你拍板。
 
-OwlGate 不自建进程管理、worktree 池、隔离 HOME、本地签名标签或 PR 合并器；它把执行、会话历史与 token 统计完全交给 **Orca**，把合入拦截交给代码平台的 **`owlgate/review` 提交状态检查**，自身只负责三件事：
+[快速开始](#快速开始) · [Agent 使用指引](./skills/owlgate/SKILL.md) · [夜间托管](#夜间托管) · [命令索引](#命令索引) · [参与开发](./CONTRIBUTING.md)
 
-1. **什么时候审**：由 `.owlgate/policy.yaml` 声明式规则与 `policy/l2-rules.yaml` 确定性 L2 红线决定，并在派发审查或 Oracle 时按角色挂载可组合准则（`owlgate/*`、`user/*`、`repo/*`）。
-2. **派给哪个角色**：**Oracle**（方案评审 / L1 代理决策 / 争议仲裁）或 **Reviewer**（提交 diff 审查）。
-3. **选哪个模型**：按候选表顺序挑选当前可用模型，支持 `prefer_cross`（默认跨家族优先，不可用时降级同家族并标明）、`require_cross`、`any`，并结合各 Agent 订阅配额下限自动避让。
+两台主机的项目路径相同，面板就读错了缓存。下面的示例里，Reviewer 找到原因，作者在缓存键里加上主机 ID，复审通过。
 
-## 两个角色
-
-| 角色 | 职责 | 选模型策略 | 会话方式 |
-|---|---|---|---|
-| **Oracle** | 编码前方案评审（`oracle plan`）、离线 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型，按 `cross_family.oracle`（默认 `prefer_cross`、默认 `xhigh`）与配额下限筛选 | 一问一会话 |
-| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer`（默认 `prefer_cross`）与配额下限筛选 | 每轮结束（`PASS` 或 `BLOCK`）即释放并关 tab；下一轮用复审上下文新开审查。仅审查方提问时保留 |
-
-## 可组合准则（Rubrics）
-
-无需修改核心提示词模板，即可按角色挂接工程审查与方案准则：
-
-- **三层命名空间**：官方内置 `owlgate/*`（`policy/rubrics/*.md`）、个人全局 `user/*`（`~/.config/owlgate/rubrics/*.md` 或 `%APPDATA%\owlgate\rubrics\*.md`）、仓库自定义 `repo/*`（`.owlgate/rubrics/*.md`）。
-- **四条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen` 与 `owlgate/oracle-decide-premortem`。
-- **零 token 前置扫描与单阶段预算**：声明式前置扫描（`diff_new_comments`、`missing_companion_path`、`min_added_lines`）在派发前跳过无关准则；超出 `rubrics.max_tokens_per_stage`（默认 `800`）时确定性裁剪 `advisory` 准则，始终保留 `blocking` 准则。
-- **防自审绕过（`INV-18`）**：执行 `review` 与 `oracle` 时，`repo/*` 准则严格从受信任的 `base_sha` git 引用读取（`owlgate policy test` 试跑时读取本地工作区准则供预览），任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
+![审查示例。Oracle 批准方案，Reviewer 拦截首次提交，作者修复后通过复审。](./docs/media/review-zh.gif)
 
 ## 快速开始
 
-环境要求：**Node.js >= 24.0.0**、**Orca >= 1.4.292**（支持 `claude`、`codex`、`opencode`、`pi` 与 `antigravity` 编码 Agent）。
+准备 Node.js 24 或更高版本，使用 Orca 1.4.292 或更高版本。配置一个编程助手（`claude`、`codex`、`opencode`、`pi` 或 `antigravity`），在 Orca 终端或聊天会话中打开仓库。
 
-运行 `owlgate version` 检查本机是否安装了 CLI。如果找不到命令，任选一种包管理器，从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 安装 CLI。下表以 `v4.2.0` 为例，可以换成其他发布标签。
+**已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
 
-| 包管理器 | 全局安装 CLI |
-| --- | --- |
-| pnpm | `pnpm add -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
-| npm | `npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.2.0.tar.gz` |
+**首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。下面以一个固定版本为例。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
 
-安装后运行 `owlgate version` 确认版本，再在 Orca 终端或聊天会话中进入项目仓库。
+```sh
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.3.tar.gz
+```
+
+按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
 
 ```bash
-# 1. 生成 .owlgate/policy.yaml、安装本地 pre-push 钩子、设置平台必需检查 owlgate/review
+# 每个仓库初始化一次
 owlgate init
-
-# 2. 检查 Orca 版本、终端句柄、可用模型、候选表、平台凭据与钩子
 owlgate doctor
 
-# 3. 用当前改动试跑策略（不派活、不写平台状态）
+# 开发时试跑当前改动
 owlgate policy test
 
-# 4. 在 Orca 终端内对当前 HEAD 发起审查
+# 提交改动并确认工作区干净后，再发起审查
 owlgate review
-
-# 5. 查看某次提交或 case 命中的规则与选型依据
 owlgate why HEAD
 ```
+
+遇到 `BLOCK`，修复问题、提交后再审。看到 `PASS`，核对代码平台上同一笔提交的检查状态。Orca 负责运行 Agent，[代码平台](./docs/guide/forges.md)负责执行必需检查和合并。
+
+## 给 Agent 一个起点
+
+在使用 OwlGate 的项目中，可以让编程助手读取 [OwlGate Skill](./skills/owlgate/SKILL.md)。第一次可以直接交给它这段任务。
+
+> 用 `owlgate policy test --explain --json` 试跑当前改动。告诉我命中了哪条规则、谁会审查。试跑后停下。
+
+开发 OwlGate 本身时，遵循 [AGENTS.md](./AGENTS.md)。编写自动化工具时，读取 [JSON 协议与退出码](./docs/protocol.md)。命令成功也包括跳过审查的情况，必须核对审查结论。
+
+## 夜间托管
+
+**别让一个小决定卡住一整晚。** 凌晨一点二十，编程助手遇到了一个选择。复用现有函数，还是另写一个？在你授权的时段内，助手可以请 Oracle 比较两种做法，选定后继续写测试。
+
+![托管示例。用户仅给当前仓库开启 8 小时托管。Oracle 选择复用现有函数，编程助手继续写测试。](./docs/media/delegation-zh.gif)
+
+先用 `owlgate presence status` 查看托管状态。托管生效时，助手通过 `owlgate oracle decide <file>` 提交至少两个可逆选项。只有证据充分、取舍明确时，Oracle 才会代选。高风险或拿不准的决定留给你。早上用 `owlgate report` 查看待处理事项。
+
+[设置范围和时限](./docs/guide/overnight-autopilot.md) · [首次使用指南](./docs/guide/getting-started.md)
+
+## 命令索引
+
+<details>
+<summary>命令、参数和退出码</summary>
+
+用 `owlgate --help`、`owlgate <command> --help` 或 `owlgate <command> <subcommand> --help` 查看结构化参数与示例，不会执行命令；输错命令、子命令或参数时会给出相近拼写提示（`Did you mean ...?`）。用 `owlgate --version` 查看版本。
+
+| 命令 | 说明 |
+|---|---|
+| `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
+| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
+| `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
+| `owlgate review --skip --reason <text>` | 仅经用户明确授权时跳过当前提交的审查（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
+| `owlgate oracle plan <file> [--note <rationale>] [--force]` | 编码前方案评审（`APPROVE` / `REVISE`），记录方案哈希并在审查时附给 Reviewer |
+| `owlgate oracle decide <file>` | 托管期间比较可逆选项，给出 `DECIDE` 或转交人工。 |
+| `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
+| `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值或指定 `--arbitrate` 时进入 Oracle 仲裁 |
+| `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
+| `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
+| `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
+| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | 周期/晨间简报或 30 天项目质量汇总（首过率、高频热点文件与准则申辩撤销统计） |
+| `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
+| `owlgate decide-review <case_id>` | 审阅托管决定。运行 `owlgate decide-review --help` 查看操作。 |
+| `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
+| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
+| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
+| `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
+| `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
+| `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
+| `owlgate upgrade [--check] [--version]` | 检查最新 OwlGate CLI 版本并输出手动升级指引 |
+| `owlgate version` | 输出版本与协议范围 |
+
+### 统一退出码
+
+`0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
+
+`owlgate status --repo-root <path>` 在仓库无效时返回错误。指定 `--all` 时仍返回主机汇总并提示路径无效。Git 无法确定比较基点时，命令行省略改动统计并说明原因。
+
+</details>
+
+<details>
+<summary>审查进度、策略试跑与故障处理</summary>
 
 ### 实时进度、前置校验和失败后的操作
 
@@ -76,45 +121,14 @@ owlgate why HEAD
 
 审查结果中的 `data.scope` 说明实际范围和依据。复审检查原有阻塞项和新增改动。上轮通过后，增量审查只看后续改动。同一提交、经核对内容一致的同步提交、测试或文档纯追加冲突、仅命中路径跳过规则的增量以及已并入主干的空差异都可以沿用通过结果，并折叠到原审查单中。通过 `review.max_concurrent_per_agent`（默认 `2`）可以限制跨工作树单代理并发，通过受 L2 保护的 `review.generated_paths` 可以声明仓库级生成目录。`reusedSession` 单独表示是否复用审查终端。
 
-## v1 全部 CLI 命令
+</details>
 
-用 `owlgate --help`、`owlgate <command> --help` 或 `owlgate <command> <subcommand> --help` 查看结构化参数与示例，不会执行命令；输错命令、子命令或参数时会给出相近拼写提示（`Did you mean ...?`）。用 `owlgate --version` 查看版本。
-
-| 命令 | 说明 |
-|---|---|
-| `owlgate init` | 生成 `.owlgate/policy.yaml`、安装 `pre-push`、配置平台 `owlgate/review` 必需检查 |
-| `owlgate doctor` | 检查 Orca 版本、`ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID`、可用模型、候选表、平台权限与钩子 |
-| `owlgate review [--base <ref>] [--pr <n>] [--force] [--timeout <min>] [--json]` | 在当前 worktree 派发 Reviewer 审查并写 `owlgate/review` 提交状态 |
-| `owlgate review --skip --reason <text>` | 显式放行当前 HEAD（写 `success` 且描述前缀为 `User skipped:`，决策表记 `skipped`） |
-| `owlgate oracle plan <file> [--note <rationale>] [--force]` | 编码前方案评审（`APPROVE` / `REVISE`），记录方案哈希并在审查时附给 Reviewer |
-| `owlgate oracle decide <file>` | `resting` 状态下对可逆 L1 选项做代理决策（`DECIDE` 附非空 `rollback_plan` / `ESCALATE_HUMAN`） |
-| `owlgate oracle arbitrate <case_id>` | 对 `BLOCK` 逐条裁决 `upheld` / `overruled`，全部撤销后将 `owlgate/review` 改为 `success` |
-| `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值或指定 `--arbitrate` 时进入 Oracle 仲裁 |
-| `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
-| `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
-| `owlgate status [--all] [--short] [--attention] [--limit <N\|all>] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
-| `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | 周期/晨间简报或 30 天项目质量汇总（首过率、高频热点文件与准则申辩撤销统计） |
-| `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
-| `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
-| `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
-| `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
-| `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
-| `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
-| `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
-| `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
-| `owlgate upgrade [--check] [--version]` | 检查最新 OwlGate CLI 版本并输出手动升级指引 |
-| `owlgate version` | 输出版本与协议范围 |
-
-### 统一退出码
-
-`0` 成功 · `1` BLOCK 或 REVISE · `2` 前置条件不满足 · `3` 需人工处理 · `4` 无可用模型 · `5` 审查期间工作区或 HEAD 被篡改 · `10` 内部错误。
-
-`owlgate status --repo-root <path>` 在仓库无效时返回错误。指定 `--all` 时仍返回主机汇总并提示路径无效。Git 无法确定比较基点时，命令行省略改动统计并说明原因。
-
-晨报统计起始时刻以来更新的所有任务和创建的托管决定。方案覆盖率只计入审查开始时有批准依据的方案。`reviews.unconfirmed` 是 `withoutApprovedPlan` 中缺少证据的数量，明细见 `planCoverage[].unconfirmed`。
+<details>
+<summary>阅读晨报与查找待处理记录</summary>
 
 ### 阅读晨报
+
+晨报统计起始时刻以来更新的所有任务和创建的托管决定。方案覆盖率只计入审查开始时有批准依据的方案。`reviews.unconfirmed` 是 `withoutApprovedPlan` 中缺少证据的数量，明细见 `planCoverage[].unconfirmed`。
 
 `owlgate report` 先列出需要处理的任务和待确认的托管决定。时间范围分别按任务更新时间、轮次开始时间和决定创建时间计算。反复拦截的任务可以在后续通过。派发轮数按台账中的审查轮次统计，同一轮重试只算一次。会话复用次数根据相邻轮次的会话编号或终端推断。沿用通过结果不计入派发次数。模型耗时只统计可测量的轮次。裁决撤销占比反映历史记录，不能直接当作真实误报率。
 
@@ -130,7 +144,37 @@ owlgate why HEAD
 
 侧栏的项目和机器列表也可筛选「待处理」。顶部统计始终覆盖完整范围。进入工作树后可以返回原筛选列表。
 
+</details>
+
+<details>
+<summary>Oracle、Reviewer 与自定义准则</summary>
+
+### 两个角色
+
+| 角色 | 职责 | 选模型策略 | 会话方式 |
+|---|---|---|---|
+| **Oracle** | 编码前方案评审（`oracle plan`）、托管期间的 L1 决策（`oracle decide`）、争议与连阻仲裁（`oracle arbitrate`） | `roles.oracle` 候选表第一个可用模型，按 `cross_family.oracle`（默认 `prefer_cross`、默认 `xhigh`）与配额下限筛选 | 一问一会话 |
+| **Reviewer** | 审查当前 worktree 的 `base..head` 提交 diff（`owlgate review`） | `roles.reviewer` 候选表，按 `cross_family.reviewer`（默认 `prefer_cross`）与配额下限筛选 | 每轮结束（`PASS` 或 `BLOCK`）即释放并关 tab；下一轮用复审上下文新开审查。仅审查方提问时保留 |
+
+### 可组合准则（Rubrics）
+
+无需修改核心提示词模板，即可按角色挂接工程审查与方案准则：
+
+- **三层命名空间**：官方内置 `owlgate/*`（`policy/rubrics/*.md`）、个人全局 `user/*`（`~/.config/owlgate/rubrics/*.md` 或 `%APPDATA%\owlgate\rubrics\*.md`）、仓库自定义 `repo/*`（`.owlgate/rubrics/*.md`）。
+- **四条内置准则**（默认以 `advisory` 仅提醒模式启用，严重度确定性封顶低于 `blocker`）：`owlgate/reviewer-lean-diff`、`owlgate/reviewer-new-comments`、`owlgate/oracle-plan-sharpen` 与 `owlgate/oracle-decide-premortem`。
+- **零 token 前置扫描与单阶段预算**：声明式前置扫描（`diff_new_comments`、`missing_companion_path`、`min_added_lines`）在派发前跳过无关准则；超出 `rubrics.max_tokens_per_stage`（默认 `800`）时确定性裁剪 `advisory` 准则，始终保留 `blocking` 准则。
+- **防自审绕过（`INV-18`）**：执行 `review` 与 `oracle` 时，`repo/*` 准则严格从受信任的 `base_sha` git 引用读取（`owlgate policy test` 试跑时读取本地工作区准则供预览），任何修改 `.owlgate/rubrics/**` 或放宽 `blocking` 准则的改动都会触发确定性 L2 人工升级。
+
+</details>
+
 ## Orca 插件面板
+
+在目标主机运行 `orca plugin install matrix7095/owlgate`。Orca 会显示插件来源、权限和指纹。核对后再决定是否授权插件运行。单独安装 CLI 不会安装面板。
+
+在 Orca 中按 `Mod+Alt+G` 打开 OwlGate。用 **worktree** 查看当前问题，用**项目**比较不同分支，用**机器**查看跨仓库的待处理事项。
+
+<details>
+<summary>查看时间线与配置审查策略</summary>
 
 侧栏面板（`src/apps/plugin/panel.tsx`）采用跟随 Orca 当前 worktree 的时间线检查器设计，不重复渲染对话内容，并内置编译期中英文双语界面（自动跟随 Orca 语言或手动切换）：
 
@@ -142,6 +186,11 @@ owlgate why HEAD
 - **设置视图（2 个子页签）**：
   - **策略**：编辑全局与仓库两层策略（跨家族规则、Oracle / Reviewer 候选链与思考强度、模型目录失败时的缓存兜底与登录续期/未登录提示、轮数与 token 上限），配合行内字段校验与底部固定保存/放弃栏；管理可组合**准则**（`owlgate/*`、`user/*`、`repo/*` 执法级别、单阶段预算与本地模板新建）、设置各 Agent **额度保底**（`quotas`）、配置**托管**静默时段（含 IANA 时区）与自定义探测脚本、执行「试跑当前改动」（`policy test`），并将配置保存到本机或配对主机。
   - **主机与系统**：管理 **Agent 自动提醒**钩子（`guidance`，含 `pi`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI（自动清理闲置的辅助同步/模型/安装终端标签）、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
+
+</details>
+
+<details>
+<summary>配对主机、写入的文件与卸载说明</summary>
 
 ### 配对主机执行与插件目录外写入说明
 
@@ -251,11 +300,15 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
    - 否则，仅当 `.git/hooks/pre-push` 调用 `owlgate check-push` 时将其删除（若与其他钩子共用，仅删去 `owlgate` 对应行）。
    - 若该仓库将彻底停用 OwlGate 且此前由 `owlgate init` 将 `owlgate/review` 设为默认分支的必需状态检查，请在代码平台（GitHub / GitLab / Gitea）的分支保护设置中移除 `owlgate/review`，避免后续 PR 因等待已停用的状态检查而无法合入。
 
+</details>
+
 ## 文档索引
 
+- [架构与代码导航](./ARCHITECTURE.md)
+- [品牌与文档规范](./docs/design/identity.md)
 - [快速上手](./docs/guide/getting-started.md)
 - [代码平台集成（GitHub / GitLab / Gitea / generic-git）](./docs/guide/forges.md)
-- [休息模式与自动化简报](./docs/guide/overnight-autopilot.md)
+- [夜间托管与晨报](./docs/guide/overnight-autopilot.md)
 - [架构分层与策略扩展](./docs/guide/extending.md)
 - [协议、Schema 与数据存储](./docs/protocol.md)
 - [ADR-0003：Oracle + Reviewer 策略层重构](./docs/adr/0003-oracle-reviewer-policy-layer.md)

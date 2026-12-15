@@ -1,8 +1,10 @@
-# Bounded Delegation & Automated Briefings (OwlGate v1)
+# Overnight decisions in Orca
 
-OwlGate v1 supports unattended work through **time-bounded delegation leases**, **default quiet windows / custom availability scripts**, a **deterministic PEP (Policy Enforcement Point)**, and **`owlgate decide-review` / `owlgate report` handovers**.
+At 1:20 a.m. a coding agent can either reuse a tested function or write a new one. The owner has enabled delegation for this repository. The agent asks Oracle to compare both options. If the existing function fits, Oracle can select it and the agent can keep writing tests.
 
-## 1. Three Orthogonal Dimensions
+Delegation gives a running agent a way to ask for help. It starts no background coding task. The agent submits the options and implements the decision. High-risk changes, unclear trade-offs and personal preferences go to the owner.
+
+## 1. Set the scope, time and decision budget
 
 1. **Global / Personal (`~/.config/owlgate/policy.yaml`)**:
    - `delegation.quiet_window`: default quiet hours (`{ start: "23:00", end: "08:30", timezone: "Asia/Shanghai" }`).
@@ -18,6 +20,8 @@ OwlGate v1 supports unattended work through **time-bounded delegation leases**, 
 
 ## 2. Presence & Lease Commands
 
+Start with the status check. The other commands below are alternatives for an authorized operator. In the Orca sidebar, choose **Delegate**, a duration and **Current repo only** for a single project.
+
 ```bash
 # Check effective presence, route, active lease, and probe status
 owlgate presence status
@@ -26,8 +30,9 @@ owlgate presence status
 owlgate presence resting --for 4h --repo
 owlgate presence resting --until 09:00 --global --max-decisions 3
 
-# Revoke active lease(s) and return to online immediately
+# Return online, overriding a scheduled window if needed
 owlgate presence online
+# Or revoke the repository lease only. A schedule can still apply.
 owlgate presence revoke --repo
 
 # Test custom availability script (bypasses 60s cache)
@@ -48,20 +53,22 @@ Before dispatching Oracle, OwlGate evaluates a deterministic PEP:
 ### Options File Format (`options.yaml`)
 
 ```yaml
-question: Which cache eviction policy should we adopt for local index reads?
-context: Both options are isolated to src/cache.ts and fully reversible.
+question: How should the cache key distinguish hosts?
+context: The existing helper includes the host ID and has tests. Either choice is local and reversible.
 affected_paths:
   - src/cache.ts
 options:
-  - id: lru_256
-    label: LRU (256 entries)
-    description: Bounded memory with simple eviction.
-  - id: ttl_60s
-    label: TTL (60 seconds)
-    description: Automatic staleness expiry without size tracking.
+  - id: reuse
+    label: Reuse the existing helper
+    description: Use the shared format and add a test for two hosts at the same path.
+  - id: separate
+    label: Write a local helper
+    description: Keep the format independent at the cost of maintaining two implementations.
 ```
 
-## 4. Handover Review & Rollback (`decide-review` & `report`)
+## 4. Review the morning report
+
+Only implement the selected option after `DECIDE`. Include `OwlGate-Decision: <case_id>` at the end of the commit message after a blank line, separate from unrelated work. If Oracle requests human input, leave the affected action pending.
 
 ```bash
 # Inspect delegated decisions and review outcomes
@@ -71,8 +78,8 @@ owlgate report --since 2026-12-07T00:00:00Z --json
 # Accept a delegated decision
 owlgate decide-review <case_id> --accept
 
-# Roll back a git_revert decision on a clean worktree (never executes LLM commands in a shell)
-owlgate decide-review <case_id> --rollback
+# Inspect the available actions for a decision
+owlgate decide-review --help
 ```
 
 ## 5. Pause & Resume New Dispatches

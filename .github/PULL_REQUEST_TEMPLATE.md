@@ -1,11 +1,14 @@
 ## Summary
 
 - What changed and why:
+- What can the calling agent do next? When does it need human input?
 
 ## Verification
 
 - [ ] `pnpm run verify` passed locally
 - [ ] Every new check/rule includes a failing negative sample in `tests/meta/` or `tests/policy/l2/`
+- Evidence for the expected result and the stop condition (include both locales for UI changes)
+- Checks left unverified and why
 
 ## Changeset
 

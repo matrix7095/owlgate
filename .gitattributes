@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.sqlite binary
 *.png binary
+*.gif binary
 *.jar binary
 bin/owlgate.bundle.mjs linguist-generated=true
 src/contracts/types.generated.ts linguist-generated=true

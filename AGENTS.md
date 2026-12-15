@@ -1,6 +1,13 @@
 # Agent instructions
 
-Read `CONTRIBUTING.md` for the engineering rules. This file adds the review and release workflow.
+Use this file when changing OwlGate itself. For an agent using OwlGate in another project, start with the [operator skill](skills/owlgate/SKILL.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) for engineering rules.
+
+## Start here
+
+1. Check the branch and local edits with `git status -sb`. Read the [code map](ARCHITECTURE.md) for the part you intend to change. Use Node.js 24+ and the pnpm version in `package.json`. Install with `pnpm install --frozen-lockfile`.
+2. Identify the caller, the decision it needs, the action it may take and the evidence that proves success. State the smallest relevant check before editing. Follow the plan gate below.
+3. For CLI changes start at `src/apps/cli/command-spec.ts` and the [JSON protocol](docs/protocol.md). For plugin changes read the [panel system](docs/design/panel-design-system.md). For public copy and assets follow [identity](docs/design/identity.md) and the [showcase playbook](docs/guide/maintaining-showcase.md).
+4. Preserve the owner's model, effort and delegation settings. An active OwlGate worker (`OWLGATE_ACTIVE=1`) follows its assigned read-only task and must never recursively start a review or Oracle session.
 
 ## Before coding non-trivial changes
 
@@ -14,7 +21,12 @@ Before editing source code for any non-trivial change (new features, multi-file 
 1. Merge the latest `origin/main` into the branch (or enqueue the PR once GitHub Merge Queue is enabled).
 2. Feature PRs do **not** commit `bin/owlgate.bundle.mjs` or `bin/owlgate-worker.bundle.mjs`: `pnpm run build` writes gitignored `dist/owlgate.mjs` and `dist/owlgate-worker.mjs`, while `pnpm run build:shipped` updates committed `bin/*.bundle.mjs` on the rolling `Version Packages` PR. For local `orca plugin dev load <dir>` or L3 live shots, run `pnpm run build:shipped` without committing `bin/*.bundle.mjs`.
 3. Run `pnpm run verify` and fix every failure before you open or update the pull request.
+   Commit the scoped changes. In a clean Orca worktree run `owlgate review` before pushing or opening a PR. On `BLOCK`, fix the blockers, verify, commit and repeat. On a human escalation, stop the affected action. An override requires explicit user authorization. Confirm `owlgate/review` on the pushed SHA and check CI before merging.
 4. When developing across parallel worktrees, prefer adding a dedicated `tests/unit/<feature>.test.ts` file rather than appending to monolithic suites (`tests/unit/reviewer-flow.test.ts`, `tests/plugin/v1-panel.test.ts`), and merge directly when `owlgate review` returns `PASS` with only non-blocking notes.
+
+## Hand off the result
+
+Report the commit, relevant checks, unverified behavior, review outcome and PR state. Distinguish a preview, a skipped review, a reused pass and a new review. For a pending decision include the case ID and the next safe action. Never report a merge from a local verdict alone.
 
 ## After a panel or UI change
 

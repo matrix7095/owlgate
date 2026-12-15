@@ -358,6 +358,18 @@ export function checkDocsConsistency(input: DocsConsistencyInput): DocsConsisten
   }
 
   if (input.guides) {
+    for (const [name, text, suffix] of [
+      ["README.md", input.readmeEn, ""],
+      ["README.zh-CN.md", input.readmeZh, "-zh"],
+    ] as const) {
+      const images = new Set(Array.from(text.matchAll(/^!\[([^\]\r\n]+)\]\(\.\/(docs\/media\/[^)\r\n]+)\)/gm))
+        .filter((match) => match[1]?.trim()).map((match) => match[2]));
+      for (const demo of ["review", "delegation"]) {
+        const path = `docs/media/${demo}${suffix}.gif`;
+        if (!images.has(path)) errors.push(`${name} needs a localized demo with alt text: ${path}`);
+        if (!input.guides.files.has(path)) errors.push(`Missing or untracked demo: ${path}`);
+      }
+    }
     for (const [label, content] of [
       ["ARCHITECTURE.md", input.guides.architecture],
       ["docs/guide/getting-started.md", input.guides.gettingStarted],

@@ -225,6 +225,8 @@ OwlGate 是 Orca 里的**安静检查器**。用户把审查交给 AI，不需�
 
 ## 10. 图标
 
+插件目录和侧栏入口遵循[品牌与文档规范](identity.md)。侧栏使用 `orca-plugin.json` 中的单色猫头鹰路径。面板内部的操作图标遵循下列规则。
+
 - 模型和 agent 图标只用现有的 `modelIconPath(agent, model, isDark)`。拿不到时用 OwlGate 图标。
 - 其他图标只用 Orca 内置的图标名（如 `check`、`bot`、`refresh`）。不用 emoji。
 - 只有图标的按钮必须提供 `label`，供读屏软件使用。
