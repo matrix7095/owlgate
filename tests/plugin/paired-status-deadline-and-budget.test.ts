@@ -139,6 +139,59 @@ describe("paired status payload budget, transport deadlines, and cache recovery"
     expect(Math.max(...frameLines.map((l) => l.length))).toBeLessThanOrEqual(100);
   });
 
+  it("trims completed linked siblings sharing the primary root before urgent worktrees and applies last-resort active trim", () => {
+    const linkedPipes: WorktreePipelineView[] = Array.from({ length: 7 }, (_, i) => ({
+      ...makeVerbosePipeline(i, i === 6 ? "blocked" : "pass", i === 0 ? "/primary" : `/wt/${i}`),
+      repo: i === 6 ? "/other" : "/primary",
+    }));
+    const linkedOut = compactWorktreePipelines(linkedPipes, { activeRepoRoot: "/primary" });
+    expect(Buffer.byteLength(JSON.stringify(linkedOut), "utf8")).toBeLessThanOrEqual(COMPACT_MAX_PIPELINES_BYTES);
+    expect(linkedOut[0]?.findings).toHaveLength(20);
+    expect(linkedOut[0]?.steps).toHaveLength(10);
+    expect(linkedOut[6]?.findings).toHaveLength(20);
+    expect(linkedOut[6]?.steps).toHaveLength(10);
+    expect(linkedOut[6]?.findings[0]?.evidence).toBeTruthy();
+    expect(linkedOut[1]?.totals.blockers).toBe(10);
+    expect(linkedOut[1]?.totals.blockersResolved).toBe(10);
+    expect(linkedOut[1]?.totals.advisories).toBe(10);
+
+    const smallActive = makeVerbosePipeline(0, "blocked", "/solo");
+    const smallWithinBudget = compactWorktreePipelines([smallActive], { activeRepoRoot: "/solo" });
+    expect(smallWithinBudget).toEqual(compactWorktreePipelines([smallActive], { activeRepoRoot: "/solo", maxJsonBytes: 0 }));
+
+    const hugeFindings: FindingView[] = Array.from({ length: 120 }, (_, i) =>
+      makeFinding("rev-huge", `F${i}`, i % 3 === 0 ? "blocker" : "major", i % 2 === 0 ? "open" : "resolved", i + 1),
+    );
+    const hugeSteps: PipelineStepView[] = Array.from({ length: 12 }, (_, i) =>
+      makeStep("rev-huge", i + 1, hugeFindings.slice(i * 10, (i + 1) * 10).map((f) => f.id), i === 0 ? "block" : "pass"),
+    );
+    const oversizedActive: WorktreePipelineView = {
+      worktreePath: "/solo",
+      repo: "/solo",
+      branch: "feat/huge",
+      updatedAt: "2026-12-15T01:00:00.000Z",
+      state: "blocked",
+      totals: { durationMs: 600_000, tokens: 120_000, findings: hugeFindings.length, resolved: 60, open: 60 },
+      steps: hugeSteps,
+      findings: hugeFindings,
+    };
+    const defaultBudgetOut = compactWorktreePipelines([oversizedActive], { activeRepoRoot: "/solo" });
+    expect(Buffer.byteLength(JSON.stringify(defaultBudgetOut), "utf8")).toBeLessThanOrEqual(COMPACT_MAX_PIPELINES_BYTES);
+    expect(defaultBudgetOut[0]?.totals.blockers).toBe(40);
+    expect(defaultBudgetOut[0]?.totals.blockersOpen).toBe(20);
+    expect(defaultBudgetOut[0]?.totals.blockersResolved).toBe(20);
+    expect(defaultBudgetOut[0]?.totals.advisories).toBe(80);
+
+    for (const tightBudget of [90_000, 45_000]) {
+      const tightOut = compactWorktreePipelines([oversizedActive], { activeRepoRoot: "/solo", maxJsonBytes: tightBudget });
+      expect(Buffer.byteLength(JSON.stringify(tightOut), "utf8")).toBeLessThanOrEqual(tightBudget);
+      expect(tightOut[0]?.totals.blockers).toBe(40);
+      expect(tightOut[0]?.totals.blockersOpen).toBe(20);
+      expect(tightOut[0]?.totals.blockersResolved).toBe(20);
+      expect(tightOut[0]?.totals.advisories).toBe(80);
+    }
+  });
+
   it("stops within budget on chunk slice timeout without cold-terminal cleanup or full retry", async () => {
     vi.useFakeTimers();
     const env = "ChunkTimeoutEnv";

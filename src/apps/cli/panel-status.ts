@@ -40,8 +40,9 @@ export async function servePanelStatus(
     let frame = encodePanelStatusFrame(JSON.stringify(result.output), nonce, result.exitCode);
     const pipelines = result.output.data?.["pipelines"];
     if (frame === null && Array.isArray(pipelines)) {
+      const resolvedRoot = typeof result.output.data?.["repoRoot"] === "string" ? result.output.data["repoRoot"] : activeRepoRoot;
       for (const maxJsonBytes of [90_000, 45_000]) {
-        const tightened = compactWorktreePipelines(pipelines as readonly WorktreePipelineView[], { activeRepoRoot, maxJsonBytes });
+        const tightened = compactWorktreePipelines(pipelines as readonly WorktreePipelineView[], { activeRepoRoot: resolvedRoot, maxJsonBytes });
         frame = encodePanelStatusFrame(JSON.stringify({ ...result.output, data: { ...result.output.data, pipelines: tightened } }), nonce, result.exitCode);
         if (frame !== null) break;
       }

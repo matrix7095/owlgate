@@ -131,7 +131,8 @@ function trimPipelineDetail(
     };
   });
   if (opts.dropFindings) return { ...base, steps, findings: [] };
-  const keptFindings = opts.maxSteps !== undefined
+  const stepsDropped = keptSteps.length < base.steps.length;
+  const keptFindings = stepsDropped
     ? base.findings.filter((f) => Boolean(f.caseId && refs.has(`${f.caseId}:${f.id}`)) || refs.has(`:${f.id}`))
     : base.findings;
   const findings = keptFindings.map((f) => ({
@@ -189,20 +190,20 @@ export function compactWorktreePipelines(pipelines: readonly WorktreePipelineVie
   if (maxJsonBytes <= 0 || utf8ByteLen(JSON.stringify(compacted)) <= maxJsonBytes) return compacted;
 
   const activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey(options.activeRepoRoot) : "";
-  const isActive = (p: WorktreePipelineView): boolean => {
-    if (!activeNorm) return false;
-    const wtNorm = normalizeWorktreePathKey(p.worktreePath), repoNorm = normalizeWorktreePathKey(p.repo);
-    return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
-  };
+  const isSelectedWorktree = (p: WorktreePipelineView): boolean =>
+    Boolean(activeNorm && normalizeWorktreePathKey(p.worktreePath) === activeNorm);
   const isUrgent = (p: WorktreePipelineView): boolean => p.state === "running" || p.state === "human" || p.state === "blocked";
-  const isHistorical = (p: WorktreePipelineView): boolean => !isActive(p) && !isUrgent(p);
+  const isHistorical = (p: WorktreePipelineView): boolean => !isSelectedWorktree(p) && !isUrgent(p);
   const tightText = Math.min(maxText, 160);
   const stages: Array<(list: readonly WorktreePipelineView[]) => readonly WorktreePipelineView[]> = [
     (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { stripSecondary: true }) : p)),
     (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 6), maxText: tightText, stripSecondary: true }) : p)),
     (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 3), maxText: tightText, dropFindings: true }) : p)),
-    (list) => list.map((p) => (!isActive(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 6), maxText: tightText, stripSecondary: true }) : p)),
-    (list) => list.map((p) => (!isActive(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 3), maxText: tightText, dropFindings: true }) : p)),
+    (list) => list.map((p) => (!isSelectedWorktree(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 6), maxText: tightText, stripSecondary: true }) : p)),
+    (list) => list.map((p) => (!isSelectedWorktree(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 3), maxText: tightText, dropFindings: true }) : p)),
+    (list) => list.map((p) => trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 8), maxText: tightText, stripSecondary: true })),
+    (list) => list.map((p) => trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 8), maxText: Math.min(maxText, 120), stripSecondary: true })),
+    (list) => list.map((p) => trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 4), maxText: Math.min(maxText, 120), dropFindings: true })),
   ];
   let current: readonly WorktreePipelineView[] = compacted;
   for (const applyStage of stages) {
