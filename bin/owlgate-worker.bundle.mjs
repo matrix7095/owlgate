@@ -7427,6 +7427,8 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   settings_discard_prompt: ["Unsaved edits in current scope. Discard?", "\u5F53\u524D\u8303\u56F4\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u653E\u5F03\u4FEE\u6539\uFF1F"],
   settings_editing_repo: ["Editing: {name}", "\u5F53\u524D\u7F16\u8F91\uFF1A{name}"],
   settings_global_default: ["Global default", "\u5168\u5C40\u9ED8\u8BA4"],
+  settings_host_confirm: ["Discard and switch", "\u653E\u5F03\u5E76\u5207\u6362"],
+  settings_host_discard: ["Switching to {host} will discard unsaved changes.", "\u5207\u6362\u5230 {host} \u4F1A\u4E22\u5931\u5F53\u524D\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\u3002"],
   settings_inherit_all: ["Inherits all from global default", "\u5F53\u524D\u4ED3\u5E93\u5168\u90E8\u7EE7\u627F\u5168\u5C40\u9ED8\u8BA4"],
   settings_inherit_default: ["Default", "\u7EE7\u627F\u9ED8\u8BA4"],
   settings_inherit_global: ["Global", "\u7EE7\u627F\u5168\u5C40"],
@@ -7635,6 +7637,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_empty_preview_skip: ["Next push skips code review", "\u4E0B\u6B21 push \u4F1A\u8DF3\u8FC7\u5BA1\u67E5"],
   timeline_empty_title: ["No gate runs yet", "\u8FD8\u6CA1\u6709\u95E8\u7981\u8BB0\u5F55"],
   timeline_evidence_prefix: ["Evidence: {text}", "\u4F9D\u636E\uFF1A{text}"],
+  timeline_filter_all: ["All {count}", "\u5168\u90E8 {count}"],
+  timeline_filter_attention: ["Needs attention {count}", "\u5F85\u5904\u7406 {count}"],
+  timeline_filter_empty: ["No worktrees need attention in this list.", "\u5F53\u524D\u5217\u8868\u6CA1\u6709\u5F85\u5904\u7406\u7684\u5DE5\u4F5C\u6811\u3002"],
   timeline_finding_advisory: ["Note", "\u53C2\u8003"],
   timeline_finding_overruled: ["Overruled", "\u5DF2\u9A73\u56DE"],
   timeline_finding_resolved_round: ["Fixed R{round}", "R{round} \u5DF2\u4FEE"],
@@ -7679,6 +7684,9 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   timeline_project_subtitle: ["{count} worktree(s) \xB7 today", "{count} \u4E2A worktree \xB7 \u4ECA\u5929"],
   timeline_remaining_heading: ["{count} remaining", "\u5F85\u4FEE {count} \u9879"],
   timeline_repro_label: ["Repro:", "\u590D\u73B0\uFF1A"],
+  timeline_return_current: ["Active worktree", "\u5F53\u524D\u5DE5\u4F5C\u6811"],
+  timeline_return_host: ["Back to host", "\u8FD4\u56DE\u673A\u5668\u5217\u8868"],
+  timeline_return_project: ["Back to project", "\u8FD4\u56DE\u9879\u76EE\u5217\u8868"],
   timeline_rule_index: ["Rule #{index}", "\u89C4\u5219 #{index}"],
   timeline_ruling_prefix: ["Ruling: {text}", "\u88C1\u51B3\uFF1A{text}"],
   timeline_sev_blocker: ["High", "\u9AD8"],
@@ -7869,7 +7877,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.4.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.5.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -14257,12 +14265,15 @@ function isSupersededDuplicateReviewError(candidate, allCases) {
   );
 }
 var stepTimeMs = (s) => Math.max(parseMs(s.endedAt), parseMs(s.startedAt));
-function resolvePipelineAttentionVerdict(p) {
-  if (p.state !== "human") return null;
+function latestCaseSteps(p) {
   let latestByCase = [], seenCases = /* @__PURE__ */ new Set();
   for (let s of p.steps)
     seenCases.has(s.caseId) || (seenCases.add(s.caseId), latestByCase.push(s));
-  let passedReviewerShas = /* @__PURE__ */ new Set();
+  return latestByCase;
+}
+function resolvePipelineAttention(p) {
+  if (p.state !== "human") return null;
+  let latestByCase = latestCaseSteps(p), passedReviewerShas = /* @__PURE__ */ new Set();
   for (let s of latestByCase)
     s.role === "reviewer" && s.verdict === "pass" && s.trigger.headSha && passedReviewerShas.add(s.trigger.headSha);
   let effective = latestByCase.filter(
@@ -14272,12 +14283,19 @@ function resolvePipelineAttentionVerdict(p) {
     let oc = pool.find((s) => s.kind === kind);
     oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev)) && active.push(oc);
   }
-  if (active.some((s) => s.verdict === "human") || active.some((s) => s.role === "reviewer" && s.verdict === "block") && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled"))
-    return "human";
-  if (active.find((s) => s.verdict === "tampered")) return "tampered";
-  if (active.find((s) => s.verdict === "error")) return "error";
+  let human = active.find((s) => s.verdict === "human");
+  if (human) return { verdict: "human", step: human };
+  if (rev?.verdict === "block" && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled"))
+    return { verdict: "human", step: rev };
+  let activeTampered = active.find((s) => s.verdict === "tampered");
+  if (activeTampered) return { verdict: "tampered", step: activeTampered };
+  let activeError = active.find((s) => s.verdict === "error");
+  if (activeError) return { verdict: "error", step: activeError };
   let rawTop = latestByCase[0]?.verdict;
-  return rawTop === "tampered" || rawTop === "error" ? rawTop : "human";
+  return rawTop === "tampered" || rawTop === "error" ? { verdict: rawTop, step: latestByCase[0] } : { verdict: "human", step: rev?.verdict === "block" ? rev : void 0 };
+}
+function resolvePipelineAttentionVerdict(p) {
+  return resolvePipelineAttention(p)?.verdict ?? null;
 }
 function classifyPipelineAttention(p) {
   let verdict = resolvePipelineAttentionVerdict(p);

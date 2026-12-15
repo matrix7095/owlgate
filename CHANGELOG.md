@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.5.0
+
+### Minor Changes
+
+- 19a5b40: Add read-only `status --short` and `status --attention`, actionable case details, and clearer review progress and publication feedback. Filter worktrees in the panel, return to the original list, and confirm before discarding edits on host changes.
+
 ## 4.4.3
 
 ### Patch Changes
