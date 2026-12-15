@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.5.6
+
+### Patch Changes
+
+- d57dcb4: Check the requested source commit in the example CI integrations, ship the Orca panel with the npm package and verify both installation formats.
+- 41fff6f: Help first-time users preview review policy from a clean Orca panel. Copy the command without starting a review or changing configuration. Add bilingual documentation for setup, model routing and outcome measurement.
+
 ## 4.5.5
 
 ### Patch Changes
