@@ -87,6 +87,6 @@ export interface CoalescedReadOnlyEntry {
   readonly diagListeners: Array<(diag: RemoteExecDiag) => void>;
 }
 export type UnifiedTermResult = (
-  | { readonly ok: true; readonly lines: readonly string[]; readonly truncated: boolean }
-  | { readonly ok: false; readonly fallback: boolean; readonly error: string }
+  | { readonly ok: true; readonly lines: readonly string[]; readonly truncated: boolean; readonly timedOut?: boolean }
+  | { readonly ok: false; readonly fallback: boolean; readonly error: string; readonly timedOut?: boolean }
 ) & { readonly metrics: TermMetrics };

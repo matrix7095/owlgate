@@ -42,15 +42,31 @@ export function resolveBlockerCounts(totals: PipelineTotals, findings?: readonly
 }
 
 export const COMPACT_MAX_PIPELINES = 20;
+export const COMPACT_MAX_PIPELINES_BYTES = 180_000;
 const COMPACT_MAX_STEPS = 16, COMPACT_MAX_TEXT_CHARS = 400;
 const truncateCompactText = (text: string | null, maxChars = COMPACT_MAX_TEXT_CHARS): string | null =>
   text === null || text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 1))}…`;
+
+function utf8ByteLen(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i += 1; } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
 
 export interface CompactPipelinesOptions {
   readonly activeRepoRoot?: string | null;
   readonly maxPipelines?: number;
   readonly maxStepsPerPipeline?: number;
   readonly maxTextChars?: number;
+  readonly maxJsonBytes?: number;
 }
 
 export function selectCompactPipelines(pipelines: readonly WorktreePipelineView[], options: CompactPipelinesOptions = {}): readonly WorktreePipelineView[] {
@@ -69,10 +85,71 @@ export function selectCompactPipelines(pipelines: readonly WorktreePipelineView[
   return pipelines.filter((p) => selectedSet.has(p));
 }
 
+function materializePipelineTotals(p: WorktreePipelineView): WorktreePipelineView {
+  if (typeof p.totals.blockers === "number") return p;
+  const bc = resolveBlockerCounts(p.totals, p.findings, p.steps);
+  return {
+    ...p,
+    totals: {
+      ...p.totals,
+      blockers: bc.blockers,
+      blockersResolved: bc.resolved,
+      blockersOpen: bc.open,
+      advisories: bc.advisories,
+    },
+  };
+}
+
+function trimPipelineDetail(
+  pipeline: WorktreePipelineView,
+  opts: { readonly maxSteps?: number; readonly maxText?: number; readonly stripSecondary?: boolean; readonly dropFindings?: boolean },
+): WorktreePipelineView {
+  const base = opts.maxSteps !== undefined || opts.dropFindings ? materializePipelineTotals(pipeline) : pipeline;
+  let keptSteps = base.steps;
+  if (opts.maxSteps !== undefined && keptSteps.length > opts.maxSteps) {
+    const urgent = keptSteps.filter((s) => s.verdict === "running" || s.verdict === "human"), urgentSet = new Set(urgent);
+    const nonUrgent = keptSteps.filter((s) => !urgentSet.has(s));
+    const selected = new Set<PipelineStepView>([...urgent, ...nonUrgent.slice(0, Math.max(0, opts.maxSteps - urgent.length))]);
+    keptSteps = keptSteps.filter((s) => selected.has(s));
+  }
+  const refs = new Set<string>();
+  const steps = keptSteps.map((s) => {
+    for (const id of s.raised) refs.add(`${s.caseId}:${id}`);
+    for (const id of s.resolved) refs.add(`${s.caseId}:${id}`);
+    for (const id of s.remaining ?? []) refs.add(`${s.caseId}:${id}`);
+    if (s.ruledFindingIds) {
+      const targetCase = s.targetCaseId ?? s.caseId;
+      for (const id of s.ruledFindingIds) { refs.add(`${targetCase}:${id}`); refs.add(`${s.caseId}:${id}`); }
+    }
+    if (opts.maxText === undefined) return s;
+    const trimmedReason = truncateCompactText(s.trigger.reason, opts.maxText) ?? "";
+    return {
+      ...s,
+      summary: truncateCompactText(s.summary, opts.maxText),
+      trigger: trimmedReason === s.trigger.reason ? s.trigger : { ...s.trigger, reason: trimmedReason },
+      ...(s.rulings ? { rulings: s.rulings.map((r) => ({ ...r, reason: truncateCompactText(r.reason, opts.maxText!) ?? "" })) } : {}),
+    };
+  });
+  if (opts.dropFindings) return { ...base, steps, findings: [] };
+  const keptFindings = opts.maxSteps !== undefined
+    ? base.findings.filter((f) => Boolean(f.caseId && refs.has(`${f.caseId}:${f.id}`)) || refs.has(`:${f.id}`))
+    : base.findings;
+  const findings = keptFindings.map((f) => ({
+    ...f,
+    claim: opts.maxText !== undefined ? (truncateCompactText(f.claim, opts.maxText) ?? f.claim) : f.claim,
+    acceptanceCriteria: opts.stripSecondary ? null : (opts.maxText !== undefined ? truncateCompactText(f.acceptanceCriteria, opts.maxText) : f.acceptanceCriteria),
+    ...(f.evidence !== undefined ? { evidence: opts.stripSecondary ? null : (opts.maxText !== undefined ? truncateCompactText(f.evidence ?? null, opts.maxText) : f.evidence) } : {}),
+    ...(f.repro !== undefined ? { repro: opts.stripSecondary ? null : (opts.maxText !== undefined ? truncateCompactText(f.repro ?? null, opts.maxText) : f.repro) } : {}),
+    dispute: opts.maxText !== undefined ? truncateCompactText(f.dispute, opts.maxText) : f.dispute,
+    rulingReason: opts.maxText !== undefined ? truncateCompactText(f.rulingReason, opts.maxText) : f.rulingReason,
+  }));
+  return { ...base, steps, findings };
+}
+
 export function compactWorktreePipelines(pipelines: readonly WorktreePipelineView[], options: CompactPipelinesOptions = {}): readonly WorktreePipelineView[] {
   const maxSteps = options.maxStepsPerPipeline ?? COMPACT_MAX_STEPS;
   const maxText = options.maxTextChars ?? COMPACT_MAX_TEXT_CHARS;
-  return selectCompactPipelines(pipelines, options).map((p) => {
+  const compacted = selectCompactPipelines(pipelines, options).map((p) => {
     let keptSteps: readonly PipelineStepView[];
     if (p.steps.length <= maxSteps) keptSteps = p.steps;
     else {
@@ -108,4 +185,29 @@ export function compactWorktreePipelines(pipelines: readonly WorktreePipelineVie
       }));
     return { ...p, steps: compactSteps, findings: compactFindings };
   });
+  const maxJsonBytes = options.maxJsonBytes ?? COMPACT_MAX_PIPELINES_BYTES;
+  if (maxJsonBytes <= 0 || utf8ByteLen(JSON.stringify(compacted)) <= maxJsonBytes) return compacted;
+
+  const activeNorm = options.activeRepoRoot ? normalizeWorktreePathKey(options.activeRepoRoot) : "";
+  const isActive = (p: WorktreePipelineView): boolean => {
+    if (!activeNorm) return false;
+    const wtNorm = normalizeWorktreePathKey(p.worktreePath), repoNorm = normalizeWorktreePathKey(p.repo);
+    return wtNorm === activeNorm || repoNorm === activeNorm || wtNorm.startsWith(`${activeNorm}/`);
+  };
+  const isUrgent = (p: WorktreePipelineView): boolean => p.state === "running" || p.state === "human" || p.state === "blocked";
+  const isHistorical = (p: WorktreePipelineView): boolean => !isActive(p) && !isUrgent(p);
+  const tightText = Math.min(maxText, 160);
+  const stages: Array<(list: readonly WorktreePipelineView[]) => readonly WorktreePipelineView[]> = [
+    (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { stripSecondary: true }) : p)),
+    (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 6), maxText: tightText, stripSecondary: true }) : p)),
+    (list) => list.map((p) => (isHistorical(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 3), maxText: tightText, dropFindings: true }) : p)),
+    (list) => list.map((p) => (!isActive(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 6), maxText: tightText, stripSecondary: true }) : p)),
+    (list) => list.map((p) => (!isActive(p) ? trimPipelineDetail(p, { maxSteps: Math.min(maxSteps, 3), maxText: tightText, dropFindings: true }) : p)),
+  ];
+  let current: readonly WorktreePipelineView[] = compacted;
+  for (const applyStage of stages) {
+    current = applyStage(current);
+    if (utf8ByteLen(JSON.stringify(current)) <= maxJsonBytes) return current;
+  }
+  return current;
 }
