@@ -9,6 +9,7 @@ import { checkInvariantSync } from "../../tools/check-invariants.js";
 import { checkPluginZeroNodeModulesDeps, extractLexicalJsSpecifiers } from "../../tools/check-plugin-deps.js";
 import { evaluatePrGovernance } from "../../tools/check-pr-governance.js";
 import { checkRulesTable } from "../../tools/check-rules.js";
+import { syncVersionFiles } from "../../tools/sync-version.js";
 import { diffSchemas, isBreakingSchemaChangeCovered } from "../../tools/check-schema-compat.js";
 import { checkWorkflows } from "../../tools/check-workflows.js";
 import { findExternalImports } from "../../tools/generate-contracts.js";
@@ -16,6 +17,20 @@ import { detectRubricRelaxation } from "../../src/kernel/risk.js";
 import { validateRubricDocument } from "../../src/kernel/rubrics.js";
 
 describe("Meta-checks: every Chapter 6 guard MUST fail on a violating sample (P14 / 6.11)", () => {
+  it("rejects missing, malformed or duplicate README install commands during release sync", () => {
+    const dir = mkdtempSync(join(tmpdir(), "owlgate-bad-readme-"));
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.2.0" }));
+      const line = "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v1.0.0.tar.gz";
+      for (const bad of ["# OwlGate", line.replace("1.0.0", "latest"), [line, line].join("\n")]) {
+        writeFileSync(join(dir, "README.zh-CN.md"), bad);
+        expect(() => syncVersionFiles(dir, { skipBuild: true })).toThrow("Expected exactly 1 OwlGate install command");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects ambiguous terminal identities even if two tabs claim the same session", async () => {
     const { jumpToV1Session } = await import("../../src/apps/plugin/v1-panel-service.js");
     const calls: string[] = [];

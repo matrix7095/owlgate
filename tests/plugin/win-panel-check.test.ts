@@ -131,7 +131,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
       writeFileSync(join(outDir, "settings_policy-dark-360.png"), origPng, "utf8");
       writeFileSync(join(outDir, "shots.tar.gz"), origTar, "utf8");
 
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
 
       const direct = spawnSync(
         "bash",
@@ -171,7 +171,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     });
     const fake = makeFakeSshBin({ mode: "ok", fixtureTar: fixture.tarPath });
     try {
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
       const res = spawnSync(
         "bash",
         [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", outDir],
@@ -199,7 +199,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     });
     const fake = makeFakeSshBin({ mode: "partial", fixtureTar: fixture.tarPath });
     try {
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
       const res = spawnSync(
         "bash",
         [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", outDir],
@@ -231,7 +231,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
       writeFileSync(join(targetDir, "settings_policy-dark-360.png"), origPng, "utf8");
       writeFileSync(join(targetDir, "shots.tar.gz"), origTar, "utf8");
 
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
 
       const direct = spawnSync(
         "bash",
@@ -274,7 +274,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     });
     const fake = makeFakeSshBin({ mode: "ok", fixtureTar: fixture.tarPath });
     try {
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
       const res = spawnSync(
         "bash",
         [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", linkDir],
@@ -312,7 +312,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
         },
       });
       try {
-        const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+        const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
         const res = spawnSync(
           "bash",
           [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", outDir],
@@ -352,7 +352,7 @@ describe.skipIf(!CAN_RUN_BASH)("tools/win-panel-check.sh --out preservation and 
     });
     const fake = makeFakeSshBin({ mode: "partial", fixtureTar: fixture.tarPath });
     try {
-      const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+      const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
       const res = spawnSync(
         "bash",
         [SCRIPT_PATH, "--shots", "--views", "settings_policy", "--out", outDir],
@@ -690,6 +690,29 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
     return { dir, scriptPath: join(dir, "tools/win-panel-check.sh") };
   }
 
+  it.skipIf(!CAN_RUN_BASH)("requires an explicit Windows host and respects CLI, environment and local config precedence", () => {
+    const repo = makeTempGitPluginRepo();
+    const fake = makeFakeSshBin({ mode: "forbid" });
+    const probe = (target = "", args: string[] = []) => spawnSync("bash", [repo.scriptPath, ...args], {
+      cwd: repo.dir,
+      env: { ...process.env, OWLGATE_WIN_HOST: target, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` },
+      encoding: "utf8",
+    });
+    try {
+      expect(probe().stderr).toContain("Set a Windows SSH target");
+      expect(probe("-bad").status).toBe(2);
+      expect(probe("env.example", ["--host", ""]).status).toBe(2);
+      expect(existsSync(fake.callLog)).toBe(false);
+      execFileSync("git", ["config", "--local", "owlgate.winHost", "local.example"], { cwd: repo.dir });
+      expect(probe().stdout).toContain("local.example");
+      expect(probe("env.example").stdout).toContain("env.example");
+      expect(probe("env.example", ["--host", "cli.example"]).stdout).toContain("cli.example");
+    } finally {
+      rmSync(fake.binDir, { recursive: true, force: true });
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
   function extractViewsFromLaunchLog(launchLogPath: string): string[] {
     const raw = readFileSync(launchLogPath, "utf8");
     const m = raw.match(/-Views '([^']+)'/);
@@ -769,7 +792,7 @@ describe("tools/resolve-changed-panel-views.mjs selective visual regression mapp
       const runCheck = (args: readonly string[], tag: string) => {
         const fake = makeFakeSshBin({ mode: "ok", fixtureTar: fixture.tarPath });
         const outDir = join(outRoot, tag);
-        const env = { ...process.env, PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
+        const env = { ...process.env, OWLGATE_WIN_HOST: "test@desktop.example", PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` };
         try {
           const res = spawnSync("bash", [repo.scriptPath, "--shots", "--changed", ...args, "--out", outDir], {
             cwd: repo.dir,

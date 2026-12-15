@@ -25,6 +25,10 @@ function makePngHeader(width: number, height: number): Buffer {
 describe("tools/showcase-sync", () => {
   it.each(["README.md", "README.zh-CN.md"])("checks the Quick Start argv against CLI help in %s", async (file) => {
     const readme = readFileSync(join(process.cwd(), file), "utf8");
+    const { version } = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")) as { version: string };
+    expect(readme.split(/\r?\n/).filter((line) => line.startsWith("npm install -g "))).toEqual([
+      "npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v" + version + ".tar.gz",
+    ]);
     const block = /^## (?:Quick Start|快速开始)\r?\n[\s\S]*?```bash\r?\n([\s\S]*?)```/m.exec(readme);
     const examples = block?.[1]?.split(/\r?\n/).filter((line) => line.startsWith("owlgate ")) ?? [];
     expect(examples).toEqual(["owlgate init", "owlgate doctor", "owlgate policy test", "owlgate review", "owlgate why HEAD"]);

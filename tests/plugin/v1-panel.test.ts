@@ -2045,7 +2045,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
     const globalPolGcp = {
       ...globalPolLocal,
-      path: "/home/Administrator/.config/owlgate/policy.yaml",
+      path: "/home/dev/.config/owlgate/policy.yaml",
       crossFamily: { reviewer: "require_cross" as const, oracle: "prefer_cross" as const },
       hashes: { global: "h-gcp", repo: null },
     };
@@ -2060,7 +2060,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       policy: globalPolLocal, globalPolicy: globalPolLocal, refreshedAt: "2026-12-08T10:00:00Z",
     };
     const gcpSnap: V1PanelSnapshot = {
-      hostId: "env:Gcp", hosts, repos: [{ path: "/home/Administrator/owlgate", name: "owlgate" }], repoRoot: "/home/Administrator/owlgate",
+      hostId: "env:Gcp", hosts, repos: [{ path: "/home/dev/owlgate", name: "owlgate" }], repoRoot: "/home/dev/owlgate",
       pluginVersion: "1.7.0", cliVersion: "1.7.0", cliMissing: false, cliUpdateAvailable: false,
       presence: "online", paused: false, pipelines: [],
       policy: globalPolGcp, globalPolicy: globalPolGcp,
@@ -2144,7 +2144,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     let resolveInitLive: ((s: V1PanelSnapshot) => void) | null = null;
     const hInit = loadV1PanelHarness(
       {
-        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/home/Administrator/owlgate" }),
+        "v1.workspaceHost": () => ({ hostId: "env:Gcp", workspaceId: "ws-gcp", repoRoot: "/home/dev/owlgate" }),
         "v1.snapshot": (p) => {
           const req = (p ?? {}) as { hostId?: string; cachedOnly?: boolean };
           if (req.cachedOnly) return gcpSnap;
@@ -2973,7 +2973,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const hosts = [
       { hostId: "local", label: "本地", kind: "local" as const, reachable: true, stale: false, platform: "darwin" },
       { hostId: "env:Gcp", label: "Gcp", kind: "environment" as const, reachable: true, stale: false, platform: "linux" },
-      { hostId: "env:WinNas", label: "WinNas", kind: "environment" as const, reachable: true, stale: false, platform: "win32" },
+      { hostId: "env:BuildPC", label: "BuildPC", kind: "environment" as const, reachable: true, stale: false, platform: "win32" },
     ];
     const mkRev = (caseId: string, branch: string, worktreePath: string) => ({
       caseId,
@@ -3054,7 +3054,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
     const winSnap: V1PanelSnapshot = {
       ...localSnap,
-      hostId: "env:WinNas",
+      hostId: "env:BuildPC",
       repos: [{ path: "C:\\Work\\OwlGate", name: "OwlGate" }],
       repoRoot: "C:\\Work\\OwlGate",
       pipelines: rowsToPipelines([
@@ -3077,7 +3077,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         const hid = req.hostId ?? "local";
         if (!req.cachedOnly) liveSnapCalls.push(hid);
         if (hid === "env:Gcp") return gcpSnap;
-        if (hid === "env:WinNas") return winSnap;
+        if (hid === "env:BuildPC") return winSnap;
         return localSnap;
       },
       "v1.config.show": (p) => ({ ok: true, scope: (p as { scope?: string })?.scope ?? "global", policy: basePol }),
@@ -3174,12 +3174,12 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(emptyWtText).toContain("还没有门禁记录");
       expect(emptyWtText).toContain("无记录");
 
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:WinNas");
+      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:BuildPC");
       await flush();
       const winManualText = collectText(h.Panel());
       expect(winManualText).toContain("feat/win-case");
 
-      h.emit("v1.workspaceHost.changed", { hostId: "env:WinNas", workspaceId: "win::C:\\Work\\OwlGate", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "OwlGate Win" });
+      h.emit("v1.workspaceHost.changed", { hostId: "env:BuildPC", workspaceId: "win::C:\\Work\\OwlGate", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "OwlGate Win" });
       await flush();
       const winFilteredText = collectText(h.Panel());
       expect(winFilteredText).toContain("OwlGate");
@@ -3191,7 +3191,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       const rapidSeq = [
         { hostId: "local", repoRoot: "/Users/lin/repo-a", worktreePath: "/Users/lin/repo-a", displayName: "A" },
         { hostId: "env:Gcp", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "G1" },
-        { hostId: "env:WinNas", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "W1" },
+        { hostId: "env:BuildPC", repoRoot: "C:\\Work\\OwlGate", worktreePath: "C:\\Work\\OwlGate", displayName: "W1" },
         { hostId: "local", repoRoot: "/Users/lin/repo-b", worktreePath: "/Users/lin/repo-b", displayName: "B" },
         { hostId: "env:Gcp", repoRoot: "/home/dev/wt2", worktreePath: "/home/dev/wt2", displayName: "G2" },
       ];

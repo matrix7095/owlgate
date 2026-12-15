@@ -3,8 +3,8 @@
 - 状态：生效
 - 日期：2026-12-08
 - 适用范围：Orca 插件面板（`src/apps/plugin/panel.tsx` 及其拆出的 UI 文件）里的所有视图和组件。新增或修改任何面板界面，都必须遵循本规范。
-- 设计稿：`OwlGate 面板设计稿`（6 个视图，宽 420 px，深色）。设计稿与本规范冲突时，以本规范为准。
-- 配套文档：`docs/design/panel-timeline-redesign.md`（开发细节）。
+- 验收以本规范与实际渲染结果为准。场景数据见 `src/apps/plugin/panel.check.ts`。
+- 配套文档见[品牌与文档规范](identity.md)和[使用指南](../guide/agent-workflow.zh-CN.md)。
 
 ---
 

@@ -1,9 +1,9 @@
 ---
-name: Feature or Extension Request
-about: Propose a new gate, preset, forge adapter, or capability
+name: Feature request
+about: Describe a workflow that OwlGate could improve
 labels: enhancement
 ---
 
-## Problem Statement
+## What task or handoff is difficult today?
 
-## Proposed Design (and whether an ADR is needed)
+## What should the agent do, and when should it ask a person?

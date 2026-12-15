@@ -17,19 +17,13 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 
 ## Enforcement Layers
 
-1. **Orca Plugin Hook (`agent.tool.before`)**: Intercepts agent shell calls matching `git push`, `gh pr create`, `gh pr merge`, `glab mr create`, or `glab mr merge`. Runs strictly locally against `owlgate.v1.sqlite` in `< 500ms` with **zero network calls**.
+1. **Orca plugin hook (`agent.tool.before`)** checks supported agent shell calls such as `git push`, `gh pr create` and `gh pr merge` against the local review record. The local gate has a 500 ms test budget.
 2. **Local `pre-push` Hook (`owlgate check-push --stdin`)**: Same local gate for manual `git push` from any terminal.
-3. **Forge Required Status Check (`owlgate/review`)**: Blocks PR merge on the server until the HEAD commit has `owlgate/review = success`.
+3. **Required commit status (`owlgate/review`)** blocks merging on the Git host when configured as a required check. Confirm the exact head SHA and check description. An explicitly authorized skip can publish success.
 
 ## Optional CI Status Check Templates
 
-If your forge setup prefers a CI job checking the `owlgate/review` status, see:
-
-- `templates/ci/github-actions.yml`
-- `templates/ci/gitlab-ci.yml`
-- `templates/ci/gitea-actions.yml`
-- `templates/ci/Jenkinsfile.groovy`
-- `templates/hooks/pre-push`
+Use the host's native required status where available. The [CI examples](../../templates/ci/) are starting points. Before relying on a custom check, test that it rejects a missing status, an unrelated success, a stale success and a failed latest status for the same commit and context. The Jenkins example prints instructions only. The [pre-push hook](../../templates/hooks/pre-push) runs locally.
 
 ## Multi-Worktree & Merge Queue Tips
 

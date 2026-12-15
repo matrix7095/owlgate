@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const INSTALL_LINE = /^(npm install -g https:\/\/github\.com\/matrix7095\/owlgate\/archive\/refs\/tags\/)v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\.tar\.gz$/m;
 
 export interface SyncVersionOptions {
   readonly skipBuild?: boolean;
@@ -50,6 +51,13 @@ export function syncVersionFiles(rootDir: string, options: SyncVersionOptions = 
   }
   const tag = `v${version}`;
   const updatedFiles: string[] = [];
+
+  for (const name of ["README.md", "README.zh-CN.md"]) {
+    const path = join(root, name);
+    if (existsSync(path) && replaceExactlyOne(path, INSTALL_LINE, "$1" + tag + ".tar.gz", "OwlGate install command")) {
+      updatedFiles.push(name);
+    }
+  }
 
   const orcaManifest = join(root, "orca-plugin.json");
   if (existsSync(orcaManifest) && updateJsonVersion(orcaManifest, version)) {

@@ -18,7 +18,7 @@ OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。�
 
 ![审查示例。Oracle 批准方案，Reviewer 拦截首次提交，作者修复后通过复审。](./docs/media/review-zh.gif)
 
-### 哪些任务需要我？
+## 哪些任务需要我？
 
 打开**机器**页，按项目查看各工作区。下图中，一项正在审查，一项通过，只有一项需要人。点击**待处理**可以只看这一项。
 
@@ -32,10 +32,10 @@ OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。�
 
 **已有环境。** 运行 `owlgate version` 查看版本。用 `owlgate policy test --explain` 预览命中的规则和候选模型。试跑不会启动审查，也不会写入平台状态。
 
-**首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。下面以一个固定版本为例。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
+**首次安装。** 从 [GitHub 发布页](https://github.com/matrix7095/owlgate/releases/latest) 选择版本。如果下面的标签还在发布中，请替换为发布页显示的最新正式标签。要使用 [Orca 侧栏](#orca-插件面板)，可以另外安装插件。
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.4.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.5.tar.gz
 ```
 
 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。

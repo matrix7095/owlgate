@@ -1,4 +1,4 @@
-name: Nightly Real Orca Contract
+name: Nightly Forge Conformance
 
 on:
   schedule:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   real-orca-contract:
-    name: Real Orca CLI Transcript & Version Check
+    name: Forge adapter tests and optional Orca version check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,11 +31,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify recorded Orca transcripts & live CLI if present
+      - name: Run forge conformance tests
         run: |
           if command -v orca >/dev/null 2>&1; then
             orca --version
           else
-            echo "orca binary not installed on GitHub-hosted runner; running transcript replay conformance."
+            echo "orca binary not installed on GitHub-hosted runner; running offline forge tests."
           fi
           pnpm run test:conformance

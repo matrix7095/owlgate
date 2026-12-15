@@ -17,7 +17,10 @@ Removing any `stable` item requires a `major` release and an ADR (`docs/adr/`).
 
 | Command | Stability |
 |---|---|
-| `init`, `doctor`, `review`, `oracle` (`plan` / `decide` / `arbitrate`), `dispute`, `policy test`, `why`, `status`, `report`, `presence`, `pause`, `resume`, `check-push`, `config` (`show` / `set` / `unset` / `promote` / `path`), `guidance`, `remind`, `version` | `stable` |
+| `init`, `doctor`, `review`, `oracle`, `dispute`, `policy`, `why`, `status`, `report`, `presence`, `decide-review`, `pause`, `resume`, `check-push`, `config`, `guidance`, `badge`, `quotas`, `upgrade`, `version` | `stable` |
+| `remind` | `experimental` |
+
+See the [command registry](../src/apps/cli/dispatch.ts) for stability and the [CLI reference](../README.md#cli-reference) for individual subcommands.
 
 ## Plugin Capabilities
 

@@ -13,10 +13,6 @@
       "groupName": "github actions",
       "matchManagers": ["github-actions"],
       "pinDigests": true
-    },
-    {
-      "groupName": "forge container matrix",
-      "matchFileNames": [".github/workflows/**", "tests/forge-live/**"]
     }
   ]
 }
