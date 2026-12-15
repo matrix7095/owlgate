@@ -2,7 +2,7 @@
 
 This playbook guides an agent (scheduled via Orca Automation or invoked manually) to keep `README.md`, `README.zh-CN.md`, `orca-plugin.json`, and `assets/cover.png` aligned with OwlGate's shipped capabilities.
 
-Follow the [identity guide](../design/identity.md). Lead with code review, then show how a coding agent asks for a routine decision during authorized overnight work. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
+Follow the [identity guide](../design/identity.md). Name plan review, pre-push code review and overnight delegation in the first screen. Keep the detailed CLI index and the quick-start commands in both languages. Preserve the distinction between [using OwlGate](../../skills/owlgate/SKILL.md) and [contributing to OwlGate](../../AGENTS.md).
 
 ## Cadence & Precheck
 
@@ -24,8 +24,9 @@ The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.
    Review `featCommits`, `cliChanged`, `panelChanged`, and `docsCheck.errors`.
 
 2. **Sync `README.md`, `README.zh-CN.md`, and `orca-plugin.json`**:
-   - Match the GitHub About summary, package description and catalog description to the same two jobs. Change repository settings only when authorized.
-   - Keep the English `review.gif` and `delegation.gif` and their Chinese `-zh.gif` counterparts in `docs/media/`. Use a standalone Markdown image with localized alt text and a relative `./docs/media/` path. Stage new media before `pnpm run docs:check`. Read each scene at README width and make the surrounding prose useful without motion.
+   - Match GitHub About, package and catalog descriptions and the Skill description to the same three tasks. Change repository settings only when authorized. Preserve the `orca-plugin` topic for [community catalog discovery](https://github.com/stablyai/orca-community-plugins).
+   - Check both [English](agent-workflow.md) and [Chinese](agent-workflow.zh-CN.md) workflows against the packaged inputs in `skills/owlgate/examples/`. Distinguish example configurations from real PR data. Link to a merged case and state which claims rely on local records.
+   - Keep the English `review.gif`, `delegation.gif`, `host.png` and `model-routing.png` and their Chinese `-zh` counterparts in `docs/media/`. Use a standalone Markdown image with localized alt text and a relative `./docs/media/` path. Stage new media before `pnpm run docs:check`. Read each scene at README width and make the surrounding prose useful without motion.
    - Ensure every command in `src/apps/cli/dispatch.ts` (`CLI_COMMANDS`) is documented accurately in both `README.md` and `README.zh-CN.md`.
    - Keep `README.md` strictly English (only the top `> [中文文档](./README.zh-CN.md)` link may contain CJK characters).
    - Update the Orca Plugin Panel section and `orca-plugin.json` (`description`, `cover.alt`) if panel views, settings, or host capabilities changed.
@@ -45,3 +46,4 @@ The watermark `<!-- owlgate:showcase-synced X.Y.Z -->` at the bottom of `README.
    - Run `pnpm run verify` (includes `pnpm run docs:check`) and `orca plugin validate .` if `orca` is available.
    - Run `owlgate review` and ensure `PASS` (re-run after pushing if needed to sync the `owlgate/review` commit status).
    - Push branch `chore/sync-showcase-<version>`, open a PR summarizing updated sections (and refreshed cover changes when `assets/cover.png` changed), and merge into `main` once required checks pass.
+   - After the rolling release publishes, compare the [catalog listing](https://api.onorca.dev/plugins/matrix7095/owlgate) with the released tag, description, cover and README commit. Record any indexing delay separately from the merge.

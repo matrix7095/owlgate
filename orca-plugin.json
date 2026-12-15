@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "4.5.4",
-  "description": "Code review and bounded decision support for coding agents in Orca.",
+  "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca. Route reviews across Codex, Claude Code and Antigravity.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
@@ -13,7 +13,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "OwlGate for coding agents in Orca. A reviewer catches a missing host ID and verifies the fix. Oracle helps with routine decisions while you are away."
+    "alt": "OwlGate for Orca coding agents. Review plans before coding, check commits before push and delegate routine decisions overnight."
   },
   "engines": {
     "orca": ">=1.4.292"

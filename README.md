@@ -2,13 +2,29 @@
 
 > [中文文档](./README.zh-CN.md)
 
-**Give your coding agent a second opinion.** OwlGate runs code reviews in Orca and helps your agent make routine decisions while you're away. You keep the final say on high-risk changes.
+**Review plans before coding. Check commits before push. Keep routine decisions moving overnight.**
 
-[Quick start](#quick-start) · [Agent instructions](./skills/owlgate/SKILL.md) · [Overnight decisions](#overnight-decisions) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
+OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions.
 
-A cache key looks fine until two hosts share the same project path. In this example, Reviewer catches the collision, the author adds the host ID, and a second review verifies the fix.
+[Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
+
+| Task | What the agent asks | Where to start |
+| --- | --- | --- |
+| [Plan review](#plan-review) | What could go wrong before I write code? | `owlgate oracle plan <file>` |
+| [Pre-push code review](#pre-push-code-review) | Did the fix address the finding? | `owlgate review` |
+| [Overnight delegation](#overnight-delegation) | Can this routine choice proceed while the owner is away? | `owlgate presence status` |
+
+Two hosts share the same project path. A reviewer catches a missing host ID in the cache key, the author fixes it and a second review verifies the change.
 
 ![Example review. Oracle approves the plan, Reviewer blocks the first commit, and the fix passes a second review.](./docs/media/review.gif)
+
+### What needs my attention?
+
+The **Host** view groups worktrees by project. In this example one task is running, one passed and only one needs a person. Select **Needs attention** to narrow the list.
+
+![Orca Host view with three example worktrees and one request for human input.](./docs/media/host.png)
+
+[See the filtered view](./docs/media/attention.png) · [Walk through the example](./docs/guide/agent-workflow.md)
 
 ## Quick Start
 
@@ -19,7 +35,7 @@ Use Node.js 24 or later and Orca 1.4.292 or later with a configured coding agent
 **New installation.** Install the CLI from a [published release](https://github.com/matrix7095/owlgate/releases/latest). This example pins a known tag. For the optional [Orca sidebar](#orca-plugin-panel), install the plugin separately.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.3.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.4.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
@@ -47,15 +63,42 @@ Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGat
 
 When building OwlGate itself, follow [AGENTS.md](./AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
-## Overnight decisions
+## Plan review
+
+Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](./skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
+
+Run `owlgate oracle plan <file> --json` inside Orca. Revise the blockers on `REVISE`. On `APPROVE`, keep any watchpoints for implementation. Approval covers the plan only. [View the plan note](./docs/media/plan.png).
+
+## Pre-push code review
+
+With the fix committed and the worktree clean, run `owlgate review --json`. Reviewer examines the diff. The author fixes blockers and submits the next commit for review. Check the verdict and the exact commit before pushing. A successful command can also mean a skip.
+
+[See the verified fix](./docs/media/fix.png) · [Set up required checks](./docs/guide/forges.md)
+
+## Overnight delegation
 
 **Keep work moving overnight.** At 1:20 a.m. your agent needs to choose between reusing a helper and writing a new one. During an authorized window it can ask Oracle to compare both options and continue with the smaller change.
 
 ![Example. The owner delegates for eight hours in one repository. Oracle chooses the existing function and the coding agent continues writing tests.](./docs/media/delegation.gif)
 
-Check `owlgate presence status` first. With delegation enabled, the agent submits at least two reversible options to `owlgate oracle decide <file>`. Oracle chooses only when the evidence supports a clear choice. High-risk or uncertain decisions go back to you. In the morning, run `owlgate report` to see what needs attention.
+Check `owlgate presence status` first. During authorized delegation, the running agent submits at least two reversible options with `owlgate oracle decide <file>`. Follow the selection only on `DECIDE`. Unclear or high-risk choices stay with you. In the morning, run `owlgate report`.
 
-[Set the scope and time limit](./docs/guide/overnight-autopilot.md) · [Read the first-run guide](./docs/guide/getting-started.md)
+[Example options](./skills/owlgate/examples/options.yaml) · [Set an eight-hour window](./docs/media/lease.png) · [Delegation guide](./docs/guide/overnight-autopilot.md)
+
+## Model routing in Orca
+
+For example, start a Gemini 4 Carbon session in Antigravity to draft the plan. Configure Claude Fable 5.2 as the first Oracle candidate and GPT-6.3-Astra in Codex as the first Reviewer candidate. Orca runs the sessions. OwlGate uses your policy, model availability and quota to select reviewers. The default prefers a different model family when possible.
+
+<details>
+<summary>Example configuration and a real pull request</summary>
+
+![Example routing. The author works in Antigravity, Claude reviews the plan and Codex checks the commit.](./docs/media/model-routing.png)
+
+[See the example policy panel](./docs/media/policy.png). You choose the author in Orca. The panel configures the other two roles.
+
+For [PR #236](https://github.com/matrix7095/owlgate/pull/236), our OwlGate records show a different team. Claude Opus reviewed the plan, Codex implemented the change and Gemini 4 Carbon reviewed the commit. GitHub shows the platform checks and merge. [Read the case study](./docs/guide/agent-workflow.md#how-owlgate-shipped-a-change).
+
+</details>
 
 ## CLI reference
 
@@ -317,4 +360,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [ADR-0014: Multi-Worktree Re-Review & Concurrency](./docs/adr/0014-multi-worktree-rereview-and-concurrency.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 4.5.3 -->
+<!-- owlgate:showcase-synced 4.5.4 -->
