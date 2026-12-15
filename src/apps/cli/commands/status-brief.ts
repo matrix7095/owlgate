@@ -4,7 +4,7 @@ import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName, resolve
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import { normalizeWorktreePathKey } from "../../shared/pipeline-compact.js";
 import {
-  buildWorktreePipelines, needsAttention, resolvePipelineAttentionVerdict,
+  buildWorktreePipelines, latestCaseSteps, needsAttention, resolvePipelineAttention,
   type PipelineStepView, type WorktreePipelineView,
 } from "../../shared/pipeline-view.js";
 import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "../args.js";
@@ -14,19 +14,13 @@ import { sanitizeTerminalLine } from "../text-format.js";
 import { whyCommand } from "./review-output.js";
 
 function summarize(p: WorktreePipelineView, current: string) {
-  const state = resolvePipelineAttentionVerdict(p) ?? p.state;
-  const seen = new Set<string>();
-  const latest = p.steps.filter((s) => {
-    if (seen.has(s.caseId)) return false;
-    seen.add(s.caseId);
-    return true;
-  });
-  // An escalated review keeps its BLOCK verdict after the arbitration has ruled.
-  const step = latest.find((s) => {
+  const attention = resolvePipelineAttention(p);
+  const state = attention?.verdict ?? p.state;
+  const step = attention ? attention.step : latestCaseSteps(p).find((s) => {
     if (state === "blocked") return s.verdict === "block" || s.verdict === "revise";
     if (state === "pass") return ["pass", "approve", "ruled", "decided", "skipped"].includes(s.verdict);
     return s.verdict === state;
-  }) ?? (state === "human" ? latest.find(s => s.role === "reviewer" && s.verdict === "block") : undefined);
+  });
   return {
     repo: p.repo, branch: p.branch, worktree: p.worktreePath, updatedAt: p.updatedAt,
     current: Boolean(current && normalizeWorktreePathKey(p.worktreePath) === current),

@@ -80,6 +80,10 @@ it("links an arbitration escalation to the blocked review and shows its outstand
   try {
     record(store, "rev-human", "human", cwd, 2000);
     const review = store.getCase("rev-human")!;
+    store.upsertCase({ ...review, caseId: "old-request", role: "oracle", kind: "decide", status: "human",
+      createdAt: new Date(Date.now() - 6000).toISOString(), updatedAt: new Date(Date.now() - 5000).toISOString() });
+    store.upsertCase({ ...review, caseId: "new-decision", role: "oracle", kind: "decide", status: "decided",
+      createdAt: new Date(Date.now() - 4000).toISOString(), updatedAt: new Date(Date.now() - 3000).toISOString() });
     const headSha = "a".repeat(40);
     store.upsertRound({ caseId: review.caseId, round: 2, headSha, trigger: "manual", ruleIndex: null,
       reason: "review", agent: null, model: null, effort: null, family: null, orcaRunId: null,

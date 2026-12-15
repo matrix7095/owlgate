@@ -134,10 +134,7 @@ function isSupersededDuplicateReviewError(candidate: CaseOutcomeSummary, allCase
 
 const stepTimeMs = (s: Pick<PipelineStepView, "startedAt" | "endedAt">): number => Math.max(parseMs(s.endedAt), parseMs(s.startedAt));
 
-export function resolvePipelineAttentionVerdict(
-  p: Pick<WorktreePipelineView, "state" | "steps">,
-): "human" | "error" | "tampered" | null {
-  if (p.state !== "human") return null;
+export function latestCaseSteps(p: Pick<WorktreePipelineView, "steps">): PipelineStepView[] {
   const latestByCase: PipelineStepView[] = [];
   const seenCases = new Set<string>();
   for (const s of p.steps) {
@@ -145,6 +142,14 @@ export function resolvePipelineAttentionVerdict(
     seenCases.add(s.caseId);
     latestByCase.push(s);
   }
+  return latestByCase;
+}
+
+export function resolvePipelineAttention(
+  p: Pick<WorktreePipelineView, "state" | "steps">,
+): { verdict: "human" | "error" | "tampered"; step: PipelineStepView | undefined } | null {
+  if (p.state !== "human") return null;
+  const latestByCase = latestCaseSteps(p);
   const passedReviewerShas = new Set<string>();
   for (const s of latestByCase) {
     if (s.role === "reviewer" && s.verdict === "pass" && s.trigger.headSha) passedReviewerShas.add(s.trigger.headSha);
@@ -159,17 +164,24 @@ export function resolvePipelineAttentionVerdict(
     const oc = pool.find((s) => s.kind === kind);
     if (oc && (!rev || stepTimeMs(oc) >= stepTimeMs(rev))) active.push(oc);
   }
-  if (active.some((s) => s.verdict === "human")) return "human";
-  if (active.some((s) => s.role === "reviewer" && s.verdict === "block") && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled")) {
-    return "human";
+  const human = active.find((s) => s.verdict === "human");
+  if (human) return { verdict: "human", step: human };
+  if (rev?.verdict === "block" && active.some((s) => s.kind === "arbitrate" && s.verdict === "ruled")) {
+    return { verdict: "human", step: rev };
   }
   const activeTampered = active.find((s) => s.verdict === "tampered");
-  if (activeTampered) return "tampered";
+  if (activeTampered) return { verdict: "tampered", step: activeTampered };
   const activeError = active.find((s) => s.verdict === "error");
-  if (activeError) return "error";
+  if (activeError) return { verdict: "error", step: activeError };
   const rawTop = latestByCase[0]?.verdict;
-  if (rawTop === "tampered" || rawTop === "error") return rawTop;
-  return "human";
+  if (rawTop === "tampered" || rawTop === "error") return { verdict: rawTop, step: latestByCase[0] };
+  return { verdict: "human", step: rev?.verdict === "block" ? rev : undefined };
+}
+
+export function resolvePipelineAttentionVerdict(
+  p: Pick<WorktreePipelineView, "state" | "steps">,
+): "human" | "error" | "tampered" | null {
+  return resolvePipelineAttention(p)?.verdict ?? null;
 }
 
 export function needsAttention(p: Pick<WorktreePipelineView, "state">): boolean {
