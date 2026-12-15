@@ -429,7 +429,7 @@ const buildPolicySummary = (loaded: ReturnType<typeof loadPolicy>, locale: Suppo
 
 export async function buildV1PanelSnapshot(
   orca: OrcaWorkerApi,
-  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly homeDir?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number; readonly locale?: SupportedLocale } = {},
+  options: { readonly repoRoot?: string | null; readonly activeWorkspaceRepo?: string | null; readonly v1DbPath?: string; readonly homeDir?: string; readonly hosts?: readonly HostOptionView[]; readonly repos?: readonly RepoOptionView[]; readonly nowMs?: number; readonly locale?: SupportedLocale; readonly bypassScriptCache?: boolean } = {},
 ): Promise<V1PanelSnapshot> {
   const earlyDiffTarget = options.activeWorkspaceRepo !== undefined ? (options.activeWorkspaceRepo ?? options.repoRoot ?? null) : (options.repoRoot ?? null);
   const [sessions, earlyWsScan, earlyDiff] = await Promise.all([listOrcaSessionsSafe(orca), options.repos === undefined ? listLocalWorkspacesSafe(orca) : Promise.resolve(null), earlyDiffTarget ? collectWorktreeDiffSummaryAsync(earlyDiffTarget) : Promise.resolve(null)]);
@@ -534,6 +534,7 @@ export async function buildV1PanelSnapshot(
       policy: loadedPolicyForDelegation.ok ? loadedPolicyForDelegation.policy : null,
       repo: repoSlugForDelegation,
       ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
+      ...(options.bypassScriptCache ? { bypassScriptCache: true } : {}),
     });
     const presence = delegation.presence;
     const diffTarget = activeWorkspace ?? repoRoot;

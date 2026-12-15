@@ -1,6 +1,8 @@
 import { isPlainObject as isObj } from "../../../kernel/utils.js";
 import { formatDiagnosticReport, type DiagnosticLogEntry } from "../diagnostics.js";
-import { computeNextStatusBarTick, deriveStatusBarUpdate } from "../host-capabilities.js";
+import {
+  computeNextStatusBarTick, deriveStatusBarUpdate, hasConfiguredDelegationScript, STATUSBAR_SCRIPT_POLL_MS,
+} from "../host-capabilities.js";
 import { stopStatusWatch } from "../orca-env/status-forward.js";
 import { parseHostKey } from "../host-key.js";
 import { callHost } from "../host-rpc.js";
@@ -49,6 +51,7 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
     const tick = computeNextStatusBarTick(snap, nowMs);
     if (tick.delayMs !== null) {
       const scheduledKind = tick.kind;
+      const scheduledRefreshScript = tick.refreshScript === true;
       const scheduledHostId = snap?.hostId ?? ctx.state.activeHostId;
       ctx.state.statusBarTickTimer = setTimeout(() => {
         ctx.state.statusBarTickTimer = null;
@@ -59,8 +62,31 @@ export function createStorageHelpers(ctx: WorkerContext): WorkerStorageHelpers {
         const curSnap = ctx.lastSnapshotByHost.get(scheduledHostId) ?? ctx.goodHostSnap.get(scheduledHostId)?.snap ?? null;
         const nextKind = computeNextStatusBarTick(curSnap, tickNowMs).kind;
         syncStatusBar(curSnap);
-        if (curSnap?.hostId === "local" && scheduledKind !== null && nextKind !== scheduledKind) {
-          void ctx.snapshots.pushSnapshotUpdate().catch(() => {});
+        if (!curSnap || nextKind === null) return;
+        const kindChanged = scheduledKind !== null && nextKind !== scheduledKind;
+        const liveAt = ctx.goodHostSnap.get(scheduledHostId)?.liveAt;
+        const refMs = typeof curSnap.refreshedAt === "string" ? Date.parse(curSnap.refreshedAt) : Number.NaN;
+        const lastRefreshMs = typeof liveAt === "number" && Number.isFinite(liveAt)
+          ? liveAt
+          : (Number.isFinite(refMs) ? refMs : nowMs);
+        const scriptRefreshDue = scheduledRefreshScript
+          && hasConfiguredDelegationScript(curSnap)
+          && tickNowMs - lastRefreshMs >= STATUSBAR_SCRIPT_POLL_MS;
+        if (curSnap.hostId === "local") {
+          if (kindChanged || scriptRefreshDue) {
+            void ctx.snapshots.pushSnapshotUpdate({ bypassScriptCache: true }).catch(() => {});
+          }
+        } else {
+          const pairedNeedsRefresh =
+            scriptRefreshDue
+            || (kindChanged && (
+              scheduledKind === "delegated_lease"
+              || scheduledKind === "online_override"
+              || hasConfiguredDelegationScript(curSnap)
+            ));
+          if (pairedNeedsRefresh) {
+            ctx.snapshots.schedulePairedBackgroundStatusRefresh(curSnap.hostId);
+          }
         }
       }, tick.delayMs);
       unrefTimer(ctx.state.statusBarTickTimer);

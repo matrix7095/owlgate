@@ -1,3 +1,4 @@
+import { clearDelegationProbeCache } from "../../../adapters/probe/index.js";
 import { parseHostKey } from "../host-key.js";
 import { m } from "../i18n/index.js";
 import { compareSemver, invalidatePairedEnvRepos, normRepoPathKey, PLUGIN_VERSION, resolveLocalCliPath } from "../orca-env.js";
@@ -163,7 +164,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
   const fetchSnapshotForHost = async (
     targetHost: string,
     parsed: ReturnType<typeof parseHostKey>,
-    req: { readonly previewId?: number; readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number; readonly skipAutoSync?: boolean },
+    req: { readonly previewId?: number; readonly repoRoot?: string | null; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly originLocalWsSeq?: number; readonly skipAutoSync?: boolean; readonly bypassScriptCache?: boolean },
     fetchSeq: number,
   ): Promise<V1PanelSnapshot> => {
     const originLocalWs = req.originLocalWsSeq ?? ctx.state.localWorkspaceSeq;
@@ -180,7 +181,11 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     const repoRoot = req.repoRoot ?? activeWorkspaceRepo ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
 
     if (parsed.kind === "local") {
-      const rawLocal = await buildV1PanelSnapshot(ctx.orca, { repoRoot, activeWorkspaceRepo, hosts, nowMs: ctx.nowFn(), locale: ctx.state.currentLocale, ...ctx.localDbOpts });
+      const rawLocal = await buildV1PanelSnapshot(ctx.orca, {
+        repoRoot, activeWorkspaceRepo, hosts, nowMs: ctx.nowFn(), locale: ctx.state.currentLocale,
+        ...(req.bypassScriptCache ? { bypassScriptCache: true } : {}),
+        ...ctx.localDbOpts,
+      });
       const authLocalRepo = ctx.activeWorkspaceByHost.get(targetHost) ?? ctx.selectedRepoByHost.get(targetHost) ?? null;
       const canCommitLocal = isLatest() && !isLocalWsStale() && (!authLocalRepo || !rawLocal.repoRoot || req.repoRoot === rawLocal.repoRoot || normRepoPathKey(rawLocal.repoRoot) === normRepoPathKey(authLocalRepo));
       const snap = decorateSnapshot(rawLocal, canCommitLocal);
@@ -241,12 +246,13 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
     return snap;
   };
 
-  const buildSnapshotForHost = async (req: { readonly previewId?: number; readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
+  const buildSnapshotForHost = async (req: { readonly previewId?: number; readonly hostId?: string; readonly repoRoot?: string | null; readonly force?: boolean; readonly bypassScriptCache?: boolean; readonly maxAgeMs?: number; readonly updateActiveHost?: boolean; readonly rememberRepo?: boolean; readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly workspaceSeq?: number; readonly skipAutoSync?: boolean }): Promise<V1PanelSnapshot> => {
     if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     const entryLocalWsSeq = ctx.state.localWorkspaceSeq;
     const targetHost = req.updateActiveHost ? ctx.storage.setActiveHost(req.hostId, req.repoRoot) : ctx.resolveTargetHost(req.hostId);
     if (!req.updateActiveHost && req.repoRoot && req.rememberRepo !== false) ctx.selectedRepoByHost.set(targetHost, req.repoRoot);
     if (req.force) ctx.storage.invalidatePolicyTestCache(targetHost);
+    if ((req.force || req.bypassScriptCache) && targetHost === "local") clearDelegationProbeCache();
     if (!ctx.state.cacheHydrated) await ctx.storage.ensureCacheHydrated();
     if (ctx.isObsoleteWsReq(req.workspaceSeq)) throw new Error("OBSOLETE_WORKSPACE_REQ");
     const parsed = parseHostKey(targetHost);
@@ -307,7 +313,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       const supersededLocal = ctx.isObsoleteWsReq(req.workspaceSeq) || (parsed.kind === "local" && ctx.state.localWorkspaceSeq !== originLocalWsSeq);
       const fetchSeq = supersededLocal ? -1 : (ctx.hostFetchSeq.get(targetHost) ?? 0) + 1;
       if (fetchSeq > 0) ctx.hostFetchSeq.set(targetHost, fetchSeq);
-      return fetchSnapshotForHost(targetHost, parsed, { ...req, originLocalWsSeq }, fetchSeq);
+      return fetchSnapshotForHost(targetHost, parsed, { ...req, ...(req.force || req.bypassScriptCache ? { bypassScriptCache: true } : {}), originLocalWsSeq }, fetchSeq);
     });
 
     if (parsed.kind === "paired") {
@@ -412,7 +418,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
       });
   };
 
-  const pushSnapshotUpdate = async (opts: { readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly maxAgeMs?: number; readonly workspaceSeq?: number } = {}): Promise<void> => {
+  const pushSnapshotUpdate = async (opts: { readonly preloadedWsHost?: V1WorkspaceHostResponse; readonly maxAgeMs?: number; readonly workspaceSeq?: number; readonly bypassScriptCache?: boolean } = {}): Promise<void> => {
     if (ctx.state.workerDisposed || ctx.state.activeHostId !== "local" || ctx.isObsoleteWsReq(opts.workspaceSeq)) return;
     const localWsSeqAtPush = ctx.state.localWorkspaceSeq;
     if (!opts.maxAgeMs && ctx.state.agentStatusTimer !== null) { clearTimeout(ctx.state.agentStatusTimer); ctx.state.agentStatusTimer = null; }
@@ -422,6 +428,7 @@ export function createSnapshotHelpers(ctx: WorkerContext): WorkerSnapshotHelpers
         ...(opts.preloadedWsHost ? { preloadedWsHost: opts.preloadedWsHost } : {}),
         ...(opts.maxAgeMs !== undefined ? { maxAgeMs: opts.maxAgeMs } : {}),
         ...(opts.workspaceSeq !== undefined ? { workspaceSeq: opts.workspaceSeq } : {}),
+        ...(opts.bypassScriptCache ? { bypassScriptCache: true } : {}),
       });
       if (!ctx.state.workerDisposed && ctx.state.activeHostId === "local" && !ctx.isObsoleteWsReq(opts.workspaceSeq) && (opts.workspaceSeq !== undefined || ctx.state.localWorkspaceSeq === localWsSeqAtPush)) {
         ctx.orca.panels.post("v1.snapshot.updated", snap);

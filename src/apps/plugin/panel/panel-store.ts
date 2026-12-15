@@ -1,6 +1,7 @@
 import { atom, env, plugin, read, set, type Atom, type ReadonlyAtom } from "orca";
 import { computeQuietWindowRemainingMs } from "../../../kernel/delegation.js";
 import type { OrcaAgentQuotaSnapshot } from "../../../ports/orca.js";
+import { isDelegationScriptPollingActive, STATUSBAR_SCRIPT_POLL_MS } from "../host-capabilities.js";
 import { isLocalePreference, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
 import { isValidPanelSnap as isValidCachedSnap, isValidPolicySummary } from "../policy-utils.js";
 import { calibrateCachedSnapshot, isPluginVersionMismatched, pruneSnapshotForPersistence } from "../snapshot-persist.js";
@@ -44,6 +45,7 @@ export interface PanelCheckSeed {
 
 export const REQ_TIMEOUT_MS = 60_000, INSTALL_TIMEOUT_MS = 120_000;
 export const VISIBLE_KEEPALIVE_MS = 60_000, VISIBLE_REMOTE_TIMELINE_POLL_MS = 15_000;
+export const LOCAL_SCRIPT_KEEPALIVE_MS = STATUSBAR_SCRIPT_POLL_MS + 1_000;
 export const RUNNING_LOCAL_POLL_MS = 5_000, RUNNING_REMOTE_POLL_MS = 8_000;
 export const REMOTE_AGENT_DEBOUNCE_MS = 1_500, REMOTE_AGENT_MIN_INTERVAL_MS = 6_000;
 export const PANEL_MODEL_TTL_MS = 600_000, PANEL_GUIDANCE_TTL_MS = 600_000, PANEL_QUOTA_TTL_MS = 120_000;
@@ -272,10 +274,19 @@ export function isPanelVisible(): boolean {
 export const hasRunningPipeline = (snap: V1PanelSnapshot | null | undefined, hostId: string): boolean =>
   Boolean(isHostSnap(snap, hostId) && snap.pipelines?.some((p) => p.state === "running"));
 
+export const hasAutoRefreshDelegationScript = (
+  snap: V1PanelSnapshot | null | undefined,
+  hostId: string,
+  nowMs = Date.now(),
+): boolean => Boolean(isHostSnap(snap, hostId) && isDelegationScriptPollingActive(snap, nowMs));
+
 export function syncKeepAliveTimer(visible: boolean): void {
   const desiredMs = !visible ? null : (() => {
     const host = curHost(), snapshot = readDisplayedSnapshot(), running = hasRunningPipeline(snapshot, host);
-    if (host === "local") return running ? RUNNING_LOCAL_POLL_MS : null;
+    if (host === "local") {
+      if (running) return RUNNING_LOCAL_POLL_MS;
+      return hasAutoRefreshDelegationScript(snapshot, host) ? LOCAL_SCRIPT_KEEPALIVE_MS : null;
+    }
     if (read(staleSnapshotAtom) || read(lastFetchErrorAtom)) return 10_000;
     if (running && snapshot?.statusSessionMs !== undefined && !snapshot.dataStale) {
       if (snapshot.statusSessionMs < 1_000) return 2_000;
