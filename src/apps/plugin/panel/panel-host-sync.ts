@@ -10,6 +10,7 @@ import {
   loadDiagnostics, loadGuidanceStatus, loadScopedPolicy, parseCatalogWarnings,
   refreshSnapshot, resolveWorktreeDisplayName, scheduleDelayedLoading, syncWorkerActiveHost,
 } from "./panel-loaders.js";
+import { closeReviewDrawer, drawerHost, toggleReviewDrawer } from "./review-drawer.js";
 import { alias, traceSwitch } from "./sync-trace.js";
 import { applySnapshot } from "./panel-snapshot.js";
 import {
@@ -140,7 +141,7 @@ export async function switchHost(
     return;
   }
   seqs.hostSwitchApplied += 1;
-  if (target !== activeHost) invalidateNavigation();
+  if (target !== activeHost) { closeReviewDrawer(); invalidateNavigation(); }
   const prevPendingRefresh = timerRuntime.pendingAutoFollowRefresh;
   clearAutoFollowRefresh();
   if (opts.auto) setActiveWorktree(target, wtPath, opts, curSnap);
@@ -394,6 +395,7 @@ function hydrateHostViewFromPluginCaches(hostId: string): void {
 function applyCheckSeed(snap: V1PanelSnapshot | null): void {
   const seed = read(checkSeedAtom);
   if (!seed) return;
+  if (seed.reviewDrawerOpen && snap && !drawerHost()) void toggleReviewDrawer(snap.hostId);
   if (seed.leaseDrawerOpen) set(leaseDrawerOpenAtom, true);
   if (seed.draftPatch) {
     const h = curHost(), sc = curScopeRaw(), cur = read(draftAtom);

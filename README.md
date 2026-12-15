@@ -42,7 +42,7 @@ owlgate version
 For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest) instead. If the tag below is still being published, substitute the latest published tag.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.5.8.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.6.0.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
@@ -229,6 +229,7 @@ Open OwlGate with `Mod+Alt+G` in Orca. Start with **Worktree** to inspect a find
 The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector following Orca's active worktree without duplicating conversation logs, and ships with compile-time bilingual UI (`English` / `Simplified Chinese`, following Orca locale or manual override):
 
 - **Timeline view (3 scopes: `Worktree` / `Project` / `Host`)**:
+  - **Review diagnostics**. Click the footer version to inspect the selected worktree, project or host for today, the last 24 hours or seven days. Preview a summary or select a round. Paired hosts only show visible timeline data. On the source machine, uniquely matched Codex and Antigravity rounds can show partial tool events and request usage. Identical calls do not establish wasted tokens. Only explicitly confirmed tool status lines can accompany a trace. Copying is manual.
   - **Sync and next steps**. Paired worktrees show when the timeline last synced. Saving settings does not reset that time. When the latest step needs human input, the worktree view suggests what to do. For recorded reviewer questions, Open terminal attempts to focus the existing terminal without restarting the agent. Older records use general guidance.
   - **Worktree**: reverse-chronological pipeline of Oracle plan reviews, Reviewer rounds, findings raised/resolved, disputes/arbitrations, model, duration, and `totalTokens`. Clicking a step expands finding fix criteria, evidence, repro commands, remaining prior blockers, copyable `owlgate why` recovery commands for blocked/human steps, direct session jump (`agent.resume` or terminal focus), and clickable file links (`editor.open`). Empty worktrees show an event-driven policy preview for the current diff.
   - **Project & Host**: roll-up views across worktrees in the current repository or across all repositories on the selected host, plus a collapsible **Last 30 days** project quality summary (reviews, first-pass rate, average rounds, median round time, multi-round blockers, frequent hotspot files, and rubric hit/overruled counts).
