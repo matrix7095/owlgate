@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as gitIndex from "../../src/adapters/git/index.js";
 import * as gitWorktree from "../../src/adapters/git/worktree.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
+import { handleCheckPush } from "../../src/apps/cli/commands/check-push-cmd.js";
+import { parseCliArgs } from "../../src/apps/cli/args.js";
 import * as reviewHelpers from "../../src/apps/cli/commands/review-helpers.js";
 import { parseRawAndNumstatZ } from "../../src/apps/shared/clean-sync.js";
 import * as gitPolicyRef from "../../src/apps/shared/git-policy-ref.js";
@@ -115,6 +117,21 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     const hit = record(() => evaluateLocalReviewGate({ repoRoot: cloneDir, event: "push", v1DbPath: dbPath, env }));
     expect(hit.result.reason).toBe("head_reviewed");
     expect(hit.calls).toHaveLength(0);
+
+    const push = (stdinText: string) => record(() => handleCheckPush(parseCliArgs(["check-push", "--stdin"]), {
+      cwd: cloneDir, v1DbPath: dbPath, env, stdinText,
+    }));
+    const approved = `refs/heads/feat/work ${featReviewed} refs/heads/feat/work ${base0}`;
+    const unreviewed = `refs/heads/main ${base1} refs/heads/main ${base0}`;
+    const repeated = push([approved, approved].join("\n"));
+    expect(repeated.result.exitCode).toBe(0);
+    expect(repeated.calls.filter(c => c.includes("rev-parse --verify") && c.includes("^{commit}"))).toHaveLength(2);
+    const denied = push(unreviewed);
+    expect(denied.result.exitCode).toBe(1);
+    const mixed = push([approved, unreviewed].join("\n"));
+    expect(mixed.result.exitCode).toBe(denied.result.exitCode);
+    expect(mixed.result.output.error?.code).toBe(denied.result.output.error?.code);
+    expect(mixed.calls.filter(c => c.includes(base0 + "^{commit}"))).toEqual(denied.calls.filter(c => c.includes(base0 + "^{commit}")));
 
     const mb = record(() => gitIndex.getMergeBase(cloneDir, "main", "HEAD"));
     expect(mb.result).toBe(base0);

@@ -35,7 +35,7 @@ import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
 import { ORCA_TERMINAL_REQUIRED_MSG } from "../text-format.js";
 import { checkGateInitiationWithDb } from "./guidance-cmd.js";
-import { failOracle, reviewProgress } from "./review-output.js";
+import { trackingLine, failOracle, reviewProgress } from "./review-output.js";
 import {
   closeCaseTerminals, countDecidedArbitrations, discoverAvailableModels, hashPromptTemplate, isWorkerHandleAlive, loadPolicyForRef, loadPromptTemplate,
   makeCaseRecord, parseTimeoutFlag, resolveAuthor, resolveModelCatalogStateDir, resolveOrcaPort, resolveReviewBaseDetails, runWorkerSessionLoop,
@@ -106,6 +106,7 @@ async function dispatchOracleSession(input: {
   const stage = input.caseRecord.kind === "arbitrate" ? "arbitrate" : input.caseRecord.kind === "decide" ? "decide" : "plan";
   const workerTitle = formatWorkerTerminalTitle(stage, round);
   input.progress?.(`Oracle ${stage} round ${round} · ${input.pick.agent}/${input.pick.model}`);
+  input.progress?.(trackingLine(input.caseRecord.caseId));
   input.store.beginRunningCase({ ...input.caseRecord, status: "running", round, updatedAt: startedAt }, { agent: input.pick.agent });
   await acquireWorktreeBadge(input.store, input.orca, {
     repoRoot: input.repoRoot, worktreePath: input.caseRecord.worktreePath, caseId: input.caseRecord.caseId,
@@ -573,7 +574,7 @@ export async function handleOracle(
           ...(retryErrors ? { retryErrors } : {}),
         }),
       });
-      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode);
+      if (!dispatched.ok) return failOracle("oracle plan", dispatched.code, dispatched.message, dispatched.exitCode, { caseId });
 
       const frozen = enforcePlanConvergenceFreeze(dispatched.conclusion, { round, planDiff, priorOpenBlockers, priorNonBlockers, reservedFindingIds: new Set(reservedFindingIds) });
       const capped = enforcePlanRubricSeverityCap(frozen.conclusion, planRubrics.active);
@@ -694,7 +695,7 @@ export async function handleOracle(
           ...(retryErrors ? { retryErrors } : {}),
         }),
       });
-      if (!dispatched.ok) return failOracle("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode);
+      if (!dispatched.ok) return failOracle("oracle decide", dispatched.code, dispatched.message, dispatched.exitCode, { caseId });
 
       const c = dispatched.conclusion, tag = sameFamilySuffix(oracleMode, pick, "tag");
       const compCmdHit = c.compensation?.command ? l2Rules.command_patterns.find((r) => new RegExp(r.regex, "i").test(c.compensation!.command!)) : undefined;

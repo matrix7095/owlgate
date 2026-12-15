@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
@@ -16,7 +18,7 @@ import { boolFlag, errorOutput, okOutput, stringFlag, type ParsedArgs } from "..
 import type { CliRuntimeContext } from "../context.js";
 import { formatQuotaWindows, isPlainRecord, sanitizeTerminalLine } from "../text-format.js";
 import {
-  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, discoverAvailableModelsFromCtx, parseNumstatZ, resolveAuthor, resolvePreviewPolicyDiff, resolveRepoContext, withV1Store,
+  collectDirtyFileStats, collectDirtySurvivingPaths, collectRangeSurvivingPaths, discoverAvailableModelsFromCtx, parseNumstatZ, resolveAuthor, resolvePreviewPolicyDiff, resolveRepoContext,
 } from "./review-helpers.js";
 
 const isPolicyEvent = (raw: string): raw is PolicyEvent =>
@@ -259,9 +261,14 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
 
   if (target) {
     const root = stringFlag(args.flags, "repo-root");
-    const found = withV1Store(ctx, (s) => {
-      const direct = s.getCase(target);
-      if (direct) return { caseRecord: direct, round: s.listRounds(target).at(-1) ?? null, byId: true };
+    const dbPath = ctx.v1DbPath ?? defaultV1DbPath(ctx.env);
+    const lookup = (s: SqliteV1Store | null) => {
+      const direct = s?.getCase(target);
+      if (direct && s) {
+        const blockers = isInteractive && (direct.status === "block" || direct.status === "revise" || direct.status === "human")
+          ? s.listFindings(target).filter(f => f.severity === "blocker" && (f.status === "open" || f.status === "upheld")) : [];
+        return { caseRecord: direct, round: s.listRounds(target).at(-1) ?? null, byId: true, blockers };
+      }
       let repo: string | undefined, ref = target;
       try {
         const resolved = resolveRepoContext(root ?? ctx.cwd);
@@ -270,9 +277,12 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       } catch {
         if (target === "HEAD" || root) return "unresolved" as const;
       }
-      const hit = s.findByCommit(ref, repo);
+      const hit = s?.findByCommit(ref, repo);
       return hit && hit !== "ambiguous" ? { ...hit, byId: false } : hit;
-    });
+    };
+    const store = existsSync(dbPath) ? new SqliteV1Store(dbPath, { readOnly: true }) : null;
+    let found: ReturnType<typeof lookup>;
+    try { found = lookup(store); } finally { store?.close(); }
     if (found === "unresolved") return errorOutput("why", "UNRESOLVED_REF", `Cannot resolve "${target}" in this repository.`, 2, "git rev-parse HEAD");
     if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2, "git log --oneline -n 5");
     if (found) {
@@ -303,6 +313,14 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       return withWhyText(okOutput("why", { ...payload, summary }, warnList), [
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
+        ...(byId ? [`Worktree: ${c.worktreePath} · round ${c.round} · updated ${c.updatedAt}`] : []),
+        ...(byId && !r ? ["No round details recorded."] : []),
+        ...(byId && status === "error" ? ["Next: Check the worker in Orca and run `owlgate doctor` before retrying."] : []),
+        ...(byId && status === "tampered" ? ["Next: Run `git status` and verify HEAD before retrying."] : []),
+        ...("blockers" in found && found.blockers.length ? [
+          `Open blockers (${found.blockers.length})`,
+          ...found.blockers.map(f => `  ${f.findingId}  ${f.file ? f.file + (f.line ? ":" + f.line : "") + "  " : ""}${f.claim}`),
+        ] : []),
         ...(warnList ?? []).map((w) => `Warning: ${w}`),
       ]);
     }

@@ -2,7 +2,7 @@ import type { ForgePort } from "../../ports/forge.js";
 import type { OrcaPort } from "../../ports/orca.js";
 
 export interface CliRuntimeContext {
-  readonly interactive?: boolean;
+  readonly statusTextOnly?: boolean; readonly interactive?: boolean;
   readonly progress?: (line: string) => void;
   readonly reviewProgress?: (line: string) => void;
   readonly cwd: string; readonly cliVersion?: string; readonly v1DbPath?: string; readonly stateDir?: string;

@@ -92,7 +92,7 @@ owlgate why HEAD
 | `owlgate dispute <case_id> <finding_id> --reason <text> [--arbitrate]` | 记录申辩；审查会话活着时转发给 Reviewer，达阈值或指定 `--arbitrate` 时进入 Oracle 仲裁 |
 | `owlgate policy test [--event <e>] [--stage <review\|plan\|decide>] [--paths <p1,p2>] [--explain] [--json]` | 用当前改动试跑策略、模型选型与准则前置扫描，不派活、不写状态 |
 | `owlgate why <sha\|case_id>` | 说明命中的规则、选中的模型与是否同家族降级（也可接管道 `policy test --json \| owlgate why`） |
-| `owlgate status [--all] [--include-policy] [--compact] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
+| `owlgate status [--all] [--short] [--attention] [--compact] [--include-policy] [--repo-root <dir>] [--json]` | 列出各分支审查状态与近期 Oracle 记录 |
 | `owlgate report [--since <iso> \| --days <n>] [--project] [--repo-root <dir>] [--usage] [--json]` | 周期/晨间简报或 30 天项目质量汇总（首过率、高频热点文件与准则申辩撤销统计） |
 | `owlgate presence status\|resting\|online\|revoke\|test-script` | 查看托管状态、授予/撤销带时效的托管租约，或测试自定义在线探测脚本 |
 | `owlgate decide-review <case_id> --accept\|--rollback` | 确认接受或回滚 Oracle 代理做出的 L1 决策 |
@@ -119,6 +119,14 @@ owlgate why HEAD
 `owlgate report` 先列出需要处理的任务和待确认的托管决定。时间范围分别按任务更新时间、轮次开始时间和决定创建时间计算。反复拦截的任务可以在后续通过。派发轮数按台账中的审查轮次统计，同一轮重试只算一次。会话复用次数根据相邻轮次的会话编号或终端推断。沿用通过结果不计入派发次数。模型耗时只统计可测量的轮次。裁决撤销占比反映历史记录，不能直接当作真实误报率。
 
 `owlgate report --usage` 从本机会话记录估算整个会话的消耗，可能包含时间范围外的活动。无法匹配的会话和缺少模型名称或使用过多个模型的会话不计入估算。缺少数据时显示未知。默认晨报只读取台账。
+
+### 查找待处理记录
+
+运行 `owlgate status --short`，按工作树查看最近 100 条任务记录。运行 `owlgate status --all --attention`，只看被拦截、出错、工作树发生意外变更或需要人工处理的记录。用 `owlgate why <case_id>` 查看原因。在交互式终端中查询指定任务时，还可以看到未解决的阻断项和可用的文件位置。
+
+两种视图都只读。查询会跳过工作区图标同步、策略脚本、模型发现、会话扫描、差异统计和 30 天报告。仓库外运行时需加 `--all`。显式指定无效的 `--repo-root` 会报错。加 `--json` 可获取结构化结果。需要 `--compact` 或 `--include-policy` 时使用原来的状态查询。记录反映历史结果。推送时仍会检查实际提交。
+
+侧栏的项目和机器列表也可筛选「待处理」。顶部统计始终覆盖完整范围。进入工作树后可以返回原筛选列表。
 
 ## Orca 插件面板
 

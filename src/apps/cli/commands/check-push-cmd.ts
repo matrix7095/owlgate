@@ -32,7 +32,16 @@ export function handleCheckPush(
   const nonDel = updates.filter((u) => u.localSha !== ZERO_SHA);
   if (updates.length > 0 && nonDel.length === 0) return okOutput("check-push", { allowed: true, reason: "branch_deletion_only" });
 
-  const peel = (sha: string): string | null => { try { return runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]); } catch { return null; } };
+  const commits = new Map<string, string>();
+  const peel = (sha: string): string | null => {
+    const cached = commits.get(sha);
+    if (cached) return cached;
+    try {
+      const commit = runGit(repoRoot, ["rev-parse", "--verify", `${sha}^{commit}`]);
+      if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)) commits.set(sha, commit);
+      return commit;
+    } catch { return null; }
+  };
   const targetRemote = args.positionals[1]?.trim() || undefined;
   const targets: Array<{ targetHeadSha?: string; targetBaseSha?: string; targetBranch?: string; targetRemote?: string; isNewRemoteRef?: boolean }> = [];
   if (nonDel.length > 0) {

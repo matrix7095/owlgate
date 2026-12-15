@@ -2,7 +2,7 @@ import {
   Badge, Box, Button, Code, Collapsible, env, List, ListItem, RelativeTime, Row, Separator, Skeleton, Spinner, Stack, Text,
   type OrcaNode,
 } from "orca";
-import { classifyPipelineAttention, resolveBlockerCounts } from "../../shared/pipeline-view.js";
+import { needsAttention, classifyPipelineAttention, resolveBlockerCounts } from "../../shared/pipeline-view.js";
 import type { DelegationDecisionRecord } from "../../../ports/store.js";
 import {
   DEFAULT_LOCALE, formatRelativeTimeCompact, m, shouldUseNativeRelativeTime,
@@ -35,6 +35,10 @@ export interface TimelineViewProps {
   readonly scope: TimelineScope; readonly activeWt: ActiveWorktreeSummary | null; readonly selectedWorktreePath: string | null;
   readonly expandedStepKey: string | null; readonly jumpingStepKey?: string | null; readonly models: readonly ModelOptionView[]; readonly isStaleSnapshot: boolean;
   readonly lastSuccessClock: string | null; readonly emptyPreview: PolicyTestView | null;
+  readonly attentionOnly?: boolean;
+  readonly onFilter?: (enabled: boolean) => void;
+  readonly returnScope?: TimelineScope | null;
+  readonly onReturn?: (scope: TimelineScope) => void;
   readonly onScopeChange: (next: TimelineScope) => void; readonly onSelectWorktree: (worktreePath: string) => void;
   readonly onToggleStep: (stepKey: string) => void;
   readonly onJumpStep: (step: PipelineStepView, worktreePath: string, mode?: "open" | "resume") => void;
@@ -160,7 +164,7 @@ const ScopeHeader = ({ title, subtitle, right }: { readonly title: string; reado
   <SplitRow>
     <Grow>
       <HRow gap="sm">
-        <NoShrink><Text size="md" weight="semibold">{title}</Text></NoShrink>
+        <Box maxWidth="65%" minWidth={0} shrink><Text size="md" weight="semibold" truncate>{title}</Text></Box>
         {subtitle ? <Grow><Text size="xs" muted truncate>{subtitle}</Text></Grow> : null}
       </HRow>
     </Grow>
@@ -176,7 +180,7 @@ const WorktreeBriefList = ({ label, items, onSelect, locale, localePref }: {
       <ListItem key={wt.worktreePath} onPress={() => onSelect(wt.worktreePath)}>
         <HRow gap="sm">
           <Text size="xs" tone={pipelineStateTone(wt.state, wt.steps[0] ?? null)}>●</Text>
-          <NoShrink><Text size="xs" weight="medium">{worktreeLeafLabel(wt.worktreePath)}</Text></NoShrink>
+          <Box maxWidth="45%" minWidth={0} shrink><Text size="xs" weight="medium" truncate>{worktreeLeafLabel(wt.worktreePath)}</Text></Box>
           <Grow><Text size="xs" muted truncate>{formatWorktreeBriefSummary(wt, locale)}</Text></Grow>
           <NoShrink><RelTime at={wt.updatedAt} locale={locale} localePref={localePref} /></NoShrink>
         </HRow>
@@ -449,6 +453,7 @@ function StepDetailBox({
 export function TimelineView({
   locale = DEFAULT_LOCALE, localePref = "auto", snap, isLoading = true, hostId, hostLabel, scope, activeWt, selectedWorktreePath,
   expandedStepKey, jumpingStepKey = null, models, isStaleSnapshot, hideInlineStale = false, suppressAccentPrimary = false, lastSuccessClock, emptyPreview,
+  attentionOnly = false, onFilter, returnScope, onReturn,
   onScopeChange, onSelectWorktree, onToggleStep, onJumpStep, onOpenFile, onOpenPolicySettings, onCopyCommand,
   reviewingCaseId = null, onReviewDecision,
 }: TimelineViewProps) {
@@ -488,43 +493,56 @@ export function TimelineView({
   const rawWtBranch = shortBranchLabel(currentPipeline?.branch ?? (targetIsActiveWt ? activeWt!.branch : null));
   const displayWtBranch = rawWtBranch && rawWtBranch.toLowerCase() === displayWtName.toLowerCase() ? "" : rawWtBranch;
 
-  const verifiedSlugByRoot = new Map<string, string>();
-  for (const p of pipelines) {
-    if (isVerifiedSlug(p.repo)) {
-      const wn = normalizeWorktreePath(p.worktreePath);
-      if (wn && !verifiedSlugByRoot.has(wn)) verifiedSlugByRoot.set(wn, p.repo.toLowerCase());
-    }
-  }
-  for (const r of snap.projectReports ?? []) {
-    if (isVerifiedSlug(r.repo)) {
-      const slugLower = r.repo.toLowerCase();
-      for (const cand of [r.repoRoot, r.worktreePath, ...(r.worktreePaths ?? [])]) {
-        const cn = normalizeWorktreePath(cand);
-        if (cn && !verifiedSlugByRoot.has(cn)) verifiedSlugByRoot.set(cn, slugLower);
+  const groupByProject = () => {
+    const verifiedSlugByRoot = new Map<string, string>();
+    for (const p of pipelines) {
+      if (isVerifiedSlug(p.repo)) {
+        const wn = normalizeWorktreePath(p.worktreePath);
+        if (wn && !verifiedSlugByRoot.has(wn)) verifiedSlugByRoot.set(wn, p.repo.toLowerCase());
       }
     }
-  }
+    for (const r of snap.projectReports ?? []) {
+      if (isVerifiedSlug(r.repo)) {
+        const slugLower = r.repo.toLowerCase();
+        for (const cand of [r.repoRoot, r.worktreePath, ...(r.worktreePaths ?? [])]) {
+          const cn = normalizeWorktreePath(cand);
+          if (cn && !verifiedSlugByRoot.has(cn)) verifiedSlugByRoot.set(cn, slugLower);
+        }
+      }
+    }
 
-  const currentProjectInfo = currentPipeline
-    ? resolveProjectKeyForPipeline(currentPipeline, repos, locale, verifiedSlugByRoot)
-    : targetWorktreePath
-      ? resolveProjectKeyForPipeline({ worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "" }, repos, locale, verifiedSlugByRoot)
-      : repos[0] ? { key: normalizeWorktreePath(repos[0].path) || repos[0].name, name: repos[0].name } : { key: "default", name: hostLabel };
+    const currentProjectInfo = currentPipeline
+      ? resolveProjectKeyForPipeline(currentPipeline, repos, locale, verifiedSlugByRoot)
+      : targetWorktreePath
+        ? resolveProjectKeyForPipeline({ worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "" }, repos, locale, verifiedSlugByRoot)
+        : repos[0] ? { key: normalizeWorktreePath(repos[0].path) || repos[0].name, name: repos[0].name } : { key: "default", name: hostLabel };
 
-  const pipelinesByProject = new Map<string, { readonly name: string; readonly items: WorktreePipelineView[] }>();
-  for (const p of pipelines) {
-    const info = resolveProjectKeyForPipeline(p, repos, locale, verifiedSlugByRoot);
-    const bucket = pipelinesByProject.get(info.key);
-    if (bucket) bucket.items.push(p); else pipelinesByProject.set(info.key, { name: info.name, items: [p] });
-  }
-  const projectPipelines: WorktreePipelineView[] = [...(pipelinesByProject.get(currentProjectInfo.key)?.items ?? [])];
-  if (targetNorm && targetWorktreePath && !projectPipelines.some((p) => normalizeWorktreePath(p.worktreePath) === targetNorm)) {
-    projectPipelines.push({
-      worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "", branch: displayWtBranch || null,
-      updatedAt: "", state: "idle", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [],
-    });
-  }
-  projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
+    const pipelinesByProject = new Map<string, { readonly name: string; readonly items: WorktreePipelineView[] }>();
+    for (const p of pipelines) {
+      const info = resolveProjectKeyForPipeline(p, repos, locale, verifiedSlugByRoot);
+      const bucket = pipelinesByProject.get(info.key);
+      if (bucket) bucket.items.push(p); else pipelinesByProject.set(info.key, { name: info.name, items: [p] });
+    }
+    const projectPipelines: WorktreePipelineView[] = [...(pipelinesByProject.get(currentProjectInfo.key)?.items ?? [])];
+    if (targetNorm && targetWorktreePath && !projectPipelines.some((p) => normalizeWorktreePath(p.worktreePath) === targetNorm)) {
+      projectPipelines.push({
+        worktreePath: targetWorktreePath, repo: activeWt?.repoRoot ?? snap.repoRoot ?? "", branch: displayWtBranch || null,
+        updatedAt: "", state: "idle", totals: { durationMs: null, tokens: null, findings: 0, resolved: 0, open: 0 }, steps: [], findings: [],
+      });
+    }
+    projectPipelines.sort((a, b) => (a.steps.length === 0) !== (b.steps.length === 0) ? (a.steps.length === 0 ? 1 : -1) : Date.parse(b.updatedAt || "0") - Date.parse(a.updatedAt || "0"));
+
+    return { verifiedSlugByRoot, currentProjectInfo, pipelinesByProject, projectPipelines };
+  };
+
+  const filterControl = (items: readonly WorktreePipelineView[]) => {
+    const count = items.filter(needsAttention).length;
+    if (!onFilter || (!attentionOnly && !count)) return null;
+    return <Segmented columns={2} items={[
+      { id: "all", label: m.timeline_filter_all({ count: items.length }, o), active: !attentionOnly, onPress: () => onFilter(false) },
+      { id: "attention", label: m.timeline_filter_attention({ count }, o), active: attentionOnly, onPress: () => onFilter(true) },
+    ]} />;
+  };
 
   const staleLine = isStaleSnapshot && !hideInlineStale
     ? <Text size="xs" muted>{lastSuccessClock ? m.timeline_stale_prior({ clock: lastSuccessClock }, o) : m.timeline_stale_never({}, o)}</Text> : null;
@@ -755,6 +773,8 @@ export function TimelineView({
   };
 
   const renderProjectScope = () => {
+    const { verifiedSlugByRoot, currentProjectInfo, projectPipelines } = groupByProject();
+    const visible = attentionOnly ? projectPipelines.filter(needsAttention) : projectPipelines;
     const activeProjectPathKeys = new Set<string>();
     if (targetNorm) activeProjectPathKeys.add(targetNorm);
     if (hostMatchesActiveWt && activeWt?.repoRoot) {
@@ -812,9 +832,10 @@ export function TimelineView({
         </Stack>
         <Separator />
         {projectPendingDecisions.length > 0 ? renderPendingDecisionsBlock(projectPendingDecisions, false) : null}
-        {projectPipelines.length === 0 ? <Text size="xs" muted>{m.timeline_project_empty({}, o)}</Text> : (
+        {filterControl(projectPipelines)}
+        {visible.length === 0 ? <Text size="xs" muted>{attentionOnly ? m.timeline_filter_empty({}, o) : m.timeline_project_empty({}, o)}</Text> : (
           <List label={m.timeline_list_project_aria({ name: currentProjectInfo.name }, o)}>
-            {projectPipelines.map((p) => {
+            {visible.map((p) => {
               const isCurrent = Boolean(targetNorm && normalizeWorktreePath(p.worktreePath) === targetNorm);
               const pTone = pipelineStateTone(p.state, p.steps[0] ?? null), br = shortBranchLabel(p.branch);
               return (
@@ -824,7 +845,7 @@ export function TimelineView({
                       <Grow>
                         <HRow gap="sm">
                           <Text size="xs" tone={pTone}>●</Text>
-                          <NoShrink><Text size="sm" weight="semibold">{worktreeLeafLabel(p.worktreePath)}</Text></NoShrink>
+                          <Box maxWidth="55%" minWidth={0} shrink><Text size="sm" weight="semibold" truncate>{worktreeLeafLabel(p.worktreePath)}</Text></Box>
                           {isCurrent ? <Badge tone="accent">{m.common_current({}, o)}</Badge> : null}
                           {br ? <Grow><Text size="xs" muted truncate>{br}</Text></Grow> : null}
                         </HRow>
@@ -915,9 +936,13 @@ export function TimelineView({
   };
 
   const renderHostScope = () => {
+    const { pipelinesByProject } = groupByProject();
     const projectGroups = Array.from(pipelinesByProject.entries())
       .map(([key, b]) => ({ key, name: b.name, items: b.items, latestMs: Math.max(0, ...b.items.map((p) => Date.parse(p.updatedAt || "0") || 0)) }))
       .sort((a, b) => b.latestMs - a.latestMs || a.name.localeCompare(b.name));
+    const visibleGroups = attentionOnly
+      ? projectGroups.map(group => ({ ...group, items: group.items.filter(needsAttention) })).filter(group => group.items.length)
+      : projectGroups;
     const c = countStates(pipelines);
     const hostCountItems: OrcaNode[] = [];
     const pushCountItem = (node: OrcaNode) => {
@@ -939,9 +964,10 @@ export function TimelineView({
         {hostCountItems.length > 0 ? <Row gap="xs" wrap>{hostCountItems}</Row> : null}
         {pendingDecisions.length === 0 ? <Separator /> : null}
         {pendingDecisions.length > 0 ? renderPendingDecisionsBlock(pendingDecisions, true) : null}
-        {projectGroups.length === 0 ? <Text size="xs" muted>{m.timeline_host_empty({}, o)}</Text> : (
+        {filterControl(pipelines)}
+        {visibleGroups.length === 0 ? <Text size="xs" muted>{attentionOnly ? m.timeline_filter_empty({}, o) : m.timeline_host_empty({}, o)}</Text> : (
           <Stack gap="xs">
-            {projectGroups.map((grp, gIdx) => {
+            {visibleGroups.map((grp, gIdx) => {
               const g = countStates(grp.items);
               const gSummary = [
                 `${grp.items.length}`, g.running > 0 ? m.timeline_count_running({ count: g.running }, o) : null,
@@ -952,7 +978,7 @@ export function TimelineView({
                   : g.running === 0 && g.human === 0 && g.error === 0 && g.blocked === 0 && g.pass === 0 && g.skipped > 0 ? m.status_skipped({}, o) : null,
               ].filter(Boolean).join(" · ");
               return (
-                <Collapsible key={grp.key} title={grp.name} description={gSummary} defaultOpen={gIdx < 2}>
+                <Collapsible key={attentionOnly ? "focus-" + grp.key : grp.key} title={grp.name} description={gSummary} defaultOpen={attentionOnly || gIdx < 2}>
                   <WorktreeBriefList label={m.timeline_list_project_aria({ name: grp.name }, o)} items={grp.items} onSelect={onSelectWorktree} locale={locale} localePref={localePref} />
                 </Collapsible>
               );
@@ -974,6 +1000,12 @@ export function TimelineView({
           onPress: () => onScopeChange(id),
         }))}
       />
+      {scope === "worktree" && returnScope && onReturn ? (
+        <HRow wrap>
+          <Button size="xs" variant="ghost" onPress={() => onReturn(returnScope)}>{returnScope === "host" ? m.timeline_return_host({}, o) : m.timeline_return_project({}, o)}</Button>
+          {hostMatchesActiveWt && !targetIsActiveWt ? <Button size="xs" variant="outline" onPress={() => onReturn("worktree")}>{m.timeline_return_current({}, o)}</Button> : null}
+        </HRow>
+      ) : null}
       {scope === "project" ? renderProjectScope() : scope === "host" ? renderHostScope() : renderWorktreeScope()}
     </Stack>
   );

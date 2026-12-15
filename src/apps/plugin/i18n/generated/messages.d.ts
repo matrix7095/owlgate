@@ -415,6 +415,8 @@ export declare const m: {
   readonly settings_discard_prompt: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_editing_repo: (params: { readonly name: string | number }, opts?: I18nOptions) => string;
   readonly settings_global_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_host_confirm: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly settings_host_discard: (params: { readonly host: string | number }, opts?: I18nOptions) => string;
   readonly settings_inherit_all: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_inherit_default: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly settings_inherit_global: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -623,6 +625,9 @@ export declare const m: {
   readonly timeline_empty_preview_skip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_empty_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_evidence_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_filter_all: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_filter_attention: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
+  readonly timeline_filter_empty: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_finding_advisory: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_finding_overruled: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_finding_resolved_round: (params: { readonly round: string | number }, opts?: I18nOptions) => string;
@@ -667,6 +672,9 @@ export declare const m: {
   readonly timeline_project_subtitle: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_remaining_heading: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly timeline_repro_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_return_current: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_return_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly timeline_return_project: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly timeline_rule_index: (params: { readonly index: string | number }, opts?: I18nOptions) => string;
   readonly timeline_ruling_prefix: (params: { readonly text: string | number }, opts?: I18nOptions) => string;
   readonly timeline_sev_blocker: (params?: Record<string, never>, opts?: I18nOptions) => string;

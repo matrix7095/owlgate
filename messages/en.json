@@ -789,5 +789,13 @@
   "header_status_cached": "Cached",
   "system_diag_copy": "Copy diagnostics",
   "system_diag_fallback": "Latest events unavailable. Showing the cached report.",
-  "system_channel_forward": "Loopback forward"
+  "system_channel_forward": "Loopback forward",
+  "timeline_filter_attention": "Needs attention {count}",
+  "timeline_filter_all": "All {count}",
+  "timeline_filter_empty": "No worktrees need attention in this list.",
+  "timeline_return_host": "Back to host",
+  "timeline_return_project": "Back to project",
+  "timeline_return_current": "Active worktree",
+  "settings_host_discard": "Switching to {host} will discard unsaved changes.",
+  "settings_host_confirm": "Discard and switch"
 }

@@ -789,5 +789,13 @@
   "header_status_cached": "缓存",
   "system_diag_copy": "复制诊断日志",
   "system_diag_fallback": "未能获取最新日志，以下是上次记录。",
-  "system_channel_forward": "本机端口转发"
+  "system_channel_forward": "本机端口转发",
+  "timeline_filter_attention": "待处理 {count}",
+  "timeline_filter_all": "全部 {count}",
+  "timeline_filter_empty": "当前列表没有待处理的工作树。",
+  "timeline_return_host": "返回机器列表",
+  "timeline_return_project": "返回项目列表",
+  "timeline_return_current": "当前工作树",
+  "settings_host_discard": "切换到 {host} 会丢失当前未保存的修改。",
+  "settings_host_confirm": "放弃并切换"
 }
