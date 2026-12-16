@@ -8,7 +8,7 @@ export interface HttpResponseLike {
 }
 export interface FetchInitLike {
   readonly method?: string; readonly headers?: Readonly<Record<string, string>>;
-  readonly body?: string; readonly timeoutMs?: number; readonly signal?: AbortSignal | null;
+  readonly body?: string; readonly timeoutMs?: number; readonly redirect?: "error"; readonly signal?: AbortSignal | null;
 }
 export type FetchLike = (url: string, init?: FetchInitLike) => Promise<HttpResponseLike>;
 
@@ -22,6 +22,7 @@ export function defaultFetch(defaultTimeoutMs = DEFAULT_FORGE_TIMEOUT_MS): Fetch
     const timeoutSig = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
     const signal = init?.signal && timeoutSig ? AbortSignal.any([init.signal, timeoutSig]) : (init?.signal ?? timeoutSig);
     const res = await fetch(url, {
+      ...(init?.redirect ? { redirect: init.redirect } : {}),
       ...(init?.method ? { method: init.method } : {}), ...(init?.headers ? { headers: { ...init.headers } } : {}),
       ...(init?.body !== undefined ? { body: init.body } : {}), ...(signal ? { signal } : {}),
     });

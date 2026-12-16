@@ -62,6 +62,8 @@ owlgate why HEAD
 
 On `BLOCK`, fix the reported issue, commit and repeat the review. On `PASS`, check the status for the exact commit on your Git host. Orca runs the agents. Your [Git host](./docs/guide/forges.md) enforces required checks and controls merging.
 
+On GitHub, `owlgate doctor --json` checks whether the default branch requires `owlgate/review`. Inspect `data.checks.reviewProtection` separately from the local hook. An incomplete check or a missing requirement produces a warning. [Check the publisher and release workflow](./docs/guide/forges.md#verify-the-default-branch).
+
 ## Give your agent a starting point
 
 Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGate. For a first session, try this prompt.

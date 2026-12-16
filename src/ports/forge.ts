@@ -28,7 +28,16 @@ export interface PullRequestInfo {
   readonly state: "open" | "merged" | "closed";
 }
 
+export interface RequiredStatusInspection {
+  readonly branch: string | null;
+  readonly state: "required" | "not_required" | "unknown" | "unsupported";
+  readonly source: "pinned" | "any" | "unknown";
+  readonly appIds: readonly number[];
+  readonly complete: boolean;
+}
+
 export interface ForgePort {
+  inspectRequiredStatus?(context: string): Promise<RequiredStatusInspection>;
   readonly kind: ForgeKind;
   setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
   requireStatus(branch: string, context: string): Promise<RequireStatusResult>;

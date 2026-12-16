@@ -119,3 +119,7 @@ Opening a live terminal is independent of resuming a transcript. If the handle i
 ### Amendment — release on every settled round (2026-12-13)
 
 This supersedes the BLOCK retention above. Retained BLOCK tabs stayed open for 14 minutes to 6.6 hours while authors fixed findings, and later rounds leaked the earlier dispatches. A settled round, `PASS` or `BLOCK` (including arbitration), now releases every dispatch of the case through `worker-release`, which archives the transcript and closes the tab. The next round starts a fresh reviewer with the prior blockers and the incremental diff (`re_review`); measured rounds took 41–82 s either way. Only a reviewer question keeps its tab, because the answer goes to the live worker. Session reuse via `--terminal`, `rotate_after_rounds`, and `rotate_after_tokens` therefore apply only to a question-retained reviewer; the keys stay valid for compatibility. `--skip`, policy skip/human, and arbitration also release all earlier rounds of the case; an unsettled question round is stopped first. An interrupted coordinator stops and then releases its active dispatch.
+
+## Follow-up: read-only protection diagnostics
+
+The optional ForgePort inspection method lets doctor report actual GitHub requirements without invoking the mutating setup method. Other adapters keep their existing behavior. This is a configuration check only. A token, an installed local hook and a remote requirement are independent facts. A configured requirement alone does not verify the publisher or exclude bypass actors.

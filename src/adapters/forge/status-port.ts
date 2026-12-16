@@ -1,5 +1,6 @@
 import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
+import { inspectGitHubProtection } from "./github-protection.js";
 import { detectForge } from "./detect.js";
 import { cancelUnreadBody, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
@@ -77,6 +78,9 @@ export class GitHubForgePort extends BaseHttpForgePort {
     if (!this.repo) return { ok: false, message: "GitHub repo slug missing" };
     if (!this.token) return { ok: false, message: "GitHub token unavailable" };
     return this.postStandardCommitStatus(input, 140, "GitHub");
+  }
+  inspectRequiredStatus(context: string) {
+    return inspectGitHubProtection(this.fetchFn, `${this.apiBaseUrl}/repos/${this.repo}`, this.repo && this.token ? this.headers() : null, context);
   }
   async requireStatus(branch: string, context: string): Promise<RequireStatusResult> {
     const manualSteps = [`GitHub -> ${this.repo || "<owner/repo>"} -> Settings -> Branches -> Branch protection rule for "${branch}" -> Require status checks to pass -> add "${context}".`];
