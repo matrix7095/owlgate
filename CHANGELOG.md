@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.8.1
+
+### Patch Changes
+
+- ea36089: Retry forge commit-status POSTs only on proven pre-send connection establishment failures or HTTP 429 responses with an explicit within-budget `Retry-After` (never shortening `Retry-After`), disallow redirects on status POSTs (`redirect: "error"`), and send `User-Agent: owlgate` on GitHub API requests.
+- 2c89615: Guide Round 1 plan and code reviews to inspect replay impact, deduplication guarantees, and wait/deadline handling when changes retry side-effecting operations, and add paired retry-safety evaluation fixtures.
+
 ## 4.8.0
 
 ### Minor Changes
