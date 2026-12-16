@@ -79,6 +79,10 @@ export interface OwlGatePolicyOverlay {
     generated_paths?: string[];
   };
   oracle?: {
+    /**
+     * @minItems 1
+     */
+    require_plan_for?: [string, ...string[]];
     plan_max_rounds?: number;
   };
   quota?: {
@@ -176,6 +180,10 @@ export interface OwlGatePolicy {
     generated_paths?: string[];
   };
   oracle?: {
+    /**
+     * @minItems 1
+     */
+    require_plan_for?: [string, ...string[]];
     plan_max_rounds?: number;
   };
   quota?: {

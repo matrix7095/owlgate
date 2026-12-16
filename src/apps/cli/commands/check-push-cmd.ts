@@ -65,6 +65,10 @@ export function handleCheckPush(
     const gate = evaluateLocalReviewGate({ repoRoot, event: "push", ...(ctx.v1DbPath ? { v1DbPath: ctx.v1DbPath } : {}), ...(ctx.env ? { env: ctx.env } : {}), ...t });
     if (gate.notifyBody && !warnings.includes(gate.notifyBody)) warnings.push(gate.notifyBody);
     if (gate.decision !== "allow") {
+      if (gate.reason === "plan_required" || gate.reason === "plan_owner") {
+        return errorOutput("check-push", gate.reason === "plan_owner" ? "SCOPE_OWNER_REQUIRED" : "PLAN_REVIEW_REQUIRED",
+          gate.denyMessage!, 1, gate.reason === "plan_owner" ? "owlgate why HEAD" : "owlgate review", { headSha: gate.headSha });
+      }
       const isPolicyErr = gate.reason === "policy_config_error";
       let current: string | null = null;
       if (!isPolicyErr) {

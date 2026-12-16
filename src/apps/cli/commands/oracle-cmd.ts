@@ -30,6 +30,7 @@ import type { CommitStatusState, ForgePort } from "../../../ports/forge.js";
 import type { OrcaPort } from "../../../ports/orca.js";
 import type { CaseRecord, FindingRecord, RoundRecord, RoundTrigger } from "../../../ports/store.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
+import { inspectPlanGate, hasPlanReceipt, PLAN_RECOVERY, OWNER_REQUIRED, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { syncAndResolveDelegation, syncPresenceMirror } from "../../shared/delegation-state.js";
 import { boolFlag, okOutput, stringFlag, type ParsedArgs } from "../args.js";
 import type { CliRuntimeContext } from "../context.js";
@@ -215,6 +216,17 @@ export async function runOracleArbitration(input: {
     if (latest && latest.caseId !== reviewCase.caseId) return arbErr(2, `Review case "${reviewCase.caseId}" has been superseded by "${latest.caseId}".`, reviewCase.caseId);
   }
 
+  const checkPlan = () => {
+    if (!reviewCase.lastReviewedSha) return null;
+    const gate = inspectPlanGate(input.repoRoot, reviewCase.lastReviewedSha);
+    if (gate.kind === "unknown") return arbErr(2, PLAN_UNAVAILABLE);
+    if (gate.kind === "owner") return arbErr(3, OWNER_REQUIRED);
+    if (gate.kind === "required" && !hasPlanReceipt({ repoRoot: input.repoRoot, stateDir: input.stateDir,
+      repo: reviewCase.repo, branch: reviewCase.branch ?? "" }, input.store, gate, reviewCase)) return arbErr(2, PLAN_RECOVERY);
+    return null;
+  };
+  const error = checkPlan();
+  if (error) return error;
   const openFindings = input.store.listFindings(reviewCase.caseId).filter((f) => (f.status === "open" || f.status === "upheld") && f.severity === "blocker");
   const setStatus = async (state: CommitStatusState, text: string) => {
     if (reviewCase.lastReviewedSha) {
@@ -298,6 +310,12 @@ export async function runOracleArbitration(input: {
     return arbErr(dispatched.exitCode, dispatched.message, reviewCase.caseId, oracleCaseId, priorArbs);
   }
 
+  const stale = checkPlan();
+  if (stale) {
+    input.store.upsertCase({ ...oracleCase, status: "error", updatedAt: new Date().toISOString() });
+    await setStatus("error", "Plan evidence changed during arbitration");
+    return stale;
+  }
   const rulings = dispatched.conclusion.rulings ?? [];
   for (const r of rulings) { const prev = input.store.getFinding(reviewCase.caseId, r.finding_id); if (prev) input.store.upsertFinding({ ...prev, status: r.ruling, rulingReason: r.reason }); }
   const step = stepReviewLoop({
@@ -521,8 +539,8 @@ export async function handleOracle(
         const storedRound = roStore.getRound(latestPlan.caseId, latestPlan.round);
         const storedSummary = nonEmptyString(parseRoundResultJson(storedRound?.result)?.["summary"]);
         return {
-          ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, planPath: planAbs, planHash, summary: storedSummary }),
-          plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)${storedSummary ? `\nSummary: ${storedSummary}` : ""}\n`,
+          ...okOutput("oracle plan", { caseId: latestPlan.caseId, round: latestPlan.round, result: "APPROVE", alreadyApproved: true, commitTrailer: `OwlGate-Plan: ${latestPlan.caseId}`, planPath: planAbs, planHash, summary: storedSummary }),
+          plainText: `APPROVE (${latestPlan.caseId}, already approved unchanged plan)\nOwlGate-Plan: ${latestPlan.caseId}${storedSummary ? `\nSummary: ${storedSummary}` : ""}\n`,
         };
       }
 
@@ -608,11 +626,11 @@ export async function handleOracle(
       return {
         exitCode: approved ? 0 : 1,
         output: okOutput("oracle plan", {
-          caseId, round, planMaxRounds, result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
+          caseId, round, planMaxRounds, ...(approved ? { commitTrailer: `OwlGate-Plan: ${caseId}` } : {}), result: effectiveResult, rawResult: conclusion.result, softLanded, planPath: planAbs, planHash,
           summary, findings, resolvedPriorIds: conclusion.resolved_prior_ids ?? [], advisoryWatchpointIds, downgraded: frozen.downgraded,
           ...(capped.downgraded.length ? { rubricDowngrades: capped.downgraded } : {}), ...pickFields(pick),
         }).output,
-        plainText: `${head}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
+        plainText: `${head}${approved ? `\nOwlGate-Plan: ${caseId}` : ""}${bodyText ? `\n${bodyText}` : ""}${nextHint}\n`,
       };
     }
 

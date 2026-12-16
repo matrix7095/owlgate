@@ -94,6 +94,10 @@ function readYaml(filePath: string, source: PolicyLayerSource): { readonly ok: t
 const validateParsedOverlay = (parsed: unknown, sha256: string, filePath: string, source: "global" | "repo"): OverlayParseResult => {
   const checked = validateOwlGatePolicyOverlay(parsed);
   if (!checked.ok) return { ok: false, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
+  if (source === "global" && checked.value.oracle?.require_plan_for) {
+    const message = "oracle.require_plan_for is a repository-only rule";
+    return { ok: false, err: failLoad(source, filePath, message, [{ path: "/oracle/require_plan_for", keyword: "scope", message }]) };
+  }
   if (source === "repo") {
     const forbidden = findForbiddenRepoDelegationKeys(checked.value);
     if (forbidden.length > 0) {
@@ -109,7 +113,7 @@ const validateParsedOverlay = (parsed: unknown, sha256: string, filePath: string
   return { ok: true, overlay: checked.value, sha256 };
 };
 
-const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult => {
+export const parseOverlayRaw = (raw: string, filePath: string, source: "global" | "repo"): OverlayParseResult => {
   const y = parseYamlRaw(raw, filePath, source);
   return y.ok ? validateParsedOverlay(y.parsed, createHash("sha256").update(raw, "utf8").digest("hex"), filePath, source) : y;
 };
@@ -127,9 +131,10 @@ export function applyPolicyOverlayLayer(acc: Record<string, unknown>, fieldSourc
     if (!isPlainObj(layer[section])) continue;
     const dst = isPlainObj(acc[section]) ? { ...acc[section] } : {};
     for (const k of keys) if (layer[section][k] !== undefined) { dst[k] = layer[section][k]; fieldSources[`${section}.${k}`] = source; }
-    if (section === "review" && Array.isArray(layer[section]["generated_paths"])) {
-      dst["generated_paths"] = structuredClone(layer[section]["generated_paths"]);
-      fieldSources["review.generated_paths"] = source;
+    const pathsKey = section === "review" ? "generated_paths" : "require_plan_for";
+    if (Array.isArray(layer[section][pathsKey])) {
+      dst[pathsKey] = structuredClone(layer[section][pathsKey]);
+      fieldSources[`${section}.${pathsKey}`] = source;
     }
     if (keepEmpty || Object.keys(dst).length > 0) acc[section] = dst;
   }
@@ -223,6 +228,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
   const rev: Record<string, unknown> = pickScalars(base.review as Record<string, unknown> | undefined, REVIEW_SCALAR_KEYS);
   if (Array.isArray(base.review?.generated_paths)) rev["generated_paths"] = structuredClone(base.review.generated_paths);
   const ora = pickScalars(base.oracle as Record<string, unknown> | undefined, ORACLE_SCALAR_KEYS);
+  if (base.oracle?.require_plan_for) ora["require_plan_for"] = structuredClone(base.oracle.require_plan_for);
   const baseDelegation = base.delegation
     ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script"))
     : undefined;
@@ -239,6 +245,7 @@ export function loadPolicy(repoRoot: string, options?: LoadPolicyOptions): Polic
     "cross_family.reviewer": "default", "cross_family.oracle": "default", "roles.oracle": "default", "roles.reviewer": "default", rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
     ...(Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" as const } : {}),
+    ...(base.oracle?.require_plan_for ? { "oracle.require_plan_for": "default" as const } : {}),
     ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
     ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),

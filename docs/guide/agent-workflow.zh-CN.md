@@ -38,6 +38,20 @@ owlgate policy test --explain --json
 
 缺少基线、章节缺失或重复、文件不可读或超过 128 KiB、定位超过 2,048 个 UTF-16 代码单元时，省略这段上下文。模型参考定位做判断。它不授予托管权限，也不增加强制拦截。主 Agent 仍需核对原始请求和实际改动。自主研究及其频率由外部 Agent 控制。
 
+## 需要方案的路径
+
+这条规则默认关闭。先确认所有执行端都支持 [ADR-0017](../adr/0017-plan-evidence.md)，再将下列示例配置写入项目的 `.owlgate/policy.yaml`。合入默认分支并拉取后生效。
+
+~~~yaml
+version: 1
+oracle:
+  require_plan_for: ["src/kernel/**", "contracts/schemas/**"]
+~~~
+
+用 `owlgate policy test --explain` 预览。在实际开发工作树先执行 `owlgate oracle plan <文件> --json`。批准后，把返回的 `data.commitTrailer` 原样放进每个受管提交的末尾，之前留一个空行。例如 `OwlGate-Plan: plan-12345678`。一批改动使用同一份方案。只合入上游已有工作无需尾注，解决冲突时新写的受管改动仍需尾注。
+
+用 `owlgate why HEAD` 查看记录。缺少证据时保留工作，从获批基线重新准备带有正确尾注的改动。不得擅自改写共享历史，不得声称补审发生在开发前。更改项目定位或放宽规则须由负责人处理。跳过原因不能代替方案。推送后若平台缺少状态，在同一提交上重新运行审查以同步结果，核实后再合并。
+
 ## 1. 方案审核
 
 两台主机使用同一个项目路径。给缓存键加上主机 ID 可以区分它们。但切换主机后，旧请求才返回怎么办？[示例方案](../../skills/owlgate/examples/plan.md)还要求显示结果前核对当前主机。

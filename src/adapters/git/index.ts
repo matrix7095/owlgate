@@ -19,8 +19,9 @@ const resolveDefaultGitTimeoutMs = (): number => {
 
 export const runGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs()): string =>
   runGitRaw(cwd, args, input, timeoutMs).trim();
-export const runGitRaw = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs()): string =>
+export const runGitRaw = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs(), localOnly = false): string =>
   execFileSync("git", [...args], {
+    ...(localOnly ? { env: { ...process.env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" } } : {}),
     cwd, input, encoding: "utf8", maxBuffer: GIT_MAX_BUFFER, timeout: timeoutMs, windowsHide: true,
     stdio: [input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
   });

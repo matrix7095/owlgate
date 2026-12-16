@@ -9,13 +9,14 @@ import {
   getMergeBase, parseRepoSlugFromUrl, resolveCurrentBranch, resolveDefaultBranch, resolveHeadSha,
   resolveOriginUrl, resolvePrimaryRepoName, resolveRepoRoot, runGit,
 } from "../../adapters/git/index.js";
-import { defaultV1DbPath, SqliteV1Store } from "../../adapters/sqlite/store.js";
+import { defaultV1DbPath, resolveV1StateDir, SqliteV1Store } from "../../adapters/sqlite/store.js";
 import { decide, resolveReviewConfig, type PolicyEvent } from "../../kernel/policy.js";
 import { assessRisk, detectPolicyRelaxation, type L2RuleSet } from "../../kernel/risk.js";
 import {
   collectRangeChangedFiles, loadPolicyForRef, readGitFileAtRef, resolvePolicyDiffForRange, resolvePolicyForRef,
   resolveReviewBaseDetails, type ResolvedReviewBase,
 } from "./git-policy-ref.js";
+import { inspectPlanGate, hasPlanReceipt, OWNER_REQUIRED, PLAN_RECOVERY, PLAN_UNAVAILABLE } from "./plan-evidence.js";
 import { findCleanSyncPassedCase } from "./clean-sync.js";
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -35,7 +36,7 @@ export type GateNoticeItem =
 
 export interface ReviewGateResult {
   readonly decision: "allow" | "deny";
-  readonly reason: "head_reviewed" | "clean_sync_carry_forward" | "policy_skip" | "policy_config_error" | "error_pass_through" | "unreviewed_head";
+  readonly reason: "head_reviewed" | "clean_sync_carry_forward" | "policy_skip" | "policy_config_error" | "error_pass_through" | "unreviewed_head" | "plan_required" | "plan_owner";
   readonly headSha?: string; readonly carriedForwardFrom?: string; readonly carriedForwardFromSha?: string;
   readonly denyMessage?: string; readonly notifyTitle?: string; readonly notifyBody?: string;
   readonly notifyItems?: readonly GateNoticeItem[];
@@ -103,7 +104,7 @@ function loadL2RulesForGate(repoRoot: string, headSha: string, useTarget: boolea
 export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResult {
   const t0 = performance.now();
   const elapsed = () => Math.round((performance.now() - t0) * 100) / 100;
-  let store: SqliteV1Store | null = null;
+  let store: SqliteV1Store | null = null, planChecked = false;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
     const headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot);
@@ -112,6 +113,10 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot));
     const dbPath = input.v1DbPath ?? defaultV1DbPath();
     const openStore = (): SqliteV1Store | null => store ?? (dbPath !== ":memory:" && !existsSync(dbPath) ? null : (store = new SqliteV1Store(dbPath)));
+    const planGate = inspectPlanGate(repoRoot, headSha);
+    if (planGate.kind === "unknown") return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
+    if (planGate.kind === "owner") return { decision: "deny", reason: "plan_owner", headSha, denyMessage: OWNER_REQUIRED, elapsedMs: elapsed() };
+    planChecked = planGate.kind === "off";
     const policyOpts = input.env ? { env: input.env } : undefined;
 
     let hookPol: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
@@ -150,7 +155,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
     })();
     if (failedPolicy) {
-      if (hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues)) {
+      if (!planChecked || hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues)) {
         return {
           decision: "deny",
           reason: "policy_config_error",
@@ -236,8 +241,16 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
             passed = p.skipped === true && p.policySkip !== true;
           } catch {}
         }
-        if (passed) return allow("head_reviewed");
+        if (planGate.kind === "required") {
+          const identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(input) };
+          if (latest.status === "pass" && hasPlanReceipt(identity, st0, planGate, latest)) return allow("head_reviewed");
+        } else if (passed) return allow("head_reviewed");
       }
+    }
+
+    if (planGate.kind === "required") {
+      return { decision: "deny", reason: "plan_required", headSha, elapsedMs: elapsed(),
+        denyMessage: `Missing a plan-backed review for ${headSha.slice(0, 7)}. Run owlgate review to verify existing evidence. ${PLAN_RECOVERY}` };
     }
 
     let baseSha: string | null = null, diffBaseTree: string | null = null;
@@ -329,6 +342,9 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     }
 
     return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), ...(globalNotice ?? {}), elapsedMs: elapsed() };
-  } catch { return { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() }; }
+  } catch {
+    if (!planChecked) return { decision: "deny", reason: "policy_config_error", denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
+    return { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() };
+  }
   finally { (store as SqliteV1Store | null)?.close(); }
 }

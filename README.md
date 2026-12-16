@@ -76,6 +76,8 @@ When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/o
 
 Ask the [operator skill](./skills/owlgate/SKILL.md) to show, draft, update or audit the optional `## Project Scope` section in your root `AGENTS.md`. The owner decides changes to the project's purpose. Fresh plan, decision and review requests can include scope from the local copy of the remote default branch. See [scope sources and limits](./docs/guide/agent-workflow.md#project-scope).
 
+Teams can [require plan evidence on selected paths](./docs/guide/agent-workflow.md#required-plan-evidence). Upgrade every client before enabling the optional project rule. The agent adds the plan reference to each covered commit.
+
 ## Plan review
 
 Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](./skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
