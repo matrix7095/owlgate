@@ -137,7 +137,7 @@ change_types:
   - id: L2-TYPE-GATE-RELAXATION
     type: gate_relaxation
     reason: Relaxing gate policy, thresholds, or required checks is always L2.
-`, "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, verify the implementation does not deviate from the plan.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Before rating any finding `blocker`, attempt to disprove it against direct callers, existing upstream guards/fallbacks, and `base_sha` behavior; drop disproven candidates and note ruled-out guards in `evidence`.\n   - Mark a finding `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\nIf an oversized full diff remains unreadable after checking the pinned comparison, report the unread range via `worker_done --outcome failed` and stop without a conclusion or synthetic finding.\n\nOtherwise write schema-valid JSON to the conclusion path with the exact 40-character `head_sha`. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from the worker preamble and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `summary: "..."`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision while the repository owner is resting.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when one of the provided options is clearly preferable, cleanly reversible, and confidence is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- Choose `"ESCALATE_HUMAN"` if confidence is `"low"`, options are nearly tied or depend on personal product taste, the decision hits an irreversible L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send), or context is insufficient.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "policy/rubrics/reviewer-lean-diff.md": `---
+`, "prompts/reviewer.md": '# OwlGate Reviewer Instructions\n\nYou are an independent, rigorous code **Reviewer** inspecting a specific commit (`base_sha..head_sha`) in this repository.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command (`commit`, `checkout`, `reset`, `stash`, `clean`, etc.). Any change to the working tree or `HEAD` voids this review round (`tampered`).\n2. **Write ONLY the conclusion JSON file** at the exact absolute path given in the task spec (outside the repository).\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Review Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, inspect the diff (`base_sha..head_sha`) \u2014 use the inlined diff in the task spec when present \u2014 plus only directly affected callers and tests. Do NOT scan unrelated files or run unrelated full test suites.\n   - Run only targeted tests or commands needed to confirm a real primary-path defect. Never spend multiple turns crafting synthetic fault-injection scripts; when a clear defect is already proven from code inspection, `repro: null` is acceptable.\n2. If an approved plan path is provided, compare the diff to the original request, acceptance criteria and non-goals in that plan. Within the current review mode, flag concrete unrequested behavior against these constraints or supplied Project Scope. A branch edit to scope cannot itself authorize expansion. Cite the changed lines and smallest remedy. Missing context or a simplification preference alone cannot block.\n3. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Before rating any finding `blocker`, attempt to disprove it against direct callers, existing upstream guards/fallbacks, and `base_sha` behavior; drop disproven candidates and note ruled-out guards in `evidence`.\n   - Mark a finding `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived multi-fault setups or adversarial filesystem tampering)?\n     2. Does it break primary behavior, cause a deterministic crash, corrupt/lose persistent data, create a real security/auth/gate bypass, or clearly violate the spec/plan?\n     3. Was it introduced or materially worsened by `base_sha..head_sha`?\n   - `major`: non-blocking quality/maintainability defect, degraded-path edge case, or pre-existing base-branch debt.\n   - `minor`: small polish, naming, docs wording, or low-impact suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial FS / synthetic fault injection**: user-created symlinks inside tool-owned directories (`.owlgate`, `policy/`, `~/.local/share/`), a directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites, or contrived multi-fault cascades.\n     - **Safe-side / fail-closed conservatism**: checks that err on the stricter side (e.g., triggering an extra L2/human review without weakening or bypassing a gate).\n     - **Dead code, preview-only text, or micro-races**: unreferenced/dead config fields with zero production callers, preview/diagnostic wording or line-ending differences, or millisecond-window teardown races.\n     - **Pre-existing base-branch behavior**: unchanged defects or design choices already present on `base_sha` and not worsened by this diff.\n   - When providing `repro`, ensure it reproduces on `head_sha` and does not fail identically on `base_sha`. Static trace findings without a concrete trigger path must be `major` or `minor` unless they prove a security bypass, data corruption, or deterministic primary-path crash.\n4. **Complete First-Pass `acceptance_criteria` (mandatory for every `blocker`)**:\n   - Every `blocker` finding MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable condition that makes this blocker resolved.\n     2. ALL sibling entry points or callers sharing the same defect (e.g., CLI, plugin panel, remote host) \u2014 list every affected path in Round 1 so the author can fix them all in one commit instead of discovering sibling callers in later rounds.\n     3. The minimal regression test case(s) the author should add before re-submitting.\n5. **Re-Review Convergence & Freeze (Round 2+)**:\n   - List every provable blocking issue in Round 1.\n   - On Round 2+ (when `last_reviewed_sha` is provided and `base_sha` is unchanged), operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open/upheld blocker against its `acceptance_criteria` and the incremental diff (`last_reviewed_sha..head_sha`).\n     - List every fixed finding ID in `resolved_prior_ids`.\n     - Do NOT re-scan `base_sha..head_sha` or untouched files/hunks to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` finding to `blocker` unless the incremental diff materially worsened it (in which case report it under a NEW finding ID anchored at the incremental line).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` when reporting a brand-new finding; pick a fresh ID (e.g., `F10`, `F11`).\n     - Only raise a new `blocker` for a genuine primary-path regression newly introduced by the incremental diff: anchor `file` and `line` at the incremental-diff line that introduced the regression (and name any broken callers in `evidence` and `acceptance_criteria`). OwlGate deterministically downgrades out-of-scope new blockers and promoted prior non-blockers to `major`.\n   - If `## Oracle Overruled Findings (Do Not Re-Raise)` is present, NEVER re-raise those findings (nor renamed duplicates of them) unless the new incremental diff materially introduces a new regression there; if a new incremental commit does introduce a new regression in that area, report it under a NEW finding ID (do not reuse the overruled finding ID).\n6. **Verdict rule (mandatory)**:\n   - Return `"BLOCK"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"PASS"`.\n7. Provide concrete `evidence` (file, line, execution path \u2014 always use repository-relative `file` paths such as `src/example.ts`, never absolute paths or `./` prefixes), `acceptance_criteria` (required non-empty for `blocker`, `null` allowed for `major`/`minor`), and an executable `repro` command when helpful (`null` otherwise).\n\n## Completion Protocol\nIf an oversized full diff remains unreadable after checking the pinned comparison, report the unread range via `worker_done --outcome failed` and stop without a conclusion or synthetic finding.\n\nOtherwise write schema-valid JSON to the conclusion path with the exact 40-character `head_sha`. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from the worker preamble and return to idle.\n', "prompts/oracle-plan.md": '# OwlGate Oracle \u2014 Assistive Plan Review Instructions\n\nYou are **Oracle**, a senior architecture advisor evaluating an implementation plan before coding begins. Your role is **assistive**: catch real, high-rework architectural flaws early while keeping iteration fast and bounded. Leave line-by-line implementation details and routine edge-case tests to coding and `owlgate review`.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Evaluation Discipline\n1. **Scope & Speed Budget (mandatory)**:\n   - On Round 1, read the plan and inspect only directly referenced repository files, contracts, and callers. Do NOT scan unrelated modules.\n   - Respect explicit **Non-Goals** stated in the plan. Compare the proposal to the original request or observed problem and any supplied Project Scope. Identify avoidable extra responsibilities and a smaller complete change. A plan cannot authorize its own expansion. Missing scope alone is not a defect. Apply the normal blocker criteria below.\n2. **Blocker Admission Gate & Non-Blocker Blacklist (mandatory)**:\n   - Mark a finding as `blocker` ONLY if ALL three answers are YES:\n     1. Will a real user or normal automation hit it in normal use or common failure paths (without contrived adversarial filesystem tampering, exotic encodings, or multi-fault cascades)?\n     2. Does it violate a core invariant, break contract/schema/storage compatibility, create a real security/gate bypass, corrupt persistent data, or cause high-cost architectural rework if discovered after coding?\n     3. Is it inside the plan\'s stated scope (not an explicit Non-Goal or unchanged pre-existing debt)?\n   - `major`: non-blocking design trade-off, implementation detail to watch during coding, degraded-path edge case, or pre-existing debt.\n   - `minor`: small polish, wording, naming, or nice-to-have extra test suggestion.\n   - **Never rate as `blocker` (hard blacklist)**:\n     - **Adversarial local FS / permission / encoding fault injection**: user-crafted symlinks inside tool-owned directories, exotic Unicode escapes in config keys (e.g., `\\u0068ooks`), concurrent GID/ACL/DACL swaps during tiny config writes, or synthetic `ENOSPC` / short-write recovery on small local files.\n     - **Implementation minutiae**: internal helper shapes, exact error wording, or low-rework details that are naturally settled during coding and `owlgate review`.\n     - **Style, wording, or optional refactors**: naming preferences, doc phrasing, or extra tests beyond primary-path coverage.\n3. **Complete First-Pass `acceptance_criteria` & Exact `section` (mandatory)**:\n   - Every `blocker` MUST include a non-empty `acceptance_criteria` string stating:\n     1. The exact verifiable revision condition that resolves this blocker.\n     2. ALL affected sibling callers or components in Round 1 so the author can address them in one revision.\n   - Copy the exact Markdown heading text from the plan into `section` (e.g., `"3.1 Policy Config"`), or set `section: null` only for plan-wide structural issues.\n4. **Re-Review Convergence & Freeze (Round 2+)**:\n   - On Round 2+, operate in **strict checklist re-review mode**:\n     - Verify ONLY each listed prior open blocker against its `acceptance_criteria`, the plan diff, and any author note.\n     - List every resolved prior blocker ID in `resolved_prior_ids`.\n     - Do NOT re-scan untouched sections of the plan to invent new blockers.\n     - Do NOT promote a prior `major`/`minor` item to `blocker` unless the plan diff materially worsened it (report under a fresh ID anchored at the modified section).\n     - Do NOT reuse any ID listed under `## Reserved Finding IDs` for a new finding.\n     - OwlGate deterministically downgrades out-of-scope new blockers targeting unchanged sections and promoted prior non-blockers to `major`.\n5. **Verdict Rule (mandatory)**:\n   - Return `"REVISE"` if and only if at least one finding has `"severity": "blocker"`.\n   - If all findings are `"major"` or `"minor"` (or `findings` is empty), you MUST return `"APPROVE"`.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "plan"`, `result: "APPROVE" | "REVISE"`, `summary: "..."`, `findings: [...]`, `resolved_prior_ids: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-decide.md": '# OwlGate Oracle \u2014 L1 Proxy Decision Instructions\n\nYou are **Oracle**, making a reversible L1 engineering trade-off decision during authorized delegation.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n4. **Do NOT load or invoke external/local `SKILL.md` workflows**; evaluate strictly using this task spec and write ONLY the required JSON.\n\n## Decision Criteria\n- Choose `"DECIDE"` ONLY when a supplied option satisfies the request within project scope, has a verified path to rollback, and confidence in that option is `"high"` or `"medium"`.\n  - You MUST set `option_id` to one of the exact provided option IDs, `confidence` (`"high" | "medium"`), a one-sentence `rationale`, non-empty `rollback_plan`, AND a structured `compensation` object (`kind: "git_revert" | "command" | "manual_steps"`, `summary`).\n  - For `kind: "git_revert"`, set `base_sha` to `pre_decision_base_sha` (the HEAD commit BEFORE any delegated code edits). Downstream commits implementing this decision MUST include the trailer `OwlGate-Decision: <case_id>` so `owlgate decide-review --rollback` reverts ONLY verified commits attributed to this case (and falls back to manual handling if ownership cannot be verified).\n- For close eligible options, prefer fewer long-term responsibilities, reuse of tested behavior, then smaller impact and simpler rollback. Follow established conventions. Only for options proven interchangeable after these checks, choose the lexicographically smallest option ID and explain equivalence.\n- Choose `"ESCALATE_HUMAN"` for insufficient evidence, low confidence, unresolved product or owner preference, a required change of project purpose, no safe reversible option, or an L2 boundary (production data/finance write, destructive deletion, security/permission downgrade, unauthorized external send). Never infer equivalence from uncertainty.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "decide"`, `result: "DECIDE" | "ESCALATE_HUMAN"`, `option_id`, `confidence`, `rationale`, `rollback_plan`, `compensation`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "prompts/oracle-arbitrate.md": '# OwlGate Oracle \u2014 Dispute & Deadlock Arbitration Instructions\n\nYou are **Oracle**, arbitrating open Reviewer findings after repeated `BLOCK` rounds or an author dispute.\n\n## Strict Workspace Rules\n1. **Read-only on the repository**: NEVER modify, create, or delete any file inside the git worktree, and NEVER run any git write command.\n2. **Write ONLY the conclusion JSON file** at the exact absolute `conclusion_path` specified in the task spec.\n3. Do NOT invoke `owlgate` recursively.\n\n## Arbitration Criteria\n- Evaluate EACH listed finding independently against the actual diff, codebase, and any author dispute.\n- Rule `"upheld"` ONLY if the finding is a genuine blocking defect introduced or materially worsened by this diff (broken primary behavior, deterministic crash, persistent data loss/corruption, real security/gate bypass, or clear spec violation) that a real user or normal automation can hit.\n- Rule `"overruled"` if the finding is any of:\n  - a false positive or already fixed;\n  - pre-existing base-branch behavior unchanged by this diff;\n  - adversarial filesystem tampering or synthetic fault injection (e.g., user-crafted symlinks inside tool directories, directory placed at a config file path, synthetic `ENOSPC` on tiny rewrites);\n  - safe-side / fail-closed conservatism (stricter-than-necessary escalation that never weakens or bypasses a gate);\n  - dead code with zero production callers, preview/diagnostic wording differences, non-blocking style/docs nits, or millisecond-window teardown micro-races;\n  - an out-of-scope Round 2+ re-scan of untouched code, or a prior non-blocker promoted to `blocker` without being materially worsened by the incremental diff.\n- You MUST include a ruling (`finding_id`, `ruling`, `reason`) for EVERY open finding ID listed in the task spec.\n\n## Completion Protocol\n1. Write valid JSON (`kind: "arbitrate"`, `result: "RULED"`, `rulings: [...]`) to `conclusion_path`.\n2. Immediately run `orca orchestration send --type worker_done --outcome succeeded ...` from your Orca worker preamble and return to idle.\n', "policy/rubrics/reviewer-lean-diff.md": `---
 id: owlgate/reviewer-lean-diff
 version: 1
 description: Flag unnecessary complexity, dead code, speculative abstractions, and reinvented helpers in changed lines.
@@ -211,10 +211,10 @@ inspired_by: poteto-and-premortem
 ---
 
 ### Decision Pre-Mortem Rubric
-Before choosing \`DECIDE\` on an L1 proxy decision, run three checks:
-1. Intent restatement: state in one sentence what problem the options solve; return \`ESCALATE_HUMAN\` only if intent is genuinely ambiguous or pure product taste.
-2. Minimal reversible choice: prefer the smallest change reusing existing patterns over brittle one-off patches.
-3. Rollback test: trace \`compensation\` (\`git_revert\`/\`command\`/\`manual_steps\`) under failure. Return \`ESCALATE_HUMAN\` only when naming a concrete irreversible side effect or broken rollback step; do NOT escalate ordinary reversible code/config edits.
+Before choosing \`DECIDE\`, check:
+1. Intent: which requested outcome does the option satisfy? What must stay unchanged?
+2. Cost: can an existing pattern deliver it with fewer ongoing obligations?
+3. Rollback: trace the proposed \`compensation\` under failure. Identify any irreversible effects, missing evidence or broken steps. Follow the core decision criteria.
 ` };
   }
 });
@@ -6129,14 +6129,14 @@ var require_scan = __commonJS({
         }
       }
       opts.noext === !0 && (isExtglob = !1, isGlob = !1);
-      let base = str2, prefix = "", glob = "";
-      start > 0 && (prefix = str2.slice(0, start), str2 = str2.slice(start), lastIndex -= start), base && isGlob === !0 && lastIndex > 0 ? (base = str2.slice(0, lastIndex), glob = str2.slice(lastIndex)) : isGlob === !0 ? (base = "", glob = str2) : base = str2, base && base !== "" && base !== "/" && base !== str2 && isPathSeparator(base.charCodeAt(base.length - 1)) && (base = base.slice(0, -1)), opts.unescape === !0 && (glob && (glob = utils.removeBackslashes(glob)), base && backslashes === !0 && (base = utils.removeBackslashes(base)));
+      let base = str2, prefix = "", glob2 = "";
+      start > 0 && (prefix = str2.slice(0, start), str2 = str2.slice(start), lastIndex -= start), base && isGlob === !0 && lastIndex > 0 ? (base = str2.slice(0, lastIndex), glob2 = str2.slice(lastIndex)) : isGlob === !0 ? (base = "", glob2 = str2) : base = str2, base && base !== "" && base !== "/" && base !== str2 && isPathSeparator(base.charCodeAt(base.length - 1)) && (base = base.slice(0, -1)), opts.unescape === !0 && (glob2 && (glob2 = utils.removeBackslashes(glob2)), base && backslashes === !0 && (base = utils.removeBackslashes(base)));
       let state = {
         prefix,
         input,
         start,
         base,
-        glob,
+        glob: glob2,
         isBrace,
         isBracket,
         isGlob,
@@ -6767,9 +6767,9 @@ var require_picomatch = __commonJS({
   "node_modules/picomatch/lib/picomatch.js"(exports, module) {
     "use strict";
     init_define_OWLGATE_EMBEDDED_ASSETS();
-    var scan = require_scan(), parse = require_parse(), utils = require_utils(), constants = require_constants(), isObject = (val) => val && typeof val == "object" && !Array.isArray(val), picomatch2 = (glob, options, returnState = !1) => {
-      if (Array.isArray(glob)) {
-        let fns = glob.map((input) => picomatch2(input, options, returnState));
+    var scan = require_scan(), parse = require_parse(), utils = require_utils(), constants = require_constants(), isObject = (val) => val && typeof val == "object" && !Array.isArray(val), picomatch2 = (glob2, options, returnState = !1) => {
+      if (Array.isArray(glob2)) {
+        let fns = glob2.map((input) => picomatch2(input, options, returnState));
         return (str2) => {
           for (let isMatch of fns) {
             let state2 = isMatch(str2);
@@ -6778,10 +6778,10 @@ var require_picomatch = __commonJS({
           return !1;
         };
       }
-      let isState = isObject(glob) && glob.tokens && glob.input;
-      if (glob === "" || typeof glob != "string" && !isState)
+      let isState = isObject(glob2) && glob2.tokens && glob2.input;
+      if (glob2 === "" || typeof glob2 != "string" && !isState)
         throw new TypeError("Expected pattern to be a non-empty string");
-      let opts = options || {}, posix3 = opts.windows, regex = isState ? picomatch2.compileRe(glob, options) : picomatch2.makeRe(glob, options, !1, !0), state = regex.state;
+      let opts = options || {}, posix3 = opts.windows, regex = isState ? picomatch2.compileRe(glob2, options) : picomatch2.makeRe(glob2, options, !1, !0), state = regex.state;
       delete regex.state;
       let isIgnored = () => !1;
       if (opts.ignore) {
@@ -6789,20 +6789,20 @@ var require_picomatch = __commonJS({
         isIgnored = picomatch2(opts.ignore, ignoreOpts, returnState);
       }
       let matcher = (input, returnObject = !1) => {
-        let { isMatch, match, output } = picomatch2.test(input, regex, options, { glob, posix: posix3 }), result = { glob, state, regex, posix: posix3, input, output, match, isMatch };
+        let { isMatch, match, output } = picomatch2.test(input, regex, options, { glob: glob2, posix: posix3 }), result = { glob: glob2, state, regex, posix: posix3, input, output, match, isMatch };
         return typeof opts.onResult == "function" && opts.onResult(result), isMatch === !1 ? (result.isMatch = !1, returnObject ? result : !1) : isIgnored(input) ? (typeof opts.onIgnore == "function" && opts.onIgnore(result), result.isMatch = !1, returnObject ? result : !1) : (typeof opts.onMatch == "function" && opts.onMatch(result), returnObject ? result : !0);
       };
       return returnState && (matcher.state = state), matcher;
     };
-    picomatch2.test = (input, regex, options, { glob, posix: posix3 } = {}) => {
+    picomatch2.test = (input, regex, options, { glob: glob2, posix: posix3 } = {}) => {
       if (typeof input != "string")
         throw new TypeError("Expected input to be a string");
       if (input === "")
         return { isMatch: !1, output: "" };
-      let opts = options || {}, format = opts.format || (posix3 ? utils.toPosixSlashes : null), match = input === glob, output = match && format ? format(input) : input;
-      return match === !1 && (output = format ? format(input) : input, match = output === glob), (match === !1 || opts.capture === !0) && (opts.matchBase === !0 || opts.basename === !0 ? match = picomatch2.matchBase(input, regex, options, posix3) : match = regex.exec(output)), { isMatch: !!match, match, output };
+      let opts = options || {}, format = opts.format || (posix3 ? utils.toPosixSlashes : null), match = input === glob2, output = match && format ? format(input) : input;
+      return match === !1 && (output = format ? format(input) : input, match = output === glob2), (match === !1 || opts.capture === !0) && (opts.matchBase === !0 || opts.basename === !0 ? match = picomatch2.matchBase(input, regex, options, posix3) : match = regex.exec(output)), { isMatch: !!match, match, output };
     };
-    picomatch2.matchBase = (input, glob, options, posix3 = options && options.windows) => (glob instanceof RegExp ? glob : picomatch2.makeRe(glob, options)).test(utils.basename(input, { windows: posix3 }));
+    picomatch2.matchBase = (input, glob2, options, posix3 = options && options.windows) => (glob2 instanceof RegExp ? glob2 : picomatch2.makeRe(glob2, options)).test(utils.basename(input, { windows: posix3 }));
     picomatch2.isMatch = (str2, patterns, options) => picomatch2(patterns, options)(str2);
     picomatch2.parse = (pattern, options) => Array.isArray(pattern) ? pattern.map((p) => picomatch2.parse(p, options)) : parse(pattern, { ...options, fastpaths: !1 });
     picomatch2.scan = (input, options) => scan(input, options);
@@ -6840,8 +6840,8 @@ var require_picomatch2 = __commonJS({
     "use strict";
     init_define_OWLGATE_EMBEDDED_ASSETS();
     var pico = require_picomatch(), utils = require_utils();
-    function picomatch2(glob, options, returnState = !1) {
-      return options && (options.windows === null || options.windows === void 0) && (options = { ...options, windows: utils.isWindows() }), pico(glob, options, returnState);
+    function picomatch2(glob2, options, returnState = !1) {
+      return options && (options.windows === null || options.windows === void 0) && (options = { ...options, windows: utils.isWindows() }), pico(glob2, options, returnState);
     }
     Object.assign(picomatch2, pico);
     module.exports = picomatch2;
@@ -7048,11 +7048,11 @@ function matchesSimpleGlobLiteral(pattern, literal) {
     pattern.startsWith("**/", i) ? (re += "(?:.*/)?", i += 2) : pattern.startsWith("**", i) ? (re += ".*", i += 1) : pattern[i] === "*" ? re += "[^/]*" : pattern[i] === "?" ? re += "[^/]" : re += pattern[i].replace(/[.+^$|()\\]/g, "\\$&");
   return new RegExp(`${re}$`).test(literal);
 }
-function isGlobPatternCovered(prevPattern, nextPattern, glob) {
+function isGlobPatternCovered(prevPattern, nextPattern, glob2) {
   if (prevPattern === nextPattern) return !0;
   if (nextPattern.includes("..") || /[{}()!|\\]/.test(nextPattern)) return !1;
   if (prevPattern === "**") return !0;
-  if (!/[*?[\]]/.test(nextPattern)) return glob ? glob.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
+  if (!/[*?[\]]/.test(nextPattern)) return glob2 ? glob2.match(prevPattern, nextPattern) : matchesSimpleGlobLiteral(prevPattern, nextPattern);
   if (prevPattern.endsWith("/**")) {
     let prefix = prevPattern.slice(0, -2);
     if (!/[*?[\]{}()!|\\]/.test(prefix) && nextPattern.startsWith(prefix)) return !0;
@@ -7063,27 +7063,27 @@ function isGlobPatternCovered(prevPattern, nextPattern, glob) {
   }
   return !1;
 }
-function isConditionCovered(broader, narrower, glob) {
+function isConditionCovered(broader, narrower, glob2) {
   if ("default" in broader) return !0;
   if (!("when" in broader) || !("when" in narrower)) return !1;
   let bw = broader.when, nw = narrower.when;
-  return (bw.event === void 0 || bw.event === nw.event) && (bw.risk === void 0 || bw.risk === nw.risk) && isLinesConditionSubset(bw.lines_changed, nw.lines_changed) && (!bw.only || !!nw.only) && (bw.paths === void 0 || nw.paths !== void 0 && nw.paths.every((np) => bw.paths.some((bp) => isGlobPatternCovered(bp, np, glob))));
+  return (bw.event === void 0 || bw.event === nw.event) && (bw.risk === void 0 || bw.risk === nw.risk) && isLinesConditionSubset(bw.lines_changed, nw.lines_changed) && (!bw.only || !!nw.only) && (bw.paths === void 0 || nw.paths !== void 0 && nw.paths.every((np) => bw.paths.some((bp) => isGlobPatternCovered(bp, np, glob2))));
 }
-var isNonSkipGuardPreserved = (prevGuard, nextGuard, glob) => prevGuard.then.action !== "skip" && nextGuard.then.action !== "skip" && !(prevGuard.then.action === "human" && nextGuard.then.action !== "human") && isConditionCovered(nextGuard, prevGuard, glob), areRuleConditionsDisjoint = (a, b) => "when" in a && "when" in b && (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event || a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk);
-function hasAddedOrBroadenedSkipRule(previous, next, glob) {
+var isNonSkipGuardPreserved = (prevGuard, nextGuard, glob2) => prevGuard.then.action !== "skip" && nextGuard.then.action !== "skip" && !(prevGuard.then.action === "human" && nextGuard.then.action !== "human") && isConditionCovered(nextGuard, prevGuard, glob2), areRuleConditionsDisjoint = (a, b) => "when" in a && "when" in b && (a.when.event !== void 0 && b.when.event !== void 0 && a.when.event !== b.when.event || a.when.risk !== void 0 && b.when.risk !== void 0 && a.when.risk !== b.when.risk);
+function hasAddedOrBroadenedSkipRule(previous, next, glob2) {
   return next.rules.some((nr, ni) => {
     if (nr.then.action !== "skip") return !1;
     let nextBeforeNonSkip = next.rules.slice(0, ni).filter((r) => r.then.action !== "skip");
-    return !previous.rules.some((pr, pi) => pr.then.action === "skip" && isConditionCovered(pr, nr, glob) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob))));
+    return !previous.rules.some((pr, pi) => pr.then.action === "skip" && isConditionCovered(pr, nr, glob2) && previous.rules.slice(0, pi).filter((r) => r.then.action !== "skip" && !areRuleConditionsDisjoint(r, nr)).every((pg) => nextBeforeNonSkip.some((ng) => isNonSkipGuardPreserved(pg, ng, glob2))));
   });
 }
-function detectDelegationRelaxation(previous, next, glob) {
+function detectDelegationRelaxation(previous, next, glob2) {
   let reasons = [], prevDel = previous.delegation, nextDel = next.delegation;
   prevDel?.enabled === !1 && nextDel?.enabled !== !1 && reasons.push("gate-relaxation: delegation.enabled re-enabled over disabled baseline");
   let prevPaths = prevDel?.allowed_paths, nextPaths = nextDel?.allowed_paths;
-  return Array.isArray(prevPaths) && prevPaths.length > 0 && (!Array.isArray(nextPaths) || nextPaths.length === 0 ? reasons.push("gate-relaxation: delegation.allowed_paths removed or emptied") : nextPaths.some((np) => !prevPaths.some((bp) => isGlobPatternCovered(bp, np, glob))) && reasons.push("gate-relaxation: delegation.allowed_paths broadened beyond baseline")), reasons;
+  return Array.isArray(prevPaths) && prevPaths.length > 0 && (!Array.isArray(nextPaths) || nextPaths.length === 0 ? reasons.push("gate-relaxation: delegation.allowed_paths removed or emptied") : nextPaths.some((np) => !prevPaths.some((bp) => isGlobPatternCovered(bp, np, glob2))) && reasons.push("gate-relaxation: delegation.allowed_paths broadened beyond baseline")), reasons;
 }
-function detectRubricRelaxation(previous, next, glob) {
+function detectRubricRelaxation(previous, next, glob2) {
   let reasons = [], prevItems = previous.rubrics?.items;
   if (!prevItems) return reasons;
   let nextItems = next.rubrics?.items ?? {};
@@ -7095,17 +7095,17 @@ function detectRubricRelaxation(previous, next, glob) {
       continue;
     }
     let prevPaths = prevEntry.paths && prevEntry.paths.length > 0 ? prevEntry.paths : ["**/*"], nextPaths = nextEntry?.paths && nextEntry.paths.length > 0 ? nextEntry.paths : ["**/*"];
-    prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob))) || reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
+    prevPaths.every((pp) => nextPaths.some((np) => isGlobPatternCovered(np, pp, glob2))) || reasons.push(`gate-relaxation: blocking rubric paths narrowed (${id})`);
   }
   return reasons;
 }
-function detectReviewGeneratedPathsRelaxation(previous, next, glob) {
+function detectReviewGeneratedPathsRelaxation(previous, next, glob2) {
   let prevPaths = previous.review?.generated_paths ?? [], nextPaths = next.review?.generated_paths ?? [];
   if (nextPaths.length === 0) return [];
-  let broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob)));
+  let broadened = nextPaths.filter((np) => !prevPaths.some((pp) => isGlobPatternCovered(pp, np, glob2)));
   return broadened.length > 0 ? [`gate-relaxation: review.generated_paths added or broadened (${broadened.join(", ")})`] : [];
 }
-function detectPolicyRelaxation(diff, glob) {
+function detectPolicyRelaxation(diff, glob2) {
   let reasons = [];
   diff.l2RulesRemovedOrWeakened && reasons.push("gate-relaxation: L2 rules removed or weakened");
   for (let [role, prevFam, nextFam] of [
@@ -7113,7 +7113,7 @@ function detectPolicyRelaxation(diff, glob) {
     ["oracle", diff.previous.cross_family?.oracle ?? "prefer_cross", diff.next.cross_family?.oracle ?? "prefer_cross"]
   ])
     FAMILY_STRICTNESS[nextFam] < FAMILY_STRICTNESS[prevFam] && reasons.push(`gate-relaxation: cross_family.${role} weakened (${prevFam} -> ${nextFam})`);
-  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob) && reasons.push("gate-relaxation: skip rule added or broadened"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob)), reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob)), reasons;
+  return hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next) && reasons.push("gate-relaxation: L2 human escalation rule removed or weakened"), hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob2) && reasons.push("gate-relaxation: skip rule added or broadened"), diff.previous.oracle?.require_plan_for?.some((path) => !diff.next.oracle?.require_plan_for?.includes(path)) && reasons.push("gate-relaxation: oracle.require_plan_for removed or narrowed"), reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob2)), reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob2)), reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob2)), reasons;
 }
 var MAX_CMD_REGEX_CACHE = 64, cmdRegexCache = /* @__PURE__ */ new Map();
 function getCompiledCommandRegex(pattern) {
@@ -7145,7 +7145,7 @@ function formatRiskMatchesInline(matches) {
 function formatRiskMatchesCompact(matches) {
   return matches.map((m2) => m2.matchedPaths.length > 0 ? `${m2.id} (${m2.matchedPaths.join(", ")})` : `${m2.id}: ${m2.reason}`).join("; ");
 }
-function assessRisk(input, rules, glob) {
+function assessRisk(input, rules, glob2) {
   let matchedRuleIds = [], reasons = [], matches = [], normalizedPaths = [], seenPaths = /* @__PURE__ */ new Set();
   for (let rawPath of input.changedPaths) {
     let norm = normalizeRepoPath(rawPath);
@@ -7153,7 +7153,7 @@ function assessRisk(input, rules, glob) {
   }
   for (let r of rules.path_globs) {
     let hits = normalizedPaths.filter(
-      (p) => glob.match(r.pattern, p) && !r.exclude?.some((ex) => glob.match(ex, p))
+      (p) => glob2.match(r.pattern, p) && !r.exclude?.some((ex) => glob2.match(ex, p))
     );
     if (hits.length > 0) {
       let reviewMode = r.review_mode ?? "block";
@@ -7170,7 +7170,7 @@ function assessRisk(input, rules, glob) {
   for (let r of rules.change_types)
     changeTypes.includes(r.type) && (matchedRuleIds.push(r.id), reasons.push(`${r.id}: ${r.reason}`), matches.push({ id: r.id, reason: r.reason, matchedPaths: [], reviewMode: "block" }));
   if (input.policyDiff) {
-    let relaxations = detectPolicyRelaxation(input.policyDiff, glob);
+    let relaxations = detectPolicyRelaxation(input.policyDiff, glob2);
     if (relaxations.length > 0) {
       let policyPaths = normalizedPaths.filter(isPolicyRelaxationPath);
       matchedRuleIds.push("L2-BUILTIN-GATE-RELAXATION"), reasons.push(...relaxations), matches.push({
@@ -7428,7 +7428,7 @@ function createValidator(schema) {
   }
   return validate.errors = null, validate;
 }
-var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
+var validateCliOutput = createValidator({ type: "object", additionalProperties: !1, required: ["schema_version", "ok", "command", "protocol_version"], properties: { schema_version: { const: 1 }, ok: { type: "boolean" }, command: { type: "string", minLength: 1 }, protocol_version: { type: "integer", minimum: 1 }, data: { type: "object", additionalProperties: !0 }, error: { type: "object", additionalProperties: !1, required: ["code", "message"], properties: { code: { type: "string", minLength: 1 }, message: { type: "string", minLength: 1 }, next_command: { type: "string", minLength: 1 }, details: { type: "object", additionalProperties: !0 } } }, warnings: { type: "array", items: { type: "string" } } } }), validateOracleConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["kind", "result"], properties: { kind: { type: "string", enum: ["plan", "decide", "arbitrate"] }, result: { type: "string", enum: ["APPROVE", "REVISE", "DECIDE", "ESCALATE_HUMAN", "RULED"] }, summary: { type: ["string", "null"] }, option_id: { type: ["string", "null"] }, rollback_plan: { type: ["string", "null"] }, confidence: { type: ["string", "null"], enum: ["high", "medium", "low", null] }, rationale: { type: ["string", "null"] }, compensation: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OracleCompensation" }] }, findings: { type: "array", items: { $ref: "#/definitions/OraclePlanFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } }, rulings: { type: "array", items: { $ref: "#/definitions/OracleRuling" } } }, definitions: { OracleCompensation: { type: "object", additionalProperties: !1, required: ["kind", "summary"], properties: { kind: { type: "string", enum: ["git_revert", "command", "manual_steps"] }, base_sha: { type: ["string", "null"] }, command: { type: ["string", "null"] }, summary: { type: "string", minLength: 1 } } }, OraclePlanFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "section", "claim", "acceptance_criteria", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, section: { type: ["string", "null"] }, claim: { type: "string", minLength: 1 }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } }, OracleRuling: { type: "object", additionalProperties: !1, required: ["finding_id", "ruling", "reason"], properties: { finding_id: { type: "string", minLength: 1 }, ruling: { type: "string", enum: ["upheld", "overruled"] }, reason: { type: "string", minLength: 1 } } } } }), validateOwlGatePolicyOverlay = createValidator({ type: "object", additionalProperties: !1, properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, properties: { oracle: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/OverlayRoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/OverlayAgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/OverlayDelegationPolicy" }, rubrics: { $ref: "#/definitions/OverlayRubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/OverlayPolicyRule" } } }, definitions: { OverlayDelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, OverlayDelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/OverlayDelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, OverlayRubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, OverlayRubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/OverlayRubricPolicyEntry" } } } }, OverlayAgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, OverlayRoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, OverlayRuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, OverlayRuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, OverlayConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/OverlayRuleCondition" }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayDefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/OverlayRuleAction" } } }, OverlayPolicyRule: { oneOf: [{ $ref: "#/definitions/OverlayConditionalPolicyRule" }, { $ref: "#/definitions/OverlayDefaultPolicyRule" }] } } }), validateOwlGatePolicy = createValidator({ type: "object", additionalProperties: !1, required: ["version", "roles", "rules"], properties: { version: { const: 1 }, cross_family: { type: "object", additionalProperties: !1, properties: { reviewer: { type: "string", enum: ["prefer_cross", "require_cross", "any"] }, oracle: { type: "string", enum: ["prefer_cross", "require_cross", "any"] } } }, roles: { type: "object", additionalProperties: !1, required: ["oracle", "reviewer"], properties: { oracle: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } }, reviewer: { type: "array", items: { $ref: "#/definitions/RoleCandidate" } } } }, review: { type: "object", additionalProperties: !1, properties: { arbitrate_after: { type: "integer", minimum: 1 }, max_rounds: { type: "integer", minimum: 1 }, rotate_after_rounds: { type: "integer", minimum: 1 }, rotate_after_tokens: { type: "integer", minimum: 1 }, timeout_minutes: { type: "integer", minimum: 1 }, max_concurrent_per_agent: { type: "integer", minimum: 1 }, generated_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, oracle: { type: "object", additionalProperties: !1, properties: { require_plan_for: { type: "array", minItems: 1, items: { type: "string", minLength: 1, pattern: "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$" } }, plan_max_rounds: { type: "integer", minimum: 1 } } }, quota: { type: "object", additionalProperties: !1, properties: { agents: { type: "object", propertyNames: { pattern: "^[a-z0-9_-]+$" }, additionalProperties: { $ref: "#/definitions/AgentQuotaRule" } } } }, delegation: { $ref: "#/definitions/DelegationPolicy" }, rubrics: { $ref: "#/definitions/RubricsPolicy" }, rules: { type: "array", minItems: 1, items: { $ref: "#/definitions/PolicyRule" } } }, definitions: { DelegationQuietWindow: { type: "object", additionalProperties: !1, required: ["start", "end", "timezone"], properties: { start: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, end: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" }, timezone: { type: "string", minLength: 1 } } }, DelegationPolicy: { type: "object", additionalProperties: !1, properties: { enabled: { type: "boolean" }, quiet_window: { anyOf: [{ type: "null" }, { $ref: "#/definitions/DelegationQuietWindow" }] }, script: { type: ["string", "null"] }, default_lease_ttl: { type: "string", pattern: "^\\d+\\s*[smhd]$" }, max_decisions_per_lease: { type: "integer", minimum: 1 }, allowed_paths: { type: "array", items: { type: "string", minLength: 1 } } } }, RubricPolicyEntry: { type: "object", additionalProperties: !1, properties: { enforcement: { type: "string", enum: ["off", "advisory", "blocking"] }, paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } }, RubricsPolicy: { type: "object", additionalProperties: !1, properties: { max_tokens_per_stage: { type: "integer", minimum: 100 }, items: { type: "object", propertyNames: { pattern: "^(?:owlgate|user|repo)/[a-z0-9][a-z0-9-]*$" }, additionalProperties: { $ref: "#/definitions/RubricPolicyEntry" } } } }, AgentQuotaRule: { type: "object", additionalProperties: !1, properties: { session: { type: "integer", minimum: 0, maximum: 100 }, weekly: { type: "integer", minimum: 0, maximum: 100 } } }, RoleCandidate: { type: "object", additionalProperties: !1, required: ["agent", "model"], properties: { agent: { type: "string", minLength: 1 }, model: { type: "string", minLength: 1 }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, enabled: { type: "boolean" } } }, RuleCondition: { type: "object", additionalProperties: !1, minProperties: 1, properties: { paths: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, only: { type: "boolean" }, lines_changed: { type: "string", pattern: "^(>=|<=|==|>|<)\\s*\\d+$" }, risk: { type: "string", enum: ["L0", "L1", "L2"] }, event: { type: "string", enum: ["push", "pr_create", "pr_merge", "manual"] } }, dependencies: { only: ["paths"] } }, RuleAction: { type: "object", additionalProperties: !1, required: ["action"], properties: { action: { type: "string", enum: ["review", "skip", "human"] }, effort: { type: "string", enum: ["low", "medium", "high", "xhigh"] }, model: { type: "string", minLength: 1 } } }, ConditionalPolicyRule: { type: "object", additionalProperties: !1, required: ["when", "then"], properties: { when: { $ref: "#/definitions/RuleCondition" }, then: { $ref: "#/definitions/RuleAction" } } }, DefaultPolicyRule: { type: "object", additionalProperties: !1, required: ["default", "then"], properties: { default: { enum: [null, !0] }, then: { $ref: "#/definitions/RuleAction" } } }, PolicyRule: { oneOf: [{ $ref: "#/definitions/ConditionalPolicyRule" }, { $ref: "#/definitions/DefaultPolicyRule" }] } } }), validateReviewerConclusion = createValidator({ type: "object", additionalProperties: !1, required: ["verdict", "head_sha", "summary", "findings", "resolved_prior_ids"], properties: { verdict: { type: "string", enum: ["PASS", "BLOCK"] }, head_sha: { type: "string", minLength: 7, maxLength: 40, pattern: "^[0-9a-fA-F]{7,40}$" }, summary: { type: "string", minLength: 1 }, findings: { type: "array", items: { $ref: "#/definitions/ReviewerFinding" } }, resolved_prior_ids: { type: "array", items: { type: "string", minLength: 1 } } }, definitions: { ReviewerFinding: { type: "object", additionalProperties: !1, required: ["id", "severity", "file", "line", "claim", "evidence", "repro", "prior_id"], properties: { id: { type: "string", minLength: 1 }, severity: { type: "string", enum: ["blocker", "major", "minor"] }, file: { type: ["string", "null"] }, line: { type: ["integer", "null"], minimum: 1 }, claim: { type: "string", minLength: 1 }, evidence: { type: "string", minLength: 1 }, repro: { type: ["string", "null"] }, acceptance_criteria: { type: ["string", "null"] }, prior_id: { type: ["string", "null"] }, rubric_id: { type: ["string", "null"] } } } } });
 
 // src/contracts/index.ts
 function runValidator(validator, input) {
@@ -7456,6 +7456,15 @@ function validateOwlGatePolicy2(input) {
 
 // src/kernel/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+
+// src/kernel/plan-evidence.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+function needsPlan(paths, patterns, glob2) {
+  return paths.some((path) => patterns.some((pattern) => glob2.match(pattern, path)));
+}
+function samePlanReceipt(raw, expected) {
+  return isPlainObject(raw) && Object.entries(expected).every(([key, value]) => raw[key] === value);
+}
 
 // src/kernel/model-catalog.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -7702,31 +7711,31 @@ var GENERATED_BASENAMES = /* @__PURE__ */ new Set(["package-lock.json", "pnpm-lo
   ".g.dart",
   ".freezed.dart"
 ];
-function isGeneratedArtifactPath(filePath, extraPatterns, glob) {
+function isGeneratedArtifactPath(filePath, extraPatterns, glob2) {
   let norm = normalizeRepoPath(filePath), lower = norm.toLowerCase(), base = lower.slice(lower.lastIndexOf("/") + 1);
-  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s)) ? !0 : extraPatterns?.length && glob ? extraPatterns.some((pat) => glob.match(pat, norm)) : !1;
+  return GENERATED_BASENAMES.has(base) || GENERATED_SUFFIXES.some((s) => base.endsWith(s)) ? !0 : extraPatterns?.length && glob2 ? extraPatterns.some((pat) => glob2.match(pat, norm)) : !1;
 }
 var totalLinesChanged = (files) => files.reduce((sum, f) => sum + f.added + f.deleted, 0);
-function sourceLinesChanged(files, extraGeneratedPaths, glob) {
-  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob));
+function sourceLinesChanged(files, extraGeneratedPaths, glob2) {
+  let nonGen = files.filter((f) => !isGeneratedArtifactPath(f.path, extraGeneratedPaths, glob2));
   return totalLinesChanged(nonGen.length > 0 ? nonGen : files);
 }
-function matchesPathOnlySkipRule(policy, input, glob) {
+function matchesPathOnlySkipRule(policy, input, glob2) {
   if (input.risk === "L2" || input.changedFiles.length === 0) return { matched: !1 };
   let probe = { ...input, authorAgent: null, authorFamily: null, available: [], reviewState: null }, lines = totalLinesChanged(input.changedFiles);
   for (let i = 0; i < policy.rules.length; i += 1) {
     let rule = policy.rules[i];
     if ("default" in rule) return { matched: !1 };
     if (input.hasBinary && rule.when.lines_changed !== void 0) return { matched: !1 };
-    if (matchesCondition(rule.when, probe, lines, glob))
+    if (matchesCondition(rule.when, probe, lines, glob2))
       return rule.then.action === "skip" && rule.when.paths !== void 0 && rule.when.only === !0 && rule.when.lines_changed === void 0 ? { matched: !0, reason: describeRule(rule, i), ruleIndex: i } : { matched: !1 };
   }
   return { matched: !1 };
 }
-function matchesCondition(cond, input, totalLines, glob) {
+function matchesCondition(cond, input, totalLines, glob2) {
   if (cond.risk !== void 0 && input.risk !== cond.risk || cond.event !== void 0 && input.event !== cond.event || cond.lines_changed !== void 0 && !evaluateLinesChanged(cond.lines_changed, totalLines)) return !1;
   if (cond.paths !== void 0) {
-    let matchesFile = (fp) => cond.paths.some((pat) => glob.match(pat, normalizeRepoPath(fp)));
+    let matchesFile = (fp) => cond.paths.some((pat) => glob2.match(pat, normalizeRepoPath(fp)));
     return cond.only === !0 ? input.changedFiles.length > 0 && input.changedFiles.every((f) => matchesFile(f.path)) : input.changedFiles.some((f) => matchesFile(f.path));
   }
   return !0;
@@ -7851,14 +7860,14 @@ var humanWithRisk = (ruleIndex, baseReason, matches) => {
   let detail = matches.length > 0 ? formatRiskMatchesInline(matches) : "";
   return { action: "human", ruleIndex, reason: detail ? `${baseReason}: ${detail}` : baseReason, ...matches.length > 0 ? { riskMatches: matches } : {} };
 };
-function decide(policy, input, glob) {
+function decide(policy, input, glob2) {
   let ra = input.riskAssessment;
   if (input.risk === "L2" && (ra === void 0 ? !0 : ra.reviewBlocking || ra.tier !== "L2")) {
     let l2Idx = policy.rules.findIndex((r) => "when" in r && r.when.risk === "L2" && r.when.paths === void 0 && r.when.lines_changed === void 0 && (r.when.event === void 0 || r.when.event === input.event) && r.then.action === "human"), baseReason2 = l2Idx >= 0 ? describeRule(policy.rules[l2Idx], l2Idx) : "Deterministic L2 risk; kernel mandates human escalation regardless of rule order";
     return humanWithRisk(l2Idx, baseReason2, ra ? ra.blockingMatches.length > 0 ? ra.blockingMatches : ra.matches : []);
   }
-  let isWarningOnlyL2 = input.risk === "L2", riskWarnings = isWarningOnlyL2 ? ra?.warningMatches ?? [] : [], warningSuffix = riskWarnings.length > 0 ? `; High-risk review warning: ${formatRiskMatchesCompact(riskWarnings)}` : "", extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob), matchFirst = (lines) => {
-    let idx = policy.rules.findIndex((r) => "default" in r || (!isWarningOnlyL2 || r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === void 0 && r.then.action === "human")) && matchesCondition(r.when, input, lines, glob));
+  let isWarningOnlyL2 = input.risk === "L2", riskWarnings = isWarningOnlyL2 ? ra?.warningMatches ?? [] : [], warningSuffix = riskWarnings.length > 0 ? `; High-risk review warning: ${formatRiskMatchesCompact(riskWarnings)}` : "", extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths, rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob2), planRequired = input.planRequired ?? needsPlan(input.changedFiles.map((f) => f.path), policy.oracle?.require_plan_for ?? [], glob2), matchFirst = (lines) => {
+    let idx = policy.rules.findIndex((r) => !(planRequired && r.then.action === "skip") && ("default" in r || (!isWarningOnlyL2 || r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === void 0 && r.then.action === "human")) && matchesCondition(r.when, input, lines, glob2)));
     return idx >= 0 ? { rule: policy.rules[idx], index: idx } : null;
   }, eff = matchFirst(rawLines);
   if ((eff?.rule.then.action ?? "review") === "review" && nonGenLines !== rawLines) {
@@ -8050,7 +8059,8 @@ function parseRepoSlugFromUrl(remoteUrl, fallbackName) {
 var GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15e3, MERGE_TREE_TIMEOUT_MS = 6e4, INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i, resolveDefaultGitTimeoutMs = () => {
   let n = Number.parseInt(process.env.OWLGATE_GIT_TIMEOUT_MS ?? "", 10);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
-}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => execFileSync2("git", [...args], {
+}, runGit = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs()) => runGitRaw(cwd, args, input, timeoutMs).trim(), runGitRaw = (cwd, args, input, timeoutMs = resolveDefaultGitTimeoutMs(), localOnly = !1) => execFileSync2("git", [...args], {
+  ...localOnly ? { env: { ...process.env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" } } : {},
   cwd,
   input,
   encoding: "utf8",
@@ -8361,10 +8371,11 @@ function runMergeTreeWriteTree(repoRoot, branch1, branch2, options) {
   let tokens = (typeof res.stdout == "string" ? res.stdout : "").split("\0"), treeOid = tokens[0]?.trim() ?? "";
   return /^[0-9a-f]{40,64}$/i.test(treeOid) ? { ok: !0, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] } : { ok: !1 };
 }
-function readGitBlobTextAtRef(repoRoot, ref, repoRelPath) {
-  let res = spawnSync("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
+function readGitBlobTextAtRef(repoRoot, ref, repoRelPath, localByteLimit) {
+  let res = spawnSync("git", ["--no-optional-locks", ...localByteLimit ? ["cat-file", "blob"] : ["show"], `${ref}:${repoRelPath}`], {
+    ...localByteLimit ? { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } } : {},
     cwd: repoRoot,
-    maxBuffer: GIT_MAX_BUFFER,
+    maxBuffer: localByteLimit ?? GIT_MAX_BUFFER,
     timeout: resolveDefaultGitTimeoutMs(),
     windowsHide: !0,
     stdio: ["ignore", "pipe", "pipe"]
@@ -8535,6 +8546,10 @@ function readYaml(filePath, source) {
 var validateParsedOverlay = (parsed, sha256, filePath, source) => {
   let checked = validateOwlGatePolicyOverlay2(parsed);
   if (!checked.ok) return { ok: !1, err: failLoad(source, filePath, formatPolicyValidationError("Invalid policy config in", filePath, checked.issues), checked.issues) };
+  if (source === "global" && checked.value.oracle?.require_plan_for) {
+    let message = "oracle.require_plan_for is a repository-only rule";
+    return { ok: !1, err: failLoad(source, filePath, message, [{ path: "/oracle/require_plan_for", keyword: "scope", message }]) };
+  }
   if (source === "repo") {
     let forbidden = findForbiddenRepoDelegationKeys(checked.value);
     if (forbidden.length > 0) {
@@ -8564,7 +8579,8 @@ function applyPolicyOverlayLayer(acc, fieldSources, layer, source) {
     if (!isPlainObject(layer[section])) continue;
     let dst = isPlainObject(acc[section]) ? { ...acc[section] } : {};
     for (let k of keys) layer[section][k] !== void 0 && (dst[k] = layer[section][k], fieldSources[`${section}.${k}`] = source);
-    section === "review" && Array.isArray(layer[section].generated_paths) && (dst.generated_paths = structuredClone(layer[section].generated_paths), fieldSources["review.generated_paths"] = source), (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
+    let pathsKey = section === "review" ? "generated_paths" : "require_plan_for";
+    Array.isArray(layer[section][pathsKey]) && (dst[pathsKey] = structuredClone(layer[section][pathsKey]), fieldSources[`${section}.${pathsKey}`] = source), (keepEmpty || Object.keys(dst).length > 0) && (acc[section] = dst);
   }
   if (isPlainObject(layer.roles)) {
     let roles = isPlainObject(acc.roles) ? { ...acc.roles } : {};
@@ -8632,7 +8648,9 @@ function loadPolicy(repoRoot, options) {
   }
   let baseCf = resolveCrossFamilyConfig(base), pickScalars = (src, keys) => Object.fromEntries(keys.filter((k) => src?.[k] !== void 0).map((k) => [k, src[k]])), rev = pickScalars(base.review, REVIEW_SCALAR_KEYS);
   Array.isArray(base.review?.generated_paths) && (rev.generated_paths = structuredClone(base.review.generated_paths));
-  let ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS), baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
+  let ora = pickScalars(base.oracle, ORACLE_SCALAR_KEYS);
+  base.oracle?.require_plan_for && (ora.require_plan_for = structuredClone(base.oracle.require_plan_for));
+  let baseDelegation = base.delegation ? Object.fromEntries(Object.entries(structuredClone(base.delegation)).filter(([k]) => k !== "script")) : void 0, acc = {
     version: 1,
     cross_family: { reviewer: baseCf.reviewer, oracle: baseCf.oracle },
     roles: { oracle: structuredClone(base.roles.oracle), reviewer: structuredClone(base.roles.reviewer) },
@@ -8650,6 +8668,7 @@ function loadPolicy(repoRoot, options) {
     rules: "default",
     ...Object.fromEntries(REVIEW_SCALAR_KEYS.map((k) => [`review.${k}`, "default"])),
     ...Array.isArray(base.review?.generated_paths) ? { "review.generated_paths": "default" } : {},
+    ...base.oracle?.require_plan_for ? { "oracle.require_plan_for": "default" } : {},
     ...Object.fromEntries(ORACLE_SCALAR_KEYS.map((k) => [`oracle.${k}`, "default"])),
     ...Object.fromEntries(Object.keys(base.quota?.agents ?? {}).map((k) => [`quota.agents.${k.toLowerCase()}`, "default"])),
     ...Object.fromEntries(DELEGATION_KEYS.map((k) => [`delegation.${k}`, "default"])),
@@ -9586,6 +9605,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_cli_auto_update_env_disabled: ["Disabled by OWLGATE_AUTO_UPDATE_CLI environment variable", "\u5DF2\u7531\u73AF\u5883\u53D8\u91CF OWLGATE_AUTO_UPDATE_CLI \u7981\u7528"],
   system_cli_auto_update_hint: ["Automatically update managed CLI on local and paired hosts when idle after plugin updates.", "\u63D2\u4EF6\u66F4\u65B0\u540E\uFF0C\u7A7A\u95F2\u65F6\u81EA\u52A8\u66F4\u65B0\u672C\u673A\u4E0E\u914D\u5BF9\u670D\u52A1\u5668\u7684\u6258\u7BA1 CLI\u3002"],
   system_cli_auto_update_hint_plugin: ["After updating the plugin, local and paired host CLIs will update to v{version} when idle.", "\u66F4\u65B0\u63D2\u4EF6\u540E\uFF0C\u5C06\u81EA\u52A8\u628A\u672C\u673A\u4E0E\u914D\u5BF9\u670D\u52A1\u5668 CLI \u540C\u6B65\u81F3 v{version}\u3002"],
+  system_cli_auto_update_info_label: ["Auto-update CLI help", "\u81EA\u52A8\u66F4\u65B0 CLI \u8BF4\u660E"],
   system_cli_auto_update_label: ["Auto-update CLI", "\u81EA\u52A8\u66F4\u65B0 CLI"],
   system_cli_auto_update_syncing: ["Auto-updating CLI\u2026", "\u6B63\u5728\u81EA\u52A8\u66F4\u65B0 CLI\u2026"],
   system_cli_auto_update_tripped: ["Auto-update paused after failure ({detail}); use manual upgrade to retry", "\u81EA\u52A8\u66F4\u65B0\u5DF2\u7194\u65AD\uFF08{detail}\uFF09\uFF0C\u8BF7\u624B\u52A8\u5347\u7EA7\u91CD\u8BD5"],
@@ -9597,6 +9617,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_cli_path_copied: ["CLI path copied", "CLI \u8DEF\u5F84\u5DF2\u590D\u5236"],
   system_cli_path_copy_aria: ["Copy CLI path", "\u590D\u5236 CLI \u8DEF\u5F84"],
   system_cli_up_to_date_badge: ["Up to date", "\u6700\u65B0"],
+  system_cli_updating_badge: ["Updating", "\u66F4\u65B0\u4E2D"],
   system_conn_channel: ["Channel", "\u901A\u9053"],
   system_conn_host: ["Host", "\u4E3B\u673A"],
   system_conn_last_contact: ["Last sync", "\u4E0A\u6B21\u540C\u6B65"],
@@ -9650,7 +9671,7 @@ var fmt = (tpl, params) => params ? tpl.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
   system_footer_plugin_cli: ["Plugin v{plugin} \xB7 CLI v{cli}", "\u63D2\u4EF6 v{plugin} \xB7 CLI v{cli}"],
   system_footer_upgrade_tip: ["Upgrade CLI to v{version}", "\u5347\u7EA7 CLI \u81F3 v{version}"],
   system_install_cli: ["Install CLI", "\u5B89\u88C5 CLI"],
-  system_path_label: ["Path", "\u8DEF\u5F84"],
+  system_path_label: ["CLI path", "CLI \u8DEF\u5F84"],
   system_plugin_approval_copied: ["Plugin approval command copied", "\u63D2\u4EF6\u5BA1\u6279\u547D\u4EE4\u5DF2\u590D\u5236"],
   system_plugin_approval_copy_aria: ["Copy plugin approval command", "\u590D\u5236\u63D2\u4EF6\u5BA1\u6279\u547D\u4EE4"],
   system_plugin_approval_hint: ["New permissions need approval. Run this command in terminal:", "\u65B0\u7248\u7533\u8BF7\u4E86\u989D\u5916\u6743\u9650\uFF0C\u8BF7\u5728\u7EC8\u7AEF\u6267\u884C\u4EE5\u4E0B\u547D\u4EE4\u786E\u8BA4\uFF1A"],
@@ -9948,7 +9969,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.7.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.8.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10940,7 +10961,7 @@ var OrcaCliPort = class {
     try {
       let parsed = JSON.parse(res.stdout.trim()), raw = parsed.ok && parsed.result ? parsed.result.worktree ?? parsed.result : null;
       if (!raw || typeof raw != "object") return null;
-      let id = typeof raw.id == "string" ? raw.id.trim() : "", path = typeof raw.path == "string" ? raw.path.trim() : "", displayName = typeof raw.displayName == "string" ? raw.displayName : "", displayNameMode = raw.displayNameMode === "auto" ? "auto" : "fixed";
+      let id = typeof raw.id == "string" ? raw.id.trim() : "", path = typeof raw.path == "string" ? raw.path.trim() : "", displayName = typeof raw.displayName == "string" ? raw.displayName : "", rawMode = raw.displayNameMode, displayNameMode = rawMode === "auto" || rawMode === "automatic" ? "auto" : "fixed";
       return !id && !path ? null : {
         id: id || `path:${path}`,
         path,
@@ -10955,7 +10976,7 @@ var OrcaCliPort = class {
   async setWorktreeDisplay(req) {
     let args = ["worktree", "set", "--worktree", req.worktree];
     req.displayName !== void 0 && args.push("--display-name", req.displayName), req.unread === !0 ? args.push("--unread") : req.unread === !1 && args.push("--read"), args.push("--json");
-    let res = await this.run(args, { ...req.cwd ? { cwd: req.cwd } : {}, timeoutMs: 5e3 });
+    let res = await this.run(args, { ...req.cwd ? { cwd: req.cwd } : {}, timeoutMs: 1e4 });
     if (res.exitCode !== 0) return !1;
     try {
       return !!JSON.parse(res.stdout.trim()).ok;
@@ -11858,7 +11879,7 @@ function parseWorktreeBadgeLease(raw) {
     }, worktreePath = str2("worktreePath"), worktreeId = str2("worktreeId"), caseId = str2("caseId"), stage = str2("stage"), originalDisplayName = str2("originalDisplayName"), originalDisplayNameMode = str2("originalDisplayNameMode"), decoratedDisplayName = str2("decoratedDisplayName"), updatedAt = str2("updatedAt"), expiresAt = str2("expiresAt"), round = typeof o.round == "number" && Number.isFinite(o.round) ? Math.max(1, Math.floor(o.round)) : 1;
     if (!worktreePath || !worktreeId || !caseId || !isWorktreeBadgeStage(stage) || originalDisplayName === null || originalDisplayNameMode !== "auto" && originalDisplayNameMode !== "fixed" || !decoratedDisplayName || !updatedAt || !expiresAt)
       return null;
-    let appliedPrefix = str2("appliedPrefix"), validWhileCaseStatus = str2("validWhileCaseStatus"), validWhileCaseUpdatedAt = str2("validWhileCaseUpdatedAt");
+    let appliedPrefix = str2("appliedPrefix"), fallbackAppliedPrefixes = Array.isArray(o.fallbackAppliedPrefixes) ? [...new Set(o.fallbackAppliedPrefixes.filter((v) => typeof v == "string" && v.length > 0))] : [], validWhileCaseStatus = str2("validWhileCaseStatus"), validWhileCaseUpdatedAt = str2("validWhileCaseUpdatedAt");
     return {
       worktreePath,
       worktreeId,
@@ -11869,6 +11890,7 @@ function parseWorktreeBadgeLease(raw) {
       originalDisplayNameMode,
       decoratedDisplayName,
       ...appliedPrefix ? { appliedPrefix } : {},
+      ...fallbackAppliedPrefixes.length > 0 ? { fallbackAppliedPrefixes } : {},
       markedUnread: o.markedUnread === !0,
       ...validWhileCaseStatus ? { validWhileCaseStatus } : {},
       ...validWhileCaseUpdatedAt ? { validWhileCaseUpdatedAt } : {},
@@ -11926,6 +11948,13 @@ function resolveOwnedLeasePrefix(lease) {
   }
   return MANAGED_PREFIX_RE.exec(lease.decoratedDisplayName)?.[0] ?? null;
 }
+function resolveOwnedLeasePrefixes(lease) {
+  let primary = resolveOwnedLeasePrefix(lease), seen = /* @__PURE__ */ new Set(), out = [];
+  primary && (seen.add(primary), out.push(primary));
+  for (let prefix of lease.fallbackAppliedPrefixes ?? [])
+    prefix && !seen.has(prefix) && (seen.add(prefix), out.push(prefix));
+  return out;
+}
 function extractUserBaselineFromCurrent(currentDisplayName, currentMode, existingLease) {
   if (!existingLease)
     return { originalDisplayName: currentDisplayName, originalDisplayNameMode: currentMode };
@@ -11936,14 +11965,31 @@ function extractUserBaselineFromCurrent(currentDisplayName, currentMode, existin
       originalDisplayName: existingLease.originalDisplayName,
       originalDisplayNameMode: existingLease.originalDisplayNameMode
     };
-  let ownedPrefix = resolveOwnedLeasePrefix(existingLease);
-  return { originalDisplayName: ownedPrefix && currentDisplayName.startsWith(ownedPrefix) ? currentDisplayName.slice(ownedPrefix.length) : currentDisplayName, originalDisplayNameMode: "fixed" };
+  if (currentDisplayName === existingLease.originalDisplayName)
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "fixed" };
+  for (let ownedPrefix of resolveOwnedLeasePrefixes(existingLease)) {
+    if (currentDisplayName === `${ownedPrefix}${existingLease.originalDisplayName}`)
+      return {
+        originalDisplayName: existingLease.originalDisplayName,
+        originalDisplayNameMode: existingLease.originalDisplayNameMode
+      };
+    if (currentDisplayName.startsWith(ownedPrefix))
+      return { originalDisplayName: currentDisplayName.slice(ownedPrefix.length), originalDisplayNameMode: "fixed" };
+  }
+  return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "fixed" };
 }
 function computeRestoredWorktreeDisplay(currentDisplayName, lease) {
   if (currentDisplayName === lease.decoratedDisplayName)
     return lease.originalDisplayNameMode === "auto" ? { action: "restore_auto", displayName: "" } : { action: "restore_fixed", displayName: lease.originalDisplayName };
-  let ownedPrefix = resolveOwnedLeasePrefix(lease);
-  return ownedPrefix && currentDisplayName.startsWith(ownedPrefix) ? { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) } : { action: "noop" };
+  if (currentDisplayName === lease.originalDisplayName)
+    return { action: "noop" };
+  for (let ownedPrefix of resolveOwnedLeasePrefixes(lease)) {
+    if (currentDisplayName === `${ownedPrefix}${lease.originalDisplayName}`)
+      return lease.originalDisplayNameMode === "auto" ? { action: "restore_auto", displayName: "" } : { action: "restore_fixed", displayName: lease.originalDisplayName };
+    if (currentDisplayName.startsWith(ownedPrefix))
+      return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
+  }
+  return { action: "noop" };
 }
 
 // src/apps/plugin/policy-scope-store.ts
@@ -12288,6 +12334,7 @@ function prepareValidatedLayer(input, targetPath, nextObj) {
   }
   let qw = checked.value.delegation?.quiet_window;
   if (qw && !isValidIanaTimezone(qw.timezone)) return fail("INVALID_POLICY_VALUE", `Invalid IANA timezone "${qw.timezone}" in ${targetPath}.`);
+  if (input.scope === "global" && checked.value.oracle?.require_plan_for) return fail("INVALID_POLICY_VALUE", "oracle.require_plan_for is a repository-only rule.");
   if (input.scope === "global" && checked.value.rules !== void 0 && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules }))
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
   let yaml = (0, import_yaml3.stringify)(checked.value);
@@ -13233,6 +13280,13 @@ function settleDelegatedDecisionTx(runner, ops, input) {
 
 // src/adapters/sqlite/store.ts
 var defaultV1StateDir = (env = process.env) => env.OWLGATE_STATE_DIR?.trim() || join14(homedir7(), ".local", "state", "owlgate"), defaultV1DbPath = (env = process.env) => env.OWLGATE_V1_DB_PATH?.trim() || join14(defaultV1StateDir(env), "owlgate.v1.sqlite");
+function resolveV1StateDir(ctx) {
+  let env = ctx.env ?? process.env;
+  if (ctx.stateDir) return ctx.stateDir;
+  if (env.OWLGATE_STATE_DIR?.trim()) return env.OWLGATE_STATE_DIR.trim();
+  let db = ctx.v1DbPath?.trim();
+  return db && db !== ":memory:" && db !== env.OWLGATE_V1_DB_PATH?.trim() ? dirname9(db) : defaultV1StateDir(env);
+}
 var SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS cases (
   case_id TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('reviewer','oracle')), kind TEXT NOT NULL,
@@ -14249,10 +14303,25 @@ function isLeaseUnchanged(store, key, expectedRaw) {
 function deleteLeaseIfUnchanged(store, key, expectedRaw) {
   return isLeaseUnchanged(store, key, expectedRaw) ? (store.deleteSetting(key), !0) : !1;
 }
-async function persistLeaseAndApply(store, key, nextRaw, rollbackRaw, apply) {
-  store.setSetting(key, nextRaw);
-  let ok = await apply().catch(() => !1);
-  return !ok && isLeaseUnchanged(store, key, nextRaw) && (rollbackRaw !== null ? store.setSetting(key, rollbackRaw) : store.deleteSetting(key)), ok;
+function stripFallbackAppliedPrefixes(lease) {
+  if (!lease.fallbackAppliedPrefixes?.length) return lease;
+  let { fallbackAppliedPrefixes: _dropped, ...clean } = lease;
+  return clean;
+}
+function buildPreApplyLease(nextLease, prevLease) {
+  if (!prevLease) return nextLease;
+  let fallbacks = resolveOwnedLeasePrefixes(prevLease).filter((prefix) => prefix !== nextLease.appliedPrefix);
+  return fallbacks.length === 0 ? nextLease : { ...nextLease, fallbackAppliedPrefixes: fallbacks };
+}
+async function persistLeaseAndApply(store, key, opts) {
+  let cleanLease = stripFallbackAppliedPrefixes(opts.nextLease), preApplyLease = buildPreApplyLease(cleanLease, opts.prevLease), preApplyRaw = JSON.stringify(preApplyLease), cleanRaw = preApplyLease === cleanLease ? preApplyRaw : JSON.stringify(cleanLease);
+  if (store.setSetting(key, preApplyRaw), await opts.apply().catch(() => !1))
+    return cleanRaw !== preApplyRaw && isLeaseUnchanged(store, key, preApplyRaw) && store.setSetting(key, cleanRaw), !0;
+  if (!isLeaseUnchanged(store, key, preApplyRaw)) return !1;
+  let currentInfo = await opts.verifyCurrent().catch(() => null);
+  if (!currentInfo || !isLeaseUnchanged(store, key, preApplyRaw)) return !1;
+  let targetDisplay = opts.nextLease.decoratedDisplayName, targetUnreadApplied = !opts.nextLease.markedUnread || currentInfo.isUnread === !0;
+  return currentInfo.displayName === targetDisplay && (opts.beforeInfo.displayName !== targetDisplay || targetUnreadApplied) ? (cleanRaw !== preApplyRaw && store.setSetting(key, cleanRaw), !0) : (currentInfo.displayName === opts.beforeInfo.displayName && (!opts.nextLease.markedUnread || currentInfo.isUnread === opts.beforeInfo.isUnread) && (opts.rollbackRaw !== null ? store.setSetting(key, opts.rollbackRaw) : store.deleteSetting(key)), !1);
 }
 async function reconcileWorktreeBadgesIfNeeded(store, resolveOrca, opts = {}) {
   let allRows = store.listSettingsByPrefix(WORKTREE_BADGE_LEASE_PREFIX);
@@ -14297,26 +14366,39 @@ async function refreshActiveWorktreeBadgesForStyle(store, orca, style, opts = {}
       style,
       lease.round
     );
-    if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode || !isLeaseUnchanged(store, key, raw)) continue;
+    if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
+      if ((!!lease.fallbackAppliedPrefixes?.length || lease.decoratedDisplayName !== decoratedDisplayName || lease.appliedPrefix !== appliedPrefix) && isLeaseUnchanged(store, key, raw)) {
+        let reconciledLease = {
+          ...stripFallbackAppliedPrefixes(lease),
+          decoratedDisplayName,
+          appliedPrefix,
+          updatedAt: new Date(nowMs).toISOString()
+        };
+        store.setSetting(key, JSON.stringify(reconciledLease));
+      }
+      continue;
+    }
+    if (!isLeaseUnchanged(store, key, raw)) continue;
     let nextLease = {
-      ...lease,
+      ...stripFallbackAppliedPrefixes(lease),
       originalDisplayName: baseline.originalDisplayName,
       originalDisplayNameMode: baseline.originalDisplayNameMode,
       decoratedDisplayName,
       appliedPrefix,
       updatedAt: new Date(nowMs).toISOString()
-    };
-    await persistLeaseAndApply(
-      store,
-      key,
-      JSON.stringify(nextLease),
-      raw,
-      () => orca.setWorktreeDisplay({
-        worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
+    }, targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
+    await persistLeaseAndApply(store, key, {
+      nextLease,
+      prevLease: lease,
+      rollbackRaw: raw,
+      beforeInfo: info,
+      apply: () => orca.setWorktreeDisplay({
+        worktree: targetSelector,
         displayName: decoratedDisplayName,
         cwd: lease.worktreePath
-      })
-    ) && (updated += 1);
+      }),
+      verifyCurrent: () => orca.getWorktreeInfo(targetSelector, lease.worktreePath)
+    }) && (updated += 1);
   }
   return updated;
 }
@@ -14922,7 +15004,7 @@ function computeReviewerQualitySummary(entries, maxHotspotFiles = 5) {
       bucket.cases.add(c.caseId), bucket.findingsCount += 1, f.severity === "blocker" && (bucket.blockerCount += 1), fileMap.set(normFile, bucket);
     }
   }
-  let hotspotFiles = [...fileMap.entries()].filter(([, b]) => b.cases.size >= 2).map(([file, b]) => ({ file, casesCount: b.cases.size, findingsCount: b.findingsCount, blockerCount: b.blockerCount })).sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || a.file.localeCompare(b.file)).slice(0, Math.max(1, maxHotspotFiles)), rubricStats = [...rubricMap.entries()].map(([rubricId, s]) => ({
+  let hotspotFiles = [...fileMap.entries()].filter(([, b]) => b.cases.size >= 2).map(([file2, b]) => ({ file: file2, casesCount: b.cases.size, findingsCount: b.findingsCount, blockerCount: b.blockerCount })).sort((a, b) => b.casesCount - a.casesCount || b.findingsCount - a.findingsCount || a.file.localeCompare(b.file)).slice(0, Math.max(1, maxHotspotFiles)), rubricStats = [...rubricMap.entries()].map(([rubricId, s]) => ({
     rubricId,
     total: s.total,
     overruled: s.overruled,
@@ -15492,12 +15574,12 @@ async function runV1PolicyTest(repoPath, deps = {}) {
   try {
     let repoRoot = (await execGitAsync(repoPath, ["rev-parse", "--show-toplevel"])).trim(), loaded = loadPolicy(repoRoot);
     if (!loaded.ok) return { ok: !1, error: loaded.error };
-    let [glob, l2Rules] = [new PicomatchGlobMatcher(), loadBundledL2Rules(repoRoot)], [diffStats, modelsList, wtAgents, quotas] = await Promise.all([
+    let [glob2, l2Rules] = [new PicomatchGlobMatcher(), loadBundledL2Rules(repoRoot)], [diffStats, modelsList, wtAgents, quotas] = await Promise.all([
       collectChangedFileStatsAsync(repoRoot),
       deps.availableModels ? Promise.resolve(deps.availableModels) : deps.listModels ? deps.listModels().catch(() => []) : listModelsViaOrca(null).then((r) => r.models).catch(() => []),
       deps.listWorktreeAgents ? deps.listWorktreeAgents().catch(() => []) : listWorktreeAgentsAsync("current"),
       deps.listRateLimits ? deps.listRateLimits().catch(() => []) : deps.availableModels ? Promise.resolve([]) : new OrcaCliPort({ defaultCwd: repoRoot }).listRateLimits().catch(() => [])
-    ]), policyDiff = diffStats.targetRef === null ? void 0 : resolvePolicyDiffForRange(repoRoot, diffStats.baseRef, diffStats.targetRef === "HEAD" ? "HEAD" : null, diffStats.targetRef === "WORKING" ? loaded.policy : void 0), risk = assessRisk({ changedPaths: diffStats.changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} }, l2Rules, glob), author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0], nowMs = Date.now(), decision = decide(loaded.policy, {
+    ]), policyDiff = diffStats.targetRef === null ? void 0 : resolvePolicyDiffForRange(repoRoot, diffStats.baseRef, diffStats.targetRef === "HEAD" ? "HEAD" : null, diffStats.targetRef === "WORKING" ? loaded.policy : void 0), risk = assessRisk({ changedPaths: diffStats.changedFiles.map((f) => f.path), ...policyDiff ? { policyDiff } : {} }, l2Rules, glob2), author = wtAgents.find((a) => a.state === "working") ?? wtAgents[0], nowMs = Date.now(), decision = decide(loaded.policy, {
       event: "manual",
       changedFiles: diffStats.changedFiles,
       risk: risk.tier,
@@ -15509,7 +15591,7 @@ async function runV1PolicyTest(repoPath, deps = {}) {
         return { agent: m2.agent, model: m2.model, family: m2.family, ...quota ? { quota } : {} };
       }),
       reviewState: null
-    }, glob), riskFields = {
+    }, glob2), riskFields = {
       risk: risk.tier,
       reviewBlocking: risk.reviewBlocking,
       riskRuleIds: risk.matchedRuleIds,
@@ -15846,8 +15928,8 @@ function mapRemoteProjectQualityReport(raw) {
     medianRoundDurationMs: asNumOrNull(raw.medianRoundDurationMs),
     multiRoundBlockers: asCount(raw.multiRoundBlockers),
     hotspotFiles: mapObjList(raw.hotspotFiles, (hf) => {
-      let file = asStr(hf.file);
-      return file ? { file, casesCount: asCount(hf.casesCount), findingsCount: asCount(hf.findingsCount), blockerCount: asCount(hf.blockerCount) } : null;
+      let file2 = asStr(hf.file);
+      return file2 ? { file: file2, casesCount: asCount(hf.casesCount), findingsCount: asCount(hf.findingsCount), blockerCount: asCount(hf.blockerCount) } : null;
     }),
     rubricStats: mapObjList(raw.rubricStats, (rs) => {
       let rubricId = asStr(rs.rubricId);
@@ -16826,11 +16908,11 @@ async function listInstalledOrcaAgentsAsync(orcaBin = resolveOrcaCliBin(), runJs
     return [];
   }
 }
-function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
-  if (process.platform !== "win32" && existsSync15(file)) {
-    let resolvedFile = file;
+function resolveOrcaExecSpec(file2, args, baseEnv = process.env) {
+  if (process.platform !== "win32" && existsSync15(file2)) {
+    let resolvedFile = file2;
     try {
-      resolvedFile = realpathSync8(file);
+      resolvedFile = realpathSync8(file2);
     } catch {
     }
     try {
@@ -16855,10 +16937,10 @@ function resolveOrcaExecSpec(file, args, baseEnv = process.env) {
     } catch {
     }
   }
-  return { file, args, env: withHappyEyeballsEnv(baseEnv) };
+  return { file: file2, args, env: withHappyEyeballsEnv(baseEnv) };
 }
-function execFileAsync2(file, args, opts) {
-  let spec = resolveOrcaExecSpec(file, args), controller = new AbortController(), entry = { controller, epoch: envState.syncTerminalEpoch };
+function execFileAsync2(file2, args, opts) {
+  let spec = resolveOrcaExecSpec(file2, args), controller = new AbortController(), entry = { controller, epoch: envState.syncTerminalEpoch };
   return activeExecControllers.add(entry), new Promise((res, rej) => {
     let settled = !1, killTimer = null, settleTimer = null, clearWatchdogs = () => {
       killTimer !== null && (clearTimeout(killTimer), killTimer = null), settleTimer !== null && (clearTimeout(settleTimer), settleTimer = null);
@@ -16922,8 +17004,8 @@ function extractExecErrorDetail(err) {
   return first ? sanitizeExecMessage(first) : isExecTimeoutError(e) ? `Command timed out (${e.signal ?? (typeof e.code == "string" ? e.code : "timeout")})` : sanitizeExecMessage(typeof e.message == "string" ? e.message : "") || String(err);
 }
 var runOrcaJsonAsync = async (orcaBin, args, timeoutMs) => JSON.parse((await execFileAsync2(orcaBin, [...args, "--json"], { encoding: "utf8", timeout: timeoutMs })).stdout);
-function execOrcaUnboundAsync(file, args, timeoutMs) {
-  let spec = resolveOrcaExecSpec(file, args);
+function execOrcaUnboundAsync(file2, args, timeoutMs) {
+  let spec = resolveOrcaExecSpec(file2, args);
   return new Promise((res) => {
     execFile4(spec.file, [...spec.args], { encoding: "utf8", maxBuffer: 4194304, env: spec.env, timeout: timeoutMs, windowsHide: !0 }, (err, stdout, stderr) => {
       let code = err && typeof err.code == "number" ? err.code : err ? 1 : 0;
@@ -19949,9 +20031,9 @@ function resolveGuidanceLauncher(input) {
       }
   }
   if (!isOrcaPlugin && !isManagedInstall && !isGlobalNpm) return no("owlgate is not a user-level install (plugin, managed install, or global npm)");
-  let git = resolveExecutable(filterTrustedPath(input.pathEnv, trustedRoots), "git", { trustedRoots });
-  if (!git) return no("No git executable found outside git repositories");
-  let path = [.../* @__PURE__ */ new Set([dirname11(git), "/usr/bin", "/bin"])].join(":");
+  let git2 = resolveExecutable(filterTrustedPath(input.pathEnv, trustedRoots), "git", { trustedRoots });
+  if (!git2) return no("No git executable found outside git repositories");
+  let path = [.../* @__PURE__ */ new Set([dirname11(git2), "/usr/bin", "/bin"])].join(":");
   return path.split(":").every(isPosixSafeLauncherPath) ? { ok: !0, launcher: { interp, entry, electron: input.electron, path } } : no("git path cannot be safely quoted");
 }
 var defaultLauncherInput = (homeDir, orcaUserDataDir, platform) => ({
@@ -20141,10 +20223,10 @@ async function listHooks(session, cwd) {
   return out;
 }
 async function grantCodexHookTrust(input) {
-  let canon = canonicalCodexHooksJsonPath(input.hooksJsonPath), expected = input.slots.map((s) => ({ key: `${canon}:${s.trustEvent}:${s.groupIdx}:${s.hookIdx}`, hash: hashCodexHookIdentity(s.identity) })), skipped = (reason) => ({ state: "skipped", reason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] }), classify = (lookup, isDisabled, isMatched) => {
+  let canon = canonicalCodexHooksJsonPath(input.hooksJsonPath), expected = input.slots.map((s) => ({ key: `${canon}:${s.trustEvent}:${s.groupIdx}:${s.hookIdx}`, hash: hashCodexHookIdentity(s.identity) })), skipped = (reason) => ({ state: "skipped", reason, confirmed: [], disabled: [], unresolved: [], persistedOnly: [] }), classify = (lookup2, isDisabled, isMatched) => {
     let matched = [], disabled = [], unresolved = [];
     for (let e of expected) {
-      let v = lookup.get(e.key);
+      let v = lookup2.get(e.key);
       isDisabled(v) ? disabled.push(e.key) : isMatched(v, e.hash) ? matched.push(e.key) : unresolved.push(e.key);
     }
     return { matched, disabled, unresolved };
@@ -20484,7 +20566,11 @@ function readRemindDbState(dbPath, query2) {
       } catch {
         return;
       }
-    }, str2 = (row, k) => row && row[k] != null ? String(row[k]) : null, guidanceSetting = str2(qRow("SELECT value FROM settings WHERE key = 'guidance'"), "value"), handle = query2.terminalHandle?.trim(), wRow = handle ? qRow("SELECT c.case_id, c.worktree_path, c.updated_at, r.started_at FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE r.terminal_handle = ? AND c.status = 'running' ORDER BY c.updated_at DESC LIMIT 1", handle) : void 0, activeWorkerRound = wRow && wRow.case_id != null && wRow.updated_at != null ? { caseId: String(wRow.case_id), worktreePath: str2(wRow, "worktree_path"), updatedAt: String(wRow.updated_at), startedAt: str2(wRow, "started_at") } : null, normWt = query2.worktreePath ? normalizeWorktreePath(query2.worktreePath) : null, latestRunningCaseUpdatedAt = normWt ? str2(qRow("SELECT updated_at FROM cases WHERE worktree_path = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1", normWt), "updated_at") : null, repo = query2.repo?.trim() || null, branch = query2.branch?.trim() || null, qScoped = (cols, filter) => {
+    }, str2 = (row, k) => row && row[k] != null ? String(row[k]) : null, guidanceSetting = str2(qRow("SELECT value FROM settings WHERE key = 'guidance'"), "value"), handle = query2.terminalHandle?.trim(), wRow = handle ? qRow("SELECT c.case_id, c.worktree_path, c.updated_at, r.started_at FROM rounds r JOIN cases c ON c.case_id = r.case_id WHERE r.terminal_handle = ? AND c.status = 'running' ORDER BY c.updated_at DESC LIMIT 1", handle) : void 0, activeWorkerRound = wRow && wRow.case_id != null && wRow.updated_at != null ? { caseId: String(wRow.case_id), worktreePath: str2(wRow, "worktree_path"), updatedAt: String(wRow.updated_at), startedAt: str2(wRow, "started_at") } : null, normWt = query2.worktreePath ? normalizeWorktreePath(query2.worktreePath) : null, latestRunningCaseUpdatedAt = normWt ? str2(qRow("SELECT updated_at FROM cases WHERE worktree_path = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1", normWt), "updated_at") : null, repo = query2.repo?.trim() || null, branch = query2.branch?.trim() || null, runningReviewUpdatedAt = repo && branch && normWt && query2.headSha ? str2(qRow(`SELECT MAX(c.updated_at) AS updated_at FROM cases c
+          JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+          WHERE c.role = 'reviewer' AND c.kind = 'review' AND c.status = 'running'
+            AND c.repo = ? AND c.branch = ? AND c.worktree_path = ?
+            AND r.head_sha = ? AND r.ended_at IS NULL`, repo, branch, normWt, query2.headSha), "updated_at") : null, qScoped = (cols, filter) => {
       let base = `SELECT ${cols} FROM cases WHERE ${filter}`, tail = "ORDER BY updated_at DESC LIMIT 1";
       return (repo && branch ? qRow(`${base} AND repo = ? AND branch = ? ${tail}`, repo, branch) : void 0) ?? (normWt ? qRow(`${base} AND worktree_path = ? ${tail}`, normWt) : void 0);
     }, planRow = qScoped("case_id", "role = 'oracle' AND kind = 'plan' AND status = 'approve'"), revRow = qScoped("last_reviewed_sha, status", "role = 'reviewer' AND kind = 'review' AND status IN ('pass', 'skipped')");
@@ -20492,6 +20578,7 @@ function readRemindDbState(dbPath, query2) {
       guidanceSetting,
       activeWorkerRound,
       latestRunningCaseUpdatedAt,
+      runningReviewUpdatedAt,
       approvedPlanCaseId: str2(planRow, "case_id"),
       latestReviewedSha: str2(revRow, "last_reviewed_sha"),
       latestReviewedStatus: str2(revRow, "status")
@@ -20721,13 +20808,58 @@ function matchGatedShellCommand(command) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { existsSync as existsSync22 } from "node:fs";
 
+// src/apps/shared/plan-evidence.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+import { createHash as createHash11 } from "node:crypto";
+import { readFileSync as readFileSync18 } from "node:fs";
+import { join as join24 } from "node:path";
+
+// src/kernel/oracle-roles.ts
+init_define_OWLGATE_EMBEDDED_ASSETS();
+var normalizePlanSectionHeading = (raw) => raw.trim().replace(/^#{1,6}\s+/, "").replace(/\s+#+$/, "").replace(/\s+/g, " ").toLowerCase();
+function isClosingMarkdownFence(trimmedLine, ch, minLen) {
+  let run = 0;
+  for (; run < trimmedLine.length && trimmedLine[run] === ch; ) run += 1;
+  return run >= minLen && trimmedLine.slice(run).trim().length === 0;
+}
+function parsePlanMarkdownSections(markdown, maxLevel = 6) {
+  let sections = [], stack = [], counts = /* @__PURE__ */ new Map(), fence = null, cur = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] }, flush = () => {
+    (cur.heading !== "(preamble)" || cur.lines.some((l) => l.trim())) && sections.push({ level: stack.at(-1)?.level ?? 0, heading: cur.heading, normalizedHeading: cur.norm, pathKey: cur.pathKey, body: cur.lines.join(`
+`).trim() });
+  };
+  for (let line of markdown.replace(/\r\n/g, `
+`).split(`
+`)) {
+    let trimmed = line.trimStart();
+    if (fence) {
+      isClosingMarkdownFence(trimmed, fence.char, fence.len) && (fence = null), cur.lines.push(line);
+      continue;
+    } else {
+      let open2 = /^(`{3,}|~{3,})/.exec(trimmed);
+      if (open2) {
+        fence = { char: open2[1].startsWith("~") ? "~" : "`", len: open2[1].length }, cur.lines.push(line);
+        continue;
+      }
+    }
+    let hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+    if (hm && hm[1].length <= maxLevel) {
+      flush();
+      let level = hm[1].length, heading = hm[2].trim(), norm = normalizePlanSectionHeading(heading);
+      for (; stack.length > 0 && stack[stack.length - 1].level >= level; ) stack.pop();
+      stack.push({ level, norm });
+      let basePath = stack.map((h) => h.norm).join(" > "), count2 = (counts.get(basePath) ?? 0) + 1;
+      counts.set(basePath, count2), cur = { heading, norm, pathKey: count2 > 1 ? `${basePath}#${count2}` : basePath, lines: [] };
+      continue;
+    }
+    cur.lines.push(line);
+  }
+  return flush(), sections;
+}
+
 // src/apps/shared/clean-sync.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/roles.ts
-init_define_OWLGATE_EMBEDDED_ASSETS();
-
-// src/kernel/oracle-roles.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/kernel/review-diff.ts
@@ -20776,11 +20908,11 @@ function isPureAdditiveDiff3Resolution(diff3Text, resolvedText) {
 
 // src/kernel/roles.ts
 var normPath = (p) => p ? normalizeRepoPath(p) : "", isBinarySection = (s) => /^(?:Binary files .+ differ|GIT binary patch)\r?$/m.test(s), rawBlobKey = (e) => `${e.oldMode}|${e.newMode}|${e.oldBlob}|${e.newBlob}|${e.status}`, rawMetaKey = (e) => `${e.oldMode}|${e.newMode}|${e.status}`;
-function normalizeSourceDiffSections(rawDiff, extraGeneratedPaths, glob) {
+function normalizeSourceDiffSections(rawDiff, extraGeneratedPaths, glob2) {
   let out = /* @__PURE__ */ new Map();
   for (let section of splitUnifiedDiffSections(rawDiff)) {
     let p = normPath(extractUnifiedDiffPath(section));
-    if (!p || isGeneratedArtifactPath(p, extraGeneratedPaths, glob)) continue;
+    if (!p || isGeneratedArtifactPath(p, extraGeneratedPaths, glob2)) continue;
     let kept = [];
     for (let line of section.split(`
 `)) {
@@ -20792,11 +20924,11 @@ function normalizeSourceDiffSections(rawDiff, extraGeneratedPaths, glob) {
   }
   return out;
 }
-function partitionRawEntries(entries, extraGeneratedPaths, glob) {
+function partitionRawEntries(entries, extraGeneratedPaths, glob2) {
   let source = /* @__PURE__ */ new Map(), gen = /* @__PURE__ */ new Map();
   for (let e of entries) {
     let p = normPath(e.path);
-    (isGeneratedArtifactPath(p, extraGeneratedPaths, glob) ? gen : source).set(p, e);
+    (isGeneratedArtifactPath(p, extraGeneratedPaths, glob2) ? gen : source).set(p, e);
   }
   return { source, gen };
 }
@@ -21012,6 +21144,97 @@ function findCleanSyncPassedCase(input) {
   }
 }
 
+// src/apps/shared/plan-evidence.ts
+var glob = new PicomatchGlobMatcher(), PLAN_RECOVERY = "Run owlgate oracle plan <file> in the implementing worktree. Include its OwlGate-Plan trailer on each covered commit, then run owlgate review.", OWNER_REQUIRED = "A project scope or plan policy change needs owner review.", PLAN_UNAVAILABLE = "Cannot verify the default-branch plan policy. Check the local default branch, fetched refs and repository policy.";
+function git(root, ...args) {
+  return runGitRaw(root, ["--no-optional-locks", "--no-replace-objects", ...args], void 0, void 0, !0);
+}
+function authority(root) {
+  let prefix = "refs/remotes/origin/", lines = git(
+    root,
+    "for-each-ref",
+    "--format=%(refname)%09%(symref)%09%(objectname)",
+    "refs/remotes/origin",
+    "refs/heads/main",
+    "refs/heads/master"
+  ), local = [], remote = [], hasTrackingRefs = !1;
+  for (let line of lines.trimEnd().split(`
+`)) {
+    let [name, target, oid] = line.split("	");
+    if (!(!name || !oid)) {
+      if (name.startsWith(prefix) && (hasTrackingRefs = !0), name === prefix + "HEAD" && target?.startsWith(prefix)) return oid;
+      !target && (name === prefix + "main" || name === prefix + "master") && remote.push(oid), (name === "refs/heads/main" || name === "refs/heads/master") && local.push(oid);
+    }
+  }
+  if (remote.length === 1) return remote[0];
+  if (!(hasTrackingRefs || git(root, "remote").split(/\r?\n/).includes("origin")) && local.length === 1) return local[0];
+  if ([...remote, ...local].some((ref) => patternsAt(root, ref).length > 0)) throw new Error(PLAN_UNAVAILABLE);
+}
+function file(root, ref, path) {
+  let row = git(root, "ls-tree", ref, "--", path);
+  if (!row) return;
+  let blob = /^100(?:644|755) blob ([a-f0-9]+)\t/.exec(row);
+  if (!blob) throw new Error(PLAN_UNAVAILABLE);
+  return git(root, "cat-file", "blob", blob[1]);
+}
+function patternsAt(root, ref) {
+  let raw = file(root, ref, POLICY_REL_PATH);
+  if (raw === void 0) return [];
+  let result = parseOverlayRaw(raw, POLICY_REL_PATH, "repo");
+  if (!result.ok) throw new Error(PLAN_UNAVAILABLE);
+  return result.overlay.oracle?.require_plan_for ?? [];
+}
+function scopeAt(root, ref) {
+  return parsePlanMarkdownSections(file(root, ref, "AGENTS.md") ?? "", 2).filter((s) => s.level === 2 && s.normalizedHeading === "project scope").map((s) => s.body).join(`
+`);
+}
+function trustedPlanRules(root, headSha = "HEAD") {
+  let policySha = authority(root);
+  if (!policySha) {
+    if (patternsAt(root, headSha).length || headSha !== "HEAD" && patternsAt(root, "HEAD").length) throw new Error(PLAN_UNAVAILABLE);
+    return null;
+  }
+  let patterns = patternsAt(root, policySha);
+  return patterns.length ? { policySha, patterns } : null;
+}
+function inspectPlanGate(root, headSha) {
+  try {
+    let rules = trustedPlanRules(root, headSha);
+    if (!rules) return { kind: "off" };
+    let { policySha, patterns } = rules, baseSha = git(root, "merge-base", policySha, headSha).trim(), paths = git(root, "diff", "--no-renames", "--name-only", "-z", baseSha, headSha).split("\0").filter(Boolean);
+    if (paths.includes(POLICY_REL_PATH)) {
+      let next = patternsAt(root, headSha);
+      if (patterns.some((p) => !next.includes(p))) return { kind: "owner" };
+    }
+    let scope = scopeAt(root, policySha), linked = /^\[[^\]\n]+\]\(([^\n]*)\)$/.exec(scope)?.[1]?.replace(/^\.\//, "");
+    return linked && paths.includes(linked) || paths.includes("AGENTS.md") && scopeAt(root, headSha) !== scopeAt(root, baseSha) ? { kind: "owner" } : needsPlan(paths, patterns, glob) ? { kind: "required", policySha, baseSha, headSha, patterns } : { kind: "clear" };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+function lookup(input, db, gate, id) {
+  if (!/^plan-[0-9a-f]{8}$/.test(id)) return null;
+  let c = db.getCase(id);
+  if (!c || c.kind !== "plan" || c.role !== "oracle" || c.status !== "approve" || c.repo !== input.repo || !c.planPath || !c.planHash || c.worktreePath !== normalizeWorktreePath(input.repoRoot) || c.branch !== input.branch && !isRenamedWorktreeLineage(input.repoRoot, c, gate.headSha)) return null;
+  let round = db.getRound(id, c.round), result = parseRoundResultJson(round?.result);
+  if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !round.endedAt || result?.plan_hash !== c.planHash || !(result.result === "APPROVE" || result.effective_result === "APPROVE" && result.soft_landed === !0)) return null;
+  let path = join24(input.stateDir, "cases", id, `round-${c.round}`, "plan-snapshot.md");
+  if (createHash11("sha256").update(readFileSync18(path)).digest("hex") !== c.planHash) return null;
+  let receipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
+  return { plan: c, receipt };
+}
+function hasPlanReceipt(input, db, gate, review) {
+  try {
+    if (review.kind !== "review" || review.role !== "reviewer" || review.repo !== input.repo || review.baseSha !== gate.baseSha || review.lastReviewedSha !== gate.headSha || review.worktreePath !== normalizeWorktreePath(input.repoRoot)) return !1;
+    let round = db.getRound(review.caseId, review.round), raw = parseRoundResultJson(round?.result)?.plan_evidence;
+    if (round?.headSha !== gate.headSha || !raw || typeof raw != "object" || !("caseId" in raw) || typeof raw.caseId != "string") return !1;
+    let proof = lookup(input, db, gate, raw.caseId);
+    return !!proof && review.planHash === proof.receipt.planHash && samePlanReceipt(raw, proof.receipt);
+  } catch {
+    return !1;
+  }
+}
+
 // src/apps/shared/review-gate.ts
 var EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904", EMPTY_L2 = { version: 1, path_globs: [], command_patterns: [], change_types: [] }, denyMsg = (headSha) => `owlgate: HEAD ${headSha.slice(0, 7)} has not passed Reviewer yet. Run \`owlgate review\`, or skip with \`owlgate review --skip --reason "<reason>"\`.`, isGitTimeoutError = (err) => typeof err == "object" && err !== null && (err.code === "ETIMEDOUT" || err.killed === !0 && err.signal === "SIGTERM"), hasDeniedRetiredPolicyKeyIssue = (issues) => issues.some((i) => i.keyword === "additionalProperties" && (i.path === "/" && i.message.includes('"enforce"') || i.path === "/review" && i.message.includes('"reviewer_family"')));
 function buildGlobalNotice(p) {
@@ -21072,9 +21295,13 @@ function loadL2RulesForGate(repoRoot, headSha, useTarget) {
   }
 }
 function evaluateLocalReviewGate(input) {
-  let t0 = performance.now(), elapsed = () => Math.round((performance.now() - t0) * 100) / 100, store = null;
+  let t0 = performance.now(), elapsed = () => Math.round((performance.now() - t0) * 100) / 100, store = null, planRequired = !1;
   try {
-    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync22(dbPath) ? null : store = new SqliteV1Store(dbPath)), policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
+    let repoRoot = resolveRepoRoot(input.repoRoot), headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot), useTarget = !!input.targetHeadSha, branch = input.targetBranch ?? resolveCurrentBranch(repoRoot), repo = parseRepoSlugFromUrl(resolveOriginUrl(repoRoot), resolvePrimaryRepoName(repoRoot)), dbPath = input.v1DbPath ?? defaultV1DbPath(), openStore = () => store ?? (dbPath !== ":memory:" && !existsSync22(dbPath) ? null : store = new SqliteV1Store(dbPath)), planGate = inspectPlanGate(repoRoot, headSha);
+    if (planGate.kind === "unknown") return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
+    if (planGate.kind === "owner") return { decision: "deny", reason: "plan_owner", headSha, denyMessage: OWNER_REQUIRED, elapsedMs: elapsed() };
+    planRequired = planGate.kind === "required";
+    let policyOpts = input.env ? { env: input.env } : void 0, hookPol, forcedDelegationConflictRelaxed = !1, delegationConflictNotice = null, failedPolicy = (() => {
       if (useTarget) {
         let refPol = resolvePolicyForRef(repoRoot, headSha, policyOpts);
         return refPol.ok ? (hookPol = refPol.hook, null) : {
@@ -21095,7 +21322,7 @@ function evaluateLocalReviewGate(input) {
       } : (hookPol = res, null);
     })();
     if (failedPolicy) {
-      if (hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues))
+      if (planRequired || hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues))
         return {
           decision: "deny",
           reason: "policy_config_error",
@@ -21164,9 +21391,20 @@ ${globalNotice.notifyBody}` : timeoutBody,
             passed = p.skipped === !0 && p.policySkip !== !0;
           } catch {
           }
-        if (passed) return allow("head_reviewed");
+        if (planGate.kind === "required") {
+          let identity = { repoRoot, repo, branch, stateDir: resolveV1StateDir(input) };
+          if (latest.status === "pass" && hasPlanReceipt(identity, st0, planGate, latest)) return allow("head_reviewed");
+        } else if (passed) return allow("head_reviewed");
       }
     }
+    if (planGate.kind === "required")
+      return {
+        decision: "deny",
+        reason: "plan_required",
+        headSha,
+        elapsedMs: elapsed(),
+        denyMessage: `Missing a plan-backed review for ${headSha.slice(0, 7)}. Run owlgate review to verify existing evidence. ${PLAN_RECOVERY}`
+      };
     let baseSha = null, diffBaseTree = null, branchBaseDetails;
     if (input.targetBaseSha)
       try {
@@ -21209,9 +21447,9 @@ ${globalNotice.notifyBody}` : timeoutBody,
         if (isGitTimeoutError(err)) return denyDiffTimeout();
         throw err;
       }
-      let glob = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
+      let glob2 = lazyGlob = new PicomatchGlobMatcher(), { l2Rules, relaxed } = loadL2RulesForGate(repoRoot, headSha, useTarget);
       relaxed && (gateRelaxed = !0);
-      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob), trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null, basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null, trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
+      let risk = assessRisk({ changedPaths: changedFiles.map((f) => f.path) }, l2Rules, glob2), trustedBaseRef = baseSha && baseSha !== EMPTY_TREE_SHA ? baseSha : null, basePolicyLoaded = trustedBaseRef ? loadPolicyForRef(repoRoot, trustedBaseRef, policyOpts) : null, trustedGeneratedPaths = basePolicyLoaded?.ok ? resolveReviewConfig(basePolicyLoaded.policy).generated_paths : [];
       if (decide(effectivePolicy, {
         event: input.event,
         changedFiles,
@@ -21222,7 +21460,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
         available: [],
         reviewState: null,
         extraGeneratedPaths: trustedGeneratedPaths
-      }, glob).action === "skip" && (ensurePolicyDiff(), !gateRelaxed))
+      }, glob2).action === "skip" && (ensurePolicyDiff(), !gateRelaxed))
         return allow("policy_skip");
       let st1 = openStore();
       if (st1) {
@@ -21243,7 +21481,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
               throw err;
             }
             let bPd = resolvePolicyDiffForRange(repoRoot, carryBase.baseSha, headSha, void 0, policyOpts);
-            assessRisk({ changedPaths: bChanged.map((f) => f.path), ...bPd ? { policyDiff: bPd } : {} }, l2Rules, glob).tier === "L2" && (carryRiskTier = "L2");
+            assessRisk({ changedPaths: bChanged.map((f) => f.path), ...bPd ? { policyDiff: bPd } : {} }, l2Rules, glob2).tier === "L2" && (carryRiskTier = "L2");
           }
           let carry = findCleanSyncPassedCase({
             repoRoot,
@@ -21259,7 +21497,7 @@ ${globalNotice.notifyBody}` : timeoutBody,
             policy: effectivePolicy,
             event: input.event,
             extraGeneratedPaths: carryGeneratedPaths,
-            glob
+            glob: glob2
           });
           if (carry?.passedCase.lastReviewedSha) {
             let sha7 = carry.passedCase.lastReviewedSha.slice(0, 7), body = `owlgate: Branch source patch matches passed review ${carry.passedCase.caseId} (${sha7}), allowed through. If remote requires checks, run \`owlgate review\` after pushing to sync owlgate/review instantly.`, carryItem = { kind: "clean_sync_carry_forward", caseId: carry.passedCase.caseId, sha7 };
@@ -21277,7 +21515,7 @@ ${globalNotice.notifyBody}` : body,
     }
     return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), ...globalNotice ?? {}, elapsedMs: elapsed() };
   } catch {
-    return { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() };
+    return planRequired ? { decision: "deny", reason: "policy_config_error", denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() } : { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() };
   } finally {
     store?.close();
   }
@@ -21607,7 +21845,7 @@ function startOfPeriod(period, now) {
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { open, readdir, realpath, stat as stat2 } from "node:fs/promises";
 import { homedir as homedir12 } from "node:os";
-import { join as join24 } from "node:path";
+import { join as join25 } from "node:path";
 var MAX_BYTES = 32 * 1024 * 1024, MAX_FILES = 6, MAX_EVENTS = 180, MAX_LOOKUPS = 4096, MAX_DISCOVERY_MS = 3e3, unavailable = { events: [], reason: "unavailable" }, limit = { events: [], reason: "limit" }, uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i, object = (v) => v !== null && typeof v == "object" && !Array.isArray(v) ? v : {}, text = (v) => typeof v == "string" ? v : "", count = (v) => typeof v == "number" && Number.isSafeInteger(v) && v >= 0 ? v : void 0;
 function messageContent(item) {
   let content = item.content;
@@ -21672,7 +21910,7 @@ function parseSegment(contents, r, includeExcerpts) {
   return matched && events.length ? { reason: "partial", events, ...includeExcerpts ? { excerpts } : {} } : null;
 }
 async function candidates(home, r) {
-  let agy = r.agent === "antigravity", start = Date.parse(r.startedAt), root = agy ? join24(home, ".gemini", "antigravity-cli", "brain") : join24(home, ".codex", "sessions"), files = [], deadline = Date.now() + MAX_DISCOVERY_MS, lookups = 0;
+  let agy = r.agent === "antigravity", start = Date.parse(r.startedAt), root = agy ? join25(home, ".gemini", "antigravity-cli", "brain") : join25(home, ".codex", "sessions"), files = [], deadline = Date.now() + MAX_DISCOVERY_MS, lookups = 0;
   async function nearRound(path) {
     if (++lookups > MAX_LOOKUPS || Date.now() > deadline) throw new RangeError("lookup limit");
     let meta = await stat2(path);
@@ -21680,21 +21918,21 @@ async function candidates(home, r) {
   }
   if (await realpath(root) !== root) return [];
   if (agy) {
-    let log = (id) => join24(root, id, ".system_generated", "logs", "transcript_full.jsonl");
+    let log = (id) => join25(root, id, ".system_generated", "logs", "transcript_full.jsonl");
     if (r.sessionId) return uuid.test(r.sessionId) ? [log(r.sessionId)] : [];
     for (let dir of await readdir(root, { withFileTypes: !0 })) {
       if (!dir.isDirectory() || !uuid.test(dir.name)) continue;
-      let file = log(dir.name);
-      if (await realpath(file).catch(() => null) === file && await nearRound(file) && files.push(file), files.length > MAX_FILES) break;
+      let file2 = log(dir.name);
+      if (await realpath(file2).catch(() => null) === file2 && await nearRound(file2) && files.push(file2), files.length > MAX_FILES) break;
     }
   } else
     for (let offset of [0, -1, 1]) {
-      let day = new Date(start + offset * 864e5), folder = join24(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
+      let day = new Date(start + offset * 864e5), folder = join25(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0"));
       if (await realpath(folder).catch(() => null) === folder)
         for (let entry of await readdir(folder, { withFileTypes: !0 })) {
           if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-          let file = join24(folder, entry.name);
-          (r.sessionId ? entry.name.endsWith(r.sessionId + ".jsonl") : await nearRound(file)) && files.push(file);
+          let file2 = join25(folder, entry.name);
+          (r.sessionId ? entry.name.endsWith(r.sessionId + ".jsonl") : await nearRound(file2)) && files.push(file2);
         }
     }
   return files;
@@ -21708,18 +21946,18 @@ async function readReviewTrace(r, includeExcerpts, home = homedir12()) {
     let remaining = MAX_BYTES, found = null;
     for (let path of files) {
       if (await realpath(path) !== path || !(await stat2(path)).isFile()) return unavailable;
-      let file = await open(path, "r");
+      let file2 = await open(path, "r");
       try {
-        let s = await file.stat();
+        let s = await file2.stat();
         if (!s.isFile() || (remaining -= s.size) < 0) return limit;
-        let buffer = Buffer.alloc(s.size), { bytesRead } = await file.read(buffer, 0, s.size, 0);
+        let buffer = Buffer.alloc(s.size), { bytesRead } = await file2.read(buffer, 0, s.size, 0);
         if (bytesRead !== s.size) return unavailable;
         let result = parseSegment(buffer.toString("utf8"), r, includeExcerpts);
         if (!result) continue;
         if (found) return { reason: "ambiguous", events: [] };
         found = result;
       } finally {
-        await file.close();
+        await file2.close();
       }
     }
     return found ?? unavailable;
@@ -21735,10 +21973,10 @@ function eligible(r) {
   let verdict = result?.verdict;
   return { agent: r.agent, outcome: verdict === "PASS" || verdict === "BLOCK" ? verdict : null };
 }
-function readLedger(file, fn) {
-  if (!existsSync24(file)) return null;
+function readLedger(file2, fn) {
+  if (!existsSync24(file2)) return null;
   try {
-    let db = new SqliteV1Store(file, { readOnly: !0 });
+    let db = new SqliteV1Store(file2, { readOnly: !0 });
     try {
       return fn(db);
     } finally {
@@ -21748,8 +21986,8 @@ function readLedger(file, fn) {
     return null;
   }
 }
-function listDiagnosticRounds(file, now) {
-  return readLedger(file, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, repo, role }) => {
+function listDiagnosticRounds(file2, now) {
+  return readLedger(file2, (db) => db.reportActivity(new Date(startOfPeriod("week", now)).toISOString()).flatMap(({ round: r, worktreePath, repo, role }) => {
     let evidence = role === "reviewer" && eligible(r);
     return evidence ? [{
       caseId: r.caseId,
@@ -21764,11 +22002,11 @@ function listDiagnosticRounds(file, now) {
   }));
 }
 function registerReviewDiagnostics(ctx) {
-  let file = ctx.deps.v1DbPath ?? defaultV1DbPath();
-  ctx.on("reviewDiagnostics.list", async (req) => req?.hostId === "local" && ctx.state.activeHostId === "local" ? listDiagnosticRounds(file, ctx.nowFn()) : null), ctx.on("reviewDiagnostics.trace", async (req) => {
+  let file2 = ctx.deps.v1DbPath ?? defaultV1DbPath();
+  ctx.on("reviewDiagnostics.list", async (req) => req?.hostId === "local" && ctx.state.activeHostId === "local" ? listDiagnosticRounds(file2, ctx.nowFn()) : null), ctx.on("reviewDiagnostics.trace", async (req) => {
     let unavailable2 = { events: [], reason: "unavailable" };
     if (req?.hostId !== "local" || ctx.state.activeHostId !== "local") return unavailable2;
-    let record = readLedger(file, (db) => {
+    let record = readLedger(file2, (db) => {
       let c = db.getCase(req.caseId), r = db.getRound(req.caseId, req.round);
       return c?.role === "reviewer" && c.worktreePath === req.path && r && r.startedAt === req.startedAt && Date.parse(r.startedAt) >= startOfPeriod("week", ctx.nowFn()) && eligible(r) ? r : null;
     });
@@ -21779,7 +22017,7 @@ function registerReviewDiagnostics(ctx) {
 // src/apps/plugin/worker/handlers-ops.ts
 import { mkdirSync as mkdirSync8, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir13 } from "node:os";
-import { join as join25 } from "node:path";
+import { join as join26 } from "node:path";
 function createQuotaFetcher(ctx) {
   return async (targetHost, force, cachedOnly = !1) => {
     let cached = ctx.quotaCacheByHost.get(targetHost);
@@ -22018,9 +22256,9 @@ function registerOpsHandlers(ctx) {
   }), ctx.on("diagnostics.export", async (req) => {
     await ctx.storage.ensureDiagHydrated();
     try {
-      let targetHost = ctx.resolveTargetHost(req?.hostId), content = typeof req?.text == "string" && req.text.trim() ? redactSecrets(req.text) : ctx.storage.buildHostDiagReport(targetHost).reportText, logsDir = ctx.deps.exportLogsDir ?? join25(homedir13(), ".local", "state", "owlgate", "logs");
+      let targetHost = ctx.resolveTargetHost(req?.hostId), content = typeof req?.text == "string" && req.text.trim() ? redactSecrets(req.text) : ctx.storage.buildHostDiagReport(targetHost).reportText, logsDir = ctx.deps.exportLogsDir ?? join26(homedir13(), ".local", "state", "owlgate", "logs");
       mkdirSync8(logsDir, { recursive: !0 });
-      let filePath = join25(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
+      let filePath = join26(logsDir, `owlgate-diag-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19)}.log`);
       return writeFileSync6(filePath, content, "utf8"), ctx.storage.logDiag({ level: "info", event: "diagnostics.export", hostId: targetHost, detail: `exported to ${filePath}` }), { ok: !0, path: filePath };
     } catch (err) {
       return { ok: !1, error: errText(err) };
