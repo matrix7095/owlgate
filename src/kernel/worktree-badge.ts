@@ -21,6 +21,7 @@ export interface WorktreeBadgeLease {
   readonly originalDisplayNameMode: "auto" | "fixed";
   readonly decoratedDisplayName: string;
   readonly appliedPrefix?: string;
+  readonly fallbackAppliedPrefixes?: readonly string[];
   readonly markedUnread: boolean;
   readonly validWhileCaseStatus?: CaseStatus | (string & {});
   readonly validWhileCaseUpdatedAt?: string;
@@ -105,6 +106,9 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
       return null;
     }
     const appliedPrefix = str("appliedPrefix");
+    const fallbackAppliedPrefixes = Array.isArray(o["fallbackAppliedPrefixes"])
+      ? [...new Set(o["fallbackAppliedPrefixes"].filter((v): v is string => typeof v === "string" && v.length > 0))]
+      : [];
     const validWhileCaseStatus = str("validWhileCaseStatus");
     const validWhileCaseUpdatedAt = str("validWhileCaseUpdatedAt");
     return {
@@ -117,6 +121,7 @@ export function parseWorktreeBadgeLease(raw: string | null | undefined): Worktre
       originalDisplayNameMode,
       decoratedDisplayName,
       ...(appliedPrefix ? { appliedPrefix } : {}),
+      ...(fallbackAppliedPrefixes.length > 0 ? { fallbackAppliedPrefixes } : {}),
       markedUnread: o["markedUnread"] === true,
       ...(validWhileCaseStatus ? { validWhileCaseStatus } : {}),
       ...(validWhileCaseUpdatedAt ? { validWhileCaseUpdatedAt } : {}),
@@ -181,6 +186,23 @@ export function resolveOwnedLeasePrefix(lease: WorktreeBadgeLease): string | nul
   return match?.[0] ?? null;
 }
 
+export function resolveOwnedLeasePrefixes(lease: WorktreeBadgeLease): readonly string[] {
+  const primary = resolveOwnedLeasePrefix(lease);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (primary) {
+    seen.add(primary);
+    out.push(primary);
+  }
+  for (const prefix of lease.fallbackAppliedPrefixes ?? []) {
+    if (prefix && !seen.has(prefix)) {
+      seen.add(prefix);
+      out.push(prefix);
+    }
+  }
+  return out;
+}
+
 export function extractUserBaselineFromCurrent(
   currentDisplayName: string,
   currentMode: "auto" | "fixed",
@@ -198,11 +220,21 @@ export function extractUserBaselineFromCurrent(
       originalDisplayNameMode: existingLease.originalDisplayNameMode,
     };
   }
-  const ownedPrefix = resolveOwnedLeasePrefix(existingLease);
-  const stripped = ownedPrefix && currentDisplayName.startsWith(ownedPrefix)
-    ? currentDisplayName.slice(ownedPrefix.length)
-    : currentDisplayName;
-  return { originalDisplayName: stripped, originalDisplayNameMode: "fixed" };
+  if (currentDisplayName === existingLease.originalDisplayName) {
+    return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "fixed" };
+  }
+  for (const ownedPrefix of resolveOwnedLeasePrefixes(existingLease)) {
+    if (currentDisplayName === `${ownedPrefix}${existingLease.originalDisplayName}`) {
+      return {
+        originalDisplayName: existingLease.originalDisplayName,
+        originalDisplayNameMode: existingLease.originalDisplayNameMode,
+      };
+    }
+    if (currentDisplayName.startsWith(ownedPrefix)) {
+      return { originalDisplayName: currentDisplayName.slice(ownedPrefix.length), originalDisplayNameMode: "fixed" };
+    }
+  }
+  return { originalDisplayName: currentDisplayName, originalDisplayNameMode: "fixed" };
 }
 
 export function computeRestoredWorktreeDisplay(
@@ -213,9 +245,17 @@ export function computeRestoredWorktreeDisplay(
     if (lease.originalDisplayNameMode === "auto") return { action: "restore_auto", displayName: "" };
     return { action: "restore_fixed", displayName: lease.originalDisplayName };
   }
-  const ownedPrefix = resolveOwnedLeasePrefix(lease);
-  if (ownedPrefix && currentDisplayName.startsWith(ownedPrefix)) {
-    return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
+  if (currentDisplayName === lease.originalDisplayName) {
+    return { action: "noop" };
+  }
+  for (const ownedPrefix of resolveOwnedLeasePrefixes(lease)) {
+    if (currentDisplayName === `${ownedPrefix}${lease.originalDisplayName}`) {
+      if (lease.originalDisplayNameMode === "auto") return { action: "restore_auto", displayName: "" };
+      return { action: "restore_fixed", displayName: lease.originalDisplayName };
+    }
+    if (currentDisplayName.startsWith(ownedPrefix)) {
+      return { action: "restore_fixed", displayName: currentDisplayName.slice(ownedPrefix.length) };
+    }
   }
   return { action: "noop" };
 }

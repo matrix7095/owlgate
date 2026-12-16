@@ -274,7 +274,7 @@ export class OrcaCliPort implements OrcaPort {
       const path = typeof raw["path"] === "string" ? raw["path"].trim() : "";
       const displayName = typeof raw["displayName"] === "string" ? raw["displayName"] : "";
       const rawMode = raw["displayNameMode"];
-      const displayNameMode: "auto" | "fixed" = rawMode === "auto" ? "auto" : "fixed";
+      const displayNameMode: "auto" | "fixed" = rawMode === "auto" || rawMode === "automatic" ? "auto" : "fixed";
       if (!id && !path) return null;
       return {
         id: id || `path:${path}`,
@@ -292,7 +292,7 @@ export class OrcaCliPort implements OrcaPort {
     if (req.unread === true) args.push("--unread");
     else if (req.unread === false) args.push("--read");
     args.push("--json");
-    const res = await this.run(args, { ...(req.cwd ? { cwd: req.cwd } : {}), timeoutMs: 5_000 });
+    const res = await this.run(args, { ...(req.cwd ? { cwd: req.cwd } : {}), timeoutMs: 10_000 });
     if (res.exitCode !== 0) return false;
     try { return Boolean((JSON.parse(res.stdout.trim()) as OrcaJsonEnvelope<unknown>).ok); } catch { return res.exitCode === 0; }
   }
