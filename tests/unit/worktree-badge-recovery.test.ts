@@ -449,7 +449,7 @@ describe("worktree badge recovery on uncertain Orca display updates", () => {
     expect(computeRestoredWorktreeDisplay("feature/pin", autoLease)).toEqual({ action: "noop" });
   });
 
-  it("maps Orca CLI displayNameMode 'automatic' to 'auto' and 'fixed' to 'fixed' from real worktree show payloads", async () => {
+  it.skipIf(process.platform === "win32")("maps Orca CLI displayNameMode 'automatic' to 'auto' and 'fixed' to 'fixed' from real worktree show payloads", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "owlgate-orca-mode-"));
     const fakeOrca = join(tmpDir, "fake-orca.mjs");
     try {
