@@ -2,7 +2,8 @@ import { existsSync } from "node:fs";
 import { normalizeWorktreePath } from "../../adapters/fs/path.js";
 import {
   computeRestoredWorktreeDisplay, extractUserBaselineFromCurrent, formatDecoratedWorktreeDisplay,
-  parseWorktreeBadgeConfig, parseWorktreeBadgeLease, WORKTREE_BADGE_LEASE_PREFIX, WORKTREE_BADGE_SETTING_KEY,
+  parseWorktreeBadgeConfig, parseWorktreeBadgeLease, resolveOwnedLeasePrefixes,
+  WORKTREE_BADGE_LEASE_PREFIX, WORKTREE_BADGE_SETTING_KEY,
   type WorktreeBadgeConfig, type WorktreeBadgeLease, type WorktreeBadgeStage, type WorktreeBadgeStyle,
 } from "../../kernel/worktree-badge.js";
 import type { OrcaPort, OrcaWorktreeDisplayInfo } from "../../ports/orca.js";
@@ -150,20 +151,67 @@ function deleteLeaseIfUnchanged(store: StorePort, key: string, expectedRaw: stri
   return true;
 }
 
+function stripFallbackAppliedPrefixes(lease: WorktreeBadgeLease): WorktreeBadgeLease {
+  if (!lease.fallbackAppliedPrefixes?.length) return lease;
+  const { fallbackAppliedPrefixes: _dropped, ...clean } = lease;
+  return clean;
+}
+
+function buildPreApplyLease(
+  nextLease: WorktreeBadgeLease,
+  prevLease: WorktreeBadgeLease | null,
+): WorktreeBadgeLease {
+  if (!prevLease) return nextLease;
+  const fallbacks = resolveOwnedLeasePrefixes(prevLease).filter((prefix) => prefix !== nextLease.appliedPrefix);
+  if (fallbacks.length === 0) return nextLease;
+  return { ...nextLease, fallbackAppliedPrefixes: fallbacks };
+}
+
 async function persistLeaseAndApply(
   store: StorePort,
   key: string,
-  nextRaw: string,
-  rollbackRaw: string | null,
-  apply: () => Promise<boolean>,
+  opts: {
+    readonly nextLease: WorktreeBadgeLease;
+    readonly prevLease: WorktreeBadgeLease | null;
+    readonly rollbackRaw: string | null;
+    readonly beforeInfo: OrcaWorktreeDisplayInfo;
+    readonly apply: () => Promise<boolean>;
+    readonly verifyCurrent: () => Promise<OrcaWorktreeDisplayInfo | null>;
+  },
 ): Promise<boolean> {
-  store.setSetting(key, nextRaw);
-  const ok = await apply().catch(() => false);
-  if (!ok && isLeaseUnchanged(store, key, nextRaw)) {
-    if (rollbackRaw !== null) store.setSetting(key, rollbackRaw);
+  const cleanLease = stripFallbackAppliedPrefixes(opts.nextLease);
+  const preApplyLease = buildPreApplyLease(cleanLease, opts.prevLease);
+  const preApplyRaw = JSON.stringify(preApplyLease);
+  const cleanRaw = preApplyLease === cleanLease ? preApplyRaw : JSON.stringify(cleanLease);
+  store.setSetting(key, preApplyRaw);
+  const ok = await opts.apply().catch(() => false);
+  if (ok) {
+    if (cleanRaw !== preApplyRaw && isLeaseUnchanged(store, key, preApplyRaw)) {
+      store.setSetting(key, cleanRaw);
+    }
+    return true;
+  }
+  if (!isLeaseUnchanged(store, key, preApplyRaw)) return false;
+
+  const currentInfo = await opts.verifyCurrent().catch(() => null);
+  if (!currentInfo || !isLeaseUnchanged(store, key, preApplyRaw)) return false;
+
+  const targetDisplay = opts.nextLease.decoratedDisplayName;
+  const targetUnreadApplied = !opts.nextLease.markedUnread || currentInfo.isUnread === true;
+  const landed = currentInfo.displayName === targetDisplay
+    && (opts.beforeInfo.displayName !== targetDisplay || targetUnreadApplied);
+  if (landed) {
+    if (cleanRaw !== preApplyRaw) store.setSetting(key, cleanRaw);
+    return true;
+  }
+
+  const unchanged = currentInfo.displayName === opts.beforeInfo.displayName
+    && (!opts.nextLease.markedUnread || currentInfo.isUnread === opts.beforeInfo.isUnread);
+  if (unchanged) {
+    if (opts.rollbackRaw !== null) store.setSetting(key, opts.rollbackRaw);
     else store.deleteSetting(key);
   }
-  return ok;
+  return false;
 }
 
 export interface ReconcileWorktreeBadgesOptions {
@@ -256,24 +304,43 @@ export async function refreshActiveWorktreeBadgesForStyle(
       lease.round,
     );
     if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
+      const leaseNeedsReconcile = Boolean(lease.fallbackAppliedPrefixes?.length)
+        || lease.decoratedDisplayName !== decoratedDisplayName
+        || lease.appliedPrefix !== appliedPrefix;
+      if (leaseNeedsReconcile && isLeaseUnchanged(store, key, raw)) {
+        const reconciledLease: WorktreeBadgeLease = {
+          ...stripFallbackAppliedPrefixes(lease),
+          decoratedDisplayName,
+          appliedPrefix,
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+        store.setSetting(key, JSON.stringify(reconciledLease));
+      }
       continue;
     }
     if (!isLeaseUnchanged(store, key, raw)) continue;
     const nextLease: WorktreeBadgeLease = {
-      ...lease,
+      ...stripFallbackAppliedPrefixes(lease),
       originalDisplayName: baseline.originalDisplayName,
       originalDisplayNameMode: baseline.originalDisplayNameMode,
       decoratedDisplayName,
       appliedPrefix,
       updatedAt: new Date(nowMs).toISOString(),
     };
-    const ok = await persistLeaseAndApply(store, key, JSON.stringify(nextLease), raw, () =>
-      orca.setWorktreeDisplay!({
-        worktree: toStableWorktreeSelector(info.id, lease.worktreePath),
-        displayName: decoratedDisplayName,
-        cwd: lease.worktreePath,
-      }),
-    );
+    const targetSelector = toStableWorktreeSelector(info.id, lease.worktreePath);
+    const ok = await persistLeaseAndApply(store, key, {
+      nextLease,
+      prevLease: lease,
+      rollbackRaw: raw,
+      beforeInfo: info,
+      apply: () =>
+        orca.setWorktreeDisplay!({
+          worktree: targetSelector,
+          displayName: decoratedDisplayName,
+          cwd: lease.worktreePath,
+        }),
+      verifyCurrent: () => orca.getWorktreeInfo!(targetSelector, lease.worktreePath),
+    });
     if (ok) updated += 1;
   }
   return updated;
@@ -339,14 +406,21 @@ export async function acquireWorktreeBadge(
     expiresAt: new Date(nowMs + ttlMs).toISOString(),
   };
 
-  return persistLeaseAndApply(store, key, JSON.stringify(nextLease), prevRaw || null, () =>
-    orca.setWorktreeDisplay!({
-      worktree: toStableWorktreeSelector(info.id, input.worktreePath),
-      displayName: decoratedDisplayName,
-      ...(input.stage === "human" ? { unread: true } : {}),
-      cwd: input.repoRoot,
-    }),
-  );
+  const targetSelector = toStableWorktreeSelector(info.id, input.worktreePath);
+  return persistLeaseAndApply(store, key, {
+    nextLease,
+    prevLease: existingLease,
+    rollbackRaw: prevRaw || null,
+    beforeInfo: info,
+    apply: () =>
+      orca.setWorktreeDisplay!({
+        worktree: targetSelector,
+        displayName: decoratedDisplayName,
+        ...(input.stage === "human" ? { unread: true } : {}),
+        cwd: input.repoRoot,
+      }),
+    verifyCurrent: () => orca.getWorktreeInfo!(targetSelector, input.repoRoot),
+  });
 }
 
 export async function settleWorktreeBadge(
