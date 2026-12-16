@@ -39,6 +39,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "require_plan_for": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "^(?![!/]|[A-Za-z]:|.*(?:^|/)\\.{1,2}(?:/|$)|.*//)(?!.*[\\\\\\s]$)[^\\\\\\u0000-\\u001f]+$"}},
         "plan_max_rounds": { "type": "integer", "minimum": 1 }
       }
     },

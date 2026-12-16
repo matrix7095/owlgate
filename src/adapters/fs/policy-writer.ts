@@ -180,6 +180,7 @@ function prepareValidatedLayer(input: BaseWriteInput, targetPath: string, nextOb
   }
   const qw = checked.value.delegation?.quiet_window;
   if (qw && !isValidIanaTimezone(qw.timezone)) return fail("INVALID_POLICY_VALUE", `Invalid IANA timezone "${qw.timezone}" in ${targetPath}.`);
+  if (input.scope === "global" && checked.value.oracle?.require_plan_for) return fail("INVALID_POLICY_VALUE", "oracle.require_plan_for is a repository-only rule.");
   if (input.scope === "global" && checked.value.rules !== undefined && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules })) {
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
   }

@@ -38,6 +38,20 @@ Fresh plan, decision and review dispatches use local `origin/HEAD` or, when miss
 
 A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the optional context out. The scope is evidence for the model. It neither grants delegation nor enforces a new gate. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
 
+## Required plan evidence
+
+This optional repository rule applies after the policy reaches the default branch and the author fetches it. Enable only after all clients support [ADR-0017](../adr/0017-plan-evidence.md). Example repository overlay:
+
+~~~yaml
+version: 1
+oracle:
+  require_plan_for: ["src/kernel/**", "contracts/schemas/**"]
+~~~
+
+Use positive repository-relative globs. Run `owlgate policy test --explain` to preview paths. In the implementing worktree run `owlgate oracle plan <file> --json` before editing. On approval, append the exact `data.commitTrailer` line, such as `OwlGate-Plan: plan-12345678`, after a blank line in every covered commit, including merge resolutions. Keep one plan per delivery. A clean merge from main needs no trailer.
+
+Review the full default-branch range. Run `owlgate why HEAD` to inspect the recorded evidence. If a commit lacks attribution, keep the work and prepare a correctly attributed delivery from an approved baseline. Never silently rewrite shared history or claim retroactive review preceded the edits. Changing scope or weakening the rule requires the owner. Missing evidence cannot be fixed with a skip reason. After push, rerun review on the unchanged commit to sync a missing status and check the platform before merge.
+
 ## 1. Plan review before coding
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.

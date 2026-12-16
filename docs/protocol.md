@@ -16,6 +16,12 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 
 `doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing or incomplete GitHub requirement or an unverified publisher restriction sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
 
+### Plan evidence
+
+An approved `oracle plan` includes `data.commitTrailer`. For paths selected by the repository-only `oracle.require_plan_for`, a review records `plan_evidence` in its round result. `review` and `why` expose `planEvidence` with `caseId`, `planHash`, `planHead`, `policySha`, `baseSha` and `headSha`. Policy previews show configured patterns and whether the preview paths match. The committed default branch determines enforcement.
+
+A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). A rejected push exits 1. See [the implementation decision](adr/0017-plan-evidence.md).
+
 ## Unified CLI Exit Codes
 
 | Exit Code | Meaning |

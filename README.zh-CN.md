@@ -76,6 +76,8 @@ owlgate why HEAD
 
 可以让 [OwlGate Skill](./skills/owlgate/SKILL.md) 查看、起草、更新或核对根目录 `AGENTS.md` 中可选的 `## Project Scope` 章节。负责人决定是否改变项目职责。新派发的方案审核、托管决策和代码审查可以参考本地保存的远端默认分支中的定位。参见[定位来源与限制](./docs/guide/agent-workflow.zh-CN.md#项目定位)。
 
+项目可以[指定必须有方案的路径](./docs/guide/agent-workflow.zh-CN.md#需要方案的路径)。先升级所有客户端，再启用这条可选规则。编程助手负责在相关提交中注明方案编号。
+
 ## 方案审核
 
 动手前，把目标、限制和验证方法交给 Oracle。[示例方案](./skills/owlgate/examples/plan.md)里有个容易漏掉的情况。切换主机后，上一台主机的请求才返回，怎样防止它覆盖当前面板？

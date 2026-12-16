@@ -1,3 +1,4 @@
+import { trustedPlanRules, PLAN_UNAVAILABLE } from "../../shared/plan-evidence.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -163,7 +164,11 @@ export function handleRemind(
       const source = stdin.source ?? "startup";
       if (source === "startup" && isRunningCaseFresh(dbState?.latestRunningCaseUpdatedAt, nowMs, STARTUP_SUPPRESSION_WINDOW_MS)) return empty("running_case_startup_window");
       if (source === "compact") writeDebounceAtomic(debPath, { planReminded: {}, reviewReminded: {}, updatedAt: nowMs }, nowMs);
-      return emit(buildSessionStartPrimerText(), { kind: "primer", source });
+      let note = "";
+      try {
+        if (trustedPlanRules(repoRoot)) note = "\n- This project requires plan evidence on selected paths. Check `owlgate policy test --explain` and include the approved OwlGate-Plan trailer on each covered commit.";
+      } catch { note = "\n- " + PLAN_UNAVAILABLE; }
+      return emit(buildSessionStartPrimerText() + note, { kind: "primer", source });
     }
 
     const debounce = readDebounceState(debPath), dirtyPaths = collectDirtyPaths(repoRoot);

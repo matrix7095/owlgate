@@ -1,3 +1,4 @@
+import { needsPlan } from "./plan-evidence.js";
 import type { OwlGatePolicy, PolicyRule, RoleCandidate, RuleCondition } from "../contracts/index.js";
 import type { OrcaEffort } from "../ports/orca.js";
 import { assertNever } from "./assert-never.js";
@@ -23,6 +24,7 @@ export interface ReviewSessionState {
 }
 export interface PolicyInput {
   readonly event: PolicyEvent; readonly changedFiles: readonly ChangedFileStat[]; readonly risk: RiskTier;
+  readonly planRequired?: boolean;
   readonly riskAssessment?: RiskAssessment;
   readonly authorAgent: string | null; readonly authorFamily: string | null;
   readonly available: readonly AvailableModel[]; readonly reviewState: ReviewSessionState | null;
@@ -318,10 +320,11 @@ export function decide(policy: OwlGatePolicy, input: PolicyInput, glob: GlobMatc
   const warningSuffix = riskWarnings.length > 0 ? `; High-risk review warning: ${formatRiskMatchesCompact(riskWarnings)}` : "";
   const extraGen = input.extraGeneratedPaths ?? policy.review?.generated_paths;
   const rawLines = totalLinesChanged(input.changedFiles), nonGenLines = sourceLinesChanged(input.changedFiles, extraGen, glob);
+  const planRequired = input.planRequired ?? needsPlan(input.changedFiles.map(f => f.path), policy.oracle?.require_plan_for ?? [], glob);
   const matchFirst = (lines: number) => {
     const idx = policy.rules.findIndex((r) =>
-      "default" in r || ((!isWarningOnlyL2 || (r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === undefined && r.then.action === "human")))
-        && matchesCondition(r.when, input, lines, glob)));
+      !(planRequired && r.then.action === "skip") && ("default" in r || ((!isWarningOnlyL2 || (r.then.action !== "skip" && !(r.when.risk === "L2" && r.when.paths === undefined && r.then.action === "human")))
+        && matchesCondition(r.when, input, lines, glob))));
     return idx >= 0 ? { rule: policy.rules[idx]!, index: idx } : null;
   };
   let eff = matchFirst(rawLines);

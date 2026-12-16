@@ -28,6 +28,8 @@ Use the optional `## Project Scope` section in the root `AGENTS.md`. Keep a sing
 4. Verify local choices directly. For a real delegated choice, include evidence and rollback in the option descriptions and the union of affected paths, commands and change types in the options file. Never start or extend your own delegation.
 5. Before committing, compare actual changes with the request. Remove unrelated work of your own. For necessary new callers document the failure path and repeat applicable authorization and plan checks. Verify the scope even on a reused pass. Report results, added maintenance, reversions and any remaining owner decision.
 
+For repositories with `oracle.require_plan_for`, fetch the default branch and inspect the applicable paths before editing. Obtain approval in the implementing worktree. Append the exact `data.commitTrailer` from `oracle plan` to every covered commit after a blank line. Use one approved plan per delivery. A new worktree needs its own approval. Missing or stale evidence requires a correctly attributed delivery. Do not auto-rewrite published history, narrow the base or use a skip in place of evidence. Stop on a scope or policy conflict.
+
 ## Choose the next action
 
 Start with `owlgate version` and `owlgate policy test --explain --json` when inspecting an existing setup. Stop after the preview if the user only asked what would happen. A preview neither dispatches Reviewer nor publishes a status.

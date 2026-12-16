@@ -1,3 +1,5 @@
+import { inspectPlanGate, PLAN_RECOVERY, PLAN_UNAVAILABLE, OWNER_REQUIRED } from "../../shared/plan-evidence.js";
+import { needsPlan } from "../../../kernel/plan-evidence.js";
 import { existsSync } from "node:fs";
 import { defaultV1DbPath, SqliteV1Store } from "../../../adapters/sqlite/store.js";
 import type { CliOutput } from "../../../contracts/index.js";
@@ -117,6 +119,8 @@ async function evaluatePolicyForRepo(
     return errorOutput(cmd, "L2_RULES_INVALID", err instanceof Error ? err.message : String(err), 2, "owlgate doctor");
   }
   const changedPaths = changedFiles.map((f) => f.path);
+  const planRules = loaded.policy.oracle?.require_plan_for;
+  const planRequired = needsPlan(changedPaths, planRules ?? [], glob);
   const risk = assessRisk({ changedPaths, ...(policyDiff ? { policyDiff } : {}) }, l2Rules, glob);
   const discovery = await discoverAvailableModelsFromCtx(ctx), { authorAgent, authorFamily } = await resolveAuthor(ctx);
   const { available, unavailableAgents } = discovery;
@@ -194,6 +198,7 @@ async function evaluatePolicyForRepo(
     policySource: loaded.source, policyPath: loaded.path, policyLayers: loaded.layers, fieldSources: loaded.fieldSources,
     event, risk: risk.tier, reviewBlocking: risk.reviewBlocking,
     riskRuleIds: risk.matchedRuleIds, riskReasons: risk.reasons, riskMatches: risk.matches, riskWarnings: risk.warningMatches, matchedFiles,
+    ...(planRules ? { planRequired, requirePlanFor: planRules } : {}),
     changedFilesCount: changedFiles.length, totalLinesChanged: totalLinesChanged(changedFiles),
     changedFiles: changedPaths, authorAgent, authorFamily, ...decisionFields(decision), oracle, rubrics,
   };
@@ -218,6 +223,7 @@ async function evaluatePolicyForRepo(
   const explanation = [
     `Preview · ${source} · ${fileCount} · ${lineCount}`,
     riskHeader,
+    ...(planRules ? [`Plan paths: ${planRules.join(", ")}. ${planRequired ? PLAN_RECOVERY : "No preview path matched."}`] : []),
     ...riskMatchLines,
     "Reviewer policy · " + buildHumanSummary(data),
     ...(selected ? [`Quota: ${formatQuotaWindows(quota)}`] : []),
@@ -310,6 +316,12 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
     let found: ReturnType<typeof lookup>;
     try { found = lookup(store); } finally { store?.close(); }
     if (found === "unresolved") return errorOutput("why", "UNRESOLVED_REF", `Cannot resolve "${target}" in this repository.`, 2, "git rev-parse HEAD");
+    if (target === "HEAD" && !found) {
+      const repoRoot = resolveRepoRoot(root ?? ctx.cwd), headSha = resolveHeadSha(repoRoot);
+      const gate = inspectPlanGate(repoRoot, headSha);
+      const summary = gate.kind === "required" ? PLAN_RECOVERY : gate.kind === "unknown" ? PLAN_UNAVAILABLE : gate.kind === "owner" ? OWNER_REQUIRED : null;
+      if (summary) return withWhyText(okOutput("why", { source: "plan_gate", headSha, summary, planGate: gate.kind }), [summary]);
+    }
     if (found === "ambiguous") return errorOutput("why", "AMBIGUOUS_SHA", `Multiple commits match "${target}". Specify a longer SHA.`, 2, "git log --oneline -n 5");
     if (found) {
       const { caseRecord: c, round: r, byId } = found;
@@ -330,6 +342,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
         source: "store", caseId: c.caseId, role: c.role, kind: c.kind, repo: c.repo, branch: c.branch, status,
         round: r?.round ?? (byId ? c.round : null), headSha, action: status,
         ...(!byId ? { caseStatus: c.status } : {}),
+        ...(isPlainRecord(result?.["plan_evidence"]) ? { planEvidence: result["plan_evidence"] } : {}),
         ...(skipped ? { policySkip: result?.["policySkip"] === true } : {}),
         ruleIndex: r?.ruleIndex ?? null, reason: r?.reason ?? "",
         ...(riskDetails ? {
@@ -354,6 +367,7 @@ export async function handleWhy(args: ParsedArgs, ctx: CliRuntimeContext): Promi
       return withWhyText(okOutput("why", { ...payload, summary }, warnList), [
         `owlgate why · ${c.caseId} (${c.role}/${c.kind}${c.branch ? ` · ${c.branch}` : ""}${headSha ? ` · ${headSha.slice(0, 7)}` : ""})`,
         summary,
+        ...(isPlainRecord(payload["planEvidence"]) ? [`Plan: ${String(payload["planEvidence"]["caseId"])} · policy ${String(payload["planEvidence"]["policySha"])}`] : []),
         ...riskLines,
         ...(byId ? [`Worktree: ${c.worktreePath} · round ${c.round} · updated ${c.updatedAt}`] : []),
         ...(byId && !r ? ["No round details recorded."] : []),

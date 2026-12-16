@@ -185,6 +185,9 @@ export function detectPolicyRelaxation(diff: PolicyRelaxationInput, glob?: GlobM
   }
   if (hasL2HumanGuardRule(diff.previous) && !hasL2HumanGuardRule(diff.next)) reasons.push("gate-relaxation: L2 human escalation rule removed or weakened");
   if (hasAddedOrBroadenedSkipRule(diff.previous, diff.next, glob)) reasons.push("gate-relaxation: skip rule added or broadened");
+  if (diff.previous.oracle?.require_plan_for?.some(path => !diff.next.oracle?.require_plan_for?.includes(path))) {
+    reasons.push("gate-relaxation: oracle.require_plan_for removed or narrowed");
+  }
   reasons.push(...detectDelegationRelaxation(diff.previous, diff.next, glob));
   reasons.push(...detectRubricRelaxation(diff.previous, diff.next, glob));
   reasons.push(...detectReviewGeneratedPathsRelaxation(diff.previous, diff.next, glob));
