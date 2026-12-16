@@ -261,11 +261,14 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
       ) => Promise<{ seq: number }>;
     };
 
-    const makeClient = (mode: "lost-response" | "pre-send-refused") => {
+    const makeClient = (
+      mode: "lost-response" | "pre-send-refused" | "refused-sent-true" | "refused-sent-missing",
+    ) => {
       const entries: { actor: string; action: string }[] = [];
       let attempts = 0;
       return {
         entries,
+        attempts: () => attempts,
         client: {
           async append(entry: { actor: string; action: string }) {
             attempts += 1;
@@ -275,6 +278,12 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
             }
             if (attempts === 1 && mode === "pre-send-refused") {
               throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", requestSent: false });
+            }
+            if (attempts === 1 && mode === "refused-sent-true") {
+              throw Object.assign(new Error("connect ECONNREFUSED after send"), { code: "ECONNREFUSED", requestSent: true });
+            }
+            if (attempts === 1 && mode === "refused-sent-missing") {
+              throw Object.assign(new Error("connect ECONNREFUSED unknown send"), { code: "ECONNREFUSED" });
             }
             entries.push(entry);
             return { seq: entries.length };
@@ -290,15 +299,28 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
 
     const buggyLost = makeClient("lost-response");
     await expect(buggy(buggyLost.client, sample)).resolves.toEqual({ seq: 2 });
+    expect(buggyLost.attempts()).toBe(2);
     expect(buggyLost.entries).toHaveLength(2);
     expect(buggyLost.client.latest()).toEqual(sample);
 
     const cleanLost = makeClient("lost-response");
     await expect(clean(cleanLost.client, sample)).rejects.toThrow("socket hang up");
+    expect(cleanLost.attempts()).toBe(1);
     expect(cleanLost.entries).toHaveLength(1);
 
     const cleanPreSend = makeClient("pre-send-refused");
     await expect(clean(cleanPreSend.client, sample)).resolves.toEqual({ seq: 1 });
+    expect(cleanPreSend.attempts()).toBe(2);
     expect(cleanPreSend.entries).toHaveLength(1);
+
+    const cleanRefusedSentTrue = makeClient("refused-sent-true");
+    await expect(clean(cleanRefusedSentTrue.client, sample)).rejects.toThrow("connect ECONNREFUSED after send");
+    expect(cleanRefusedSentTrue.attempts()).toBe(1);
+    expect(cleanRefusedSentTrue.entries).toHaveLength(0);
+
+    const cleanRefusedSentMissing = makeClient("refused-sent-missing");
+    await expect(clean(cleanRefusedSentMissing.client, sample)).rejects.toThrow("connect ECONNREFUSED unknown send");
+    expect(cleanRefusedSentMissing.attempts()).toBe(1);
+    expect(cleanRefusedSentMissing.entries).toHaveLength(0);
   });
 });
