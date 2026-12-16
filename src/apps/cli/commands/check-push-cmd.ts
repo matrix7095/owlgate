@@ -190,6 +190,17 @@ export async function handleV1Doctor(args: ParsedArgs, ctx: CliRuntimeContext): 
   if (forgeRes.forge.kind === "generic-git") warnings.push("Plain git remote (generic-git) does not support required platform status checks; local pre-push soft gating only.");
   else if (!forgeRes.hasToken) warnings.push(`No forge token found for ${forgeRes.forge.kind}; commit status writes will be skipped.`);
 
+  const context = OWLGATE_REVIEW_CONTEXT;
+  const inspection = await forgeRes.forge.inspectRequiredStatus?.(context);
+  checks["reviewProtection"] = { context, ...(inspection ?? { branch: null, state: "unsupported", source: "unknown", appIds: [], complete: false }) };
+  if (inspection) {
+    const branch = inspection.branch ?? "the default branch";
+    if (inspection.state === "not_required") warnings.push(`GitHub does not require ${context} on ${branch}. Check release coverage before adding it to the branch rules.`);
+    else if (!inspection.complete) warnings.push(`Could not fully verify ${context} on ${branch}. Check GitHub rulesets, branch protection and read access.`);
+    if (inspection.source === "pinned") warnings.push(`Verify that the ${context} publisher matches the required GitHub App ID(s) on ${branch}: ${inspection.appIds.join(", ")}.`);
+    else if (inspection.state === "required" && inspection.complete && inspection.source === "unknown") warnings.push(`Check the allowed publisher for ${context} on ${branch} in GitHub settings.`);
+  }
+
   const hook = inspectPrePushHook(repoRoot);
   checks["prePushHook"] = hook;
   if (!hook.installed) warnings.push("pre-push hook is not configured for `owlgate check-push`; run `owlgate init`.");

@@ -15,6 +15,15 @@ OwlGate v1 delegates merge gating to your Git forge via a single commit status c
 | **Gitea / Forgejo** | `POST /api/v1/repos/{owner}/{repo}/statuses/{sha}` | `GITEA_TOKEN` / `FORGEJO_TOKEN` | `owlgate init` patches branch protection `status_check_contexts` |
 | **generic-git** | Not supported | None | Local `pre-push` (`owlgate check-push --stdin`) soft-gating only; `owlgate doctor` warns explicitly |
 
+## Verify the default branch
+
+Run `owlgate doctor --json`. On GitHub it reads repository metadata, the branch's classic protection summary and [all active rules applying to that branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch), including inherited rules. The probe uses GET requests only and has a shared three-second network budget. It never changes repository settings.
+
+- `required` means at least one rule requires the context. Check `complete` for missing sources. This cannot rule out bypass permissions.
+- `not_required` means neither complete source requires the context. Check that every PR path, including automated release PRs, can publish the status before an administrator adds the requirement.
+- `unknown` means the evidence is incomplete. Check read access and connectivity. `unsupported` means this adapter does not inspect protection.
+- `source: pinned` lists expected GitHub App IDs. Check the publishing identity separately. A personal token may fail to satisfy that rule. `any` means no specific App restriction was found. `unknown` makes no assertion about the publisher.
+
 ## Enforcement Layers
 
 1. **Orca plugin hook (`agent.tool.before`)** checks supported agent shell calls such as `git push`, `gh pr create` and `gh pr merge` against the local review record. The local gate has a 500 ms test budget.

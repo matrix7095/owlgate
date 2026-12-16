@@ -12,6 +12,10 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
 | `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
+### Doctor protection check
+
+`doctor` adds `data.checks.reviewProtection` with `context`, nullable `branch`, `state` (`required`, `not_required`, `unknown`, `unsupported`), `complete`, `source` (`pinned`, `any`, `unknown`) and `appIds`. A missing or incomplete GitHub requirement or an unverified publisher restriction sets `data.ok` to false through warnings. The command still exits 0 for a completed diagnostic. `forge.hasToken` reports credential availability only. See [branch diagnostics](guide/forges.md#verify-the-default-branch).
+
 ## Unified CLI Exit Codes
 
 | Exit Code | Meaning |

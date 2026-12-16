@@ -43,6 +43,8 @@ If the CLI is missing, check for Node.js 24 or later. With the owner's approval,
 
 Check the exit code as well as the JSON. For errors, read `error.code` and available recovery instructions. On exit `3`, stop the affected action and report the decision the owner needs to make. Never infer permission from silence.
 
+For a GitHub setup check, inspect `owlgate doctor --json` and report the local hook and `data.checks.reviewProtection` separately. Treat an absent field on older clients as unverified. A successful command does not prove branch protection or publisher compatibility. Leave changes to branch rules to an authorized administrator.
+
 ## Core Workflow
 
 1. **Before coding non-trivial source changes — Plan Review (Oracle)**:
