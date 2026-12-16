@@ -9,7 +9,10 @@ import type { CaseKind, CaseRecord, CaseRole, CaseStatus, FindingRecord, RoundRe
 import type { DelegationStatusView } from "../../shared/delegation-state.js";
 import type { PipelineCaseInput, WorktreeDiffSummaryView } from "../../shared/pipeline-view.js";
 import type { ProjectQualityReportView, ReviewerQualitySummary } from "../../shared/project-report.js";
-import { isSameFamily, type ReportActionItem, type ReportActivitySummary, type ReportUsageSummary } from "./report-activity.js";
+import {
+  isSameFamily, type ReportActionItem, type ReportActivitySummary, type ReportErrorSummary,
+  type ReportSupersededErrorItem, type ReportUsageSummary,
+} from "./report-activity.js";
 
 const REPORT_LINE_MAX_WIDTH = 120;
 
@@ -56,7 +59,10 @@ export interface ReportSummaryData {
     | { readonly mode: "project"; readonly repo: string; readonly repoRoot: string; readonly days: number | null }
     | { readonly mode: "all"; readonly days: number | null };
   readonly windows: { readonly cases: string; readonly activity: string; readonly delegationDecisions: string };
-  readonly attention: readonly ReportActionItem[]; readonly activity: ReportActivitySummary; readonly usage?: ReportUsageSummary;
+  readonly attention: readonly ReportActionItem[];
+  readonly supersededErrors: readonly ReportSupersededErrorItem[];
+  readonly errorSummary: ReportErrorSummary;
+  readonly activity: ReportActivitySummary; readonly usage?: ReportUsageSummary;
   readonly reviews: {
     readonly total: number; readonly passed: number; readonly blocked: number; readonly skipped: number; readonly tampered: number;
     readonly sameFamilyFallbacks: number; readonly withApprovedPlan: number; readonly withoutApprovedPlan: number; readonly unconfirmed: number;
@@ -182,12 +188,17 @@ function formatCompensationText(comp: Record<string, unknown> | null): string {
 }
 
 export function formatReportPlainText(summary: ReportSummaryData, warnings: readonly string[]): string {
-  const { attention, activity, usage, reviews, quality, planCoverage, oracles, delegationDecisions, rubricStats, humanNeeded, skips, oracleItems } = summary;
+  const { attention, supersededErrors, errorSummary, activity, usage, reviews, quality, planCoverage, oracles, delegationDecisions, rubricStats, humanNeeded, skips, oracleItems } = summary;
   const ranked = [...rubricStats].sort((a, b) => b.overruled - a.overruled || b.total - a.total);
   const rawLines = [
     `OwlGate Report (${summary.scope.mode === "project" ? `${summary.scope.repo}, ` : ""}since ${summary.since})`,
     `- Needs attention: ${attention.length} (cases updated and decisions created since cutoff)`,
     ...attention.map((item) => `  · [${item.status}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
+    ...(supersededErrors.length > 0 ? [
+      `- Superseded retry errors: ${errorSummary.superseded} of ${errorSummary.total} total error(s) (${errorSummary.unresolved} still in attention)`,
+      ...supersededErrors.map((item) =>
+        `  · [error -> ${item.supersededByCaseId} r${item.supersededByRound}] ${item.repo ?? "-"} / ${item.branch ?? "-"} · ${item.next}`),
+    ] : []),
     `- Rounds started since cutoff: ${activity.dispatchedReviewerRounds} dispatched reviewer rounds, ${activity.reusedSessions} inferred session reuses, ${activity.carriedForward} carried passes, ${activity.manualSkips} manual skips, ${activity.policySkips} policy skips`,
     ...activity.repeatedBlocks.map((item) => `  · ${item.caseId} blocked ${item.blocks} times · now ${item.status}`),
     ...activity.models.map((m) => `  · ${m.model} · ${m.durationMs === null ? "unknown" : (m.durationMs / 1000).toFixed(1) + "s"} total · ${m.timedRounds}/${m.rounds} timed rounds`),

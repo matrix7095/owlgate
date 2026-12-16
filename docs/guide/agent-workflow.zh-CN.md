@@ -111,7 +111,7 @@ owlgate oracle decide skills/owlgate/examples/options.yaml --json
 
 ![策略页示例。Reviewer 首选 Codex 的 GPT-6.3-Astra，Oracle 首选 Claude 的 Fable 5.2。](../media/policy-zh.png)
 
-早上用 `owlgate report` 看晨报，或在「机器」页选择「待处理」。对比[全部工作区](../media/host-zh.png)和[筛选后的列表](../media/attention-zh.png)。顶部合计仍覆盖整台主机。
+早上用 `owlgate report` 看晨报，或在「机器」页选择「待处理」。对比[全部工作区](../media/host-zh.png)和[筛选后的列表](../media/attention-zh.png)。顶部合计仍覆盖整台主机。同一快照后续重试真实通过的历史报错会从「Needs attention」移至「Superseded retry errors」（JSON 中为 `supersededErrors` 与 `errorSummary`），且每条记录仍可用 `owlgate why` 追查。
 
 截图由 Orca 用隔离的演示数据渲染。名称、时间、用量和结果仅用于演示。场景回放中模型图标显示为占位。各图展示独立示例，与 PR #236 的实测数据无关。
 

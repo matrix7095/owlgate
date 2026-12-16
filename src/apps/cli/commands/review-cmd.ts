@@ -674,16 +674,16 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         reviewer: { agent: decision.pick.agent, model: decision.pick.model, family: decision.pick.family, terminalHandle: activeTerminal, sessionId: session.sessionId, dispatchId: session.dispatchId },
       }, loopCfg);
       persistFindings(store, caseId, round, conclusion);
-      const persisted = frozen.downgraded.length || frozen.rekeyedIds.length || capped.downgraded.length || riskWarnings.length > 0
-        ? {
-            ...conclusion,
-            ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
-            ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
-            ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
-            ...persistedRiskWarningFields,
-          }
-        : conclusion;
-      store.upsertRound({ ...session.roundRecord, result: JSON.stringify(proof ? { ...persisted, plan_evidence: proof.receipt } : persisted), endedAt: endIso });
+      const persisted = {
+        ...conclusion,
+        base_sha: baseSha,
+        ...(frozen.downgraded.length ? { convergence_downgrades: frozen.downgraded } : {}),
+        ...(frozen.rekeyedIds.length ? { rekeyed_finding_ids: frozen.rekeyedIds } : {}),
+        ...(capped.downgraded.length ? { rubric_downgrades: capped.downgraded } : {}),
+        ...persistedRiskWarningFields,
+        ...(proof ? { plan_evidence: proof.receipt } : {}),
+      };
+      store.upsertRound({ ...session.roundRecord, result: JSON.stringify(persisted), endedAt: endIso });
 
       const baseData = {
         ...(proof ? { planEvidence: proof.receipt } : {}),
