@@ -104,7 +104,7 @@ function loadL2RulesForGate(repoRoot: string, headSha: string, useTarget: boolea
 export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResult {
   const t0 = performance.now();
   const elapsed = () => Math.round((performance.now() - t0) * 100) / 100;
-  let store: SqliteV1Store | null = null, planChecked = false;
+  let store: SqliteV1Store | null = null, planRequired = false;
   try {
     const repoRoot = resolveRepoRoot(input.repoRoot);
     const headSha = input.targetHeadSha ?? resolveHeadSha(repoRoot);
@@ -116,7 +116,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
     const planGate = inspectPlanGate(repoRoot, headSha);
     if (planGate.kind === "unknown") return { decision: "deny", reason: "policy_config_error", headSha, denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
     if (planGate.kind === "owner") return { decision: "deny", reason: "plan_owner", headSha, denyMessage: OWNER_REQUIRED, elapsedMs: elapsed() };
-    planChecked = planGate.kind === "off";
+    planRequired = planGate.kind === "required";
     const policyOpts = input.env ? { env: input.env } : undefined;
 
     let hookPol: Extract<ReturnType<typeof resolvePolicyForHook>, { passThrough: false }>;
@@ -155,7 +155,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
       };
     })();
     if (failedPolicy) {
-      if (!planChecked || hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues)) {
+      if (planRequired || hasDeniedRetiredPolicyKeyIssue(failedPolicy.issues)) {
         return {
           decision: "deny",
           reason: "policy_config_error",
@@ -343,7 +343,7 @@ export function evaluateLocalReviewGate(input: ReviewGateInput): ReviewGateResul
 
     return { decision: "deny", reason: "unreviewed_head", headSha, denyMessage: denyMsg(headSha), ...(globalNotice ?? {}), elapsedMs: elapsed() };
   } catch {
-    if (!planChecked) return { decision: "deny", reason: "policy_config_error", denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
+    if (planRequired) return { decision: "deny", reason: "policy_config_error", denyMessage: PLAN_UNAVAILABLE, elapsedMs: elapsed() };
     return { decision: "allow", reason: "error_pass_through", elapsedMs: elapsed() };
   }
   finally { (store as SqliteV1Store | null)?.close(); }

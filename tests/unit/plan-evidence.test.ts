@@ -191,6 +191,44 @@ describe("plan evidence", () => {
     expect(existsSync(p.env.OWLGATE_GLOBAL_POLICY_PATH)).toBe(false);
   });
 
+  it.each(["url", "tracking"])("does not trust a local main when origin has no known default (%s)", async source => {
+    const p = project();
+    p.git("update-ref", "-d", "refs/remotes/origin/main");
+    if (source === "url") p.git("remote", "add", "origin", "https://example.invalid/team/test.git");
+    else p.git("update-ref", "refs/remotes/origin/feature", "HEAD");
+    p.git("switch", "-q", "main");
+    p.update(".owlgate/policy.yaml", "version: 1\n");
+    p.commit();
+    p.git("switch", "-q", "feature");
+    p.update("guard/input.ts", "feature");
+    const head = p.commit();
+    for (const local of ["unprotected", "head"]) {
+      if (local === "head") p.git("update-ref", "refs/heads/main", head);
+      expect(await p.cli("review")).toMatchObject({ exitCode: 2, output: { error: { code: "PLAN_POLICY_UNAVAILABLE" } } });
+      expect((await p.cli("review", "--skip", "--reason", "test")).exitCode).toBe(2);
+      expect(p.gate()).toMatchObject({ decision: "deny", reason: "policy_config_error" });
+      expect((await p.cli("remind", "--client", "agy", "--event", "session_start")).output.data).toMatchObject({ emitted: true, kind: "primer" });
+    }
+    expect(p.statuses).toEqual([]);
+  });
+
+  it("supports a local-only repository with a committed main policy", async () => {
+    const p = project();
+    p.git("update-ref", "-d", "refs/remotes/origin/main");
+    p.update("guard/input.ts", "local");
+    p.commit();
+    expect((await p.cli("review")).output.error?.code).toBe("PLAN_REQUIRED");
+    expect(p.gate()).toMatchObject({ decision: "deny", reason: "plan_required" });
+  });
+
+  it("leaves plain directories and unborn repositories outside the plan gate", () => {
+    const p = project();
+    const evaluate = () => evaluateLocalReviewGate({ repoRoot: p.stateDir, event: "push", v1DbPath: p.v1DbPath });
+    expect(evaluate().decision).toBe("allow");
+    runGit(p.stateDir, ["init", "--template=", "-b", "main"]);
+    expect(evaluate().decision).toBe("allow");
+  });
+
   it.each([false,true])("checks guarded merge resolutions but ignores upstream work (conflict=%s)", async conflict => {
     const p = project();
     const plan = await p.approve();

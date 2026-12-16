@@ -26,21 +26,22 @@ function git(root: string, ...args: string[]): string {
 function authority(root: string): string | undefined {
   const prefix = "refs/remotes/origin/";
   const lines = git(root, "for-each-ref", "--format=%(refname)%09%(symref)%09%(objectname)",
-    prefix + "HEAD", prefix + "main", prefix + "master", "refs/heads/main", "refs/heads/master");
+    "refs/remotes/origin", "refs/heads/main", "refs/heads/master");
   const local: string[] = [], remote: string[] = [];
+  let hasTrackingRefs = false;
   for (const line of lines.trimEnd().split("\n")) {
     const [name, target, oid] = line.split("\t");
     if (!name || !oid) continue;
+    if (name.startsWith(prefix)) hasTrackingRefs = true;
     if (name === prefix + "HEAD" && target?.startsWith(prefix)) return oid;
-    if (name === prefix + "main" || name === prefix + "master") remote.push(oid);
+    if (!target && (name === prefix + "main" || name === prefix + "master")) remote.push(oid);
     if (name === "refs/heads/main" || name === "refs/heads/master") local.push(oid);
   }
-  const refs = remote.length ? remote : local;
-  if (refs.length > 1) {
-    if (refs.some(ref => patternsAt(root, ref).length > 0)) throw new Error(PLAN_UNAVAILABLE);
-    return undefined;
-  }
-  return refs[0];
+  if (remote.length === 1) return remote[0];
+  const hasOrigin = hasTrackingRefs || git(root, "remote").split(/\r?\n/).includes("origin");
+  if (!hasOrigin && local.length === 1) return local[0];
+  if ([...remote, ...local].some(ref => patternsAt(root, ref).length > 0)) throw new Error(PLAN_UNAVAILABLE);
+  return undefined;
 }
 
 function file(root: string, ref: string, path: string): string | undefined {
@@ -65,10 +66,10 @@ function scopeAt(root: string, ref: string): string {
   return parts.map(s => s.body).join("\n");
 }
 
-export function trustedPlanRules(root: string) {
+export function trustedPlanRules(root: string, headSha = "HEAD") {
   const policySha = authority(root);
   if (!policySha) {
-    if (patternsAt(root, "HEAD").length) throw new Error(PLAN_UNAVAILABLE);
+    if (patternsAt(root, headSha).length || (headSha !== "HEAD" && patternsAt(root, "HEAD").length)) throw new Error(PLAN_UNAVAILABLE);
     return null;
   }
   const patterns = patternsAt(root, policySha);
@@ -77,7 +78,7 @@ export function trustedPlanRules(root: string) {
 
 export function inspectPlanGate(root: string, headSha: string): PlanGate {
   try {
-    const rules = trustedPlanRules(root);
+    const rules = trustedPlanRules(root, headSha);
     if (!rules) return { kind: "off" };
     const { policySha, patterns } = rules;
     const baseSha = git(root, "merge-base", policySha, headSha).trim();
@@ -100,7 +101,6 @@ function readChanges(root: string, gate: Guard) {
   for (let i = 0; i < tokens.length - 1;) {
     if (tokens[i++] !== "") throw new Error(PLAN_UNAVAILABLE);
     const sha = tokens[i++]!, merge = tokens[i++]!.includes(" "), trailer = tokens[i++]!;
-    // Combined diffs separate the merge header from paths with an extra NUL instead of LF.
     if (merge && tokens[i] === "") i++;
     const paths: string[] = [];
     while (tokens[i]) {
