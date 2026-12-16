@@ -1471,6 +1471,7 @@ describe("OpenCode interim guidance plugin", () => {
     const prevArgv = [...process.argv];
     try {
       const repoDir = cloneGitRepoTemplate(opencodeSmokeRepoTpl, join(tmp, "repo"));
+      writeFileSync(join(repoDir, "app.ts"), "export const active = true;\n", "utf8");
       const binDir = join(tmp, "bin");
       const isolatedHome = join(tmp, "home");
       const stateDir = join(tmp, "state");
