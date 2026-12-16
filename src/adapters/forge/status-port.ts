@@ -2,10 +2,50 @@ import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullR
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { inspectGitHubProtection } from "./github-protection.js";
 import { detectForge } from "./detect.js";
-import { cancelUnreadBody, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
+import { cancelUnreadBody, DEFAULT_FORGE_TIMEOUT_MS, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export const OWLGATE_REVIEW_CONTEXT = "owlgate/review";
-export interface ForgePortOptions { readonly repo?: string; readonly apiBaseUrl?: string; readonly token?: string | null; readonly fetchFn?: FetchLike; }
+const STATUS_MAX_ATTEMPTS = 3;
+const DEFAULT_STATUS_RETRY_DELAY_MS = 250;
+const STATUS_RETRY_BUDGET_MS = 15_000;
+const MIN_RETRY_ATTEMPT_BUDGET_MS = 500;
+const PRE_SEND_CONNECT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function isPreSendConnectError(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== "object" || depth > 4) return false;
+  const e = err as { code?: unknown; cause?: unknown; errors?: unknown };
+  if (typeof e.code === "string" && PRE_SEND_CONNECT_ERROR_CODES.has(e.code)) return true;
+  if (Array.isArray(e.errors) && e.errors.length > 0 && e.errors.every((sub) => isPreSendConnectError(sub, depth + 1))) {
+    return true;
+  }
+  return e.cause !== undefined && isPreSendConnectError(e.cause, depth + 1);
+}
+
+function formatFetchError(err: unknown): string {
+  const base = err instanceof Error ? err.message : String(err);
+  const e = err && typeof err === "object" ? (err as { code?: unknown; cause?: unknown }) : null;
+  const cause = e?.cause && typeof e.cause === "object" ? (e.cause as { code?: unknown }) : null;
+  const code = typeof e?.code === "string" ? e.code : typeof cause?.code === "string" ? cause.code : null;
+  return code && !base.includes(code) ? `${base} (${code})` : base;
+}
+
+function parseRetryAfterMs(value: string): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const ts = /^[A-Za-z]/.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
+  return Number.isFinite(ts) ? Math.max(0, ts - Date.now()) : null;
+}
+
+const sleepMs = (ms: number): Promise<void> => (ms <= 0 ? Promise.resolve() : new Promise((r) => setTimeout(r, ms)));
+
+export interface ForgePortOptions { readonly repo?: string; readonly apiBaseUrl?: string; readonly token?: string | null; readonly fetchFn?: FetchLike; readonly retryDelayMs?: number; }
 
 abstract class BaseHttpForgePort implements ForgePort {
   abstract readonly kind: ForgeKind;
@@ -13,21 +53,57 @@ abstract class BaseHttpForgePort implements ForgePort {
   protected readonly repo: string;
   protected readonly token: string | null;
   protected readonly fetchFn: FetchLike;
+  protected readonly retryDelayMs: number;
 
   constructor(options: ForgePortOptions, defaultApiBaseUrl: string) {
     this.apiBaseUrl = trimTrailingSlash(options.apiBaseUrl ?? defaultApiBaseUrl);
     this.repo = options.repo ?? "";
     this.token = options.token ?? null;
     this.fetchFn = options.fetchFn ?? defaultFetch();
+    this.retryDelayMs = Math.max(0, options.retryDelayMs ?? DEFAULT_STATUS_RETRY_DELAY_MS);
   }
 
   protected abstract headers(): Record<string, string>;
 
+  // Commit-status POST creates a new status record (non-idempotent per RFC 9110 §9.2.2).
+  // Use redirect: "error" so a 307 redirect cannot trigger a second-hop ECONNREFUSED replay or leak credentials.
+  // Only retry proven pre-send connect failures or HTTP 429 with an explicit Retry-After within budget;
+  // never shorten Retry-After or replay lost-reply / unknown-timeout / 5xx responses (and never retry PATCH).
   protected async postJsonStatus(url: string, payload: Record<string, unknown>, label: string): Promise<CommitStatusResult> {
-    const res = await this.fetchFn(url, { method: "POST", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    if (!res.ok) return { ok: false, message: `${label} status API HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}` };
-    await cancelUnreadBody(res);
-    return { ok: true };
+    const deadline = Date.now() + STATUS_RETRY_BUDGET_MS;
+    const body = JSON.stringify(payload);
+    const headers = { ...this.headers(), "Content-Type": "application/json" };
+    for (let attempt = 0; attempt < STATUS_MAX_ATTEMPTS; attempt += 1) {
+      const remaining = deadline - Date.now();
+      const timeoutMs = Math.min(DEFAULT_FORGE_TIMEOUT_MS, Math.max(1, remaining));
+      try {
+        const res = await this.fetchFn(url, { method: "POST", headers, body, timeoutMs, redirect: "error" });
+        if (res.ok) {
+          await cancelUnreadBody(res);
+          return { ok: true };
+        }
+        if (attempt + 1 < STATUS_MAX_ATTEMPTS && res.status === 429) {
+          const rawRetryAfter = res.headers?.get("retry-after");
+          const delayMs = rawRetryAfter ? parseRetryAfterMs(rawRetryAfter) : null;
+          if (delayMs !== null && deadline - Date.now() - delayMs >= MIN_RETRY_ATTEMPT_BUDGET_MS) {
+            await cancelUnreadBody(res);
+            await sleepMs(delayMs);
+            continue;
+          }
+        }
+        return { ok: false, message: `${label} status API HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}` };
+      } catch (err) {
+        if (attempt + 1 < STATUS_MAX_ATTEMPTS && isPreSendConnectError(err)) {
+          const delayMs = this.retryDelayMs * 2 ** attempt;
+          if (deadline - Date.now() - delayMs >= MIN_RETRY_ATTEMPT_BUDGET_MS) {
+            await sleepMs(delayMs);
+            continue;
+          }
+        }
+        return { ok: false, message: `${label} status API request failed: ${formatFetchError(err).slice(0, 200)}` };
+      }
+    }
+    return { ok: false, message: `${label} status API request failed` };
   }
 
   protected async getJson<T>(url: string): Promise<T | null> {
@@ -72,7 +148,7 @@ export class GitHubForgePort extends BaseHttpForgePort {
   readonly kind = "github" as const;
   constructor(options: ForgePortOptions = {}) { super(options, "https://api.github.com"); }
   protected headers(): Record<string, string> {
-    return { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) };
+    return { Accept: "application/vnd.github+json", "User-Agent": "owlgate", "X-GitHub-Api-Version": "2022-11-28", ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}) };
   }
   async setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult> {
     if (!this.repo) return { ok: false, message: "GitHub repo slug missing" };
