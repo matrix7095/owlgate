@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 export const DEFAULT_FORGE_TIMEOUT_MS = 10_000, DEFAULT_FORGE_PROBE_TIMEOUT_MS = 3_000;
 export interface HttpResponseLike {
   readonly ok: boolean; readonly status: number; readonly bodyUsed?: boolean;
+  readonly headers?: { get(name: string): string | null } | null;
   readonly body?: { cancel(reason?: unknown): Promise<void> } | null;
   json(): Promise<unknown>; text(): Promise<string>;
 }
@@ -26,7 +27,7 @@ export function defaultFetch(defaultTimeoutMs = DEFAULT_FORGE_TIMEOUT_MS): Fetch
       ...(init?.method ? { method: init.method } : {}), ...(init?.headers ? { headers: { ...init.headers } } : {}),
       ...(init?.body !== undefined ? { body: init.body } : {}), ...(signal ? { signal } : {}),
     });
-    return { ok: res.ok, status: res.status, get bodyUsed() { return res.bodyUsed; }, body: res.body, json: () => res.json(), text: () => res.text() };
+    return { ok: res.ok, status: res.status, get bodyUsed() { return res.bodyUsed; }, headers: res.headers, body: res.body, json: () => res.json(), text: () => res.text() };
   };
 }
 
