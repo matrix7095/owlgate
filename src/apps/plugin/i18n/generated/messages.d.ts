@@ -560,6 +560,7 @@ export declare const m: {
   readonly system_cli_auto_update_env_disabled: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_hint: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_hint_plugin: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
+  readonly system_cli_auto_update_info_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_syncing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_auto_update_tripped: (params: { readonly detail: string | number }, opts?: I18nOptions) => string;
@@ -571,6 +572,7 @@ export declare const m: {
   readonly system_cli_path_copied: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_path_copy_aria: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_cli_up_to_date_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly system_cli_updating_badge: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_channel: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_host: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_conn_last_contact: (params?: Record<string, never>, opts?: I18nOptions) => string;

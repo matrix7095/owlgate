@@ -470,36 +470,24 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
               IconButton[variant="ghost" label="Worktree status badge help"]
             Box
               Switch[checked label="On"]
-        Box[background="card" border radius="md"]
-          Row
-            Text[weight="semibold"] "Version"
-            Box
-              Box[background="success" border="success" radius="full"]
-                Text[tone="success" weight="medium"] "Up to date"
-          Row
-            Box
-              Text[muted] "Plugin"
-            Box
-              Text[truncate] "v1.10.5"
-          Row
-            Box
-              Text[muted] "CLI"
-            Box
-              Text[truncate] "v1.10.5"
-          Row
-            Box
-              Text[muted] "Path"
-            Box
-              Row
-                Box
-                  Text[truncate] "~/.local/bin/owlgate"
-                IconButton[variant="ghost" label="Copy CLI path"]
-          Separator
-          Switch[checked label="Auto-update CLI"]
-          Text[muted] "Automatically update managed CLI on local and paired hosts when idle after plugin updates."
-          Row
-            Button[variant="outline"] "Check updates"
-            Button[variant="ghost"] "Reinstall CLI"
+        Collapsible[title="Version"]
+          Stack
+            Row
+              Box
+                Text[truncate] "Plugin v1.10.5 · CLI v1.10.5"
+              Box
+                Box[background="success" border="success" radius="full"]
+                  Text[tone="success" weight="medium"] "Up to date"
+            Row
+              Box
+                Row
+                  Text[weight="medium" truncate] "Auto-update CLI"
+                  IconButton[variant="ghost" label="Auto-update CLI help"]
+              Box
+                Switch[checked label="On"]
+            Row
+              Button[variant="outline"] "Check updates"
+              Button[variant="ghost"] "Reinstall CLI"
         Collapsible[title="Diagnostics"]
           Stack
             Row
@@ -524,6 +512,14 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
                 Row
                   Box
                     Text[muted truncate] "No override"
+            Row
+              Box
+                Text[muted] "CLI path"
+              Box
+                Row
+                  Box
+                    Text[truncate] "~/.local/bin/owlgate"
+                  IconButton[variant="ghost" label="Copy CLI path"]
             Separator
             Row
               Box

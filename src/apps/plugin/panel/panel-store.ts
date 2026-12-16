@@ -106,6 +106,7 @@ export const expandedRubricIdAtom = atom<string | null>(null);
 export const newRubricOpenAtom = atom<boolean>(false);
 export const newRubricSlugAtom = atom<string>("");
 export const worktreeBadgeTipOpenAtom = atom<boolean>(false);
+export const cliAutoUpdateTipOpenAtom = atom<boolean>(false);
 export const guidanceBusyAtom = atom<string | null>(null);
 export const pingingAtom = atom<boolean>(false);
 export const checkingUpdateAtom = atom<boolean>(false);

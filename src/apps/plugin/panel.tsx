@@ -27,7 +27,7 @@ import {
 import { applySnapshot } from "./panel/panel-snapshot.js";
 import {
   activeTab, activeWorktreeAtom, checkingUpdateAtom, clearAllTimers,
-  clearTransientReceipt, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
+  clearTransientReceipt, cliAutoUpdateTipOpenAtom, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
   guidanceCache, guidanceStateAtom, hostCache, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
@@ -480,6 +480,8 @@ export default function Panel() {
                 onChangeLocale={changePanelLocale}
                 onInstallCli={(opts) => installHostCli(repoPath, locale, opts)}
                 onCheckUpdate={() => checkHostCliUpdate(repoPath, locale)}
+                cliAutoUpdateTipOpen={read(cliAutoUpdateTipOpenAtom)}
+                onToggleCliAutoUpdateTip={() => set(cliAutoUpdateTipOpenAtom, !read(cliAutoUpdateTipOpenAtom))}
                 onToggleCliAutoUpdate={(checked) => toggleCliAutoUpdate(checked, repoPath, locale)}
                 onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
                 onReloadDiagnostics={loadDiagnostics}
