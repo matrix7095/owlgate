@@ -8,7 +8,7 @@ import { syncBadge } from "../sync-state.js";
 import { formatClockTime, formatLatencySec } from "./format.js";
 import {
   Btn, buildManualUpgradeCmd, CopyPathRow, GhostIcon, Grow, HRow, Muted,
-  SplitRow, StatusPill, SysCard, SysRow, type NoticeView, type Tone,
+  NoShrink, SplitRow, StatusPill, SysCard, SysRow, type NoticeView, type Tone,
 } from "./primitives.js";
 
 export interface DiagHostState {
@@ -62,6 +62,8 @@ export function SystemTab(p: {
   readonly onChangeLocale: (raw: string) => void;
   readonly onInstallCli: (opts?: { readonly reinstall?: boolean }) => void;
   readonly onCheckUpdate: () => void;
+  readonly cliAutoUpdateTipOpen: boolean;
+  readonly onToggleCliAutoUpdateTip: () => void;
   readonly onToggleCliAutoUpdate: (checked: boolean) => void;
   readonly onUpdatePlugin: () => void;
   readonly onReloadDiagnostics: () => Promise<void>;
@@ -74,7 +76,7 @@ export function SystemTab(p: {
     targetCliVersion, followWorkspace, locale, localePref, models, modelsHostMatches, modelsFetchedAt,
     modelsWarnings, diag, diagnostics, suppressAccentPrimary, guidanceCard, worktreeBadgeCard,
     readCurHost, onPing, onToggleFollowWorkspace, onChangeLocale, onInstallCli, onCheckUpdate,
-    onToggleCliAutoUpdate, onUpdatePlugin, onReloadDiagnostics, onCopyText, setNotice,
+    cliAutoUpdateTipOpen, onToggleCliAutoUpdateTip, onToggleCliAutoUpdate, onUpdatePlugin, onReloadDiagnostics, onCopyText, setNotice,
   } = p;
   const lo = { locale };
   const isLocal = hostId === "local", stats = snap?.connectionStats;
@@ -184,6 +186,38 @@ export function SystemTab(p: {
   const pluginVersionText = snap?.pluginVersion
     ? (pluginUpdateAvailable && pluginUpdate ? `v${snap.pluginVersion} → v${pluginUpdate.latestVersion}` : `v${snap.pluginVersion}`)
     : "—";
+  const cliAutoUpdateSyncing = cliAutoUpdate?.status === "syncing";
+  const cliUpdating = cliAutoUpdateSyncing || (cliIsOutdated && pendingAction === "install-cli");
+  const versionNeedsAttention = Boolean(
+    snap?.cliMissing
+    || cliAutoUpdate?.status === "tripped"
+    || cliAutoUpdate?.status === "skipped_unmanaged"
+    || (pluginUpdateAvailable && pluginUpdate?.approvalCommand),
+  );
+  const versionBadge: { readonly tone: Tone; readonly label: string } | null =
+    pluginUpdateAvailable ? { tone: "warning", label: m.system_plugin_outdated_badge({}, lo) }
+      : cliUpdating ? { tone: "neutral", label: m.system_cli_updating_badge({}, lo) }
+        : cliIsOutdated ? { tone: "warning", label: m.system_cli_outdated_badge({}, lo) }
+          : cliIsNewer ? { tone: "neutral", label: m.system_cli_newer_badge({}, lo) }
+            : snap?.cliMissing ? { tone: "warning", label: m.system_cli_not_installed({}, lo) }
+              : snap ? { tone: "success", label: m.system_cli_up_to_date_badge({}, lo) } : null;
+  const versionInlineText = `${m.system_plugin_label({}, lo)} ${pluginVersionText} · CLI ${cliVersionText}`;
+  const versionSummaryDesc = versionBadge ? `${versionInlineText} · ${versionBadge.label}` : versionInlineText;
+  const autoUpdateHintText = pluginUpdateAvailable && pluginUpdate
+    ? m.system_cli_auto_update_hint_plugin({ version: pluginUpdate.latestVersion }, lo)
+    : m.system_cli_auto_update_hint({}, lo);
+  const showManualCliCmd = Boolean(
+    cliIsOutdated
+    && !cliUpdating
+    && cliAutoUpdate?.status !== "deferred_busy"
+    && (
+      !cliAutoUpdate
+      || !cliAutoUpdate.enabled
+      || cliAutoUpdate.envDisabled
+      || cliAutoUpdate.status === "tripped"
+      || cliAutoUpdate.status === "skipped_unmanaged"
+    ),
+  );
 
   return (
     <Stack gap="sm">
@@ -239,100 +273,103 @@ export function SystemTab(p: {
       </SysCard>
       {guidanceCard}
       {worktreeBadgeCard}
-      <SysCard
+      <Collapsible
+        key={`version:${hostId}:${versionNeedsAttention ? "attn" : "ok"}`}
         title={m.system_version_title({}, lo)}
-        right={
-          pluginUpdateAvailable ? <StatusPill tone="warning" label={m.system_plugin_outdated_badge({}, lo)} />
-            : cliIsOutdated ? <StatusPill tone="warning" label={m.system_cli_outdated_badge({}, lo)} />
-              : cliIsNewer ? <StatusPill tone="neutral" label={m.system_cli_newer_badge({}, lo)} />
-                : snap && !snap.cliMissing ? <StatusPill tone="success" label={m.system_cli_up_to_date_badge({}, lo)} /> : null
-        }
+        description={versionSummaryDesc}
+        defaultOpen={versionNeedsAttention}
       >
-        <SysRow label={m.system_plugin_label({}, lo)} right={pluginVersionText} />
-        <SysRow label="CLI" right={cliVersionText} />
-        {snap?.localCliPath ? (
-          <CopyPathRow
-            label={m.system_path_label({}, lo)}
-            fullPath={snap.localCliPath}
-            emptyText="—"
-            copyLabel={m.system_cli_path_copy_aria({}, lo)}
-            onCopy={(fp) => onCopyText(fp, m.system_cli_path_copied({}, lo))}
-          />
-        ) : null}
-        {pluginUpdateAvailable && pluginUpdate ? (
-          pluginUpdate.approvalCommand ? (
-            <Stack gap="none">
-              <Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text>
-              <SplitRow>
-                <Grow><Muted truncate>{pluginUpdate.approvalCommand}</Muted></Grow>
-                <GhostIcon icon="copy" label={m.system_plugin_approval_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.approvalCommand!, m.system_plugin_approval_copied({}, lo))} />
-              </SplitRow>
-            </Stack>
-          ) : pluginUpdate.isDevInstall ? (
-            <Muted>{m.system_plugin_dev_hint({}, lo)}</Muted>
-          ) : (
-            <SplitRow>
-              <Grow><Muted truncate>{pluginUpdate.command}</Muted></Grow>
-              <GhostIcon icon="copy" label={m.system_plugin_cmd_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.command, m.system_plugin_cmd_copied({}, lo))} />
-            </SplitRow>
-          )
-        ) : null}
-        {cliIsOutdated ? (
+        <Stack gap="xs">
           <SplitRow>
-            <Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow>
-            <GhostIcon icon="copy" label={m.system_upgrade_cmd_copy_aria({}, lo)} onPress={() => onCopyText(manualUpgradeCmd, m.system_upgrade_cmd_copied({}, lo))} />
+            <Grow><Text size="xs" truncate>{versionInlineText}</Text></Grow>
+            {versionBadge ? <NoShrink><StatusPill tone={versionBadge.tone} label={versionBadge.label} /></NoShrink> : null}
           </SplitRow>
-        ) : null}
-        <Separator />
-        <Switch
-          label={m.system_cli_auto_update_label({}, lo)}
-          checked={cliAutoUpdateEnabled}
-          disabled={cliAutoUpdateEnvDisabled}
-          onChange={onToggleCliAutoUpdate}
-        />
-        {cliAutoUpdateEnvDisabled ? (
-          <Muted>{m.system_cli_auto_update_env_disabled({}, lo)}</Muted>
-        ) : cliAutoUpdate?.status === "syncing" ? (
-          <HRow>
-            <Spinner label={m.system_cli_auto_update_syncing({}, lo)} labelHidden />
-            <Muted>{m.system_cli_auto_update_syncing({}, lo)}</Muted>
-          </HRow>
-        ) : cliAutoUpdate?.status === "deferred_busy" ? (
-          <Muted>{m.system_cli_auto_update_deferred({}, lo)}</Muted>
-        ) : cliAutoUpdate?.status === "skipped_unmanaged" ? (
-          <Text size="xs" tone="warning">{m.system_cli_auto_update_unmanaged({}, lo)}</Text>
-        ) : cliAutoUpdate?.status === "tripped" ? (
-          <Text size="xs" tone="warning">{m.system_cli_auto_update_tripped({ detail: cliAutoUpdate.detail ?? "error" }, lo)}</Text>
-        ) : pluginUpdateAvailable && pluginUpdate ? (
-          <Muted>{m.system_cli_auto_update_hint_plugin({ version: pluginUpdate.latestVersion }, lo)}</Muted>
-        ) : (
-          <Muted>{m.system_cli_auto_update_hint({}, lo)}</Muted>
-        )}
-        <Row gap="xs" wrap>
-          {pluginUpdateAvailable && pluginUpdate && !pluginUpdate.isDevInstall ? (
-            <Btn v={pluginBtnVariant} {...(pluginBtnTone ? { tone: pluginBtnTone } : {})} icon="upload" disabled={isBusy} onPress={onUpdatePlugin}>
-              {pendingAction === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_btn({ version: pluginUpdate.latestVersion }, lo)}
-            </Btn>
+          {pluginUpdateAvailable && pluginUpdate ? (
+            pluginUpdate.approvalCommand ? (
+              <Stack gap="none">
+                <Text size="xs" tone="warning">{m.system_plugin_approval_hint({}, lo)}</Text>
+                <SplitRow>
+                  <Grow><Muted truncate>{pluginUpdate.approvalCommand}</Muted></Grow>
+                  <GhostIcon icon="copy" label={m.system_plugin_approval_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.approvalCommand!, m.system_plugin_approval_copied({}, lo))} />
+                </SplitRow>
+              </Stack>
+            ) : pluginUpdate.isDevInstall ? (
+              <Muted>{m.system_plugin_dev_hint({}, lo)}</Muted>
+            ) : (
+              <SplitRow>
+                <Grow><Muted truncate>{pluginUpdate.command}</Muted></Grow>
+                <GhostIcon icon="copy" label={m.system_plugin_cmd_copy_aria({}, lo)} onPress={() => onCopyText(pluginUpdate.command, m.system_plugin_cmd_copied({}, lo))} />
+              </SplitRow>
+            )
           ) : null}
-          {snap?.cliMissing ? (
-            <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="download" disabled={cliActionLocked} onPress={() => onInstallCli()}>
-              {pendingAction === "install-cli" ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}
-            </Btn>
-          ) : cliIsOutdated && targetCliVersion ? (
-            <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="upload" disabled={cliActionLocked} onPress={() => onInstallCli()}>
-              {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion }, lo)}
-            </Btn>
+          {showManualCliCmd ? (
+            <SplitRow>
+              <Grow><Muted truncate>{manualUpgradeCmd}</Muted></Grow>
+              <GhostIcon icon="copy" label={m.system_upgrade_cmd_copy_aria({}, lo)} onPress={() => onCopyText(manualUpgradeCmd, m.system_upgrade_cmd_copied({}, lo))} />
+            </SplitRow>
           ) : null}
-          <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={onCheckUpdate}>
-            {isCheckingUpdate ? m.system_checking_update({}, lo) : m.system_check_update({}, lo)}
-          </Btn>
-          {snap && !snap.cliMissing ? (
-            <Btn icon="download" disabled={cliActionLocked} onPress={() => onInstallCli({ reinstall: true })}>
-              {pendingAction === "reinstall-cli" ? m.system_reinstalling({}, lo) : m.system_reinstall_cli({}, lo)}
-            </Btn>
+          <SplitRow>
+            <Grow>
+              <HRow>
+                <Text size="sm" weight="medium" truncate>{m.system_cli_auto_update_label({}, lo)}</Text>
+                <GhostIcon
+                  icon="info"
+                  label={m.system_cli_auto_update_info_label({}, lo)}
+                  tooltip={autoUpdateHintText}
+                  onPress={onToggleCliAutoUpdateTip}
+                />
+              </HRow>
+            </Grow>
+            <NoShrink>
+              <Switch
+                label={cliAutoUpdateEnabled ? m.common_on({}, lo) : m.common_off({}, lo)}
+                checked={cliAutoUpdateEnabled}
+                disabled={cliAutoUpdateEnvDisabled}
+                onChange={onToggleCliAutoUpdate}
+              />
+            </NoShrink>
+          </SplitRow>
+          {cliAutoUpdateTipOpen ? <Muted>{autoUpdateHintText}</Muted> : null}
+          {cliAutoUpdateEnvDisabled ? (
+            <Muted>{m.system_cli_auto_update_env_disabled({}, lo)}</Muted>
+          ) : cliAutoUpdateSyncing ? (
+            <HRow>
+              <Spinner label={m.system_cli_auto_update_syncing({}, lo)} labelHidden />
+              <Muted>{m.system_cli_auto_update_syncing({}, lo)}</Muted>
+            </HRow>
+          ) : cliAutoUpdate?.status === "deferred_busy" ? (
+            <Muted>{m.system_cli_auto_update_deferred({}, lo)}</Muted>
+          ) : cliAutoUpdate?.status === "skipped_unmanaged" ? (
+            <Text size="xs" tone="warning">{m.system_cli_auto_update_unmanaged({}, lo)}</Text>
+          ) : cliAutoUpdate?.status === "tripped" ? (
+            <Text size="xs" tone="warning">{m.system_cli_auto_update_tripped({ detail: cliAutoUpdate.detail ?? "error" }, lo)}</Text>
           ) : null}
-        </Row>
-      </SysCard>
+          <Row gap="xs" wrap>
+            {pluginUpdateAvailable && pluginUpdate && !pluginUpdate.isDevInstall ? (
+              <Btn v={pluginBtnVariant} {...(pluginBtnTone ? { tone: pluginBtnTone } : {})} icon="upload" disabled={isBusy} onPress={onUpdatePlugin}>
+                {pendingAction === "update-plugin" ? m.system_plugin_updating({}, lo) : m.system_plugin_update_btn({ version: pluginUpdate.latestVersion }, lo)}
+              </Btn>
+            ) : null}
+            {snap?.cliMissing ? (
+              <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="download" disabled={cliActionLocked} onPress={() => onInstallCli()}>
+                {pendingAction === "install-cli" ? m.common_installing({}, lo) : m.system_install_cli({}, lo)}
+              </Btn>
+            ) : cliIsOutdated && targetCliVersion && !cliAutoUpdateSyncing ? (
+              <Btn v={installBtnVariant} {...(installBtnTone ? { tone: installBtnTone } : {})} icon="upload" disabled={cliActionLocked} onPress={() => onInstallCli()}>
+                {pendingAction === "install-cli" ? m.common_upgrading({}, lo) : m.system_upgrade_to({ version: targetCliVersion }, lo)}
+              </Btn>
+            ) : null}
+            <Btn v="outline" disabled={isBusy || isCheckingUpdate} onPress={onCheckUpdate}>
+              {isCheckingUpdate ? m.system_checking_update({}, lo) : m.system_check_update({}, lo)}
+            </Btn>
+            {snap && !snap.cliMissing ? (
+              <Btn icon="download" disabled={cliActionLocked} onPress={() => onInstallCli({ reinstall: true })}>
+                {pendingAction === "reinstall-cli" ? m.system_reinstalling({}, lo) : m.system_reinstall_cli({}, lo)}
+              </Btn>
+            ) : null}
+          </Row>
+        </Stack>
+      </Collapsible>
       <Collapsible title={m.system_diag_title({}, lo)} description={diagDesc}>
         <Stack gap="xs">
           <HRow>
@@ -360,6 +397,15 @@ export function SystemTab(p: {
             copyLabel={m.system_env_repo_copy_aria({}, lo)}
             onCopy={(fp) => onCopyText(fp, m.system_env_repo_copied({}, lo))}
           />
+          {snap?.localCliPath ? (
+            <CopyPathRow
+              label={m.system_path_label({}, lo)}
+              fullPath={snap.localCliPath}
+              emptyText="—"
+              copyLabel={m.system_cli_path_copy_aria({}, lo)}
+              onCopy={(fp) => onCopyText(fp, m.system_cli_path_copied({}, lo))}
+            />
+          ) : null}
           <Separator />
           <SysRow label={m.system_env_model_label({}, lo)} right={catalogFetchedAt != null ? m.system_env_model_count({ count: String(catalogCount) }, lo) : <Muted>—</Muted>} />
           <SysRow
