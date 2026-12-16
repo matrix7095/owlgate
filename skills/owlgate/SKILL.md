@@ -1,6 +1,6 @@
 ---
 name: owlgate
-description: Use OwlGate in Orca for multi-agent plan review before coding, independent code review before git push, or a reversible choice during authorized overnight delegation. Preview policy, investigate blockers and check which tasks need a human.
+description: Maintain project scope in AGENTS.md and use OwlGate in Orca for multi-agent plan review before coding, independent code review before git push, or a reversible choice during authorized overnight delegation. Preview policy, investigate blockers and check which tasks need a human.
 ---
 
 # OwlGate for coding agents
@@ -10,6 +10,23 @@ Use Oracle for a plan review, a delegated choice or a dispute. Use Reviewer for 
 Start from the [sample plan](./examples/plan.md) or [decision options](./examples/options.yaml). Resolve these paths relative to this skill. Copy the input outside the worktree and replace the examples with the real constraints, paths, commands and verification steps before dispatch.
 
 Read [principles.md](./principles.md) for execution boundaries. Respect the target repository's instructions. Do not enable delegation, change model preferences or install hooks on the owner's behalf without authorization.
+
+## Maintain project scope
+
+Use the optional `## Project Scope` section in the root `AGENTS.md`. Keep a single source. For an existing charter, make the section body one standalone link such as `[Scope](docs/scope.md)`. Keep the entire linked document or inline section within 2,048 characters. Use a simple relative Markdown path without spaces, traversal or fragments. Do not include secrets.
+
+- **Show** the purpose, responsibilities and non-goals from the default branch with the source path and commit. Identify local proposals separately. If no scope exists, report that and continue ordinary work.
+- **Initialize** on request. Read the README, architecture and representative callers. Draft the shortest scope that states who uses the project, what it does and what belongs elsewhere. Label assumptions. Obtain explicit owner agreement before writing.
+- **Update** only the agreed section or its canonical linked document. Show the change in responsibilities and ongoing cost. Preserve unrelated instructions and managed blocks. A temporary exception needs a bounded task, expiry and rollback. Never turn it into a permanent scope edit.
+- **Audit** a requested range against its starting scope. Cite the specific changes, users affected and smaller alternatives. Report uncertainty when evidence is missing. Do not remove existing behavior during an audit.
+
+## Apply the same checks to requests and research
+
+1. Keep the shareable original request (mark redactions) or reproducible observation in the plan, along with its source, scope baseline SHA, success criteria and non-goals. Branch edits cannot authorize themselves.
+2. Drop unsolicited extras without creating follow-up work. If an explicit request conflicts with scope, pause that part. Explain the new responsibility, offer an in-scope alternative and ask whether to retain scope, grant a bounded exception, revise it permanently or drop the request. Preserve explicit constraints and all safety checks.
+3. For external research, test one hypothesis against the same baseline inputs. Prefer simplification, reuse or no change when gains do not cover maintenance. Scheduling, budgets and research stay with the external agent. No OwlGate learning configuration is required.
+4. Verify local choices directly. For a real delegated choice, include evidence and rollback in the option descriptions and the union of affected paths, commands and change types in the options file. Never start or extend your own delegation.
+5. Before committing, compare actual changes with the request. Remove unrelated work of your own. For necessary new callers document the failure path and repeat applicable authorization and plan checks. Verify the scope even on a reused pass. Report results, added maintenance, reversions and any remaining owner decision.
 
 ## Choose the next action
 

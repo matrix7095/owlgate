@@ -6,7 +6,7 @@ import { isPlainObject } from "./utils.js";
 export type OracleValidationContext = { readonly kind: "plan" } | { readonly kind: "decide"; readonly validOptionIds: readonly string[] } | { readonly kind: "arbitrate"; readonly openFindingIds: readonly string[] };
 export type OracleConclusionCheckResult = { readonly ok: true; readonly conclusion: OracleConclusion } | { readonly ok: false; readonly errors: readonly string[] };
 export interface PriorPlanFindingContext { readonly id: string; readonly severity: FindingSeverity; readonly section: string | null; readonly claim: string; readonly acceptanceCriteria?: string | null; }
-export interface PlanSection { readonly heading: string; readonly normalizedHeading: string; readonly pathKey: string; readonly body: string; }
+export interface PlanSection { readonly level: number; readonly heading: string; readonly normalizedHeading: string; readonly pathKey: string; readonly body: string; }
 export interface PlanSectionDiff { readonly changedHeadingKeys: ReadonlySet<string>; readonly unchangedHeadingKeys: ReadonlySet<string>; readonly changedSectionNames: readonly string[]; readonly hasChanges: boolean; readonly hasStructuredHeadings: boolean; readonly diffMarkdown: string; }
 export type PlanConvergenceDowngradeReason = "promoted_non_blocker" | "no_plan_diff" | "untouched_section";
 export interface PlanDowngradedFindingNote { readonly id: string; readonly reason: PlanConvergenceDowngradeReason; }
@@ -182,12 +182,12 @@ function isClosingMarkdownFence(trimmedLine: string, ch: "`" | "~", minLen: numb
   return run >= minLen && trimmedLine.slice(run).trim().length === 0;
 }
 
-export function parsePlanMarkdownSections(markdown: string): readonly PlanSection[] {
+export function parsePlanMarkdownSections(markdown: string, maxLevel = 6): readonly PlanSection[] {
   const sections: PlanSection[] = [], stack: { level: number; norm: string }[] = [], counts = new Map<string, number>();
   let fence: { char: "`" | "~"; len: number } | null = null;
   let cur: { heading: string; norm: string; pathKey: string; lines: string[] } = { heading: "(preamble)", norm: "(preamble)", pathKey: "(preamble)", lines: [] };
   const flush = (): void => {
-    if (cur.heading !== "(preamble)" || cur.lines.some((l) => l.trim())) sections.push({ heading: cur.heading, normalizedHeading: cur.norm, pathKey: cur.pathKey, body: cur.lines.join("\n").trim() });
+    if (cur.heading !== "(preamble)" || cur.lines.some((l) => l.trim())) sections.push({ level: stack.at(-1)?.level ?? 0, heading: cur.heading, normalizedHeading: cur.norm, pathKey: cur.pathKey, body: cur.lines.join("\n").trim() });
   };
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
     const trimmed = line.trimStart();
@@ -199,7 +199,7 @@ export function parsePlanMarkdownSections(markdown: string): readonly PlanSectio
       cur.lines.push(line); continue;
     }
     const hm = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line);
-    if (hm) {
+    if (hm && hm[1]!.length <= maxLevel) {
       flush();
       const level = hm[1]!.length, heading = hm[2]!.trim(), norm = normalizePlanSectionHeading(heading);
       while (stack.length > 0 && stack[stack.length - 1]!.level >= level) stack.pop();

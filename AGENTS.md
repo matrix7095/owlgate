@@ -2,6 +2,13 @@
 
 Use this file when changing OwlGate itself. For an agent using OwlGate in another project, start with the [operator skill](skills/owlgate/SKILL.md). Read [CONTRIBUTING.md](CONTRIBUTING.md) for engineering rules.
 
+## Project Scope
+
+OwlGate is a lightweight review and decision tool for coding agents in Orca.
+It reviews plans and commits, compares reversible engineering choices during authorized delegation, and records evidence and outcomes.
+Keep session execution in Orca, research and scheduling with external agents, long-term memory in its existing store and merging on the Git host.
+Prefer reusing or simplifying existing behavior. A new responsibility or a permanent change to these boundaries requires an explicit owner decision. A one-time exception sets no precedent.
+
 ## Start here
 
 1. Check the branch and local edits with `git status -sb`. Read the [code map](ARCHITECTURE.md) for the part you intend to change. Use Node.js 24+ and the pnpm version in `package.json`. Install with `pnpm install --frozen-lockfile`.

@@ -1,12 +1,12 @@
 question: How should the panel cache distinguish two hosts with the same project path?
-context: A tested helper already combines host ID and project path. Both choices are local and reversible.
+context: A tested helper already combines host ID and project path. Both choices are local and reversible. Keep settings and access unchanged.
 affected_paths:
   - src/cache.ts
   - tests/cache.test.ts
 options:
   - id: reuse
     label: Reuse the shared key helper
-    description: Keep one format and add a regression test for two hosts at the same path.
+    description: Keep one format and add a regression test for two hosts at the same path. Revert the helper call and test together.
   - id: separate
     label: Add a panel-specific helper
-    description: Allow a different format at the cost of maintaining two implementations.
+    description: Allow a different format at the cost of maintaining two implementations. Revert the new helper and its calls together.

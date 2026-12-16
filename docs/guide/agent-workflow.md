@@ -22,6 +22,22 @@ The paths below assume an OwlGate source checkout. In another project copy the s
 
 The empty Worktree view offers a copy button for the preview. Paste it in the intended checkout on the selected host. Copying never runs the command.
 
+## Project scope
+
+The [operator skill](../../skills/owlgate/SKILL.md) can help maintain one optional section in the root `AGENTS.md`. For example:
+
+~~~md
+## Project Scope
+
+Show the selected host's review results. Leave task scheduling to the host.
+~~~
+
+Alternatively put a single link such as `[Scope](docs/scope.md)` in that section. Only a simple repository-relative Markdown path is supported. Keep the linked file dedicated to scope. Its entire text goes to the model. Do not include secrets.
+
+Fresh plan, decision and review dispatches use local `origin/HEAD` or, when missing, the sole available `origin/main` or `origin/master`. They never source scope from the worktree or a caller's review base. Merge and fetch first. A change to scope cannot govern its own review. A stale remote-tracking ref gives stale context. Reusing a pass or an approved plan does not dispatch another worker.
+
+A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the optional context out. The scope is evidence for the model. It neither grants delegation nor enforces a new gate. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
+
 ## 1. Plan review before coding
 
 Two hosts use the same project path. Keying the cache by host fixes one problem. What if the previous host replies late? The [sample plan](../../skills/owlgate/examples/plan.md) also checks the active host before displaying results.

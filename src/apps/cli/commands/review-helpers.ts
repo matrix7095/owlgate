@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OWLGATE_REVIEW_CONTEXT, resolveRepoForgePort } from "../../../adapters/forge/status-port.js";
+import { withProjectScope } from "./project-scope.js";
 import { resolvePackagedAsset } from "../../../adapters/fs/package-asset.js";
 import {
   MODEL_CATALOG_FALLBACK_MAX_AGE_MS, readModelCatalogCache, writeModelCatalogCache, type CachedAgentCatalog,
@@ -168,9 +169,10 @@ export function isWorktreeTampered(repoRoot: string, expectedHeadSha: string): b
   catch { return true; }
 }
 
-export const loadPromptTemplate = (_repoRoot: string, fileName: string, fallback: string): string => {
+export const loadPromptTemplate = (repoRoot: string, fileName: string, fallback: string): string => {
   const packaged = resolvePackagedAsset("prompts", fileName);
-  return packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
+  const template = packaged && existsSync(packaged) ? readFileSync(packaged, "utf8") : fallback;
+  return ["oracle-plan.md", "oracle-decide.md", "reviewer.md"].includes(fileName) ? withProjectScope(repoRoot, template) : template;
 };
 export function resolveApprovedPlanPath(stateDir: string, plan: CaseRecord): string | null {
   if (!plan.planPath) return null;
