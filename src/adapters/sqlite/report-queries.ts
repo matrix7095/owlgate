@@ -20,6 +20,18 @@ export const queryReportPriorVerdicts = (runner: SqlQueryRunner, sinceIso: strin
   new Map(runner.allCached("WITH evidence AS (SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human') AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')) SELECT * FROM evidence WHERE priority = 1", sinceIso).map((r) => [String(r["case_id"]), mapRoundRow(r)]));
 export const queryReportRounds = (runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, RoundRecord> =>
   new Map(runner.allCached("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')", sinceIso).map((r) => [String(r["case_id"]), mapRoundRow(r)]));
+export function queryReportCompletedSuccessRounds(runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, readonly RoundRecord[]> {
+  const byCase = new Map<string, RoundRecord[]>();
+  for (const row of runner.allCached(
+    "SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.status IN ('pass', 'approve') AND r.ended_at IS NOT NULL AND r.result IS NOT NULL ORDER BY r.case_id, r.round",
+    sinceIso,
+  )) {
+    const r = mapRoundRow(row), list = byCase.get(r.caseId) ?? [];
+    list.push(r);
+    byCase.set(r.caseId, list);
+  }
+  return byCase;
+}
 export const queryReportDecisionCases = (runner: SqlQueryRunner, sinceIso: string): ReadonlyMap<string, CaseRecord> =>
   new Map(runner.allCached("SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id WHERE julianday(d.created_at) >= julianday(?)", sinceIso).map((r) => [String(r["case_id"]), mapCaseRow(r)]));
 

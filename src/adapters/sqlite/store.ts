@@ -10,8 +10,8 @@ import type {
   RoundTrigger, RubricStatsRecord, StorePort,
 } from "../../ports/store.js";
 import {
-  queryReportActivity, queryReportDecisionCases, queryReportPriorVerdicts, queryReportRounds,
-  queryReportWatchpoints, queryReviewerCasesHistory, queryRubricStats, queryRubricStatsForCases,
+  queryReportActivity, queryReportCompletedSuccessRounds, queryReportDecisionCases, queryReportPriorVerdicts,
+  queryReportRounds, queryReportWatchpoints, queryReviewerCasesHistory, queryRubricStats, queryRubricStatsForCases,
   settleDelegatedDecisionTx, type SqlQueryRunner,
 } from "./report-queries.js";
 
@@ -424,6 +424,7 @@ export class SqliteV1Store implements StorePort {
   reportActivity(sinceIso: string, includeSessionHistory = false) { return queryReportActivity(this.queryRunner, sinceIso, includeSessionHistory); }
   reportPriorVerdicts(sinceIso: string): ReadonlyMap<string, RoundRecord> { return queryReportPriorVerdicts(this.queryRunner, sinceIso); }
   reportRounds(sinceIso: string): ReadonlyMap<string, RoundRecord> { return queryReportRounds(this.queryRunner, sinceIso); }
+  reportCompletedSuccessRounds(sinceIso: string): ReadonlyMap<string, readonly RoundRecord[]> { return queryReportCompletedSuccessRounds(this.queryRunner, sinceIso); }
   reportDecisionCases(sinceIso: string): ReadonlyMap<string, CaseRecord> { return queryReportDecisionCases(this.queryRunner, sinceIso); }
   reportWatchpoints(sinceIso: string): ReadonlyMap<string, readonly FindingRecord[]> { return queryReportWatchpoints(this.queryRunner, sinceIso); }
   listRubricStats(sinceIso?: string): readonly RubricStatsRecord[] { return queryRubricStats(this.queryRunner, sinceIso); }

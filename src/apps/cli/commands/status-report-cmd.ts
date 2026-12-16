@@ -15,7 +15,7 @@ import {
   isVerifiedRepoSlug, matchesReportProjectScope, type ReportProjectScope,
 } from "../../shared/project-report.js";
 import { handleBriefStatus } from "./status-brief.js";
-import { actionList, buildReportOracleSummary, computeReportPlanCoverage, summarizeActivity } from "./report-activity.js";
+import { buildReportOracleSummary, computeReportPlanCoverage, partitionReportAttention, summarizeActivity } from "./report-activity.js";
 import { buildStatusRows, formatReportPlainText, formatStatusPlainText, type ReportSummaryData } from "./status-report-format.js";
 import { isRenamedWorktreeLineage } from "../../shared/clean-sync.js";
 import { readForwardedDelegation, syncAndResolveDelegationSync } from "../../shared/delegation-state.js";
@@ -327,6 +327,7 @@ export function handleV1Report(
 
     const cases = store.listCases({ sinceIso }).filter(inScope);
     const rounds = store.reportRounds(sinceIso);
+    const successRounds = store.reportCompletedSuccessRounds(sinceIso);
     const priorVerdicts = store.reportPriorVerdicts(sinceIso);
     const watchpoints = store.reportWatchpoints(sinceIso);
     const reviews = cases.filter((c) => c.role === "reviewer"), oracles = cases.filter((c) => c.role === "oracle");
@@ -362,7 +363,7 @@ export function handleV1Report(
     const rubricStats = projectScope
       ? store.listRubricStatsForCases(cases.map((c) => c.caseId))
       : store.listRubricStats(sinceIso);
-    const attention = actionList(cases, delegationDecisions);
+    const { attention, supersededErrors, errorSummary } = partitionReportAttention(cases, delegationDecisions, { rounds, successRounds });
     const includeUsage = boolFlag(args.flags, "usage");
     const activityRows = store.reportActivity(sinceIso, includeUsage).filter((row) => inScope({ repo: row.repo, worktreePath: row.worktreePath }));
     const { activity, usage } = summarizeActivity(activityRows, includeUsage, ctx.env?.["HOME"] || ctx.env?.["USERPROFILE"]);
@@ -378,7 +379,7 @@ export function handleV1Report(
         ? { mode: "project" as const, repo: projectScope.repo, repoRoot: displayPrimaryRoot ?? projectScope.primaryRoot, days: effectiveDays }
         : { mode: "all" as const, days: effectiveDays },
       windows: { cases: "updatedAt", activity: "startedAt", delegationDecisions: "createdAt" },
-      attention, activity, ...(usage ? { usage } : {}),
+      attention, supersededErrors, errorSummary, activity, ...(usage ? { usage } : {}),
       reviews: { total: reviews.length, passed: passed.length, blocked: blocked.length, skipped: skipped.length, tampered: tampered.length, sameFamilyFallbacks: sameFamilyCases.length, withApprovedPlan: plannedCount, withoutApprovedPlan: reviews.length - plannedCount, unconfirmed },
       quality,
       planCoverage: reviewPlanCoverage,

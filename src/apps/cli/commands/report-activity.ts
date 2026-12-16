@@ -1,7 +1,7 @@
 import { computeRoundsDurationMs, LocalTranscriptTokenResolver } from "../../../adapters/fs/session-tokens.js";
 import type { SqliteV1Store } from "../../../adapters/sqlite/store.js";
-import { parseRoundResultJson } from "../../../kernel/case-summary.js";
-import type { CaseRecord, FindingRecord, RoundRecord } from "../../../ports/store.js";
+import { nonEmptyString, parseRoundResultJson } from "../../../kernel/case-summary.js";
+import type { CaseKind, CaseRecord, FindingRecord, RoundRecord } from "../../../ports/store.js";
 import { canonicalProjectPathKey } from "../../shared/project-report.js";
 import type { ReportOracleSummaryItem, ReportPlanCoverageItem, ReportSkipDetail } from "./status-report-format.js";
 
@@ -11,7 +11,37 @@ type Activity = ReturnType<SqliteV1Store["reportActivity"]>;
 type Session = { model: string; mixed: boolean; rows: Activity[number][] };
 export type ReportActivitySummary = ReturnType<typeof summarizeActivity>["activity"];
 export type ReportUsageSummary = NonNullable<ReturnType<typeof summarizeActivity>["usage"]>;
-export type ReportActionItem = ReturnType<typeof actionList>[number];
+export type ReportActionItem = {
+  readonly caseId: string;
+  readonly status: string;
+  readonly repo: string | null;
+  readonly branch: string | null;
+  readonly next: string;
+};
+export interface ReportSupersededErrorItem {
+  readonly caseId: string;
+  readonly kind: CaseKind;
+  readonly repo: string | null;
+  readonly branch: string | null;
+  readonly supersededByCaseId: string;
+  readonly supersededByRound: number;
+  readonly supersededAt: string;
+  readonly next: string;
+}
+export interface ReportErrorSummary {
+  readonly total: number;
+  readonly unresolved: number;
+  readonly superseded: number;
+}
+export interface ReportAttentionEvidence {
+  readonly rounds?: ReadonlyMap<string, RoundRecord>;
+  readonly successRounds?: ReadonlyMap<string, readonly RoundRecord[]>;
+}
+export interface ReportAttentionPartition {
+  readonly attention: readonly ReportActionItem[];
+  readonly supersededErrors: readonly ReportSupersededErrorItem[];
+  readonly errorSummary: ReportErrorSummary;
+}
 
 function estimateUsage(sessions: Map<string, Session>, home?: string) {
   const resolver = new LocalTranscriptTokenResolver(home);
@@ -88,17 +118,207 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
   return { activity, usage };
 }
 
-export function actionList(cases: readonly CaseRecord[], decisions: readonly {
-  caseId: string; reviewStatus: string; repo: string | null; branch: string | null;
-}[]) {
-  const order = ["human", "tampered", "error", "block"];
-  const items: { caseId: string; status: string; repo: string | null; branch: string | null; next: string }[] = cases.filter((c) => order.includes(c.status)).map(({ caseId, status, repo, branch }) => ({
-    caseId, status, repo, branch, next: "owlgate why " + caseId,
-  })).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
-  for (const d of decisions) {
-    if (d.reviewStatus === "pending") items.push({ caseId: d.caseId, repo: d.repo, branch: d.branch, status: "pending", next: "owlgate why " + d.caseId });
+const ATTENTION_STATUS_ORDER = ["human", "tampered", "error", "block"] as const;
+
+const namedBranch = (value: string | null | undefined): string | null => {
+  const trimmed = nonEmptyString(value);
+  return trimmed && trimmed !== "HEAD" ? trimmed : null;
+};
+
+const canonicalPath = (value: string | null | undefined): string | null => {
+  const trimmed = nonEmptyString(value);
+  return trimmed ? (canonicalProjectPathKey(trimmed) || trimmed) : null;
+};
+
+const parseIsoMs = (value: string | null | undefined): number => {
+  const trimmed = nonEmptyString(value);
+  if (!trimmed) return Number.NaN;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+};
+
+const maxFiniteMs = (...values: readonly number[]): number => {
+  let best = Number.NEGATIVE_INFINITY;
+  for (const v of values) if (Number.isFinite(v) && v > best) best = v;
+  return Number.isFinite(best) ? best : Number.NaN;
+};
+
+const isWeakSuccessResult = (parsed: Record<string, unknown>): boolean =>
+  parsed["skipped"] === true
+  || parsed["policySkip"] === true
+  || Boolean(nonEmptyString(parsed["carried_forward_from"]))
+  || Boolean(nonEmptyString(parsed["carry_reason"]))
+  || parsed["soft_landed"] === true;
+
+interface RecoveryRound {
+  readonly caseId: string;
+  readonly round: number;
+  readonly startedMs: number;
+  readonly endedMs: number;
+  readonly endedAt: string;
+}
+
+function buildSnapshotKey(parts: readonly string[]): string {
+  return JSON.stringify(parts);
+}
+
+function collectStrictRecoveryRounds(
+  cases: readonly CaseRecord[],
+  evidence?: ReportAttentionEvidence,
+): ReadonlyMap<string, readonly RecoveryRound[]> {
+  const byKey = new Map<string, RecoveryRound[]>();
+  const rounds = evidence?.rounds;
+  const successRounds = evidence?.successRounds;
+  if (!rounds && !successRounds) return byKey;
+
+  for (const c of cases) {
+    const isReviewPass = c.role === "reviewer" && c.kind === "review" && c.status === "pass";
+    const isPlanApprove = c.role === "oracle" && c.kind === "plan" && c.status === "approve";
+    if (!isReviewPass && !isPlanApprove) continue;
+
+    const branch = namedBranch(c.branch);
+    const worktreeKey = canonicalPath(c.worktreePath);
+    if (!branch || !worktreeKey) continue;
+
+    const candidateRounds = successRounds?.get(c.caseId) ?? (rounds?.get(c.caseId) ? [rounds.get(c.caseId)!] : []);
+    for (const r of candidateRounds) {
+      if (!nonEmptyString(r.agent)) continue;
+      const headSha = nonEmptyString(r.headSha);
+      const endedAt = nonEmptyString(r.endedAt);
+      const startedMs = parseIsoMs(r.startedAt);
+      const endedMs = parseIsoMs(endedAt);
+      if (!headSha || !endedAt || !Number.isFinite(startedMs) || !Number.isFinite(endedMs)) continue;
+
+      const parsed = parseRoundResultJson(r.result);
+      if (!parsed || isWeakSuccessResult(parsed)) continue;
+
+      let key: string | null = null;
+      if (isReviewPass) {
+        if (parsed["verdict"] !== "PASS") continue;
+        const provenBaseSha = nonEmptyString(parsed["base_sha"])
+          ?? (r.round === c.round ? nonEmptyString(c.baseSha) : null);
+        if (!provenBaseSha) continue;
+        key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "review", provenBaseSha, headSha]);
+      } else {
+        if (parsed["result"] !== "APPROVE") continue;
+        if ((nonEmptyString(parsed["effective_result"]) ?? "APPROVE") !== "APPROVE") continue;
+        const planPathKey = canonicalPath(c.planPath);
+        const planHash = nonEmptyString(parsed["plan_hash"]);
+        if (!planPathKey || !planHash) continue;
+        key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "plan", planPathKey, planHash, headSha]);
+      }
+
+      const list = byKey.get(key) ?? [];
+      list.push({ caseId: c.caseId, round: r.round, startedMs, endedMs, endedAt });
+      byKey.set(key, list);
+    }
   }
-  return items;
+
+  for (const list of byKey.values()) {
+    list.sort((a, b) => a.endedMs - b.endedMs || a.caseId.localeCompare(b.caseId) || a.round - b.round);
+  }
+  return byKey;
+}
+
+function findStrictRecoveryForError(
+  c: CaseRecord,
+  rounds: ReadonlyMap<string, RoundRecord> | undefined,
+  recoveriesByKey: ReadonlyMap<string, readonly RecoveryRound[]>,
+): RecoveryRound | null {
+  if (c.status !== "error" || !rounds) return null;
+  const isReview = c.role === "reviewer" && c.kind === "review";
+  const isPlan = c.role === "oracle" && c.kind === "plan";
+  if (!isReview && !isPlan) return null;
+
+  const errRound = rounds.get(c.caseId);
+  if (!errRound) return null;
+
+  const branch = namedBranch(c.branch);
+  const worktreeKey = canonicalPath(c.worktreePath);
+  const headSha = nonEmptyString(errRound.headSha);
+  const errStartedMs = parseIsoMs(errRound.startedAt);
+  const errTimeMs = maxFiniteMs(parseIsoMs(c.updatedAt), parseIsoMs(errRound.endedAt), errStartedMs);
+  if (!branch || !worktreeKey || !headSha || !Number.isFinite(errStartedMs) || !Number.isFinite(errTimeMs)) return null;
+
+  let key: string | null = null;
+  if (isReview) {
+    const baseSha = nonEmptyString(c.baseSha);
+    if (!baseSha) return null;
+    key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "review", baseSha, headSha]);
+  } else {
+    const planPathKey = canonicalPath(c.planPath);
+    const planHash = nonEmptyString(c.planHash);
+    if (!planPathKey || !planHash) return null;
+    if (c.round !== 1 && nonEmptyString(parseRoundResultJson(errRound.result)?.["plan_hash"]) !== planHash) return null;
+    key = buildSnapshotKey([c.repo.toLowerCase(), branch, worktreeKey, "plan", planPathKey, planHash, headSha]);
+  }
+
+  const candidates = recoveriesByKey.get(key);
+  if (!candidates) return null;
+  return candidates.find((rec) => rec.caseId !== c.caseId && rec.startedMs >= errStartedMs && rec.endedMs > errTimeMs) ?? null;
+}
+
+export function partitionReportAttention(
+  cases: readonly CaseRecord[],
+  decisions: readonly { caseId: string; reviewStatus: string; repo: string | null; branch: string | null }[],
+  evidence?: ReportAttentionEvidence,
+): ReportAttentionPartition {
+  const recoveriesByKey = collectStrictRecoveryRounds(cases, evidence);
+  const attentionCases: ReportActionItem[] = [];
+  const supersededErrors: ReportSupersededErrorItem[] = [];
+  let totalErrors = 0, unresolvedErrors = 0;
+
+  for (const c of cases) {
+    if (c.status === "error") {
+      totalErrors++;
+      const recovery = findStrictRecoveryForError(c, evidence?.rounds, recoveriesByKey);
+      if (recovery) {
+        supersededErrors.push({
+          caseId: c.caseId,
+          kind: c.kind,
+          repo: c.repo,
+          branch: c.branch,
+          supersededByCaseId: recovery.caseId,
+          supersededByRound: recovery.round,
+          supersededAt: recovery.endedAt,
+          next: "owlgate why " + c.caseId,
+        });
+        continue;
+      }
+      unresolvedErrors++;
+      attentionCases.push({ caseId: c.caseId, status: c.status, repo: c.repo, branch: c.branch, next: "owlgate why " + c.caseId });
+      continue;
+    }
+    if ((ATTENTION_STATUS_ORDER as readonly string[]).includes(c.status)) {
+      attentionCases.push({ caseId: c.caseId, status: c.status, repo: c.repo, branch: c.branch, next: "owlgate why " + c.caseId });
+    }
+  }
+
+  attentionCases.sort(
+    (a, b) =>
+      (ATTENTION_STATUS_ORDER as readonly string[]).indexOf(a.status)
+      - (ATTENTION_STATUS_ORDER as readonly string[]).indexOf(b.status),
+  );
+  for (const d of decisions) {
+    if (d.reviewStatus === "pending") {
+      attentionCases.push({ caseId: d.caseId, repo: d.repo, branch: d.branch, status: "pending", next: "owlgate why " + d.caseId });
+    }
+  }
+  supersededErrors.sort((a, b) => parseIsoMs(b.supersededAt) - parseIsoMs(a.supersededAt) || a.caseId.localeCompare(b.caseId));
+
+  return {
+    attention: attentionCases,
+    supersededErrors,
+    errorSummary: { total: totalErrors, unresolved: unresolvedErrors, superseded: supersededErrors.length },
+  };
+}
+
+export function actionList(
+  cases: readonly CaseRecord[],
+  decisions: readonly { caseId: string; reviewStatus: string; repo: string | null; branch: string | null }[],
+  evidence?: ReportAttentionEvidence,
+): ReportActionItem[] {
+  return [...partitionReportAttention(cases, decisions, evidence).attention];
 }
 
 export function computeReportPlanCoverage(input: {
