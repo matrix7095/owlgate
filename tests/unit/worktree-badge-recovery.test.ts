@@ -368,6 +368,65 @@ describe("worktree badge recovery on uncertain Orca display updates", () => {
     }
   });
 
+  it("persists computed prefix and decorated name when reverting to visible style after uncertain style switch", async () => {
+    const store = new SqliteV1Store(":memory:");
+    const wt = "/repo/wt-revert-style";
+    const ctrl = createControllableOrca({
+      r: { id: `r1::${wt}`, path: wt, displayName: "Alpha", displayNameMode: "fixed" },
+    });
+    try {
+      const t0 = Date.parse("2026-12-16T02:14:30.000Z");
+      store.upsertCase(makeCase({ caseId: "plan-revert-1", worktreePath: wt, status: "running" }));
+      await acquireWorktreeBadge(store, ctrl.orca, {
+        repoRoot: wt, worktreePath: wt, caseId: "plan-revert-1", stage: "plan", round: 1, nowMs: t0,
+      });
+      expect(ctrl.state.get(wt)?.displayName).toBe("💡 Alpha");
+
+      ctrl.setSetMode("fail_no_mutate");
+      let firstGet = false;
+      const flakyOrca: OrcaPort = {
+        ...ctrl.orca,
+        getWorktreeInfo: async (sel, cwd) => {
+          if (!firstGet) {
+            firstGet = true;
+            return ctrl.orca.getWorktreeInfo!(sel, cwd);
+          }
+          return null;
+        },
+      };
+      expect(await refreshActiveWorktreeBadgesForStyle(store, flakyOrca, "minimal", { nowMs: t0 + 1000 })).toBe(0);
+      expect(ctrl.state.get(wt)?.displayName).toBe("💡 Alpha");
+      const uncertainLease = parseWorktreeBadgeLease(store.getSetting(leaseKeyForWorktree(wt)));
+      expect(uncertainLease?.decoratedDisplayName).toBe("◇ Alpha");
+      expect(uncertainLease?.appliedPrefix).toBe("◇ ");
+      expect(uncertainLease?.fallbackAppliedPrefixes).toEqual(["💡 "]);
+
+      // Revert back to emoji while Orca still displays "💡 Alpha".
+      ctrl.setSetMode("ok");
+      expect(await refreshActiveWorktreeBadgesForStyle(store, ctrl.orca, "emoji", { nowMs: t0 + 2000 })).toBe(0);
+      const revertedLease = parseWorktreeBadgeLease(store.getSetting(leaseKeyForWorktree(wt)));
+      expect(revertedLease?.decoratedDisplayName).toBe("💡 Alpha");
+      expect(revertedLease?.appliedPrefix).toBe("💡 ");
+      expect(revertedLease?.fallbackAppliedPrefixes).toBeUndefined();
+
+      // Re-acquiring another emoji plan produces exactly one badge, and settle restores "Alpha".
+      store.upsertCase(makeCase({ caseId: "plan-revert-2", worktreePath: wt, status: "running" }));
+      await acquireWorktreeBadge(store, ctrl.orca, {
+        repoRoot: wt, worktreePath: wt, caseId: "plan-revert-2", stage: "plan", round: 1, nowMs: t0 + 3000,
+      });
+      expect(ctrl.state.get(wt)?.displayName).toBe("💡 Alpha");
+
+      store.upsertCase(makeCase({ caseId: "plan-revert-2", worktreePath: wt, status: "approve" }));
+      await settleWorktreeBadge(store, ctrl.orca, {
+        repoRoot: wt, worktreePath: wt, caseId: "plan-revert-2", outcome: "clear",
+      });
+      expect(ctrl.state.get(wt)?.displayName).toBe("Alpha");
+      expect(store.getSetting(leaseKeyForWorktree(wt))).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
   it("preserves a user-pinned fixed name matching originalDisplayName in extractUserBaselineFromCurrent", () => {
     const autoLease: WorktreeBadgeLease = {
       worktreePath: "/repo/wt-pin",

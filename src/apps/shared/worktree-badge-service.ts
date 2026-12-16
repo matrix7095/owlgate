@@ -304,8 +304,17 @@ export async function refreshActiveWorktreeBadgesForStyle(
       lease.round,
     );
     if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
-      if (lease.fallbackAppliedPrefixes?.length && isLeaseUnchanged(store, key, raw)) {
-        store.setSetting(key, JSON.stringify(stripFallbackAppliedPrefixes(lease)));
+      const leaseNeedsReconcile = Boolean(lease.fallbackAppliedPrefixes?.length)
+        || lease.decoratedDisplayName !== decoratedDisplayName
+        || lease.appliedPrefix !== appliedPrefix;
+      if (leaseNeedsReconcile && isLeaseUnchanged(store, key, raw)) {
+        const reconciledLease: WorktreeBadgeLease = {
+          ...stripFallbackAppliedPrefixes(lease),
+          decoratedDisplayName,
+          appliedPrefix,
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+        store.setSetting(key, JSON.stringify(reconciledLease));
       }
       continue;
     }
