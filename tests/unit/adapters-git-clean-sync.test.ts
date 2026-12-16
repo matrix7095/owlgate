@@ -91,7 +91,8 @@ describe("Git fast-paths, clean-sync dedup, worktree split, and shared git-polic
     const featReviewed = runRealGit(cloneDir, ["rev-parse", "HEAD"]);
     runRealGit(cloneDir, ["checkout", "main"]);
     writeFileSync(join(cloneDir, "other.ts"), "export const b = 2;\n", "utf8");
-    runRealGit(cloneDir, ["add", "other.ts"]); runRealGit(cloneDir, ["commit", "-m", "upstream"]);
+    writeFileSync(join(cloneDir, "AGENTS.md"), "## Project Scope\nKeep reports local.\n");
+    runRealGit(cloneDir, ["add", "other.ts", "AGENTS.md"]); runRealGit(cloneDir, ["commit", "-m", "upstream"]);
     runRealGit(cloneDir, ["push", "origin", "main"]);
     const base1 = runRealGit(cloneDir, ["rev-parse", "HEAD"]);
     runRealGit(cloneDir, ["pack-refs", "--all"]);

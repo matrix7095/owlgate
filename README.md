@@ -70,6 +70,10 @@ Use the [OwlGate skill](./skills/owlgate/SKILL.md) in a project that uses OwlGat
 
 When building OwlGate itself, follow [AGENTS.md](https://github.com/matrix7095/owlgate/blob/main/AGENTS.md). For integrations, use the [JSON protocol and exit codes](./docs/protocol.md). A successful command can report a skipped review. Check the verdict before acting.
 
+## Keep work within project scope
+
+Ask the [operator skill](./skills/owlgate/SKILL.md) to show, draft, update or audit the optional `## Project Scope` section in your root `AGENTS.md`. The owner decides changes to the project's purpose. Fresh plan, decision and review requests can include scope from the local copy of the remote default branch. See [scope sources and limits](./docs/guide/agent-workflow.md#project-scope).
+
 ## Plan review
 
 Before implementing a change, give Oracle a short plan with constraints and checks. In the [sample plan](./skills/owlgate/examples/plan.md), a late response from the previous host can overwrite the active panel. Ask how the implementation will handle that switch.
