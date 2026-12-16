@@ -2,7 +2,7 @@
 
 At 1:20 a.m. a coding agent can either reuse a tested function or write a new one. The owner has enabled delegation for this repository. The agent asks Oracle to compare both options. If the existing function fits, Oracle can select it and the agent can keep writing tests.
 
-Delegation gives a running agent a way to ask for help. It starts no background coding task. The agent submits the options and implements the decision. High-risk changes, unclear trade-offs and personal preferences go to the owner.
+Delegation gives a running agent a way to ask for help. It starts no background coding task. The agent submits the options and implements the decision. During authorized delegation, Oracle can choose between close, well-supported options. It prefers less ongoing maintenance, existing patterns and simpler rollback. Missing evidence, high-risk changes and personal preferences still go to the owner. An online owner can grant a bounded repository lease. Without an eligible delegation route, the CLI still returns `ask_human` for an otherwise eligible choice.
 
 ## 1. Set the scope, time and decision budget
 

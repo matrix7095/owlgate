@@ -366,7 +366,7 @@ export function buildOracleDecideSpec(input: OracleDecideSpecInput): string {
       command: null,
       summary: "Concise description of how to undo the delegated change",
     },
-  }, 'Rules: Choose "ESCALATE_HUMAN" if confidence is "low" or options are close/subjective. For `git_revert`, set `base_sha` to `pre_decision_base_sha` (the commit BEFORE the delegated edits).');
+  }, 'Rules: For `git_revert`, set `base_sha` to `pre_decision_base_sha` (the commit BEFORE the delegated edits).');
   return `${lines.join("\n")}\n`;
 }
 
