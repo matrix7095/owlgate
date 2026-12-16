@@ -815,6 +815,9 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
     };
 
     try {
+      writeFileSync(join(repo, "AGENTS.md"), "## Project Scope\nKeep reports local.\n");
+      execFileSync("git", ["add", "AGENTS.md"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "document scope"], { cwd: repo });
       const planFile = join(stateDir, "plan-conv.md");
       writeFileSync(
         planFile,
@@ -834,6 +837,8 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       );
       const caseId = String(r1.output.data?.["caseId"]);
       const r1RetryReq = startCalls[0]?.retryRequestId;
+      expect(specsSeen[0]).not.toContain("Keep reports local.");
+      execFileSync("git", ["update-ref", "refs/remotes/origin/master", "HEAD"], { cwd: repo });
 
       const unchanged = await runCli(["oracle", "plan", planFile, "--json"], ctx);
       expect(unchanged.exitCode).toBe(2);
@@ -877,6 +882,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       expect(r2Start.retryRequestId).not.toBe(r1RetryReq);
       expect(r2Start.specPath).toContain("round-2");
       const r2Spec = specsSeen[specsSeen.length - 1]!;
+      expect(r2Spec).toContain("Keep reports local.");
       expect(r2Spec).toContain("Re-Review Mode (Round 2 of 2");
       expect(r2Spec).toContain("Plan Diff Since Previous Round");
       expect(r2Spec).toContain("Disk failure is accepted as non-goal.");
@@ -885,6 +891,7 @@ describe("Bounded assistive oracle plan convergence & soft-landing", () => {
       const rev = await runCli(["review", "--json"], ctx);
       expect(rev.exitCode).toBe(0);
       const reviewSpec = specsSeen[specsSeen.length - 1]!;
+      expect(reviewSpec).toContain("Keep reports local.");
       expect(reviewSpec).toContain("Plan Advisory Watchpoints (Non-Binding)");
       expect(reviewSpec).toContain("[P1]");
 

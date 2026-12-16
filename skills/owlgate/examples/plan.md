@@ -1,5 +1,15 @@
 # Keep host panels separate
 
+## Original request
+
+> After I switch hosts, keep showing the selected host's data. Do not add a setting.
+
+Source: example owner request. Replace this with the actual shareable request and record the default-branch commit used for scope, if available.
+
+## Non-goals
+
+No cache administration screen, new settings, persistent cache service or access changes.
+
 ## Problem
 
 Two hosts can open the same project path. A cache keyed by path alone can show another host's panel. An in-flight reply from the previous host can also arrive after a switch.

@@ -232,6 +232,22 @@ export function detectDefaultBranch(refs: ReadonlyMap<string, string>): string |
   return null;
 }
 
+/** Scope is advisory, but a local branch must never supply its own mandate. */
+export function resolveOriginDefaultSha(cwd: string): string | null {
+  const root = "refs/remotes/origin/";
+  const head = root + "HEAD", main = root + "main", master = root + "master";
+  const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)%09%(symref)%09%(objectname)", head, main, master]);
+  if (!raw) return null;
+  const candidates: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const [ref, target, sha] = line.split("\t");
+    if (!ref || !sha || !HEX_SHA_RE.test(sha)) continue;
+    if (ref === head) return target?.startsWith(root) ? sha : null;
+    if (!target && (ref === main || ref === master)) candidates.push(sha);
+  }
+  return candidates.length === 1 ? candidates[0]! : null;
+}
+
 export function resolveDefaultBranch(cwd: string, fallbackBranch?: string): string {
   const raw = tryRunGit(cwd, ["for-each-ref", "--format=%(refname)\t%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"]);
   if (raw !== null) {
@@ -369,9 +385,11 @@ export function runMergeTreeWriteTree(
   return { ok: true, treeOid, conflictedPaths: res.status === 1 ? tokens.slice(1).filter(Boolean) : [] };
 }
 
-export function readGitBlobTextAtRef(repoRoot: string, ref: string, repoRelPath: string): string | null {
-  const res = spawnSync("git", ["--no-optional-locks", "show", `${ref}:${repoRelPath}`], {
-    cwd: repoRoot, maxBuffer: GIT_MAX_BUFFER, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+export function readGitBlobTextAtRef(repoRoot: string, ref: string, repoRelPath: string, localByteLimit?: number): string | null {
+  const command = localByteLimit ? ["cat-file", "blob"] : ["show"];
+  const res = spawnSync("git", ["--no-optional-locks", ...command, `${ref}:${repoRelPath}`], {
+    ...(localByteLimit ? { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } } : {}),
+    cwd: repoRoot, maxBuffer: localByteLimit ?? GIT_MAX_BUFFER, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
   if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return null;
   if (res.stdout.includes(0)) return null;
