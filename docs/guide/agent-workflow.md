@@ -46,6 +46,19 @@ On `BLOCK`, address the findings, commit and rerun. On `PASS`, compare the revie
 
 ![The first review found a missing host ID. The second review verified the fix.](../media/fix.png)
 
+### Try a project-specific check
+
+The optional [API compatibility](../../skills/owlgate/examples/rubrics/api-compatibility.md) and [editor save](../../skills/owlgate/examples/rubrics/editor-save.md) examples ask Reviewer to trace a changed response to its caller or check that an edit survives reopening. In a disposable checkout, copy the files you want into `.owlgate/rubrics/` without replacing existing rules. Adjust `paths` to match your project.
+
+```sh
+owlgate policy test --paths src/api/profile.ts --json
+owlgate policy test --paths web/editor/save.ts --json
+```
+
+With the example paths, look for `repo/api-compatibility` in the first preview and `repo/editor-save` in the second under `data.rubrics.active`. Check `data.rubrics.skipped` for exclusions. These advisory checks apply to the first review round and can be omitted when the prompt budget is full.
+
+Preview reads the working copy. Review reads the trusted base commit. Adding, changing or removing a repository rubric requires human review. After adoption, verify it on a subsequent change.
+
 ## 3. Overnight delegation when a choice comes up
 
 A repository owner can choose **Delegate**, **8h**, **Current repo only** and **Grant lease**. Confirm the effective state with `owlgate presence status`. Delegation does not start a background coding job.

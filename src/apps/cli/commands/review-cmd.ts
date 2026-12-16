@@ -284,7 +284,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         const shortSha = headSha.slice(0, 7);
         return {
           ...okOutput("review", { caseId: latestBranchCase.caseId, round: latestBranchCase.round, verdict: "PASS", headSha, scope, alreadyPassed: true, ...riskWarningJsonFields, summary: `Commit ${shortSha} already passed review (${latestBranchCase.caseId}).${forgeStatus.written ? " Synced forge status." : " " + publishNote(forgeStatus).trim()}`, findings: [], resolvedPriorIds: [], forgeStatus }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined),
-          plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha}${forgeStatus.written ? ", synced status" : ""})${riskWarningTextBlock}${publishNote(forgeStatus)}\n`,
+          plainText: `owlgate review: PASS (${latestBranchCase.caseId}, already reviewed ${shortSha})${riskWarningTextBlock}${publishNote(forgeStatus)}\n`,
         };
       }
       if (!hasDb || forceReview || reusableCase) return null;
@@ -322,7 +322,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
       const forgeStatus = await writeCommitStatusSafe(await getForge(), headSha, "success", formatReviewStatusDescription(`carried forward from ${fromSha7}`, fromId));
       return {
         ...okOutput("review", { caseId: fromId, round: carryRound, verdict: "PASS", headSha, scope, carriedForward: true, carriedForwardFrom: fromId, carriedForwardFromSha: fromSha, carryReason: carry.reason, sourceFileCount: carry.sourceFileCount, summary: carrySummary, findings: [], resolvedPriorIds: [], forgeStatus }),
-        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, carried forward from ${fromSha7})${publishNote(forgeStatus)}\n`,
+        plainText: `owlgate review: PASS (${fromId}, round ${carryRound}, ${headSha.slice(0, 7)} carried forward from ${fromSha7})${publishNote(forgeStatus)}\n`,
       };
     };
 
@@ -682,9 +682,9 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         if (verdictStep.action.closeTerminal) await closeSettled();
         const extra = frozen.downgraded.length && conclusion.findings.length ? `\n${formatFindingsForDisplay(conclusion.findings)}` : "";
         const nonBlockerHint = conclusion.findings.length > 0
-          ? `\nNote: PASS with ${conclusion.findings.length} non-blocking note(s)${forgeStatus.written ? " — ready to push/merge as-is (new commits will require another review)." : "."}`
+          ? `\n${conclusion.findings.length} non-blocking note${conclusion.findings.length === 1 ? "" : "s"}.`
           : "";
-        return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${riskWarningTextBlock}${extra}${nonBlockerHint}${publishNote(forgeStatus)}\n` };
+        return { ...okOutput("review", { ...baseData, verdict: "PASS", forgeStatus }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${caseId}, round ${round}, ${headSha.slice(0, 7)}, ${decision.pick.agent}/${decision.pick.model})\n${conclusion.summary}${riskWarningTextBlock}${extra}${nonBlockerHint}${publishNote(forgeStatus)}\n` };
       }
       if (verdictStep.action.kind === "escalate_human") {
         store.upsertCase({ ...caseBaseRecord, status: "human", lastReviewedSha: headSha, updatedAt: endIso });
@@ -715,7 +715,7 @@ export async function handleReview(args: ParsedArgs, ctx: CliRuntimeContext): Pr
         badgeSettled = true;
         forgeFinalized = true;
         if (arb.outcome === "pass_by_arbitration") {
-          return { ...okOutput("review", { caseId, round, scope, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message, ...riskWarningJsonFields }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${arb.message})${riskWarningTextBlock}\n` };
+          return { ...okOutput("review", { caseId, round, scope, verdict: "PASS", overruledByOracle: true, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, headSha, summary: arb.message, ...riskWarningJsonFields }, riskCliWarnings.length > 0 ? riskCliWarnings : undefined), plainText: `owlgate review: PASS (${headSha.slice(0, 7)}, ${arb.message})${riskWarningTextBlock}\n` };
         }
         if (arb.outcome === "escalate_human") {
           return failReview("ARBITRATION_ESCALATE_HUMAN", arb.message, 3, { caseId, round, scope, oracleCaseId: arb.oracleCaseId, rulings: arb.rulings, ...riskWarningJsonFields }, [conclusion.summary, ...riskWarningLines, formatFindingsForDisplay(conclusion.findings)]);
