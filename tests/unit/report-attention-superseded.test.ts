@@ -267,6 +267,81 @@ describe("owlgate report superseded retry error partitioning", () => {
     expect(res.attention.map((a) => a.caseId)).toEqual(["rev-err", "plan-err", "rev-detached"]);
   });
 
+  it("keeps detached-HEAD ('HEAD') and blank-branch review/plan errors in attention across partition and CLI reports", async () => {
+    const revHeadErr = mkCase({ caseId: "rev-head-err", branch: "HEAD", updatedAt: "2026-12-16T01:01:00.000Z" });
+    const revHeadPass = mkCase({ caseId: "rev-head-pass", branch: "HEAD", status: "pass", lastReviewedSha: "head-aaaaaaa", updatedAt: "2026-12-16T01:05:00.000Z" });
+    const planHeadErr = mkCase({
+      caseId: "plan-head-err", role: "oracle", kind: "plan", branch: "HEAD", baseSha: null,
+      planPath: "/tmp/detached-plan.md", planHash: "hash-head", updatedAt: "2026-12-16T01:01:00.000Z",
+    });
+    const planHeadApprove = mkCase({
+      caseId: "plan-head-ok", role: "oracle", kind: "plan", branch: "HEAD", status: "approve", baseSha: null,
+      lastReviewedSha: "head-aaaaaaa", planPath: "/tmp/detached-plan.md", planHash: "hash-head", updatedAt: "2026-12-16T01:05:00.000Z",
+    });
+
+    const rounds = new Map<string, RoundRecord>([
+      ["rev-head-err", mkRound({ caseId: "rev-head-err", startedAt: "2026-12-16T01:00:00.000Z", endedAt: "2026-12-16T01:01:00.000Z" })],
+      ["rev-head-pass", mkRound({ caseId: "rev-head-pass", startedAt: "2026-12-16T01:02:00.000Z", endedAt: "2026-12-16T01:05:00.000Z", result: JSON.stringify({ verdict: "PASS", base_sha: "base-1111111" }) })],
+      ["plan-head-err", mkRound({ caseId: "plan-head-err", agent: "claude", startedAt: "2026-12-16T01:00:00.000Z", endedAt: "2026-12-16T01:01:00.000Z" })],
+      ["plan-head-ok", mkRound({ caseId: "plan-head-ok", agent: "claude", startedAt: "2026-12-16T01:02:00.000Z", endedAt: "2026-12-16T01:05:00.000Z", result: JSON.stringify({ kind: "plan", result: "APPROVE", plan_hash: "hash-head" }) })],
+    ]);
+
+    const direct = partitionReportAttention([revHeadErr, revHeadPass, planHeadErr, planHeadApprove], [], { rounds });
+    expect(direct.attention.map((a) => a.caseId)).toEqual(["rev-head-err", "plan-head-err"]);
+    expect(direct.supersededErrors).toEqual([]);
+    expect(direct.errorSummary).toEqual({ total: 2, unresolved: 2, superseded: 0 });
+
+    const blankRes = partitionReportAttention(
+      [
+        mkCase({ caseId: "rev-blank-err", branch: "   ", updatedAt: "2026-12-16T01:01:00.000Z" }),
+        mkCase({ caseId: "rev-blank-pass", branch: "   ", status: "pass", lastReviewedSha: "head-aaaaaaa", updatedAt: "2026-12-16T01:05:00.000Z" }),
+      ],
+      [],
+      {
+        rounds: new Map([
+          ["rev-blank-err", mkRound({ caseId: "rev-blank-err", startedAt: "2026-12-16T01:00:00.000Z", endedAt: "2026-12-16T01:01:00.000Z" })],
+          ["rev-blank-pass", mkRound({ caseId: "rev-blank-pass", startedAt: "2026-12-16T01:02:00.000Z", endedAt: "2026-12-16T01:05:00.000Z", result: JSON.stringify({ verdict: "PASS" }) })],
+        ]),
+      },
+    );
+    expect(blankRes.attention.map((a) => a.caseId)).toEqual(["rev-blank-err"]);
+    expect(blankRes.errorSummary).toEqual({ total: 1, unresolved: 1, superseded: 0 });
+
+    const tpl = createGitRepoTemplate({ files: { "app.ts": "export const v = 1;\n" } });
+    const stateDir = mkdtempSync(join(tmpdir(), "owlgate-detached-report-"));
+    try {
+      const repo = tpl.dir;
+      runGit(repo, ["remote", "add", "origin", "https://github.com/org/repo.git"]);
+      const dbPath = join(stateDir, "owlgate.v1.sqlite");
+      const store = new SqliteV1Store(dbPath);
+      try {
+        for (const c of [revHeadErr, revHeadPass, planHeadErr, planHeadApprove]) {
+          store.upsertCase({ ...c, worktreePath: repo });
+          store.upsertRound(rounds.get(c.caseId)!);
+        }
+      } finally {
+        store.close();
+      }
+
+      for (const flags of [["report", "--since", "2026-12-16T00:00:00.000Z"], ["report", "--project", "--since", "2026-12-16T00:00:00.000Z"]]) {
+        const cliRes = await runCli(flags, { cwd: repo, v1DbPath: dbPath });
+        expect(cliRes.exitCode).toBe(0);
+        expect(cliRes.output.data?.["attention"]).toHaveLength(2);
+        expect(cliRes.output.data?.["attention"]).toEqual(expect.arrayContaining([
+          expect.objectContaining({ caseId: "rev-head-err", status: "error", branch: "HEAD" }),
+          expect.objectContaining({ caseId: "plan-head-err", status: "error", branch: "HEAD" }),
+        ]));
+        expect(cliRes.output.data?.["supersededErrors"]).toEqual([]);
+        expect(cliRes.output.data?.["errorSummary"]).toEqual({ total: 2, unresolved: 2, superseded: 0 });
+        expect(cliRes.plainText ?? "").toContain("- Needs attention: 2");
+        expect(cliRes.plainText ?? "").not.toContain("Superseded retry errors:");
+      }
+    } finally {
+      tpl.cleanup();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces causal temporal ordering so errors after a pass or overlapping an earlier-started pass remain visible", () => {
     const errBefore = mkCase({ caseId: "rev-err-1", updatedAt: "2026-12-16T01:01:00.000Z" });
     const passMid = mkCase({ caseId: "rev-pass", status: "pass", lastReviewedSha: "head-aaaaaaa", updatedAt: "2026-12-16T01:05:00.000Z" });

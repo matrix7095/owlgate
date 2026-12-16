@@ -120,6 +120,11 @@ export function summarizeActivity(rows: Activity, usageRequested: boolean, home?
 
 const ATTENTION_STATUS_ORDER = ["human", "tampered", "error", "block"] as const;
 
+const namedBranch = (value: string | null | undefined): string | null => {
+  const trimmed = nonEmptyString(value);
+  return trimmed && trimmed !== "HEAD" ? trimmed : null;
+};
+
 const canonicalPath = (value: string | null | undefined): string | null => {
   const trimmed = nonEmptyString(value);
   return trimmed ? (canonicalProjectPathKey(trimmed) || trimmed) : null;
@@ -171,7 +176,7 @@ function collectStrictRecoveryRounds(
     const isPlanApprove = c.role === "oracle" && c.kind === "plan" && c.status === "approve";
     if (!isReviewPass && !isPlanApprove) continue;
 
-    const branch = nonEmptyString(c.branch);
+    const branch = namedBranch(c.branch);
     const worktreeKey = canonicalPath(c.worktreePath);
     if (!branch || !worktreeKey) continue;
 
@@ -228,7 +233,7 @@ function findStrictRecoveryForError(
   const errRound = rounds.get(c.caseId);
   if (!errRound) return null;
 
-  const branch = nonEmptyString(c.branch);
+  const branch = namedBranch(c.branch);
   const worktreeKey = canonicalPath(c.worktreePath);
   const headSha = nonEmptyString(errRound.headSha);
   const errStartedMs = parseIsoMs(errRound.startedAt);
