@@ -4,12 +4,14 @@ import { normalizeWorktreePath } from "../fs/path.js";
 
 export interface RemindDbQuery {
   readonly repo?: string | null; readonly branch?: string | null;
+  readonly headSha?: string | null;
   readonly worktreePath?: string | null; readonly terminalHandle?: string | null;
 }
 export interface ActiveWorkerRoundRef {
   readonly caseId: string; readonly worktreePath: string | null; readonly updatedAt: string; readonly startedAt: string | null;
 }
 export interface RemindDbState {
+  readonly runningReviewUpdatedAt: string | null;
   readonly guidanceSetting: string | null; readonly activeWorkerRound: ActiveWorkerRoundRef | null;
   readonly latestRunningCaseUpdatedAt: string | null; readonly approvedPlanCaseId: string | null;
   readonly latestReviewedSha: string | null; readonly latestReviewedStatus: string | null;
@@ -38,6 +40,13 @@ export function readRemindDbState(dbPath: string, query: RemindDbQuery): RemindD
       ? str(qRow("SELECT updated_at FROM cases WHERE worktree_path = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1", normWt), "updated_at")
       : null;
     const repo = query.repo?.trim() || null, branch = query.branch?.trim() || null;
+    const runningReviewUpdatedAt = repo && branch && normWt && query.headSha
+      ? str(qRow(`SELECT MAX(c.updated_at) AS updated_at FROM cases c
+          JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round
+          WHERE c.role = 'reviewer' AND c.kind = 'review' AND c.status = 'running'
+            AND c.repo = ? AND c.branch = ? AND c.worktree_path = ?
+            AND r.head_sha = ? AND r.ended_at IS NULL`, repo, branch, normWt, query.headSha), "updated_at")
+      : null;
     const qScoped = (cols: string, filter: string): Record<string, unknown> | undefined => {
       const base = `SELECT ${cols} FROM cases WHERE ${filter}`, tail = "ORDER BY updated_at DESC LIMIT 1";
       return (repo && branch ? qRow(`${base} AND repo = ? AND branch = ? ${tail}`, repo, branch) : undefined)
@@ -46,7 +55,7 @@ export function readRemindDbState(dbPath: string, query: RemindDbQuery): RemindD
     const planRow = qScoped("case_id", "role = 'oracle' AND kind = 'plan' AND status = 'approve'");
     const revRow = qScoped("last_reviewed_sha, status", "role = 'reviewer' AND kind = 'review' AND status IN ('pass', 'skipped')");
     return {
-      guidanceSetting, activeWorkerRound, latestRunningCaseUpdatedAt,
+      guidanceSetting, activeWorkerRound, latestRunningCaseUpdatedAt, runningReviewUpdatedAt,
       approvedPlanCaseId: str(planRow, "case_id"), latestReviewedSha: str(revRow, "last_reviewed_sha"), latestReviewedStatus: str(revRow, "status"),
     };
   } catch { return null; }

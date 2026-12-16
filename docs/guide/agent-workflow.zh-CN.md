@@ -46,6 +46,19 @@ owlgate review --json
 
 ![首轮查出缓存键缺少主机 ID，第二轮确认修复。](../media/fix-zh.png)
 
+### 试用项目专属的审查准则
+
+[接口兼容](../../skills/owlgate/examples/rubrics/api-compatibility.md)示例检查旧调用方能否继续读取响应。[编辑器保存](../../skills/owlgate/examples/rubrics/editor-save.md)示例检查重新打开后能否保留修改。两份示例默认不启用。在临时项目中选用一份或两份，复制到 `.owlgate/rubrics/`，保留已有文件。按项目目录调整 `paths`。
+
+```sh
+owlgate policy test --paths src/api/profile.ts --json
+owlgate policy test --paths web/editor/save.ts --json
+```
+
+沿用示例路径时，在 `data.rubrics.active` 中依次查看 `repo/api-compatibility` 和 `repo/editor-save`。在 `data.rubrics.skipped` 中查看跳过原因。这两条建议级准则只用于首轮审查。提示词预算不足时可能跳过。
+
+试跑读取工作目录。正式审查读取可信基线。新增、修改或移除仓库准则必须经过人工审查。采用准则后，在后续改动中验证实际效果。
+
 ## 3. 夜间智能托管
 
 仓库负责人在侧栏依次选择「托管」「8 小时」「仅当前仓库」「签发租约」。用 `owlgate presence status` 核对实际生效的状态。开启托管本身不会启动后台开发任务。

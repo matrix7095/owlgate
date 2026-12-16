@@ -6,3 +6,14 @@ Run `pnpm run test:evals` to verify the seeded diffs and threshold scoring in `b
 - Keep prompt/directory names realistic (no eval/test/judge/benchmark markers).
 - Prefer deterministic bug-detection scoring; use cross-family blind A/B judges with swapped ordering when subjective.
 - Block merge if recall drops by more than 5 percentage points or the false-positive rate rises by more than 5 percentage points.
+
+## Paired review tasks
+
+The baseline now includes two pairs alongside the original seven tasks. Run both variants on the same task IDs. Give the reviewer the diff and caller context only. Keep expected outcomes and labels out of the prompt.
+
+| Path | Regression | Clean control |
+| --- | --- | --- |
+| `src/api/profile.ts` | `task-profile-rename` drops the field read by the greeting | `task-profile-alias` preserves it |
+| `web/editor/save.ts` | `task-editor-stale-title` saves the old title | `task-editor-persist-title` saves the edit and preserves the body |
+
+To measure the [optional examples](../../docs/guide/agent-workflow.md#try-a-project-specific-check), compare the same model, effort and inputs with and without the rubrics. Count a hit only when the finding explains the specific broken behavior. Record incomplete trials separately. For live runs, measure elapsed time through the first valid verdict and divide total input tokens including retries by the number of valid verdicts per variant and model. Report missing data as unknown. The offline suite checks fixtures, routing and scoring only.

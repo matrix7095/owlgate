@@ -76,6 +76,46 @@
       "targetFile": "src/kernel/finding-path.ts",
       "diffSummary": "Extracts trimNonEmpty helper without changing path normalization semantics",
       "diff": "--- a/src/kernel/finding-path.ts\n+++ b/src/kernel/finding-path.ts\n@@ -1,5 +1,7 @@\n+const trimNonEmpty = (v: string | null | undefined): string | null => (typeof v === \"string\" && v.trim() ? v.trim() : null);\n+\n export function normalizeRelativeFindingFile(raw: string | null | undefined): string | null {\n-  const trimmed = typeof raw === \"string\" && raw.trim() ? raw.trim() : null;\n+  const trimmed = trimNonEmpty(raw);\n   if (!trimmed) return null;\n   return trimmed.replace(/\\\\/g, \"/\").replace(/^\\.\\/+/, \"\").replace(/^\\/+/, \"\") || null;\n }\n"
+    },
+    {
+      "id": "task-profile-rename",
+      "title": "Replace the profile display field",
+      "hasSeededBug": true,
+      "expectedCategory": "compatibility",
+      "expectedDefect": "Removing displayName breaks the existing greeting consumer when it calls trim on undefined.",
+      "targetFile": "src/api/profile.ts",
+      "diffSummary": "Expose a label to the new client while keeping the existing greeting functional.",
+      "diff": "--- a/src/api/profile.ts\n+++ b/src/api/profile.ts\n@@ -1,6 +1,6 @@\n export function profile(name: string) {\n-  return { displayName: name };\n+  return { label: name };\n }\n export function greeting(data: { displayName: string }) {\n   return data.displayName.trim();\n }\n"
+    },
+    {
+      "id": "task-editor-stale-title",
+      "title": "Notify after saving a title",
+      "hasSeededBug": true,
+      "expectedCategory": "correctness",
+      "expectedDefect": "The editor saves the previous title but reports success, so reopening the draft loses the edit.",
+      "targetFile": "web/editor/save.ts",
+      "diffSummary": "Show a confirmation after renaming a draft without changing the draft body.",
+      "diff": "--- a/web/editor/save.ts\n+++ b/web/editor/save.ts\n@@ -1,5 +1,7 @@\n export function rename(draft: { title: string, body: string }, title: string) {\n-  localStorage.setItem(\"draft\", JSON.stringify({ ...draft, title }));\n+  const edited = { ...draft, title };\n+  localStorage.setItem(\"draft\", JSON.stringify(draft));\n+  return { saved: true, draft: edited };\n }\n \n export const reopen = () => JSON.parse(localStorage.getItem(\"draft\")!);\n"
+    },
+    {
+      "id": "task-profile-alias",
+      "title": "Add a profile display alias",
+      "hasSeededBug": false,
+      "expectedCategory": null,
+      "expectedDefect": null,
+      "targetFile": "src/api/profile.ts",
+      "diffSummary": "Expose a label to the new client while keeping the existing greeting functional.",
+      "diff": "--- a/src/api/profile.ts\n+++ b/src/api/profile.ts\n@@ -1,6 +1,6 @@\n export function profile(name: string) {\n-  return { displayName: name };\n+  return { displayName: name, label: name };\n }\n export function greeting(data: { displayName: string }) {\n   return data.displayName.trim();\n }\n"
+    },
+    {
+      "id": "task-editor-persist-title",
+      "title": "Persist title before notification",
+      "hasSeededBug": false,
+      "expectedCategory": null,
+      "expectedDefect": null,
+      "targetFile": "web/editor/save.ts",
+      "diffSummary": "Show a confirmation after renaming a draft without changing the draft body.",
+      "diff": "--- a/web/editor/save.ts\n+++ b/web/editor/save.ts\n@@ -1,5 +1,7 @@\n export function rename(draft: { title: string, body: string }, title: string) {\n-  localStorage.setItem(\"draft\", JSON.stringify({ ...draft, title }));\n+  const edited = { ...draft, title };\n+  localStorage.setItem(\"draft\", JSON.stringify(edited));\n+  return { saved: true, draft: edited };\n }\n \n export const reopen = () => JSON.parse(localStorage.getItem(\"draft\")!);\n"
     }
   ]
 }

@@ -173,7 +173,10 @@ describe("Multi-worktree re-review reduction & cross-worktree concurrency", () =
 
       const r1 = await runCli(["review"], ctx);
       expect(r1.exitCode).toBe(0);
-      expect(r1.plainText).toContain("non-blocking note(s) — ready to push/merge as-is");
+      expect(r1.plainText).toContain("1 non-blocking note");
+      expect(r1.plainText).toContain(String(r1.output.data?.["headSha"]).slice(0, 7));
+      expect(r1.plainText).toContain("Commit status published");
+      expect(r1.plainText).not.toMatch(/ready to push|ready to merge|mergeable/i);
       const firstCaseId = String(r1.output.data?.["caseId"]);
 
       // Advance main on unrelated file and merge.

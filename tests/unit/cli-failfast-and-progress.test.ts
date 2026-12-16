@@ -56,6 +56,8 @@ describe("CLI fail-fast preconditions, non-repo errors, parallel models, and Ora
       expect(offline.exitCode).toBe(0);
       expect(offline.output.data?.["forgeStatus"]).toMatchObject({ written: false });
       expect(offline.plainText).toContain("Commit status not published");
+      expect(offline.plainText).toContain("remote");
+      expect(offline.plainText).not.toMatch(/ready to push|ready to merge|mergeable/i);
       expect(offline.plainText).not.toContain("synced status");
       expect(offline.output.data?.["summary"]).not.toMatch(/synced forge status/i);
     } finally { rmSync(repo, { recursive: true, force: true }); rmSync(stateDir, { recursive: true, force: true }); }
