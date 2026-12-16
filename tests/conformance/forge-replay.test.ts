@@ -387,6 +387,36 @@ describe("ForgePort v1 conformance (GitHub, GitLab, Gitea, GenericGit)", () => {
       expect(slowAttempts).toBe(2);
       expect(slowTimeouts[0]).toBe(10_000);
       expect(slowTimeouts[1]).toBeLessThanOrEqual(5_000);
+
+      // Delayed wakeup (e.g., process suspend / 16s jump during retry sleep) must recheck budget before retrying
+      // and return the prior failure without issuing a second POST for both 429 and ECONNREFUSED across all 3 adapters.
+      for (const scenario of ["429", "refusal"] as const) {
+        for (const makeForge of [
+          (fetchFn: FetchLike) => new GitHubForgePort({ repo: "o/r", token: "tok", retryDelayMs: 250, fetchFn }),
+          (fetchFn: FetchLike) => new GitLabForgePort({ repo: "o/r", token: "tok", retryDelayMs: 250, fetchFn }),
+          (fetchFn: FetchLike) => new GiteaForgePort({ apiBaseUrl: "https://git.local/api/v1", repo: "o/r", token: "tok", retryDelayMs: 250, fetchFn }),
+        ]) {
+          let calls = 0;
+          const forge = makeForge(async () => {
+            calls += 1;
+            if (calls === 1) {
+              if (scenario === "429") {
+                return { ok: false, status: 429, headers: new Headers({ "retry-after": "1" }), json: async () => ({}), text: async () => "rate limited" };
+              }
+              throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+            }
+            return { ok: true, status: 201, json: async () => ({}), text: async () => "" };
+          });
+          const pending = forge.setCommitStatus({ sha, context: OWLGATE_REVIEW_CONTEXT, state: "success", description: "PASS" });
+          await Promise.resolve();
+          vi.setSystemTime(Date.now() + 16_000);
+          await vi.advanceTimersByTimeAsync(1_500);
+          const res = await pending;
+          expect(res.ok).toBe(false);
+          expect(res.message).toContain(scenario === "429" ? "HTTP 429" : "ECONNREFUSED");
+          expect(calls).toBe(1);
+        }
+      }
     } finally {
       vi.useRealTimers();
     }

@@ -73,8 +73,12 @@ abstract class BaseHttpForgePort implements ForgePort {
     const deadline = Date.now() + STATUS_RETRY_BUDGET_MS;
     const body = JSON.stringify(payload);
     const headers = { ...this.headers(), "Content-Type": "application/json" };
+    let lastFailure: CommitStatusResult | null = null;
     for (let attempt = 0; attempt < STATUS_MAX_ATTEMPTS; attempt += 1) {
       const remaining = deadline - Date.now();
+      if (attempt > 0 && remaining < MIN_RETRY_ATTEMPT_BUDGET_MS) {
+        return lastFailure ?? { ok: false, message: `${label} status API request failed` };
+      }
       const timeoutMs = Math.min(DEFAULT_FORGE_TIMEOUT_MS, Math.max(1, remaining));
       try {
         const res = await this.fetchFn(url, { method: "POST", headers, body, timeoutMs, redirect: "error" });
@@ -86,6 +90,7 @@ abstract class BaseHttpForgePort implements ForgePort {
           const rawRetryAfter = res.headers?.get("retry-after");
           const delayMs = rawRetryAfter ? parseRetryAfterMs(rawRetryAfter) : null;
           if (delayMs !== null && deadline - Date.now() - delayMs >= MIN_RETRY_ATTEMPT_BUDGET_MS) {
+            lastFailure = { ok: false, message: `${label} status API HTTP ${res.status}` };
             await cancelUnreadBody(res);
             await sleepMs(delayMs);
             continue;
@@ -93,17 +98,19 @@ abstract class BaseHttpForgePort implements ForgePort {
         }
         return { ok: false, message: `${label} status API HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}` };
       } catch (err) {
+        const failure: CommitStatusResult = { ok: false, message: `${label} status API request failed: ${formatFetchError(err).slice(0, 200)}` };
         if (attempt + 1 < STATUS_MAX_ATTEMPTS && isPreSendConnectError(err)) {
           const delayMs = this.retryDelayMs * 2 ** attempt;
           if (deadline - Date.now() - delayMs >= MIN_RETRY_ATTEMPT_BUDGET_MS) {
+            lastFailure = failure;
             await sleepMs(delayMs);
             continue;
           }
         }
-        return { ok: false, message: `${label} status API request failed: ${formatFetchError(err).slice(0, 200)}` };
+        return failure;
       }
     }
-    return { ok: false, message: `${label} status API request failed` };
+    return lastFailure ?? { ok: false, message: `${label} status API request failed` };
   }
 
   protected async getJson<T>(url: string): Promise<T | null> {
