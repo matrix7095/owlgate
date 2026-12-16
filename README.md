@@ -42,7 +42,7 @@ owlgate version
 For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest) instead. If the tag below is still being published, substitute the latest published tag.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.7.0.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.8.0.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.

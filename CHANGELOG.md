@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.8.0
+
+### Minor Changes
+
+- eb46bed: Use the operator skill to maintain an optional Project Scope in AGENTS.md. New plan, decision and review requests can check the project's responsibilities and non-goals from the remote-tracking default branch.
+- 0510119: Allow repositories to require an approved plan on selected paths. Bind each covered commit and review to the implementing worktree's plan snapshot and trusted default branch. Leave the rule disabled unless the project opts in.
+
+### Patch Changes
+
+- 2173cf1: Compact the Version section in Settings → Host & System into a borderless `Collapsible` matching Diagnostics and Environment, hide redundant manual commands and buttons during CLI auto-updates, move the local CLI path into Environment, and collapse the static auto-update hint behind an inline info tooltip.
+- 096f96e: Check GitHub default-branch review requirements in doctor. Missing or incomplete protection and unverified app restrictions can now produce data.ok=false without changing exit codes or branch settings.
+- ee33b0a: Fix duplicate worktree status badges after uncertain Orca display updates and map Orca `displayNameMode: "automatic"` to `"auto"`.
+- f9c410b: Show the reviewed commit and status publication result without claiming merge readiness. Avoid reminders on empty feature branches and for commits already under review. Include optional API compatibility and editor persistence rubric examples.
+- 3f963a7: Let Oracle resolve close, well-supported engineering choices during authorized delegation. Keep uncertain, unsafe and owner-only decisions with the owner.
+
 ## 4.7.0
 
 ### Minor Changes
