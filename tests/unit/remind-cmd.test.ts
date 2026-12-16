@@ -7,6 +7,7 @@ import { normalizeWorktreePath } from "../../src/adapters/fs/path.js";
 import { readRemindDbState } from "../../src/adapters/sqlite/readonly.js";
 import { SqliteV1Store } from "../../src/adapters/sqlite/store.js";
 import { runCli } from "../../src/apps/cli/index.js";
+import { makeCaseRecord, makeRoundRecord, resolveRepoContext } from "../../src/apps/cli/commands/review-helpers.js";
 
 function parsePlain(plainText: string | undefined): Record<string, any> {
   return JSON.parse(plainText ?? "") as Record<string, any>;
@@ -29,6 +30,61 @@ function initGitRepo(baseDir: string, branch = "feat/demo"): string {
 }
 
 describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
+  it("ignores inherited history without consuming the first real edit's reminder", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-clean-"));
+    try {
+      const cwd = initGitRepo(tmp, "main");
+      writeFileSync(join(cwd, "src.ts"), "export const a = 2;\n");
+      runGit(cwd, ["commit", "-am", "update main"]);
+      runGit(cwd, ["checkout", "-b", "research"]);
+      const turn = () => runCli(["remind", "--client", "agy", "--event", "turn_start"], {
+        cwd, stateDir: tmp, v1DbPath: join(tmp, "db"), env: {},
+        stdinText: JSON.stringify({ conversationId: "one", invocationNum: 0 }),
+      });
+      expect((await turn()).output.data).toMatchObject({ emitted: false, reason: "nothing_to_remind" });
+      writeFileSync(join(cwd, "src.ts"), "export const a = 3;\n");
+      expect((await turn()).output.data).toMatchObject({ kind: "missing_plan" });
+      expect((await turn()).output.data).toMatchObject({ emitted: false });
+      runGit(cwd, ["switch", "--discard-changes", "--orphan", "unrelated"]);
+      runGit(cwd, ["commit", "--allow-empty", "-m", "independent root"]);
+      expect((await turn()).output.data).toMatchObject({ emitted: false, reason: "git_state_unknown" });
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  it("suppresses only the active worktree's fresh current review and still notices new edits", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-running-"));
+    try {
+      const cwd = initGitRepo(tmp), v1DbPath = join(tmp, "owlgate.v1.sqlite");
+      writeFileSync(join(cwd, "src.ts"), "export const a = 2;\n");
+      runGit(cwd, ["commit", "-am", "update"]);
+      const rc = resolveRepoContext(cwd), headSha = runGit(cwd, ["rev-parse", "HEAD"]);
+      const turn = async (session_id: string) => (await runCli(["remind", "--client", "claude", "--event", "turn_start"], {
+        cwd, stateDir: tmp, v1DbPath, env: {}, stdinText: JSON.stringify({ session_id }),
+      })).output.data;
+      const store = new SqliteV1Store(v1DbPath);
+      try {
+        const now = new Date().toISOString(), caseId = "rev-current";
+        const running = makeCaseRecord({ ...rc, caseId, role: "reviewer", kind: "review", status: "running", round: 2 });
+        const round = makeRoundRecord({ caseId, headSha, round: 2, trigger: "manual", startedAt: now, reason: "default" });
+        store.upsertCase(running);
+        store.upsertRound(round);
+        expect(await turn("author")).toMatchObject({ emitted: false });
+        writeFileSync(join(cwd, "edit.ts"), "export const b = 1;");
+        expect(await turn("author")).toMatchObject({ kind: "missing_plan" });
+        store.upsertCase(makeCaseRecord({ ...rc, caseId: "plan-ready", role: "oracle", kind: "plan", status: "approve", round: 1 }));
+        expect(await turn("author")).toMatchObject({ emitted: false });
+        for (const mismatch of [{ branch: "other" }, { repo: "other" }, { worktreePath: join(tmp, "other") }, { updatedAt: "2000-01-01T00:00:00Z" }]) {
+          store.upsertCase({ ...running, ...mismatch });
+          expect(await turn(JSON.stringify(mismatch))).toMatchObject({ kind: "unreviewed_commits" });
+        }
+        store.upsertCase(running);
+        store.upsertRound({ ...round, round: 1, endedAt: now });
+        store.upsertRound({ ...round, headSha: "other" });
+        expect(await turn("author")).toMatchObject({ kind: "unreviewed_commits" });
+      } finally { store.close(); }
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
   it("never creates SQLite DB when absent and defaults guidance to enabled", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "owlgate-remind-nodb-"));
     try {
@@ -515,6 +571,7 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rSpecStart.plainText)).toEqual({});
 
+      writeFileSync(join(repoDir, "api.ts"), "export const api = 1;");
       const rTurn = await runCli(["remind", "--client", "opencode", "--event", "turn_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,
@@ -596,6 +653,7 @@ describe("CLI `owlgate remind` & read-only SQLite adapter", () => {
       });
       expect(parsePlain(rActiveEnv.plainText)).toEqual({ suppressed: true });
 
+      writeFileSync(join(repoDir, "pi.ts"), "export const pi = 3.14;");
       const rTurn = await runCli(["remind", "--client", "pi", "--event", "turn_start"], {
         cwd: repoDir,
         v1DbPath: dbPath,

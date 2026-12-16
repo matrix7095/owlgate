@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { PicomatchGlobMatcher } from "../../src/adapters/fs/l2-rules.js";
-import { loadBuiltinRubrics, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
+import { loadBuiltinRubrics, loadDirectoryRubrics, loadRubricCatalog } from "../../src/adapters/fs/rubrics.js";
+import baseline from "./baseline.json" with { type: "json" };
 import { scanUnifiedDiffNewComments } from "../../src/kernel/comment-scan.js";
 import { evaluateRubricPrechecks } from "../../src/kernel/rubric-precheck.js";
 import { resolveEffectiveRubrics } from "../../src/kernel/rubrics.js";
 
 const glob = new PicomatchGlobMatcher();
+
+it("selects the optional examples only for their paired review tasks", () => {
+  const { docs, warnings } = loadDirectoryRubrics("skills/owlgate/examples/rubrics", "repo");
+  expect(warnings).toEqual([]);
+  const selected = (changedPaths: string[], round = 1) => resolveEffectiveRubrics({
+    policy: undefined, catalog: docs, role: "reviewer", stage: "review", changedPaths, round,
+  }, glob).active.map(({ doc, enforcement }) => [doc.id, enforcement]);
+  const paths = ["src/api/profile.ts", "web/editor/save.ts"];
+  for (const path of paths) {
+    const tasks = baseline.tasks.filter((task) => task.targetFile === path);
+    expect(tasks.map((task) => task.hasSeededBug).sort()).toEqual([false, true]);
+  }
+  const api = ["repo/api-compatibility", "advisory"], editor = ["repo/editor-save", "advisory"];
+  expect(selected([paths[0]!])).toEqual([api]);
+  expect(selected([paths[1]!])).toEqual([editor]);
+  expect(selected(paths)).toEqual([api, editor]);
+  expect(selected(["core/main.ts"])).toEqual([]);
+  expect(selected(paths, 2)).toEqual([]);
+});
 
 const SEEDED_DIFF_CASES: readonly { readonly id: string; readonly expectedHit: boolean; readonly diff: string }[] = [
   { id: "pos-ts-redundant", expectedHit: true, diff: "diff --git a/src/a.ts b/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,2 @@\n+// increment counter by one\n+count += 1;\n" },

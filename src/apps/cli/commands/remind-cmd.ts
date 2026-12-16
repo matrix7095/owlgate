@@ -5,7 +5,7 @@ import type { CliOutput } from "../../../contracts/index.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
-import { resolveDefaultBranch, resolveHeadSha, runGit } from "../../../adapters/git/index.js";
+import { getMergeBase, resolveDefaultBranchAndTarget, resolveHeadSha, runGitRaw } from "../../../adapters/git/index.js";
 import { readRemindDbState } from "../../../adapters/sqlite/readonly.js";
 import { defaultV1DbPath, resolveV1StateDir } from "../../../adapters/sqlite/store.js";
 import {
@@ -80,16 +80,28 @@ function writeDebounceAtomic(filePath: string, state: RemindDebounceState, nowMs
   } catch {}
 }
 
-function collectDirtyPaths(repoRoot: string): string[] {
+function collectDirtyPaths(repoRoot: string): string[] | null {
   try {
-    return runGit(repoRoot, ["status", "--porcelain"]).split(/\r?\n/).filter((l) => l.length >= 4).map((l) => {
+    return runGitRaw(repoRoot, ["status", "--porcelain"]).split(/\r?\n/).filter((l) => l.length >= 4).map((l) => {
       let p = l.slice(3).trim();
       const arrow = p.indexOf(" -> ");
       if (arrow !== -1) p = p.slice(arrow + 4).trim();
       if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
       return p.replace(/\\/g, "/");
     }).filter(Boolean);
-  } catch { return []; }
+  } catch { return null; }
+}
+
+function committedChanges(repoRoot: string, branch: string, headSha: string): readonly ChangedFileStat[] | null {
+  try {
+    const { targetRef, fallback } = resolveDefaultBranchAndTarget(repoRoot, branch);
+    if (fallback) return null;
+    // A feature branch at its base has no new work, even if HEAD has a parent.
+    const base = targetRef === branch
+      ? resolveReviewBaseDetails(repoRoot, headSha, undefined, branch).baseSha
+      : getMergeBase(repoRoot, targetRef, headSha);
+    return !base ? null : base === headSha ? [] : collectRangeChangedFiles(repoRoot, base, headSha);
+  } catch { return null; }
 }
 
 function hasNonExemptChanges(repoRoot: string, files: readonly ChangedFileStat[], env?: Readonly<Record<string, string | undefined>>): boolean {
@@ -126,7 +138,11 @@ export function handleRemind(
     const { repoRoot, worktreePath, repo, branch } = repoCtx;
     const dbPath = ctx.v1DbPath ?? defaultV1DbPath();
     const callerHandle = resolveOrcaCallerHandle(env) ?? null;
-    const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, terminalHandle: callerHandle });
+    let headSha: string | null = null;
+    if (event === "turn_start") {
+      try { headSha = resolveHeadSha(repoRoot); } catch { /* An unborn branch may still have edits. */ }
+    }
+    const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, headSha, terminalHandle: callerHandle });
     if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
     const workerRounds = [
       dbState?.activeWorkerRound,
@@ -151,27 +167,22 @@ export function handleRemind(
     }
 
     const debounce = readDebounceState(debPath), dirtyPaths = collectDirtyPaths(repoRoot);
-    let headSha: string | null = null;
-    try { headSha = resolveHeadSha(repoRoot); } catch {}
-    let committedFiles: readonly ChangedFileStat[] = [];
-    if (headSha) {
-      try {
-        const base = resolveReviewBaseDetails(repoRoot, headSha, undefined, branch);
-        if (base.baseSha && base.baseSha !== headSha) committedFiles = collectRangeChangedFiles(repoRoot, base.baseSha, headSha);
-      } catch {}
-    }
-    const hasDirty = hasNonExemptChanges(repoRoot, dirtyPaths.map((p) => ({ path: p, added: 1, deleted: 0 })), env);
-    const hasCommitted = hasNonExemptChanges(repoRoot, committedFiles, env);
-    const shouldRemindPlan = dirtyPaths.length > 0 || committedFiles.length > 0 ? hasDirty || hasCommitted : Boolean(branch && branch !== "HEAD" && branch !== resolveDefaultBranch(repoRoot, branch));
+    const reviewing = dbState?.runningReviewUpdatedAt && isRunningCaseFresh(
+      dbState.runningReviewUpdatedAt, nowMs, resolveWorkerLivenessMaxAgeMs([repoRoot], env),
+    );
+    const covered = reviewing || (headSha && dbState?.latestReviewedSha === headSha);
+    const committedFiles = covered ? [] : headSha ? committedChanges(repoRoot, branch, headSha) : null;
+    const hasDirty = dirtyPaths && hasNonExemptChanges(repoRoot, dirtyPaths.map((p) => ({ path: p, added: 1, deleted: 0 })), env);
+    const hasCommitted = committedFiles && hasNonExemptChanges(repoRoot, committedFiles, env);
     const branchKey = branch || "HEAD";
-    if (shouldRemindPlan && !dbState?.approvedPlanCaseId && !debounce.planReminded[branchKey]) {
+    if ((hasDirty || hasCommitted) && !dbState?.approvedPlanCaseId && !debounce.planReminded[branchKey]) {
       debounce.planReminded[branchKey] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
       return emit(buildMissingPlanReminderText(branch), { kind: "missing_plan", branch });
     }
-    if (headSha && hasCommitted && dbState?.latestReviewedSha !== headSha && !debounce.reviewReminded[headSha]) {
+    if (headSha && hasCommitted && !debounce.reviewReminded[headSha]) {
       debounce.reviewReminded[headSha] = nowMs; writeDebounceAtomic(debPath, debounce, nowMs);
       return emit(buildUnreviewedCommitsReminderText(branch, headSha.slice(0, 7)), { kind: "unreviewed_commits", headSha });
     }
-    return empty("nothing_to_remind");
+    return empty(dirtyPaths === null || committedFiles === null ? "git_state_unknown" : "nothing_to_remind");
   } catch { return empty("error_fail_open"); }
 }
