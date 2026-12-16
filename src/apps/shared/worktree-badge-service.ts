@@ -151,6 +151,12 @@ function deleteLeaseIfUnchanged(store: StorePort, key: string, expectedRaw: stri
   return true;
 }
 
+function stripFallbackAppliedPrefixes(lease: WorktreeBadgeLease): WorktreeBadgeLease {
+  if (!lease.fallbackAppliedPrefixes?.length) return lease;
+  const { fallbackAppliedPrefixes: _dropped, ...clean } = lease;
+  return clean;
+}
+
 function buildPreApplyLease(
   nextLease: WorktreeBadgeLease,
   prevLease: WorktreeBadgeLease | null,
@@ -173,9 +179,10 @@ async function persistLeaseAndApply(
     readonly verifyCurrent: () => Promise<OrcaWorktreeDisplayInfo | null>;
   },
 ): Promise<boolean> {
-  const preApplyLease = buildPreApplyLease(opts.nextLease, opts.prevLease);
+  const cleanLease = stripFallbackAppliedPrefixes(opts.nextLease);
+  const preApplyLease = buildPreApplyLease(cleanLease, opts.prevLease);
   const preApplyRaw = JSON.stringify(preApplyLease);
-  const cleanRaw = preApplyLease === opts.nextLease ? preApplyRaw : JSON.stringify(opts.nextLease);
+  const cleanRaw = preApplyLease === cleanLease ? preApplyRaw : JSON.stringify(cleanLease);
   store.setSetting(key, preApplyRaw);
   const ok = await opts.apply().catch(() => false);
   if (ok) {
@@ -297,11 +304,14 @@ export async function refreshActiveWorktreeBadgesForStyle(
       lease.round,
     );
     if (decoratedDisplayName === info.displayName && baseline.originalDisplayName === lease.originalDisplayName && baseline.originalDisplayNameMode === lease.originalDisplayNameMode) {
+      if (lease.fallbackAppliedPrefixes?.length && isLeaseUnchanged(store, key, raw)) {
+        store.setSetting(key, JSON.stringify(stripFallbackAppliedPrefixes(lease)));
+      }
       continue;
     }
     if (!isLeaseUnchanged(store, key, raw)) continue;
     const nextLease: WorktreeBadgeLease = {
-      ...lease,
+      ...stripFallbackAppliedPrefixes(lease),
       originalDisplayName: baseline.originalDisplayName,
       originalDisplayNameMode: baseline.originalDisplayNameMode,
       decoratedDisplayName,

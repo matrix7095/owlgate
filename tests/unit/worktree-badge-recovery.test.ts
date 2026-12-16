@@ -305,6 +305,69 @@ describe("worktree badge recovery on uncertain Orca display updates", () => {
     }
   });
 
+  it("drops inherited fallbackAppliedPrefixes on style-refresh retry (direct, readback, and already-applied) so manual 💡 Ideas survives", async () => {
+    for (const retryMode of ["direct", "readback", "already_applied"] as const) {
+      const store = new SqliteV1Store(":memory:");
+      const wt = `/repo/wt-retry-${retryMode}`;
+      const ctrl = createControllableOrca({
+        r: { id: `r1::${wt}`, path: wt, displayName: "Alpha", displayNameMode: "fixed" },
+      });
+      try {
+        const t0 = Date.parse("2026-12-16T02:14:30.000Z");
+        store.upsertCase(makeCase({ caseId: `plan-${retryMode}`, worktreePath: wt, status: "running" }));
+        await acquireWorktreeBadge(store, ctrl.orca, {
+          repoRoot: wt, worktreePath: wt, caseId: `plan-${retryMode}`, stage: "plan", round: 1, nowMs: t0,
+        });
+        expect(ctrl.state.get(wt)?.displayName).toBe("💡 Alpha");
+
+        ctrl.setSetMode(retryMode === "already_applied" ? "mutate_then_timeout" : "fail_no_mutate");
+        let firstGet = false;
+        const flakyOrca: OrcaPort = {
+          ...ctrl.orca,
+          getWorktreeInfo: async (sel, cwd) => {
+            if (!firstGet) {
+              firstGet = true;
+              return ctrl.orca.getWorktreeInfo!(sel, cwd);
+            }
+            return null;
+          },
+        };
+        expect(await refreshActiveWorktreeBadgesForStyle(store, flakyOrca, "minimal", { nowMs: t0 + 1000 })).toBe(0);
+        const uncertainLease = parseWorktreeBadgeLease(store.getSetting(leaseKeyForWorktree(wt)));
+        expect(uncertainLease?.appliedPrefix).toBe("◇ ");
+        expect(uncertainLease?.fallbackAppliedPrefixes).toEqual(["💡 "]);
+
+        ctrl.setSetMode(retryMode === "readback" ? "mutate_then_timeout" : "ok");
+        const refreshed = await refreshActiveWorktreeBadgesForStyle(store, ctrl.orca, "minimal", { nowMs: t0 + 2000 });
+        expect(refreshed).toBe(retryMode === "already_applied" ? 0 : 1);
+        expect(ctrl.state.get(wt)?.displayName).toBe("◇ Alpha");
+
+        const cleanedLease = parseWorktreeBadgeLease(store.getSetting(leaseKeyForWorktree(wt)));
+        expect(cleanedLease?.appliedPrefix).toBe("◇ ");
+        expect(cleanedLease?.fallbackAppliedPrefixes).toBeUndefined();
+
+        // User manually renames "◇ Alpha" to "💡 Ideas": settle/reconcile and re-acquire must preserve "💡 Ideas".
+        expect(computeRestoredWorktreeDisplay("💡 Ideas", cleanedLease!)).toEqual({ action: "noop" });
+        ctrl.state.set(wt, { ...ctrl.state.get(wt)!, displayName: "💡 Ideas", displayNameMode: "fixed" });
+        ctrl.setSetMode("ok");
+        store.upsertCase(makeCase({ caseId: `rev-${retryMode}`, role: "reviewer", kind: "review", worktreePath: wt, status: "running" }));
+        await acquireWorktreeBadge(store, ctrl.orca, {
+          repoRoot: wt, worktreePath: wt, caseId: `rev-${retryMode}`, stage: "review", round: 1, nowMs: t0 + 3000,
+        });
+        expect(ctrl.state.get(wt)?.displayName).toBe("🔦 💡 Ideas");
+
+        store.upsertCase(makeCase({ caseId: `rev-${retryMode}`, role: "reviewer", kind: "review", worktreePath: wt, status: "pass" }));
+        await settleWorktreeBadge(store, ctrl.orca, {
+          repoRoot: wt, worktreePath: wt, caseId: `rev-${retryMode}`, outcome: "clear",
+        });
+        expect(ctrl.state.get(wt)?.displayName).toBe("💡 Ideas");
+        expect(store.getSetting(leaseKeyForWorktree(wt))).toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+  });
+
   it("preserves a user-pinned fixed name matching originalDisplayName in extractUserBaselineFromCurrent", () => {
     const autoLease: WorktreeBadgeLease = {
       worktreePath: "/repo/wt-pin",
