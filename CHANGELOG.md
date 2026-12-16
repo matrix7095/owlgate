@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.8.3
+
+### Patch Changes
+
+- 9601f44: Separate strictly superseded retry errors out of `owlgate report` `attention` into `supersededErrors` with `errorSummary` totals, and persist `base_sha` on completed review rounds so later clean-sync carry-forward updates keep round-level recovery evidence intact.
+
 ## 4.8.2
 
 ### Patch Changes
