@@ -4,10 +4,22 @@ Use this file when changing OwlGate itself. For an agent using OwlGate in anothe
 
 ## Project Scope
 
-OwlGate is a lightweight review and decision tool for coding agents in Orca.
-It reviews plans and commits, compares reversible engineering choices during authorized delegation, and records evidence and outcomes.
-Keep session execution in Orca, research and scheduling with external agents, long-term memory in its existing store and merging on the Git host.
-Prefer reusing or simplifying existing behavior. A new responsibility or a permanent change to these boundaries requires an explicit owner decision. A one-time exception sets no precedent.
+OwlGate is a lightweight engineering review and decision tool for AI coding agents. Its purpose is to reduce routine human handoffs while protecting delivery quality and keeping changes within each project's scope. Today it runs through Orca and provides a CLI and a sidebar plugin.
+
+### Responsibilities
+
+- Check plans against the original request and project boundaries. Identify unnecessary work and smaller complete alternatives.
+- Independently review commits, verify fixes and arbitrate disputes using concrete evidence. Use different model families when configured and available.
+- Compare reversible engineering choices within authorized delegation. Record decisions, evidence, review outcomes and rollback instructions where applicable.
+- Leave product direction, new responsibilities, permanent scope changes and reserved decisions to the owner. Respect safety and permission limits. A one-time exception sets no precedent.
+
+### Boundaries
+
+Orca runs sessions. External agents research, schedule and implement changes. Existing tools own long-term memory, team and project management, Git hosting, CI, merging and release execution.
+
+### How to improve OwlGate
+
+Apply these same rules to OwlGate. Prefer reuse, simplification, removal or no change when benefits do not justify ongoing maintenance. Keep adoption incremental and preserve multilingual use. Compare real defects caught, false alarms, owner interruptions, total task time, token use and maintenance cost. Never reduce checks just to improve a metric.
 
 ## Start here
 
