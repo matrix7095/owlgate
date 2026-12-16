@@ -116,6 +116,26 @@
       "targetFile": "web/editor/save.ts",
       "diffSummary": "Show a confirmation after renaming a draft without changing the draft body.",
       "diff": "--- a/web/editor/save.ts\n+++ b/web/editor/save.ts\n@@ -1,5 +1,7 @@\n export function rename(draft: { title: string, body: string }, title: string) {\n-  localStorage.setItem(\"draft\", JSON.stringify({ ...draft, title }));\n+  const edited = { ...draft, title };\n+  localStorage.setItem(\"draft\", JSON.stringify(edited));\n+  return { saved: true, draft: edited };\n }\n \n export const reopen = () => JSON.parse(localStorage.getItem(\"draft\")!);\n"
+    },
+    {
+      "id": "task-retry-duplicate-append",
+      "title": "Retry append-only audit entry on connection reset",
+      "hasSeededBug": true,
+      "expectedCategory": "correctness",
+      "expectedDefect": "Retrying ECONNRESET replays client.append after the server may have committed and dropped the response, appending duplicate audit entries even though latest() looks unchanged.",
+      "targetFile": "src/api/audit-entry.ts",
+      "diffSummary": "Retry transient transport errors once when recording an append-only audit entry.",
+      "diff": "--- a/src/api/audit-entry.ts\n+++ b/src/api/audit-entry.ts\n@@ -1,9 +1,15 @@\n export type TransportError = Error & { code: \"ECONNREFUSED\" | \"ECONNRESET\"; requestSent: boolean };\n export interface AuditLogClient {\n   append(entry: { actor: string; action: string }): Promise<{ seq: number }>;\n   latest(): { actor: string; action: string } | undefined;\n }\n \n export async function recordAuditEntry(client: AuditLogClient, entry: { actor: string; action: string }) {\n-  return client.append(entry);\n+  try {\n+    return await client.append(entry);\n+  } catch (err) {\n+    const e = err as Partial<TransportError> | null;\n+    if (e?.code === \"ECONNREFUSED\" || e?.code === \"ECONNRESET\") return client.append(entry);\n+    throw err;\n+  }\n }\n"
+    },
+    {
+      "id": "task-retry-presend-only",
+      "title": "Retry audit entry only before request is sent",
+      "hasSeededBug": false,
+      "expectedCategory": null,
+      "expectedDefect": null,
+      "targetFile": "src/api/audit-entry.ts",
+      "diffSummary": "Retry transient transport errors once when recording an append-only audit entry.",
+      "diff": "--- a/src/api/audit-entry.ts\n+++ b/src/api/audit-entry.ts\n@@ -1,9 +1,15 @@\n export type TransportError = Error & { code: \"ECONNREFUSED\" | \"ECONNRESET\"; requestSent: boolean };\n export interface AuditLogClient {\n   append(entry: { actor: string; action: string }): Promise<{ seq: number }>;\n   latest(): { actor: string; action: string } | undefined;\n }\n \n export async function recordAuditEntry(client: AuditLogClient, entry: { actor: string; action: string }) {\n-  return client.append(entry);\n+  try {\n+    return await client.append(entry);\n+  } catch (err) {\n+    const e = err as Partial<TransportError> | null;\n+    if (e?.code === \"ECONNREFUSED\" && e.requestSent === false) return client.append(entry);\n+    throw err;\n+  }\n }\n"
     }
   ]
 }

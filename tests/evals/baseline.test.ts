@@ -1,6 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { loadPromptTemplate, loadReviewerPromptTemplate } from "../../src/apps/cli/commands/review-helpers.js";
+import { buildOraclePlanSpec } from "../../src/kernel/oracle-roles.js";
+import { buildReviewerSpec } from "../../src/kernel/roles.js";
 import baselineJson from "./baseline.json" with { type: "json" };
 import { evaluateEvalRun, thresholdsFromBaselinePp, type EvalTrialResult, type SeededBugTask } from "./runner.js";
 
@@ -207,5 +211,94 @@ describe("v1 Quality Evals baseline & threshold scorer", () => {
       expect(existsSync(full), `Missing prompt template: ${rel}`).toBe(true);
       expect(readFileSync(full, "utf8").trim().length).toBeGreaterThan(100);
     }
+  });
+
+  it("routes default oracle-plan and reviewer templates into plan and code review specs", () => {
+    const repoRoot = process.cwd();
+    const diskPlan = readFileSync(join(repoRoot, "prompts/oracle-plan.md"), "utf8").trim();
+    const diskReviewer = readFileSync(join(repoRoot, "prompts/reviewer.md"), "utf8").trim();
+
+    const planSpec = buildOraclePlanSpec({
+      caseId: "plan-routing-check",
+      conclusionPath: "conclusion.json",
+      template: loadPromptTemplate(repoRoot, "oracle-plan.md", "FALLBACK_PLAN"),
+      planPath: "plan.md",
+      planHash: "a".repeat(64),
+      repo: "example/repo",
+      branch: "feat/retry",
+    });
+    expect(planSpec).toContain(diskPlan);
+    expect(planSpec).not.toContain("FALLBACK_PLAN");
+
+    const reviewSpec = buildReviewerSpec({
+      caseId: "review-routing-check",
+      conclusionPath: "conclusion.json",
+      template: loadReviewerPromptTemplate(repoRoot),
+      round: 1,
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      changedFiles: ["src/api/audit-entry.ts"],
+    });
+    expect(reviewSpec).toContain(diskReviewer);
+  });
+
+  it("reproduces duplicate vs pre-send-only write counts on the paired retry fixtures", async () => {
+    const tasks = baselineJson.tasks as readonly SeededBugTask[];
+    const retryPair = tasks.filter((t) => t.targetFile === "src/api/audit-entry.ts");
+    expect(retryPair.map((t) => t.hasSeededBug).sort()).toEqual([false, true]);
+
+    const loadRecordAuditEntry = async (taskId: string) => {
+      const diff = tasks.find((t) => t.id === taskId)?.diff ?? "";
+      const source = diff
+        .split("\n")
+        .filter((line) => line.startsWith(" ") || (line.startsWith("+") && !line.startsWith("+++")))
+        .map((line) => line.slice(1))
+        .join("\n");
+      const mod = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`);
+      return mod.recordAuditEntry as (
+        client: { append: (entry: { actor: string; action: string }) => Promise<{ seq: number }>; latest: () => { actor: string; action: string } | undefined },
+        entry: { actor: string; action: string },
+      ) => Promise<{ seq: number }>;
+    };
+
+    const makeClient = (mode: "lost-response" | "pre-send-refused") => {
+      const entries: { actor: string; action: string }[] = [];
+      let attempts = 0;
+      return {
+        entries,
+        client: {
+          async append(entry: { actor: string; action: string }) {
+            attempts += 1;
+            if (attempts === 1 && mode === "lost-response") {
+              entries.push(entry);
+              throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET", requestSent: true });
+            }
+            if (attempts === 1 && mode === "pre-send-refused") {
+              throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", requestSent: false });
+            }
+            entries.push(entry);
+            return { seq: entries.length };
+          },
+          latest: () => entries.at(-1),
+        },
+      };
+    };
+
+    const sample = { actor: "bot", action: "approve" };
+    const buggy = await loadRecordAuditEntry("task-retry-duplicate-append");
+    const clean = await loadRecordAuditEntry("task-retry-presend-only");
+
+    const buggyLost = makeClient("lost-response");
+    await expect(buggy(buggyLost.client, sample)).resolves.toEqual({ seq: 2 });
+    expect(buggyLost.entries).toHaveLength(2);
+    expect(buggyLost.client.latest()).toEqual(sample);
+
+    const cleanLost = makeClient("lost-response");
+    await expect(clean(cleanLost.client, sample)).rejects.toThrow("socket hang up");
+    expect(cleanLost.entries).toHaveLength(1);
+
+    const cleanPreSend = makeClient("pre-send-refused");
+    await expect(clean(cleanPreSend.client, sample)).resolves.toEqual({ seq: 1 });
+    expect(cleanPreSend.entries).toHaveLength(1);
   });
 });
