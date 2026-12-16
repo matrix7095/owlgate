@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.8.2
+
+### Patch Changes
+
+- 0d0ea7b: Keep retry checks in the first review pass and restore the existing criteria for blocking regressions and reopening findings during re-review.
+
 ## 4.8.1
 
 ### Patch Changes
