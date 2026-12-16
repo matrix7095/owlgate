@@ -9969,7 +9969,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.8.2", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.8.3", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -13195,7 +13195,19 @@ function queryReportActivity(runner, sinceIso, includeSessionHistory = !1) {
   let history = includeSessionHistory ? " LEFT JOIN (SELECT agent, session_id FROM rounds WHERE agent IS NOT NULL AND session_id IS NOT NULL GROUP BY agent, session_id HAVING COUNT(DISTINCT model) > 1 OR COUNT(NULLIF(TRIM(model), '')) < COUNT(*)) mixed ON r.agent = mixed.agent AND r.session_id = mixed.session_id" : "";
   return runner.allCached(`SELECT r.*, c.repo, c.role, c.status, c.worktree_path, prev.session_id AS prev_session, prev.terminal_handle AS prev_terminal, ${includeSessionHistory ? "mixed.session_id IS NOT NULL" : "0"} AS mixed_model FROM rounds r JOIN cases c ON c.case_id = r.case_id LEFT JOIN rounds prev ON prev.case_id = r.case_id AND prev.round = r.round - 1${history} WHERE julianday(r.started_at) >= julianday(?) ORDER BY julianday(r.started_at), r.case_id, r.round`, sinceIso).map((row) => ({ round: mapRoundRow(row), mixedModel: !!row.mixed_model, repo: String(row.repo), role: String(row.role), status: String(row.status), worktreePath: String(row.worktree_path), prevSession: optStr(row, "prev_session"), prevTerminal: optStr(row, "prev_terminal") }));
 }
-var queryReportPriorVerdicts = (runner, sinceIso) => new Map(runner.allCached("WITH evidence AS (SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human') AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')) SELECT * FROM evidence WHERE priority = 1", sinceIso).map((r) => [String(r.case_id), mapRoundRow(r)])), queryReportRounds = (runner, sinceIso) => new Map(runner.allCached("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')", sinceIso).map((r) => [String(r.case_id), mapRoundRow(r)])), queryReportDecisionCases = (runner, sinceIso) => new Map(runner.allCached("SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id WHERE julianday(d.created_at) >= julianday(?)", sinceIso).map((r) => [String(r.case_id), mapCaseRow(r)]));
+var queryReportPriorVerdicts = (runner, sinceIso) => new Map(runner.allCached("WITH evidence AS (SELECT r.*, ROW_NUMBER() OVER (PARTITION BY r.case_id ORDER BY r.round DESC) AS priority FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round < c.round WHERE julianday(c.updated_at) >= julianday(?) AND c.role = 'reviewer' AND c.status IN ('skipped', 'human') AND r.ended_at IS NOT NULL AND CASE WHEN json_valid(r.result) THEN json_extract(r.result, '$.verdict') END IN ('PASS','BLOCK')) SELECT * FROM evidence WHERE priority = 1", sinceIso).map((r) => [String(r.case_id), mapRoundRow(r)])), queryReportRounds = (runner, sinceIso) => new Map(runner.allCached("SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id AND r.round = c.round WHERE julianday(c.updated_at) >= julianday(?) OR (c.role = 'oracle' AND c.kind = 'plan' AND c.status = 'approve')", sinceIso).map((r) => [String(r.case_id), mapRoundRow(r)]));
+function queryReportCompletedSuccessRounds(runner, sinceIso) {
+  let byCase = /* @__PURE__ */ new Map();
+  for (let row of runner.allCached(
+    "SELECT r.* FROM cases c JOIN rounds r ON r.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.status IN ('pass', 'approve') AND r.ended_at IS NOT NULL AND r.result IS NOT NULL ORDER BY r.case_id, r.round",
+    sinceIso
+  )) {
+    let r = mapRoundRow(row), list = byCase.get(r.caseId) ?? [];
+    list.push(r), byCase.set(r.caseId, list);
+  }
+  return byCase;
+}
+var queryReportDecisionCases = (runner, sinceIso) => new Map(runner.allCached("SELECT c.* FROM delegation_decisions d JOIN cases c ON c.case_id = d.case_id WHERE julianday(d.created_at) >= julianday(?)", sinceIso).map((r) => [String(r.case_id), mapCaseRow(r)]));
 function queryReportWatchpoints(runner, sinceIso) {
   let byCase = /* @__PURE__ */ new Map();
   for (let row of runner.allCached("SELECT f.* FROM findings f JOIN cases c ON f.case_id = c.case_id WHERE julianday(c.updated_at) >= julianday(?) AND c.kind = 'plan' AND f.status = 'open' AND f.severity = 'blocker' ORDER BY f.finding_id", sinceIso)) {
@@ -13728,6 +13740,9 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
   }
   reportRounds(sinceIso) {
     return queryReportRounds(this.queryRunner, sinceIso);
+  }
+  reportCompletedSuccessRounds(sinceIso) {
+    return queryReportCompletedSuccessRounds(this.queryRunner, sinceIso);
   }
   reportDecisionCases(sinceIso) {
     return queryReportDecisionCases(this.queryRunner, sinceIso);
