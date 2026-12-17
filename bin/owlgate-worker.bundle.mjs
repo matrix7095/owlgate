@@ -243,7 +243,7 @@ var require_identity = __commonJS({
   "node_modules/yaml/dist/nodes/identity.js"(exports) {
     "use strict";
     init_define_OWLGATE_EMBEDDED_ASSETS();
-    var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias"), DOC = /* @__PURE__ */ Symbol.for("yaml.document"), MAP = /* @__PURE__ */ Symbol.for("yaml.map"), PAIR = /* @__PURE__ */ Symbol.for("yaml.pair"), SCALAR = /* @__PURE__ */ Symbol.for("yaml.scalar"), SEQ = /* @__PURE__ */ Symbol.for("yaml.seq"), NODE_TYPE = /* @__PURE__ */ Symbol.for("yaml.node.type"), isAlias = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === ALIAS, isDocument = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === DOC, isMap = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === MAP, isPair = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === PAIR, isScalar = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === SCALAR, isSeq = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === SEQ;
+    var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias"), DOC = /* @__PURE__ */ Symbol.for("yaml.document"), MAP = /* @__PURE__ */ Symbol.for("yaml.map"), PAIR = /* @__PURE__ */ Symbol.for("yaml.pair"), SCALAR = /* @__PURE__ */ Symbol.for("yaml.scalar"), SEQ = /* @__PURE__ */ Symbol.for("yaml.seq"), NODE_TYPE = /* @__PURE__ */ Symbol.for("yaml.node.type"), isAlias = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === ALIAS, isDocument = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === DOC, isMap2 = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === MAP, isPair = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === PAIR, isScalar2 = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === SCALAR, isSeq2 = (node) => !!node && typeof node == "object" && node[NODE_TYPE] === SEQ;
     function isCollection(node) {
       if (node && typeof node == "object")
         switch (node[NODE_TYPE]) {
@@ -264,7 +264,7 @@ var require_identity = __commonJS({
         }
       return !1;
     }
-    var hasAnchor = (node) => (isScalar(node) || isCollection(node)) && !!node.anchor;
+    var hasAnchor = (node) => (isScalar2(node) || isCollection(node)) && !!node.anchor;
     exports.ALIAS = ALIAS;
     exports.DOC = DOC;
     exports.MAP = MAP;
@@ -276,11 +276,11 @@ var require_identity = __commonJS({
     exports.isAlias = isAlias;
     exports.isCollection = isCollection;
     exports.isDocument = isDocument;
-    exports.isMap = isMap;
+    exports.isMap = isMap2;
     exports.isNode = isNode;
     exports.isPair = isPair;
-    exports.isScalar = isScalar;
-    exports.isSeq = isSeq;
+    exports.isScalar = isScalar2;
+    exports.isSeq = isSeq2;
   }
 });
 
@@ -3375,7 +3375,7 @@ var require_resolve_flow_collection = __commonJS({
     init_define_OWLGATE_EMBEDDED_ASSETS();
     var identity = require_identity(), Pair = require_Pair(), YAMLMap = require_YAMLMap(), YAMLSeq = require_YAMLSeq(), resolveEnd = require_resolve_end(), resolveProps = require_resolve_props(), utilContainsNewline = require_util_contains_newline(), utilMapIncludes = require_util_map_includes(), blockMsg = "Block collections are not allowed within flow collections", isBlock = (token) => token && (token.type === "block-map" || token.type === "block-seq");
     function resolveFlowCollection({ composeNode, composeEmptyNode }, ctx, fc, onError, tag) {
-      let isMap = fc.start.source === "{", fcName = isMap ? "flow map" : "flow sequence", NodeClass = tag?.nodeClass ?? (isMap ? YAMLMap.YAMLMap : YAMLSeq.YAMLSeq), coll = new NodeClass(ctx.schema);
+      let isMap2 = fc.start.source === "{", fcName = isMap2 ? "flow map" : "flow sequence", NodeClass = tag?.nodeClass ?? (isMap2 ? YAMLMap.YAMLMap : YAMLSeq.YAMLSeq), coll = new NodeClass(ctx.schema);
       coll.flow = !0;
       let atRoot = ctx.atRoot;
       atRoot && (ctx.atRoot = !1), ctx.atKey && (ctx.atKey = !1);
@@ -3396,7 +3396,7 @@ var require_resolve_flow_collection = __commonJS({
 ` + props.comment : coll.comment = props.comment), offset = props.end;
             continue;
           }
-          !isMap && ctx.options.strict && utilContainsNewline.containsNewline(key) && onError(
+          !isMap2 && ctx.options.strict && utilContainsNewline.containsNewline(key) && onError(
             key,
             // checked by containsNewline()
             "MULTILINE_IMPLICIT_KEY",
@@ -3424,7 +3424,7 @@ var require_resolve_flow_collection = __commonJS({
 ` + prevItemComment : prev.comment = prevItemComment, props.comment = props.comment.substring(prevItemComment.length + 1);
           }
         }
-        if (!isMap && !sep2 && !props.found) {
+        if (!isMap2 && !sep2 && !props.found) {
           let valueNode = value ? composeNode(ctx, value, props, onError) : composeEmptyNode(ctx, props.end, sep2, null, props, onError);
           coll.items.push(valueNode), offset = valueNode.range[2], isBlock(value) && onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg);
         } else {
@@ -3441,7 +3441,7 @@ var require_resolve_flow_collection = __commonJS({
             startOnNewline: !1
           });
           if (valueProps.found) {
-            if (!isMap && !props.found && ctx.options.strict) {
+            if (!isMap2 && !props.found && ctx.options.strict) {
               if (sep2)
                 for (let st of sep2) {
                   if (st === valueProps.found)
@@ -3458,7 +3458,7 @@ var require_resolve_flow_collection = __commonJS({
           valueNode ? isBlock(value) && onError(valueNode.range, "BLOCK_IN_FLOW", blockMsg) : valueProps.comment && (keyNode.comment ? keyNode.comment += `
 ` + valueProps.comment : keyNode.comment = valueProps.comment);
           let pair = new Pair.Pair(keyNode, valueNode);
-          if (ctx.options.keepSourceTokens && (pair.srcToken = collItem), isMap) {
+          if (ctx.options.keepSourceTokens && (pair.srcToken = collItem), isMap2) {
             let map = coll;
             utilMapIncludes.mapIncludes(ctx, map.items, keyNode) && onError(keyStart, "DUPLICATE_KEY", "Map keys must be unique"), map.items.push(pair);
           } else {
@@ -3470,7 +3470,7 @@ var require_resolve_flow_collection = __commonJS({
           offset = valueNode ? valueNode.range[2] : valueProps.end;
         }
       }
-      let expectedEnd = isMap ? "}" : "]", [ce, ...ee] = fc.end, cePos = offset;
+      let expectedEnd = isMap2 ? "}" : "]", [ce, ...ee] = fc.end, cePos = offset;
       if (ce?.source === expectedEnd)
         cePos = ce.offset + ce.source.length;
       else {
@@ -4438,7 +4438,7 @@ var require_cst = __commonJS({
   "node_modules/yaml/dist/parse/cst.js"(exports) {
     "use strict";
     init_define_OWLGATE_EMBEDDED_ASSETS();
-    var cstScalar = require_cst_scalar(), cstStringify = require_cst_stringify(), cstVisit = require_cst_visit(), BOM = "\uFEFF", DOCUMENT = "", FLOW_END = "", SCALAR = "", isCollection = (token) => !!token && "items" in token, isScalar = (token) => !!token && (token.type === "scalar" || token.type === "single-quoted-scalar" || token.type === "double-quoted-scalar" || token.type === "block-scalar");
+    var cstScalar = require_cst_scalar(), cstStringify = require_cst_stringify(), cstVisit = require_cst_visit(), BOM = "\uFEFF", DOCUMENT = "", FLOW_END = "", SCALAR = "", isCollection = (token) => !!token && "items" in token, isScalar2 = (token) => !!token && (token.type === "scalar" || token.type === "single-quoted-scalar" || token.type === "double-quoted-scalar" || token.type === "block-scalar");
     function prettyToken(token) {
       switch (token) {
         case BOM:
@@ -4524,7 +4524,7 @@ var require_cst = __commonJS({
     exports.FLOW_END = FLOW_END;
     exports.SCALAR = SCALAR;
     exports.isCollection = isCollection;
-    exports.isScalar = isScalar;
+    exports.isScalar = isScalar2;
     exports.prettyToken = prettyToken;
     exports.tokenType = tokenType;
   }
@@ -5678,7 +5678,7 @@ var require_public_api = __commonJS({
           doc.errors.forEach(errors.prettifyError(source, lineCounter2)), doc.warnings.forEach(errors.prettifyError(source, lineCounter2));
       return docs.length > 0 ? docs : Object.assign([], { empty: !0 }, composer$1.streamInfo());
     }
-    function parseDocument(source, options = {}) {
+    function parseDocument2(source, options = {}) {
       let { lineCounter: lineCounter2, prettyErrors } = parseOptions(options), parser$1 = new parser.Parser(lineCounter2?.addNewLine), composer$1 = new composer.Composer(options), doc = null;
       for (let _doc of composer$1.compose(parser$1.parse(source), !0, source.length))
         if (!doc)
@@ -5692,7 +5692,7 @@ var require_public_api = __commonJS({
     function parse(src, reviver, options) {
       let _reviver;
       typeof reviver == "function" ? _reviver = reviver : options === void 0 && reviver && typeof reviver == "object" && (options = reviver);
-      let doc = parseDocument(src, options);
+      let doc = parseDocument2(src, options);
       if (!doc)
         return null;
       if (doc.warnings.forEach((warning) => log.warn(doc.options.logLevel, warning)), doc.errors.length > 0) {
@@ -5717,7 +5717,7 @@ var require_public_api = __commonJS({
     }
     exports.parse = parse;
     exports.parseAllDocuments = parseAllDocuments;
-    exports.parseDocument = parseDocument;
+    exports.parseDocument = parseDocument2;
     exports.stringify = stringify;
   }
 });
@@ -7336,7 +7336,7 @@ function resolveDelegationRoute(input) {
 
 // src/adapters/fs/policy.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_yaml2 = __toESM(require_dist(), 1);
+var import_yaml3 = __toESM(require_dist(), 1);
 import { createHash } from "node:crypto";
 import { existsSync as existsSync4, readFileSync as readFileSync5, statSync as statSync4 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
@@ -7951,6 +7951,7 @@ import { basename as basename2, dirname as dirname2, join as join2, resolve as r
 
 // src/adapters/git/worktree.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
+var import_yaml = __toESM(require_dist(), 1);
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8425,7 +8426,7 @@ function getMergeBase(repoRoot, targetRef, headRef = "HEAD") {
 
 // src/adapters/fs/l2-rules.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml = __toESM(require_dist(), 1);
+var import_picomatch = __toESM(require_picomatch2(), 1), import_yaml2 = __toESM(require_dist(), 1);
 import { readFileSync as readFileSync3, statSync as statSync3 } from "node:fs";
 var MAX_COMPILED_GLOBS = 2048, MAX_L2_FILE_CACHE = 64, COMPILED_GLOB_CACHE = /* @__PURE__ */ new Map(), L2_FILE_CACHE = /* @__PURE__ */ new Map();
 function compileGlob(pattern) {
@@ -8446,7 +8447,7 @@ var PicomatchGlobMatcher = class {
   change_types: [...r.change_types]
 }), VALID_TYPES = /* @__PURE__ */ new Set(["schema_change", "data_deletion", "external_send", "secret_file", "gate_relaxation", "regular"]), VALID_REVIEW_MODES = /* @__PURE__ */ new Set(["block", "warn"]), nonEmptyStr = (v) => typeof v == "string" && v.trim().length > 0;
 function parseL2RulesYaml(raw, sourceLabel) {
-  let parsed = (0, import_yaml.parse)(raw);
+  let parsed = (0, import_yaml2.parse)(raw);
   if (typeof parsed != "object" || parsed === null || parsed.version !== 1)
     throw new Error(`Invalid L2 rules file (expected version: 1): ${sourceLabel}`);
   let rules = parsed;
@@ -8546,7 +8547,7 @@ function resolveDefaultPolicyPath(repoRoot) {
 var failLoad = (source, path, error, issues) => ({ ok: !1, source, path, error, issues: issues.map((i) => ({ path: i.path, keyword: i.keyword, message: i.message })) });
 function parseYamlRaw(raw, filePath, source) {
   try {
-    return { ok: !0, parsed: (0, import_yaml2.parse)(raw) };
+    return { ok: !0, parsed: (0, import_yaml3.parse)(raw) };
   } catch (err) {
     let msg = err instanceof Error ? err.message : String(err);
     return { ok: !1, err: failLoad(source, filePath, `Invalid YAML syntax in ${filePath}: ${msg}`, [{ path: "/", keyword: "yaml", message: msg }]) };
@@ -9991,7 +9992,7 @@ init_define_OWLGATE_EMBEDDED_ASSETS();
 
 // src/apps/plugin/plugin-version.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var DEFAULT_RELEASE_TAG = "v4.9.0", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
+var DEFAULT_RELEASE_TAG = "v4.9.1", PLUGIN_VERSION = DEFAULT_RELEASE_TAG.replace(/^v/, "");
 
 // src/apps/plugin/orca-env/state.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
@@ -10592,7 +10593,7 @@ function mergePolicySavePatch(base, next) {
 // src/apps/plugin/orca-env/local-cli.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { execFile as execFile4, spawn as spawn2 } from "node:child_process";
-import { chmodSync as chmodSync3, existsSync as existsSync15, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync13, realpathSync as realpathSync8, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync11, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync as chmodSync3, existsSync as existsSync15, lstatSync, mkdirSync as mkdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync8, renameSync as renameSync2, rmSync as rmSync3, statSync as statSync11, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
 import { join as join19 } from "node:path";
 
@@ -12023,7 +12024,7 @@ import { join as join18 } from "node:path";
 
 // src/adapters/fs/policy-writer.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_yaml3 = __toESM(require_dist(), 1);
+var import_yaml4 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync4 } from "node:child_process";
 import { createHash as createHash5, randomBytes as randomBytes2 } from "node:crypto";
 import { chmodSync as chmodSync2, copyFileSync, existsSync as existsSync9, mkdirSync as mkdirSync3, readFileSync as readFileSync9, realpathSync as realpathSync2, renameSync, rmSync as rmSync2, statSync as statSync8, writeFileSync as writeFileSync2 } from "node:fs";
@@ -12360,7 +12361,7 @@ function prepareValidatedLayer(input, targetPath, nextObj) {
   if (input.scope === "global" && checked.value.oracle?.require_plan_for) return fail("INVALID_POLICY_VALUE", "oracle.require_plan_for is a repository-only rule.");
   if (input.scope === "global" && checked.value.rules !== void 0 && !hasL2HumanGuardRule({ version: 1, roles: { oracle: [], reviewer: [] }, rules: checked.value.rules }))
     return fail("GATE_RELAXATION_FORBIDDEN", `Global policy ${targetPath} cannot remove { when: { risk: L2 }, then: { action: human } } (INV-18).`);
-  let yaml = (0, import_yaml3.stringify)(checked.value);
+  let yaml = (0, import_yaml4.stringify)(checked.value);
   return { ok: !0, overlay: checked.value, yaml, hash: createHash5("sha256").update(yaml, "utf8").digest("hex") };
 }
 function commitPreparedLayer(input, targetPath, prepared, effectiveRepoRoot) {
@@ -12601,7 +12602,7 @@ function normalizeWorktreePathKey(p) {
 
 // src/adapters/fs/rubrics.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-var import_yaml4 = __toESM(require_dist(), 1);
+var import_yaml5 = __toESM(require_dist(), 1);
 import { execFileSync as execFileSync5 } from "node:child_process";
 import { existsSync as existsSync10, mkdirSync as mkdirSync4, readdirSync as readdirSync2, readFileSync as readFileSync10, realpathSync as realpathSync4, statSync as statSync9, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname8, join as join12, posix as posix2, sep, win32 as win322 } from "node:path";
@@ -12618,7 +12619,7 @@ function parseRubricMarkdown(raw, expectedNamespace, sourcePath) {
     return { ok: !1, error: `${sourcePath}: missing YAML frontmatter delimited by ---.` };
   let frontmatter;
   try {
-    frontmatter = (0, import_yaml4.parse)(match[1] ?? "");
+    frontmatter = (0, import_yaml5.parse)(match[1] ?? "");
   } catch (err) {
     let msg = err instanceof Error ? err.message : String(err);
     return { ok: !1, error: `${sourcePath}: invalid YAML frontmatter: ${msg}` };
@@ -12847,7 +12848,7 @@ import { join as join13, resolve as resolve8 } from "node:path";
 
 // src/adapters/fs/session-token-parsers.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync11, readSync } from "node:fs";
+import { closeSync as closeSync2, fstatSync, openSync as openSync2, readSync } from "node:fs";
 var CODEX_TAIL_BYTES = 131072, canonicalSessionCwd = (raw) => {
   let norm = normalizeWorktreePath(raw);
   return /^[A-Za-z]:(\/|$)/.test(norm) || norm.startsWith("//") ? norm.toLowerCase() : norm;
@@ -12883,45 +12884,69 @@ function sumPiUsageObj(u) {
   let parts = ["input", "output", "cacheRead", "cacheWrite"].reduce((acc, k) => acc + (typeof rec[k] == "number" && Number.isFinite(rec[k]) && rec[k] > 0 ? rec[k] : 0), 0);
   return parts > 0 ? Math.round(parts) : 0;
 }
-function sumJsonlUsageById(filePath, extract, lineFilter) {
+var STATE_HEAD_BYTES = 256, READ_CHUNK_BYTES = 4 * 1024 * 1024;
+function scanUsageLines(bytes, byId, extract, lineFilter) {
+  let offset = 0, anonymous = 0;
+  for (; offset < bytes.length; ) {
+    let marker = bytes.indexOf('"usage"', offset);
+    if (marker < 0) break;
+    let start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1, newline = bytes.indexOf(10, marker), end = newline < 0 ? bytes.length : newline;
+    offset = end + 1;
+    let line = bytes.toString("utf8", start, end);
+    if (lineFilter && !lineFilter(line)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    let entry = extract(parsed);
+    !entry || entry.tokens <= 0 || (entry.id ? byId.set(entry.id, Math.max(byId.get(entry.id) ?? 0, entry.tokens)) : anonymous += entry.tokens);
+  }
+  return anonymous;
+}
+var totalOf = (byId, anonymous) => {
+  let total = anonymous;
+  for (let v of byId.values()) total += v;
+  return total;
+};
+function sumJsonlUsageIncremental(filePath, extract, lineFilter, prev) {
+  let fd = null;
   try {
-    let byId = /* @__PURE__ */ new Map(), total = 0, bytes = readFileSync11(filePath), offset = 0;
-    for (; offset < bytes.length; ) {
-      let marker = bytes.indexOf('"usage"', offset);
-      if (marker < 0) break;
-      let start = marker === offset ? offset : bytes.lastIndexOf(10, marker - 1) + 1, newline = bytes.indexOf(10, marker), end = newline < 0 ? bytes.length : newline;
-      offset = end + 1;
-      let line = bytes.toString("utf8", start, end);
-      if (lineFilter && !lineFilter(line)) continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
+    fd = openSync2(filePath, "r");
+    let st = fstatSync(fd), size = st.size, headLen = Math.min(size, STATE_HEAD_BYTES), headBuf = Buffer.alloc(headLen), head = headBuf.toString("latin1", 0, readSync(fd, headBuf, 0, headLen, 0)), resume = prev && prev.ino === st.ino && prev.offset <= size && prev.head === head.slice(0, prev.head.length), byId = new Map(resume ? prev.byId : []), anonymous = resume ? prev.anonymous : 0, pos = resume ? prev.offset : 0, carry = Buffer.alloc(0);
+    for (; pos < size; ) {
+      let want = Math.min(READ_CHUNK_BYTES, size - pos), chunk = Buffer.alloc(want), got = readSync(fd, chunk, 0, want, pos);
+      if (got <= 0) break;
+      pos += got;
+      let buf = carry.length > 0 ? Buffer.concat([carry, chunk.subarray(0, got)]) : chunk.subarray(0, got), lastNl = buf.lastIndexOf(10);
+      if (lastNl < 0) {
+        carry = buf;
         continue;
       }
-      let entry = extract(parsed);
-      !entry || entry.tokens <= 0 || (entry.id ? byId.set(entry.id, Math.max(byId.get(entry.id) ?? 0, entry.tokens)) : total += entry.tokens);
+      anonymous += scanUsageLines(buf.subarray(0, lastNl + 1), byId, extract, lineFilter), carry = Buffer.from(buf.subarray(lastNl + 1));
     }
-    for (let v of byId.values()) total += v;
-    return total > 0 ? total : null;
+    let committed = pos - carry.length, state = { ino: st.ino, head: committed >= headLen ? head : head.slice(0, committed), offset: committed, byId, anonymous }, tailById = carry.length > 0 ? new Map(byId) : byId, tailAnon = carry.length > 0 ? scanUsageLines(carry, tailById, extract, lineFilter) : 0, total = totalOf(tailById, anonymous + tailAnon);
+    return { tokens: total > 0 ? total : null, state };
   } catch {
-    return null;
+    return { tokens: null, state: null };
+  } finally {
+    if (fd !== null)
+      try {
+        closeSync2(fd);
+      } catch {
+      }
   }
 }
-function parsePiUsageTokens(filePath) {
-  return sumJsonlUsageById(filePath, (p) => {
-    let msg = p.message, tokens = p.type === "message" ? msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0 : p.type === "usage" || p.type === "compaction" || p.type === "branch_summary" ? sumPiUsageObj(p.usage) : 0;
-    return tokens > 0 ? { id: typeof p.id == "string" && p.id.trim() ? p.id.trim() : null, tokens } : null;
-  });
-}
-function parseClaudeUsageTokens(filePath) {
-  return sumJsonlUsageById(filePath, (p) => {
-    let msg = p.message, u = msg?.usage;
-    if (!u) return null;
-    let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] == "number" ? u[k] : 0), 0);
-    return tokens > 0 ? { id: typeof msg?.id == "string" && msg.id ? msg.id : null, tokens } : null;
-  }, (line) => line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"'));
-}
+var extractPiUsage = (p) => {
+  let msg = p.message, tokens = p.type === "message" ? msg?.role === "assistant" ? sumPiUsageObj(msg.usage) : 0 : p.type === "usage" || p.type === "compaction" || p.type === "branch_summary" ? sumPiUsageObj(p.usage) : 0;
+  return tokens > 0 ? { id: typeof p.id == "string" && p.id.trim() ? p.id.trim() : null, tokens } : null;
+}, extractClaudeUsage = (p) => {
+  let msg = p.message, u = msg?.usage;
+  if (!u) return null;
+  let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce((a, k) => a + (typeof u[k] == "number" ? u[k] : 0), 0);
+  return tokens > 0 ? { id: typeof msg?.id == "string" && msg.id ? msg.id : null, tokens } : null;
+}, claudeLineFilter = (line) => line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_input_tokens"') || line.includes('"cache_creation_input_tokens"'), parsePiUsageTokensIncremental = (filePath, prev) => sumJsonlUsageIncremental(filePath, extractPiUsage, void 0, prev), parseClaudeUsageTokensIncremental = (filePath, prev) => sumJsonlUsageIncremental(filePath, extractClaudeUsage, claudeLineFilter, prev);
 function parseCodexUsageTokens(filePath, size) {
   try {
     let len = Math.min(size, CODEX_TAIL_BYTES), lines = readSliceUtf8(filePath, size - len, len).split(`
@@ -13145,8 +13170,12 @@ var LocalTranscriptTokenResolver = class {
     if (!st?.isFile()) return null;
     let key = `${agent}\0${filePath}`, hit = SHARED_TOKEN_CACHE.get(key);
     if (hit && hit.size === st.size && hit.mtimeMs === st.mtimeMs) return hit.tokens;
-    let val = agent === "claude" ? parseClaudeUsageTokens(filePath) : agent === "codex" ? parseCodexUsageTokens(filePath, st.size) : parsePiUsageTokens(filePath);
-    return setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val }), val;
+    if (agent === "codex") {
+      let val = parseCodexUsageTokens(filePath, st.size);
+      return setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens: val }), val;
+    }
+    let parse = agent === "claude" ? parseClaudeUsageTokensIncremental : parsePiUsageTokensIncremental, { tokens, state } = parse(filePath, hit?.state ?? null);
+    return SHARED_TOKEN_CACHE.delete(key), setBounded(SHARED_TOKEN_CACHE, MAX_FILE_CACHE, key, { size: st.size, mtimeMs: st.mtimeMs, tokens, state }), tokens;
   }
   matchTranscriptFile(agent, files, r, startMs, endMs, accept, requireVerifiedMatch = !1) {
     let stored = r.sessionId?.trim() || "";
@@ -13814,11 +13843,6 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
     let res = repo ? this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ? AND scope_type = 'repo' AND repo = ?", nowIso, nowIso, repo) : this.runCached("UPDATE delegation_leases SET revoked_at = ? WHERE revoked_at IS NULL AND expires_at > ?", nowIso, nowIso);
     return Number(res.changes ?? 0);
   }
-  incrementDelegationLeaseUsed(leaseId) {
-    this.runCached("UPDATE delegation_leases SET used_decisions = used_decisions + 1 WHERE lease_id = ?", leaseId);
-    let row = this.getRow("SELECT * FROM delegation_leases WHERE lease_id = ?", leaseId);
-    return row ? mapLeaseRow(row) : null;
-  }
   settleDelegatedDecisionAtomically(input) {
     return settleDelegatedDecisionTx(this.queryRunner, this, input);
   }
@@ -13869,7 +13893,7 @@ CREATE INDEX IF NOT EXISTS idx_decisions_review_jd ON delegation_decisions(revie
 
 // src/apps/shared/git-policy-ref.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
-import { existsSync as existsSync12, readFileSync as readFileSync12 } from "node:fs";
+import { existsSync as existsSync12, readFileSync as readFileSync11 } from "node:fs";
 import { join as join15 } from "node:path";
 function resolveReviewBaseDetails(repoRoot, headSha, explicitBase, knownBranch) {
   let tryBase = (ref) => {
@@ -13944,7 +13968,7 @@ function readGitFileAtRef(repoRoot, ref, relPath) {
 }
 function readPackagedDefaultOverride() {
   let packaged = resolvePackagedAsset("policy", "default.yaml");
-  if (packaged && existsSync12(packaged)) return { raw: readFileSync12(packaged, "utf8"), path: packaged };
+  if (packaged && existsSync12(packaged)) return { raw: readFileSync11(packaged, "utf8"), path: packaged };
   let embedded = getEmbeddedDefaultPolicyRaw();
   return embedded !== null ? { raw: embedded, path: EMBEDDED_DEFAULT_POLICY_PATH } : null;
 }
@@ -14029,7 +14053,7 @@ function readL2RulesRawAtRef(repoRoot, ref) {
     if (res.status === "broken") return `__BROKEN__:${res.reason}`;
   }
   let packaged = resolvePackagedAsset("policy", "l2-rules.yaml");
-  return packaged && existsSync12(packaged) ? readFileSync12(packaged, "utf8") : null;
+  return packaged && existsSync12(packaged) ? readFileSync11(packaged, "utf8") : null;
 }
 function resolveRefPolicyAndL2Keys(repoRoot, ref) {
   let entries = parseLsTreeEntries(repoRoot, ref, [".owlgate", "policy", POLICY_REL_PATH, "policy/default.yaml", "policy/l2-rules.yaml"]);
@@ -14057,7 +14081,7 @@ function resolvePolicyDiffForRange(repoRoot, baseSha, targetRef, workingCopyPoli
   }
   if (!workingCopyPolicy) return;
   if (!prevRes.ok) return { previous: workingCopyPolicy, next: workingCopyPolicy, l2RulesRemovedOrWeakened: !0 };
-  let workingL2Path = join15(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync12(workingL2Path) ? readFileSync12(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
+  let workingL2Path = join15(repoRoot, "policy", "l2-rules.yaml"), nextL2 = existsSync12(workingL2Path) ? readFileSync11(workingL2Path, "utf8") : readL2RulesRawAtRef(repoRoot, null), norm = (s) => s === null ? null : s.replace(/\r\n/g, `
 `);
   return { previous: prevRes.policy, next: workingCopyPolicy, ...norm(prevL2) !== norm(nextL2) ? { l2RulesRemovedOrWeakened: !0 } : {} };
 }
@@ -15527,8 +15551,18 @@ async function jumpToV1Session(orca, req, opts = {}) {
   return await tryNotify(missingLocal), { ok: !1, mode: "workspace_fallback", message: missingLocal };
 }
 var DEFAULT_GIT_TIMEOUT_MS2 = 15e3, SNAPSHOT_DIFF_GIT_TIMEOUT_MS = 5e3, SNAPSHOT_MAX_UNTRACKED_FILES = 64, SNAPSHOT_MAX_UNTRACKED_BYTES = 1048576, UNTRACKED_READ_CONCURRENCY = 8, execGitAsync = (cwd, args, timeoutMs = DEFAULT_GIT_TIMEOUT_MS2) => new Promise((res, rej) => {
-  execFile3("git", [...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: !0 }, (err, stdout) => err ? rej(err) : res(String(stdout)));
+  execFile3("git", ["--no-optional-locks", ...args], { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: !0 }, (err, stdout) => err ? rej(err) : res(String(stdout)));
 });
+function parseStatusUntrackedZ(raw) {
+  let fields = raw.split("\0"), out = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    let entry = fields[i];
+    if (entry.length < 4) continue;
+    let xy = entry.slice(0, 2);
+    xy === "??" ? out.push(entry.slice(3)) : (xy[0] === "R" || xy[0] === "C") && (i += 1);
+  }
+  return out;
+}
 function countBufferLines(buf) {
   if (buf.length === 0) return 0;
   let count2 = 1;
@@ -15550,17 +15584,14 @@ async function countUntrackedLinesSafe(fullPath, maxBytes) {
   }
 }
 async function collectChangedFileStatsAsync(repoRoot, requireKnownBase = !1, opts = {}) {
-  let timeoutMs = opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS2;
-  if ((await execGitAsync(repoRoot, ["status", "--porcelain"], timeoutMs)).trim().length > 0) {
-    let byPath = /* @__PURE__ */ new Map(), [hasHead, untrackedRaw] = await Promise.all([
-      execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], timeoutMs).then(() => !0, () => !1),
-      execGitAsync(repoRoot, ["ls-files", "-z", "--others", "--exclude-standard"], timeoutMs)
-    ]);
+  let timeoutMs = opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS2, statusRaw = await execGitAsync(repoRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], timeoutMs);
+  if (statusRaw.length > 0) {
+    let byPath = /* @__PURE__ */ new Map(), hasHead = await execGitAsync(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], timeoutMs).then(() => !0, () => !1);
     for (let s of parseNumstatZ(await execGitAsync(repoRoot, ["diff", "-z", "--numstat", hasHead ? "HEAD" : "--cached"], timeoutMs))) {
       let prev = byPath.get(s.path);
       byPath.set(s.path, { added: (prev?.added ?? 0) + s.added, deleted: (prev?.deleted ?? 0) + s.deleted });
     }
-    let untracked = untrackedRaw.split("\0").filter((rel) => !!rel && !byPath.has(rel)), readCap = opts.maxUntrackedFiles ?? untracked.length;
+    let untracked = parseStatusUntrackedZ(statusRaw).filter((rel) => !byPath.has(rel)), readCap = opts.maxUntrackedFiles ?? untracked.length;
     for (let start = 0; start < untracked.length; start += UNTRACKED_READ_CONCURRENCY) {
       let batch = untracked.slice(start, start + UNTRACKED_READ_CONCURRENCY), counts = await Promise.all(
         batch.map((rel, idx) => start + idx < readCap ? countUntrackedLinesSafe(join17(repoRoot, rel), opts.maxUntrackedBytes) : Promise.resolve(0))
@@ -16872,7 +16903,7 @@ function inspectExistingShim(shimPath, isWin) {
   try {
     let st = lstatSync(shimPath);
     if (st.isSymbolicLink() || !st.isFile()) return { exists: !0, managed: !1 };
-    let content = readFileSync13(shimPath, "utf8");
+    let content = readFileSync12(shimPath, "utf8");
     return { exists: !0, managed: hasExactShimMarkerLine(content, isWin ? WIN_SHIM_MARKER : UNIX_SHIM_MARKER, isWin), content };
   } catch (err) {
     return (isPlainObject(err) ? err.code : void 0) === "ENOENT" ? { exists: !1, managed: !0 } : { exists: !0, managed: !1 };
@@ -16964,7 +16995,7 @@ function resolveOrcaExecSpec(file2, args, baseEnv = process.env) {
       }
       let st = statSync11(resolvedFile);
       if (st.isFile() && st.size > 0 && st.size <= 4096) {
-        let script = readFileSync13(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
+        let script = readFileSync12(resolvedFile, "utf8"), [unsetMatch, execMatch] = [/^\s*unset\s+([^\n]+)$/m.exec(script), /^\s*exec\s+'([^']+)'\s+'([^']+)'\s+"\$@"\s*$/m.exec(script)];
         if (script.startsWith("#!") && unsetMatch && /\bNODE_OPTIONS\b/.test(unsetMatch[1]) && execMatch?.[1] && execMatch[2] && existsSync15(execMatch[1]) && existsSync15(execMatch[2])) {
           let cleanEnv = { ...baseEnv };
           for (let token of unsetMatch[1].trim().split(/\s+/)) /^[A-Za-z_][A-Za-z0-9_]*$/.test(token) && delete cleanEnv[token];
@@ -17069,7 +17100,7 @@ async function updateLocalOwlGatePluginAsync(pluginKey, orcaBin = resolveOrcaCli
 // src/apps/plugin/orca-env/hosts.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash7 } from "node:crypto";
-import { existsSync as existsSync16, readFileSync as readFileSync14 } from "node:fs";
+import { existsSync as existsSync16, readFileSync as readFileSync13 } from "node:fs";
 import { homedir as homedir10 } from "node:os";
 import { join as join20 } from "node:path";
 function orcaEnvironmentsFile(platform = process.platform, env = process.env, home = homedir10()) {
@@ -17079,7 +17110,7 @@ function orcaEnvironmentsFile(platform = process.platform, env = process.env, ho
 function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
   try {
     if (!existsSync16(filePath)) return null;
-    let parsed = JSON.parse(readFileSync14(filePath, "utf8"));
+    let parsed = JSON.parse(readFileSync13(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return null;
     let str2 = (v) => typeof v == "string" ? v.trim() : "", normalized = parsed.environments.filter(isPlainObject).map((row) => ({
       id: str2(row.id),
@@ -17096,7 +17127,7 @@ function environmentsConfigFingerprint(filePath = orcaEnvironmentsFile()) {
 function readOrcaEnvironmentsFile(filePath = orcaEnvironmentsFile()) {
   try {
     if (!existsSync16(filePath)) return [];
-    let parsed = JSON.parse(readFileSync14(filePath, "utf8"));
+    let parsed = JSON.parse(readFileSync13(filePath, "utf8"));
     if (!isPlainObject(parsed) || !Array.isArray(parsed.environments)) return [];
     let out = [];
     for (let row of parsed.environments) {
@@ -18958,7 +18989,7 @@ async function listModelsViaOrca(environment, orcaBin = resolveOrcaCliBin(), run
 // src/apps/plugin/orca-env/install-jump.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync17, readFileSync as readFileSync15 } from "node:fs";
+import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
 import { join as join21 } from "node:path";
 import { gzipSync } from "node:zlib";
 var resolveInstallChunkSize = (orcaBin, explicitChunkSize, platform = process.platform) => explicitChunkSize !== void 0 ? Math.max(256, explicitChunkSize) : platform === "win32" ? /\.(?:cmd|bat)$/i.test(orcaBin.trim()) ? 6e3 : 24e3 : 32e3, REMOTE_BUNDLED_INSTALLER_JS = [
@@ -19010,7 +19041,7 @@ function packBundledCliPayload(pluginRoot = resolvePluginRoot()) {
         if (req) return { ok: !1, error: `Bundled CLI file not found in plugin: ${rel}` };
         continue;
       }
-      files[rel] = readFileSync15(abs, "utf8"), fileNames.push(rel);
+      files[rel] = readFileSync14(abs, "utf8"), fileNames.push(rel);
     }
   let gz = gzipSync(Buffer.from(JSON.stringify({ installer: REMOTE_BUNDLED_INSTALLER_JS, files }), "utf8"), { level: 9 });
   return { ok: !0, payload: { version: getRuntimePluginVersion(), sha256: createHash9("sha256").update(gz).digest("hex"), base64: gz.toString("base64"), fileNames } };
@@ -19965,7 +19996,7 @@ import { existsSync as existsSync21 } from "node:fs";
 // src/adapters/fs/client-hooks.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { randomBytes as randomBytes5 } from "node:crypto";
-import { chmodSync as chmodSync4, existsSync as existsSync19, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync17, realpathSync as realpathSync10, renameSync as renameSync3, statSync as statSync13, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
+import { chmodSync as chmodSync4, existsSync as existsSync19, mkdirSync as mkdirSync7, readdirSync as readdirSync4, readFileSync as readFileSync16, realpathSync as realpathSync10, renameSync as renameSync3, statSync as statSync13, unlinkSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir11 } from "node:os";
 import { dirname as dirname12, join as join23, resolve as resolve10 } from "node:path";
 
@@ -19973,7 +20004,7 @@ import { dirname as dirname12, join as join23, resolve as resolve10 } from "node
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { spawn as spawn3 } from "node:child_process";
 import { createHash as createHash10 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync18, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync12 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync18, openSync as openSync3, readdirSync as readdirSync3, readFileSync as readFileSync15, readSync as readSync2, realpathSync as realpathSync9, statSync as statSync12 } from "node:fs";
 import { basename as basename5, delimiter, dirname as dirname11, isAbsolute as isAbsolute2, join as join22, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HOMEBREW_GIT_ROOTS = ["/opt/homebrew", "/usr/local/Homebrew", "/home/linuxbrew/.linuxbrew/Homebrew"], hashCodexHookIdentity = (identity) => `sha256:${createHash10("sha256").update(identity).digest("hex")}`;
@@ -20064,7 +20095,7 @@ function resolveGuidanceLauncher(input) {
     });
     if (matchesInterpPrefix || matchesHomebrewPrefix)
       try {
-        isGlobalNpm = JSON.parse(readFileSync16(join22(root, "package.json"), "utf8")).name === "owlgate";
+        isGlobalNpm = JSON.parse(readFileSync15(join22(root, "package.json"), "utf8")).name === "owlgate";
       } catch {
       }
   }
@@ -20305,7 +20336,7 @@ async function grantCodexHookTrust(input) {
     if (!sent) return skipped(msg);
     let state = /* @__PURE__ */ new Map();
     try {
-      state = parseCodexHookTrustState(readFileSync16(configPath, "utf8"));
+      state = parseCodexHookTrustState(readFileSync15(configPath, "utf8"));
     } catch {
     }
     let { matched: persistedOnly, disabled, unresolved } = classify(state, (st) => st?.enabled === !1, (st, hash2) => st?.trustedHash === hash2);
@@ -20371,7 +20402,7 @@ function discoverOpenCodePluginPaths(opts) {
   if (extraDir) {
     let extraPlugin = join23(extraDir, "plugins", OWLGATE_OPENCODE_PLUGIN_FILENAME);
     if (existsSync19(extraPlugin)) try {
-      inspectOpenCodePluginSource(readFileSync17(extraPlugin, "utf8")).owned && candidates2.push(extraPlugin);
+      inspectOpenCodePluginSource(readFileSync16(extraPlugin, "utf8")).owned && candidates2.push(extraPlugin);
     } catch {
     }
   }
@@ -20387,7 +20418,7 @@ function discoverPiExtensionPaths(opts) {
 }
 function readJsonObjectStrict(filePath) {
   if (!existsSync19(filePath)) return {};
-  let raw = readFileSync17(filePath, "utf8").trim();
+  let raw = readFileSync16(filePath, "utf8").trim();
   if (!raw) return {};
   let parsed;
   try {
@@ -20480,7 +20511,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
     return spec.discover(opts).map((filePath) => {
       if (!existsSync19(filePath)) return { path: filePath, installed: !1 };
       try {
-        return { path: filePath, installed: spec.inspect(readFileSync17(filePath, "utf8")).installed };
+        return { path: filePath, installed: spec.inspect(readFileSync16(filePath, "utf8")).installed };
       } catch {
         return { path: filePath, installed: !1 };
       }
@@ -20496,7 +20527,7 @@ function inspectClientGuidanceHooks(agentId, opts) {
     let trust = "untrusted";
     if (existsSync19(codex.configTomlPath))
       try {
-        trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync17(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
+        trust = codexSlotsTrust(canonicalCodexHooksJsonPath(codex.hooksJsonPath), inspected.slots, parseCodexHookTrustState(readFileSync16(codex.configTomlPath, "utf8")), hashCodexHookIdentity);
       } catch {
       }
     return [{ path: codex.hooksJsonPath, installed: !0, trusted: trust === "trusted", ...trust === "disabled" ? { disabled: !0 } : {} }];
@@ -20518,7 +20549,7 @@ function installClientGuidanceHooks(agentId, opts) {
     let spec = FILE_HOOK_AGENTS[agentId], targetPath = spec.targetPath(opts);
     if (existsSync19(targetPath))
       try {
-        if (!spec.inspect(readFileSync17(targetPath, "utf8")).owned)
+        if (!spec.inspect(readFileSync16(targetPath, "utf8")).owned)
           return warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped overwrite: ${targetPath}`), { updatedPaths, preservedInertSlots: 0, warnings };
       } catch (err) {
         return warnings.push(`Failed to read existing ${spec.label} file; skipped overwrite: ${targetPath} (${errMsg3(err)})`), { updatedPaths, preservedInertSlots: 0, warnings };
@@ -20564,7 +20595,7 @@ function uninstallClientGuidanceHooks(agentId, opts) {
     for (let filePath of spec.discover(opts))
       if (existsSync19(filePath))
         try {
-          if (!spec.inspect(readFileSync17(filePath, "utf8")).owned) {
+          if (!spec.inspect(readFileSync16(filePath, "utf8")).owned) {
             warnings.push(`File is not an OwlGate-managed ${spec.label}; skipped removal: ${filePath}`);
             continue;
           }
@@ -20849,7 +20880,7 @@ import { existsSync as existsSync22 } from "node:fs";
 // src/apps/shared/plan-evidence.ts
 init_define_OWLGATE_EMBEDDED_ASSETS();
 import { createHash as createHash11 } from "node:crypto";
-import { readFileSync as readFileSync18 } from "node:fs";
+import { readFileSync as readFileSync17 } from "node:fs";
 import { join as join24 } from "node:path";
 
 // src/kernel/oracle-roles.ts
@@ -21290,7 +21321,7 @@ function lookup(input, db, gate, id) {
   let round = db.getRound(id, c.round), result = parseRoundResultJson(round?.result);
   if (!round?.headSha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(round.headSha) || c.lastReviewedSha !== round.headSha || !round.endedAt || result?.plan_hash !== c.planHash || !(result.result === "APPROVE" || result.effective_result === "APPROVE" && result.soft_landed === !0)) return null;
   let path = join24(input.stateDir, "cases", id, `round-${c.round}`, "plan-snapshot.md");
-  if (createHash11("sha256").update(readFileSync18(path)).digest("hex") !== c.planHash) return null;
+  if (createHash11("sha256").update(readFileSync17(path)).digest("hex") !== c.planHash) return null;
   let receipt = { caseId: id, planHash: c.planHash, planHead: round.headSha, policySha: gate.policySha, baseSha: gate.baseSha, headSha: gate.headSha };
   return { plan: c, receipt };
 }
