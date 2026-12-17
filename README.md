@@ -42,7 +42,7 @@ owlgate version
 For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlgate/releases/latest) instead. If the tag below is still being published, substitute the latest published tag.
 
 ```sh
-npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.8.3.tar.gz
+npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.0.tar.gz
 ```
 
 Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
@@ -385,4 +385,4 @@ Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:USERPROFILE\.loc
 - [ADR-0014: Multi-Worktree Re-Review & Concurrency](./docs/adr/0014-multi-worktree-rereview-and-concurrency.md)
 - [Maintaining Showcase Docs & Plugin Assets](./docs/guide/maintaining-showcase.md)
 
-<!-- owlgate:showcase-synced 4.5.4 -->
+<!-- owlgate:showcase-synced 4.9.0 -->
