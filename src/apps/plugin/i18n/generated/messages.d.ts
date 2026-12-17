@@ -387,6 +387,8 @@ export declare const m: {
   readonly rubrics_builtin_new_comments_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_builtin_plan_sharpen_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_builtin_plan_sharpen_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly rubrics_builtin_responsibility_ledger_desc: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly rubrics_builtin_responsibility_ledger_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_created_notice: (params: { readonly id: string | number }, opts?: I18nOptions) => string;
   readonly rubrics_empty_custom: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly rubrics_enforcement_advisory: (params?: Record<string, never>, opts?: I18nOptions) => string;

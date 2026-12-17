@@ -15,6 +15,7 @@ export const BUILTIN_RUBRIC_ASSET_REL_PATHS = [
   "policy/rubrics/reviewer-new-comments.md",
   "policy/rubrics/oracle-plan-sharpen.md",
   "policy/rubrics/oracle-decide-premortem.md",
+  "policy/rubrics/responsibility-ledger.md",
 ] as const;
 
 export const PACKAGED_ASSET_REL_PATHS = [

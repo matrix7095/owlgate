@@ -10,7 +10,7 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 | `policy.schema.json` | Validation schema for effective merged policies (`policy/default.yaml`, global + repo overlays) |
 | `policy-overlay.schema.json` | Validation schema for partial global and `.owlgate/policy.yaml` overlay files |
 | `reviewer-conclusion.schema.json` | Structured Reviewer worker output (`verdict: PASS | BLOCK`, `summary`, `findings[]`, `repro`, `prior_id`) |
-| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
+| `oracle-conclusion.schema.json` | Structured Oracle worker output for `plan` (`APPROVE | REVISE | ASK_OWNER`), `decide` (`DECIDE` + non-empty `rollback_plan` | `ESCALATE_HUMAN`), owner-question fields (`ask_owner_reason`, `recommendation`, `owner_options[]`, `if_no_decision`, `ledger`), and `arbitrate` (`RULED` + per-finding `upheld | overruled`) |
 
 ### Doctor protection check
 
@@ -20,7 +20,11 @@ All runtime types and standalone zero-dependency validators in `src/contracts/` 
 
 An approved `oracle plan` includes `data.commitTrailer`. For paths selected by the repository-only `oracle.require_plan_for`, a review records `plan_evidence` in its round result. `review` and `why` expose `planEvidence` with `caseId`, `planHash`, `planHead`, `policySha`, `baseSha` and `headSha`. Policy previews show configured patterns and whether the preview paths match. The committed default branch determines enforcement.
 
-A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). A rejected push exits 1. See [the implementation decision](adr/0017-plan-evidence.md).
+A missing plan, invalid base or unavailable evidence is a review precondition failure (exit 2). A scope or policy conflict requires owner handling (exit 3). Every repository with a trusted baseline locks its effective scope; a commit with `OwlGate-Scope-Approved: <owner's words>` that already had the scope now at head releases it. `owlgate init` reports `data.scope.status` (`present`, `missing`, `invalid`, `unavailable`). A rejected push exits 1. See [the implementation decision](adr/0017-plan-evidence.md).
+
+### Owner questions
+
+`oracle plan` returns `ASK_OWNER` (exit 3) for an owner-level question; a decide `ESCALATE_HUMAN` may carry the same fields. Both expose `data.askOwner` with `reason`, `recommendation`, `confidence`, `options[]` (`id`, `label`, `tradeoffs`, `reversible`), `ifNoDecision` and `ledger`. See [ADR-0018](adr/0018-owner-questions.md).
 
 ## Unified CLI Exit Codes
 
@@ -29,7 +33,7 @@ A missing plan, invalid base or unavailable evidence is a review precondition fa
 | `0` | Success (`PASS`, `APPROVE`, `DECIDE`, `skipped`, clean check) |
 | `1` | `BLOCK` or `REVISE`, or unknown top-level command (`UNKNOWN_COMMAND`) |
 | `2` | Precondition, subcommand, or flag validation failure (`INVALID_ARGUMENT`, `INVALID_SUBCOMMAND`, `INVALID_PRESENCE`, `INVALID_TIMEOUT`, `NOT_A_GIT_REPO`, `NO_ORCA_TERMINAL`, dirty worktree, invalid policy, missing `--reason`, paused, `OWLGATE_ACTIVE=1`) |
-| `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN`) |
+| `3` | Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `SCOPE_OWNER_REQUIRED`) |
 | `4` | No available model matched candidate chain |
 | `5` | Post-review worktree or `HEAD` tamper detected (round voided) |
 | `10` | Internal / Orca dispatch failure |

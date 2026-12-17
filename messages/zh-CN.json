@@ -834,6 +834,8 @@
   "rubrics_builtin_plan_sharpen_desc": "核对是否范围最小、依据真实代码且有明确验证",
   "rubrics_builtin_decide_premortem_title": "确保决策可回滚",
   "rubrics_builtin_decide_premortem_desc": "代为决策前确认意图，优先最小可逆方案并演练回滚",
+  "rubrics_builtin_responsibility_ledger_title": "守住职责范围",
+  "rubrics_builtin_responsibility_ledger_desc": "核算新增或减少的长期职责，对照方向和现成方案",
   "panel_no_snapshot_body": "暂未获取到状态快照，请点顶栏刷新重试。",
   "timeline_empty_open_policy": "查看策略 ›",
   "timeline_why_label": "排查：",

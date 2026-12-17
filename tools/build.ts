@@ -32,6 +32,7 @@ async function main(): Promise<void> {
     "policy/rubrics/reviewer-new-comments.md": readFileSync(join(ROOT, "policy", "rubrics", "reviewer-new-comments.md"), "utf8"),
     "policy/rubrics/oracle-plan-sharpen.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-plan-sharpen.md"), "utf8"),
     "policy/rubrics/oracle-decide-premortem.md": readFileSync(join(ROOT, "policy", "rubrics", "oracle-decide-premortem.md"), "utf8"),
+    "policy/rubrics/responsibility-ledger.md": readFileSync(join(ROOT, "policy", "rubrics", "responsibility-ledger.md"), "utf8"),
   };
   const define = {
     __OWLGATE_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets),

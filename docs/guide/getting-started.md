@@ -19,6 +19,8 @@ owlgate init
 2. Installs a local `pre-push` Git hook invoking `owlgate check-push --stdin`.
 3. Attempts to configure `owlgate/review` as a required status check on the default branch (printing manual steps if the current token lacks branch-protection permissions).
 
+It also reports whether the default branch has a `## Project Scope` (`data.scope.status`). The simplest path is to ask your agent to set up OwlGate: it runs `owlgate init`, drafts the scope with you and commits it only after you agree. Scope edits are locked; the agent releases one with an `OwlGate-Scope-Approved: <your words>` commit trailer.
+
 ## 2. Check Health
 
 ```bash

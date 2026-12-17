@@ -24,7 +24,7 @@ export interface CliOutput {
 // Source: contracts/schemas/oracle-conclusion.schema.json
 export interface OracleConclusion {
   kind: "plan" | "decide" | "arbitrate";
-  result: "APPROVE" | "REVISE" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
+  result: "APPROVE" | "REVISE" | "ASK_OWNER" | "DECIDE" | "ESCALATE_HUMAN" | "RULED";
   summary?: string | null;
   option_id?: string | null;
   rollback_plan?: string | null;
@@ -34,6 +34,11 @@ export interface OracleConclusion {
   findings?: OraclePlanFinding[];
   resolved_prior_ids?: string[];
   rulings?: OracleRuling[];
+  ask_owner_reason?: "scope_change" | "new_responsibility" | "user_cost" | "low_confidence" | "red_line" | null;
+  recommendation?: string | null;
+  owner_options?: OracleOwnerOption[];
+  if_no_decision?: string | null;
+  ledger?: string | null;
 }
 export interface OracleCompensation {
   kind: "git_revert" | "command" | "manual_steps";
@@ -54,6 +59,12 @@ export interface OracleRuling {
   finding_id: string;
   ruling: "upheld" | "overruled";
   reason: string;
+}
+export interface OracleOwnerOption {
+  id: string;
+  label: string;
+  tradeoffs: string;
+  reversible: boolean;
 }
 
 // Source: contracts/schemas/policy-overlay.schema.json

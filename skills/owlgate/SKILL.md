@@ -16,9 +16,20 @@ Read [principles.md](./principles.md) for execution boundaries. Respect the targ
 Use the optional `## Project Scope` section in the root `AGENTS.md`. Keep a single source. For an existing charter, make the section body one standalone link such as `[Scope](docs/scope.md)`. Keep the entire linked document or inline section within 2,048 characters. Use a simple relative Markdown path without spaces, traversal or fragments. Do not include secrets.
 
 - **Show** the purpose, responsibilities and non-goals from the default branch with the source path and commit. Identify local proposals separately. If no scope exists, report that and continue ordinary work.
-- **Initialize** on request. Read the README, architecture and representative callers. Draft the shortest scope that states who uses the project, what it does and what belongs elsewhere. Label assumptions. Obtain explicit owner agreement before writing.
+- **Initialize** on request, as described in [Onboard a project](#onboard-a-project).
 - **Update** only the agreed section or its canonical linked document. Show the change in responsibilities and ongoing cost. Preserve unrelated instructions and managed blocks. A temporary exception needs a bounded task, expiry and rollback. Never turn it into a permanent scope edit.
 - **Audit** a requested range against its starting scope. Cite the specific changes, users affected and smaller alternatives. Report uncertainty when evidence is missing. Do not remove existing behavior during an audit.
+
+Every repository with a trusted baseline locks its scope: `owlgate review` and the push gate stop with `SCOPE_OWNER_REQUIRED` on any change to the scope section or its linked file. Ask the owner in the conversation. Only after the owner agrees, add `OwlGate-Scope-Approved: <the owner's words>` as a trailer to the latest commit that sets the scope. Never add it while the owner is away (delegated or resting presence), from a gate worker, or on the owner's behalf. A later scope edit needs a new approval. When the owner says an idea should never be pursued, offer to add it to the scope's non-goals through the same approval.
+
+## Onboard a project
+
+When the owner asks to set up OwlGate:
+
+1. Run `owlgate init --json` and report its warnings and `data.scope.status`. Installing hooks and the required check needs this request; never enable delegation or change model settings.
+2. `present`: show the scope and stop.
+3. `missing` or `invalid`: draft the shortest scope (who uses the project, what it does, what belongs elsewhere). For existing code read the README, architecture and representative callers; for an empty repository ask the owner those three questions. Label assumptions. After the owner agrees, write `## Project Scope` in the root `AGENTS.md` (create it if needed) and commit with the approval trailer above.
+4. `unavailable` (no fetched origin default branch): do not treat local text as the trusted scope. For a brand-new repository check the root `AGENTS.md`, draft with the owner as above and push the default branch. For an existing repository keep any local scope, fetch or push the default branch and run `owlgate init` again to verify it.
 
 ## Apply the same checks to requests and research
 
@@ -38,12 +49,20 @@ If the CLI is missing, check for Node.js 24 or later. With the owner's approval,
 
 | Situation | Command | What to do with the result |
 | --- | --- | --- |
-| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. Plan approval applies only to the plan. |
+| Planning a change | `owlgate oracle plan <file> --json` | Inspect `data.result`. Address blockers on `REVISE`. On `ASK_OWNER` (exit 3) see [Ask the owner](#ask-the-owner). Plan approval applies only to the plan. |
 | Ready to push | `owlgate review --json` | Check `data.verdict`, `data.headSha` and, when present, `data.forgeStatus.written`. Verify the platform check on the pushed commit. Report `data.status: skipped` separately. |
 | A small choice while the owner is away | `owlgate presence status`, then `owlgate oracle decide <file> --json` only within authorized delegation | Act on `data.option_id` only for `DECIDE`. Preserve `data.caseId` in the implementing commits as described below. |
 | Returning to a task | `owlgate status --attention --json` and `owlgate why <case_id> --json` | Report the current blocker, evidence and next action. Use `owlgate report` for the wider handover. |
 
 Check the exit code as well as the JSON. For errors, read `error.code` and available recovery instructions. On exit `3`, stop the affected action and report the decision the owner needs to make. Never infer permission from silence.
+
+### Ask the owner
+
+When `data.askOwner` is present, show the owner the summary, the reason, every numbered option with its trade-offs and reversibility, the recommendation and what happens without a decision, without dropping or softening any option. Use your own question tool if you have one.
+
+- `oracle plan` `ASK_OWNER`: record the owner's choice and words under `## Owner decision` in the plan file, then re-run `owlgate oracle plan <file>`.
+- `oracle decide` `ESCALATE_HUMAN`: there may be no plan. Present the options or the escalation reason, follow the owner's direction within existing authority, and do not re-run the decision or extend delegation to get a different answer.
+- Unattended: do not wait. End with the question and the case ID, mark the worktree with `orca worktree set --worktree current --unread --comment "OwlGate needs owner <case>: <one line>"`, and stop that item. Before a case exists (for example a scope stop), use `<repo>@<short head SHA>` instead of the case ID. Clear the mark with `--read` after the owner answers.
 
 For a GitHub setup check, inspect `owlgate doctor --json` and report the local hook and `data.checks.reviewProtection` separately. Treat an absent field on older clients as unverified. A successful command does not prove branch protection or publisher compatibility. Leave changes to branch rules to an authorized administrator.
 
@@ -54,7 +73,7 @@ For a GitHub setup check, inspect `owlgate doctor --json` and report the local h
    ```bash
    owlgate oracle plan <plan-file.md> [--note "<trade-off rationale>"]
    ```
-   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`) or `REVISE` (`1`).
+   - Bounded assistive review (configurable via `oracle.plan_max_rounds`, default `2`; set `1` for single-pass pure advisory). Returns `APPROVE` (`0`), `REVISE` (`1`) or `ASK_OWNER` (`3`, an owner-level question that never soft-lands).
    - On `REVISE`: address ONLY the listed `blocker` items (do not expand the plan for `major`/`minor` notes) and re-run — OwlGate reuses the active plan case, computes a section diff, and runs Round 2+ in strict checklist mode with deterministic convergence freeze. Pass `--note` if explaining an accepted trade-off.
    - At `plan_max_rounds`, any remaining blockers automatically soft-land as `APPROVE` (`0`, no human wait) and are attached as non-binding advisory watchpoints to subsequent `owlgate review` specs.
    - Note: setting `oracle.plan_max_rounds` in a shared `.owlgate/policy.yaml` requires teammates/CI to run a CLI version that supports the optional `oracle` policy key (or keep it in your global `~/.config/owlgate/policy.yaml`).
@@ -125,7 +144,7 @@ For `owlgate why HEAD` or a reviewed SHA, `status` and `action` describe the mat
 - `0`: PASS / APPROVE / DECIDE / SKIPPED
 - `1`: BLOCK / REVISE
 - `2`: Precondition failed (dirty worktree, missing `--reason`, invalid policy, paused, `OWLGATE_ACTIVE=1`)
-- `3`: Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN`)
+- `3`: Human decision required (`L2` / `ask_human` / `ESCALATE_HUMAN` / `ASK_OWNER` / `SCOPE_OWNER_REQUIRED`)
 - `4`: No available model matched candidate chain (`require_cross` or empty catalog)
 - `5`: Post-review worktree or HEAD tamper detected (round voided)
 - `10`: Internal / Orca dispatch error
