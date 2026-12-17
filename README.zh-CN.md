@@ -4,7 +4,7 @@
 
 **开工前审方案，推送前查代码。夜里遇到小决定，工作也能继续。**
 
-OwlGate 是 Orca 的多 Agent 审查工具，提供命令行和侧栏插件。它协调 Claude Code、Codex 和 Antigravity，省去在会话间转发方案、代码和审查意见的步骤。仓库写了[项目定位](./docs/guide/agent-workflow.zh-CN.md#项目定位)时，审查会对照它，改变方向的决定会交给你。
+OwlGate 是编程 Agent 和你之间的决策关口。日常工作直接放行，有问题的工作附上证据退回，该由你定的事才交给你。它提供命令行和 Orca 侧栏插件，由你已在 Orca 里使用的 Claude Code、Codex 和 Antigravity 互相把关。仓库写了[项目定位](./docs/guide/agent-workflow.zh-CN.md#项目定位)时，审查会对照它。
 
 [文档站](https://matrix7095.github.io/owlgate/index-zh.html) · [快速开始](#快速开始) · [Agent 使用指引](./skills/owlgate/SKILL.md) · [模型分工](#在-orca-里分工协作) · [命令索引](#命令索引) · [参与开发](./CONTRIBUTING.md)
 
