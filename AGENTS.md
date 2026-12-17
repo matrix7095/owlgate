@@ -15,6 +15,8 @@ OwlGate is the decision gate between AI coding agents and the project owner. It 
 
 ### Boundaries
 
+OwlGate guides agents through reminders, evidence, review findings and recommendations. It relies on agents to follow the agreed workflow. OwlGate does not impose hard enforcement through Git hooks, tool interception, required CI checks or branch protection. Existing safety, permission and owner-approval boundaries remain authoritative.
+
 Orca runs sessions. External agents research, schedule and implement changes. Existing tools own long-term memory, team and project management, Git hosting, CI, merging and release execution.
 
 ### How to improve OwlGate
