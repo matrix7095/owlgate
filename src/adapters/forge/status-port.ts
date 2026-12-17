@@ -3,7 +3,7 @@ import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullR
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { inspectGitHubProtection } from "./github-protection.js";
 import { detectForge, fileForgeDetectionCache } from "./detect.js";
-import { cancelUnreadBody, DEFAULT_FORGE_TIMEOUT_MS, defaultFetch, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
+import { cancelUnreadBody, DEFAULT_FORGE_TIMEOUT_MS, defaultFetch, fetchSameOrigin, resolveForgeToken, trimTrailingSlash, type FetchLike } from "./http.js";
 
 export const OWLGATE_REVIEW_CONTEXT = "owlgate/review";
 const STATUS_MAX_ATTEMPTS = 3;
@@ -146,7 +146,8 @@ abstract class BaseHttpForgePort implements ForgePort {
   // as ForgePort promises for getPullRequest.
   protected async getJson<T>(url: string): Promise<T | null> {
     try {
-      const res = await this.fetchFn(url, { method: "GET", headers: this.headers() });
+      const res = await fetchSameOrigin(this.fetchFn, url, { method: "GET", headers: this.headers() });
+      if (!res) return null;
       if (!res.ok) { await cancelUnreadBody(res); return null; }
       return (await res.json()) as T;
     } catch { return null; }
@@ -177,7 +178,8 @@ abstract class BaseHttpForgePort implements ForgePort {
     const cur = await this.getJson<Record<string, unknown>>(url);
     if (!cur) return { configured: false, manualSteps };
     try {
-      const patchRes = await this.fetchFn(url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(cur)) });
+      const patchRes = await fetchSameOrigin(this.fetchFn, url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(cur)) });
+      if (!patchRes) return { configured: false, manualSteps };
       await cancelUnreadBody(patchRes);
       return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
     } catch { return { configured: false, manualSteps }; }
