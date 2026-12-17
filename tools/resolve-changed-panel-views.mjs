@@ -22,6 +22,8 @@ const EXTRA_TARGETED_BASE_VIEWS = [
   "error_no_snapshot",
   "paused",
   "lease_drawer",
+  "host_menu",
+  "review_drawer",
 ];
 
 const TIMELINE_BASE_VIEWS = [
@@ -138,6 +140,15 @@ export function resolveChangedPanelTargets(changedFiles, options = {}) {
         baseViews.add(v);
       }
       reasons.push(`${file} -> status/notice alert views`);
+      continue;
+    }
+    if (file === "src/apps/plugin/panel/host-menu.tsx" || file === "src/apps/plugin/panel/review-drawer.tsx") {
+      locales.add("zh-CN");
+      locales.add("en");
+      const view = file.endsWith("host-menu.tsx") ? "host_menu" : "review_drawer";
+      baseViews.add("timeline_worktree");
+      baseViews.add(view);
+      reasons.push(`${file} -> ${view}`);
       continue;
     }
     if (file === "src/apps/plugin/panel/footer.tsx") {

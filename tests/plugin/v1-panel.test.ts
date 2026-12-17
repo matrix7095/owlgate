@@ -219,6 +219,29 @@ function selectMainTab(tree: unknown, value: "timeline" | "reviewer" | "oracle" 
   if (backBtn) (backBtn.props["onPress"] as () => void)();
 }
 
+function pressHostMenuRow(panel: () => unknown, match: (text: string) => boolean): void {
+  const trigger = findNodes(panel(), (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").startsWith("主机 · "))[0]!;
+  (trigger.props["onPress"] as () => void)();
+  const row = findNodes(panel(), (n) => n.type === "ListItem" && /^[●○] /.test(collectText(n)) && match(collectText(n).slice(2)))[0];
+  if (!row) throw new Error(`host menu row not found in: ${collectText(panel())}`);
+  (row.props["onPress"] as () => void)();
+}
+const pickFollow = (panel: () => unknown): void => pressHostMenuRow(panel, (t) => t.startsWith("跟随当前活动工作区"));
+const pickHost = (panel: () => unknown, hostId: string): void =>
+  pressHostMenuRow(panel, (t) => hostId === "local" ? /^(?:本地|Local)|本机/.test(t) : t.split(" ")[0] === hostId.replace(/^env:/, ""));
+/** For follow-event tests that need another host on screen first: picking a host pins it, so resume following without a sync. */
+const pickHostThenFollow = (h: { readonly Panel: () => unknown; readonly atoms: Map<string, { value: unknown }> }, hostId: string): void => {
+  pickHost(h.Panel, hostId);
+  h.atoms.get("followWorkspace")!.value = true;
+};
+const followRowChecked = (panel: () => unknown): boolean => {
+  const toggle = () => (findNodes(panel(), (n) => n.type === "Button" && String(n.props["tooltip"] ?? "").startsWith("主机 · "))[0]!.props["onPress"] as () => void)();
+  toggle();
+  const checked = findNodes(panel(), (n) => n.type === "ListItem" && collectText(n).startsWith("○"))[0]!.props["current"] === true;
+  toggle();
+  return checked;
+};
+
 function selectSettingsScope(tree: unknown, target: "__global__" | "repo"): void {
   if (target === "repo") {
     const switchBtn = findNodes(tree, (n) => n.type === "Button" && collectText(n).startsWith("切换到 "))[0];
@@ -1328,7 +1351,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const sysText = collectText(sysTree);
     expect(sysText).toContain("连接");
     expect(sysText).toContain("本机");
-    expect(sysText).toContain("跟随 Orca 自动切主机");
+    expect(sysText).not.toContain("跟随 Orca 自动切主机");
     expect(sysText).not.toContain("运行模式");
     expect(sysText).not.toContain("暂停自动派发");
     expect(sysText).toContain("版本");
@@ -1404,8 +1427,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       }
     }
 
-    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-    await (hostSel.props["onChange"] as (v: string) => Promise<void>)("env:Gcp");
+    pickHost(Panel, "env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
     expect(snapshotRequests.some((r) => (r as { hostId?: string })?.hostId === "env:Gcp")).toBe(true);
@@ -1482,8 +1504,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await Promise.resolve();
     expect(modelListCalls).toBe(0);
 
-    const hostSel = findNodes(Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-    void (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(Panel, "env:Gcp");
     await Promise.resolve();
     await Promise.resolve();
     expect(modelListCalls).toBe(0);
@@ -2102,8 +2123,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     expect(configShowCalls).toBe(0);
 
     callOrder.length = 0;
-    const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-    (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(h.Panel, "env:Gcp");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(configShowCalls).toBe(0);
     expect(callOrder.indexOf("snapshot:live:env:Gcp")).toBeGreaterThanOrEqual(0);
@@ -2134,8 +2154,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     for (let i = 0; i < 4; i += 1) await Promise.resolve();
     selectMainTab(hOff.Panel(), "settings");
     await Promise.resolve();
-    const hostSelOff = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-    (hostSelOff.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(hOff.Panel, "env:Gcp");
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
     expect(offlineConfigShowCalls).toBe(0);
     const offSel = findNodes(hOff.Panel(), (n) => n.type === "Select" && n.props["label"] === "Reviewer 跨家族策略")[0]!;
@@ -2809,13 +2828,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
     await flush();
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(h.Panel, "env:Gcp");
     await flush();
 
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("local");
+    pickHost(h.Panel, "local");
     await flush();
     diagCalls.length = 0;
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(h.Panel, "env:Gcp");
     await flush();
     expect(diagCalls).toEqual(["env:Gcp"]);
 
@@ -2952,7 +2971,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
     expect(actionCalls).toContainEqual(expect.objectContaining({ hostId: "local", action: "install", locale: "zh-CN" }));
 
-    (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(h.Panel, "env:Gcp");
     await flush();
     const gcpTxt = collectText(h.Panel());
     expect(gcpTxt).toContain("远端 Gcp CLI 版本过旧");
@@ -3116,13 +3135,13 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
       await flush();
-      const sysTree = h.Panel();
-      const followSwitch = findNodes(sysTree, (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      expect(followSwitch.props["checked"]).toBe(true);
+      expect(followRowChecked(h.Panel)).toBe(true);
 
-      (followSwitch.props["onChange"] as (v: boolean) => void)(false);
+      pickHost(h.Panel, "env:Gcp");
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("local");
+      expect(followRowChecked(h.Panel)).toBe(false);
+      await flush();
+      pickHost(h.Panel, "local");
       await flush();
       h.emit("v1.workspaceHost.changed", { hostId: "env:Gcp", workspaceId: "gcp::/home/dev/wt1", repoRoot: "/home/dev/wt1", worktreePath: "/home/dev/wt1", displayName: "GCP WT1" });
       await flush();
@@ -3130,8 +3149,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
 
       liveSnapCalls = [];
       vi.advanceTimersByTime(50_000);
-      const followSwitchOn = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSwitchOn.props["onChange"] as (v: boolean) => void)(true);
+      pickFollow(h.Panel);
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("env:Gcp");
       vi.advanceTimersByTime(650);
@@ -3174,7 +3192,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       expect(emptyWtText).toContain("还没有门禁记录");
       expect(emptyWtText).toContain("无记录");
 
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:BuildPC");
+      pickHostThenFollow(h, "env:BuildPC");
       await flush();
       const winManualText = collectText(h.Panel());
       expect(winManualText).toContain("feat/win-case");
@@ -4071,7 +4089,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     };
     const selectHost = (target: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
+      pickHostThenFollow(h, target);
     };
 
     h.setup({ subscriptions: [] });
@@ -4338,7 +4356,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     };
     const selectHost = (target: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
+      pickHostThenFollow(h, target);
     };
 
     h.setup({ subscriptions: [] });
@@ -4971,7 +4989,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
       };
       const selectHost = (target: string) => {
-        (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(target);
+        pickHostThenFollow(h, target);
       };
 
       h.setup({ subscriptions: [] });
@@ -5190,8 +5208,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       selectMainTab(h.Panel(), tab);
     };
     const selectHost = (target: string) => {
-      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-      (sel.props["onChange"] as (v: string) => void)(target);
+      pickHostThenFollow(h, target);
     };
     const selectScope = (scopeVal: string) => {
       selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
@@ -5333,8 +5350,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     await flush();
 
     const selectHost = (target: string) => {
-      const sel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-      (sel.props["onChange"] as (v: string) => void)(target);
+      pickHostThenFollow(h, target);
     };
     const clickFooterPause = () => {
       const btn = findNodes(
@@ -5653,8 +5669,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-      (hostSel.props["onChange"] as (v: string) => void)("local");
+      pickHostThenFollow(h, "local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
@@ -5752,13 +5767,11 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(wsResolvers).toHaveLength(1);
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSw.props["onChange"] as (v: boolean) => void)(true);
+      pickFollow(h.Panel);
       await flush();
       expect(wsResolvers).toHaveLength(2);
 
-      const hostSel = findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-      (hostSel.props["onChange"] as (v: string) => void)("local");
+      pickHost(h.Panel, "local");
       await flush();
       expect(h.atoms.get("activeHost")?.value).toBe("local");
 
@@ -5771,11 +5784,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(pausePayloads[0]?.["hostId"]).toBe("local");
 
-      const followSw2 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSw2.props["onChange"] as (v: boolean) => void)(false);
+      pickHost(h.Panel, "local");
       await flush();
-      const followSw3 = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSw3.props["onChange"] as (v: boolean) => void)(true);
+      pickFollow(h.Panel);
       await flush();
       expect(wsResolvers).toHaveLength(3);
 
@@ -5847,9 +5858,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(false);
+      pickHost(h.Panel, "local");
       await flush();
-      (findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!.props["onChange"] as (v: boolean) => void)(true);
+      pickFollow(h.Panel);
       await flush();
       expect(wsResolvers).toHaveLength(2);
 
@@ -5909,8 +5920,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(resolveInitWs).not.toBeNull();
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSw.props["onChange"] as (v: boolean) => void)(false);
+      pickHost(h.Panel, "local");
       await flush();
 
       resolveInitWs!({ hostId: "env:Gcp", workspaceId: "gcp::/gcp/wt", repoRoot: "/gcp/wt", worktreePath: "/gcp/wt" });
@@ -5949,8 +5959,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
       await flush();
       expect(releaseCachedOnly).not.toBeNull();
 
-      const followSw = findNodes(h.Panel(), (n) => n.type === "Switch" && n.props["label"] === "跟随 Orca 自动切主机")[0]!;
-      (followSw.props["onChange"] as (v: boolean) => void)(true);
+      pickFollow(h.Panel);
       await flush();
       expect(resolveFollowWs).not.toBeNull();
 
@@ -6093,7 +6102,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
 
     const selectHost = (hostId: string) => {
-      (findNodes(h.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)(hostId);
+      pickHost(h.Panel, hostId);
     };
     const selectScope = (scopeVal: string) => {
       selectSettingsScope(h.Panel(), scopeVal === "__global__" ? "__global__" : "repo");
@@ -6133,7 +6142,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     );
     hErr.setup({ subscriptions: [] });
     await flush();
-    (findNodes(hErr.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!.props["onChange"] as (v: string) => void)("env:Mini");
+    pickHost(hErr.Panel, "env:Mini");
     await flush();
     expect(collectText(hErr.Panel())).toContain("同步失败");
     expect(collectText(hErr.Panel())).toContain("mini ssh down");
@@ -8271,8 +8280,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
         local: { snapshot: localInitialSnap, liveAtMs: Date.now() },
         "env:Gcp": { snapshot: exactSnapA, liveAtMs: Date.now() },
       });
-      const hostSel = findNodes(hReopenLocal.Panel(), (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }))[0]!;
-      (hostSel.props["onChange"] as (v: string) => void)("env:Gcp");
+      pickHost(hReopenLocal.Panel, "env:Gcp");
       await flush(16);
       expect(workerStorage.get("activeHost")).toBe("env:Gcp");
       const pushesBeforeSuppressed = localPushCount;
@@ -9985,11 +9993,9 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     };
 
     expect(liveSnapCalls).toContain("local");
-    const localTree = assertSettingsUsable();
+    assertSettingsUsable();
 
-    const hostSelect = findNodes(localTree, (n) => n.type === "Select" && Array.isArray(n.props["options"]) && (n.props["options"] as Array<{ value?: string }>).some((o) => o.value === "env:Gcp"))[0];
-    expect(hostSelect).toBeDefined();
-    (hostSelect!.props["onChange"] as (v: string) => void)("env:Gcp");
+    pickHost(h.Panel, "env:Gcp");
     await flush(20);
     expect(liveSnapCalls).toContain("env:Gcp");
     assertSettingsUsable();

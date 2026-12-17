@@ -12,8 +12,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "运行中"
       Box
         Row
-          Box
-            Select[label="主机"]
+          Button[variant="outline"] "本地 ▾"
           IconButton[variant="ghost" label="刷新"]
           IconButton[tone="accent" variant="solid" label="设置"]
   Box
@@ -359,8 +358,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "Active"
       Box
         Row
-          Box
-            Select[label="Host"]
+          Button[variant="outline"] "Local ▾"
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="accent" variant="solid" label="Settings"]
   Box
@@ -401,7 +399,6 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Box
               Text[truncate] "Local CLI"
           Separator
-          Switch[checked label="Follow Orca active host"]
           Row
             Box
               Text[muted] "Language"
@@ -562,8 +559,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "Active"
       Box
         Row
-          Box
-            Select[label="Host"]
+          Button[variant="outline"] "Local ▾"
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
@@ -665,8 +661,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "运行中"
       Box
         Row
-          Box
-            Select[label="主机"]
+          Button[variant="outline"] "本地 ▾"
           IconButton[variant="ghost" label="刷新"]
           IconButton[tone="neutral" variant="ghost" label="设置"]
   Box
@@ -821,8 +816,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "运行中"
       Box
         Row
-          Box
-            Select[label="主机"]
+          Button[variant="outline"] "本地 ▾"
           IconButton[variant="ghost" label="刷新"]
           IconButton[tone="neutral" variant="ghost" label="设置"]
   Box
@@ -970,8 +964,7 @@ exports[`Orca 1.4.304 declarative layout regression — interactive click-throug
             Text[tone="success" weight="medium"] "Active"
       Box
         Row
-          Box
-            Select[label="Host"]
+          Button[variant="outline"] "Local ▾"
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box

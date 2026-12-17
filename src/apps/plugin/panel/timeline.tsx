@@ -105,7 +105,7 @@ export const Segmented = (p: {
 const RelTime = ({ at, locale, localePref = "auto" }: { readonly at: string; readonly locale: SupportedLocale; readonly localePref?: LocalePreference }) => {
   const ms = Date.parse(at);
   if (!Number.isFinite(ms)) return <Text size="xs" muted>—</Text>;
-  if (shouldUseNativeRelativeTime(locale, env?.locale, localePref)) return <RelativeTime at={ms} format="short" muted />;
+  if (shouldUseNativeRelativeTime(locale, env?.locale, localePref)) return <Text size="xs" muted><RelativeTime at={ms} format="short" muted /></Text>;
   return <Text size="xs" muted>{formatRelativeTimeCompact(ms, locale)}</Text>;
 };
 
