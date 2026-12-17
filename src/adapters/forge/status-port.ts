@@ -1,3 +1,4 @@
+import { isPlainObject } from "../../kernel/utils.js";
 import type { CommitStatusInput, CommitStatusResult, ForgeKind, ForgePort, PullRequestInfo, RequireStatusResult } from "../../ports/forge.js";
 import { parseRepoSlugFromUrl, resolveOriginUrl, resolvePrimaryRepoName } from "../git/index.js";
 import { inspectGitHubProtection } from "./github-protection.js";
@@ -42,6 +43,8 @@ function parseRetryAfterMs(value: string): number | null {
   const ts = /^[A-Za-z]/.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
   return Number.isFinite(ts) ? Math.max(0, ts - Date.now()) : null;
 }
+
+const stringList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0) : []);
 
 const sleepMs = (ms: number): Promise<void> => (ms <= 0 ? Promise.resolve() : new Promise((r) => setTimeout(r, ms)));
 
@@ -113,10 +116,14 @@ abstract class BaseHttpForgePort implements ForgePort {
     return lastFailure ?? { ok: false, message: `${label} status API request failed` };
   }
 
+  // Read helpers answer null on any failure (network error, HTTP error or a body that is not JSON),
+  // as ForgePort promises for getPullRequest.
   protected async getJson<T>(url: string): Promise<T | null> {
-    const res = await this.fetchFn(url, { method: "GET", headers: this.headers() });
-    if (!res.ok) { await cancelUnreadBody(res); return null; }
-    return (await res.json()) as T;
+    try {
+      const res = await this.fetchFn(url, { method: "GET", headers: this.headers() });
+      if (!res.ok) { await cancelUnreadBody(res); return null; }
+      return (await res.json()) as T;
+    } catch { return null; }
   }
 
   protected postStandardCommitStatus(input: CommitStatusInput, maxDesc: number, label: string): Promise<CommitStatusResult> {
@@ -139,11 +146,17 @@ abstract class BaseHttpForgePort implements ForgePort {
     extractExisting: (data: Record<string, unknown>) => readonly string[],
     buildBody: (contexts: readonly string[]) => Record<string, unknown>,
   ): Promise<RequireStatusResult> {
+    // The PATCH replaces the whole list of required checks. If the current list cannot be read,
+    // sending only our context could silently drop the project's other required checks, so ask the
+    // owner to add it by hand instead. (Without existing protection the PATCH fails anyway.)
     const cur = await this.getJson<Record<string, unknown>>(url);
-    const contexts = Array.from(new Set([...(cur ? extractExisting(cur) : []), context]));
-    const patchRes = await this.fetchFn(url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(contexts)) });
-    await cancelUnreadBody(patchRes);
-    return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
+    if (!cur) return { configured: false, manualSteps };
+    const contexts = Array.from(new Set([...extractExisting(cur), context]));
+    try {
+      const patchRes = await this.fetchFn(url, { method: "PATCH", headers: { ...this.headers(), "Content-Type": "application/json" }, body: JSON.stringify(buildBody(contexts)) });
+      await cancelUnreadBody(patchRes);
+      return patchRes.ok ? { configured: true, manualSteps: [] } : { configured: false, manualSteps };
+    } catch { return { configured: false, manualSteps }; }
   }
 
   abstract setCommitStatus(input: CommitStatusInput): Promise<CommitStatusResult>;
@@ -170,7 +183,7 @@ export class GitHubForgePort extends BaseHttpForgePort {
     if (!this.repo || !this.token) return { configured: false, manualSteps };
     return this.patchRequiredCheck(
       `${this.apiBaseUrl}/repos/${this.repo}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, context, manualSteps,
-      (d) => [...(Array.isArray(d["contexts"]) ? (d["contexts"] as string[]) : []), ...(Array.isArray(d["checks"]) ? (d["checks"] as Array<{ context?: string }>).flatMap((c) => (c.context ? [c.context] : [])) : [])],
+      (d) => [...stringList(d["contexts"]), ...(Array.isArray(d["checks"]) ? d["checks"].flatMap((c: unknown) => (isPlainObject(c) && typeof c["context"] === "string" && c["context"] ? [c["context"]] : [])) : [])],
       (contexts) => ({ strict: true, contexts }),
     );
   }
@@ -222,7 +235,7 @@ export class GiteaForgePort extends BaseHttpForgePort {
     if (!this.apiBaseUrl || !this.repo || !this.token) return { configured: false, manualSteps };
     return this.patchRequiredCheck(
       `${this.apiBaseUrl}/repos/${this.repo}/branch_protections/${encodeURIComponent(branch)}`, context, manualSteps,
-      (d) => (Array.isArray(d["status_check_contexts"]) ? (d["status_check_contexts"] as string[]) : []),
+      (d) => stringList(d["status_check_contexts"]),
       (contexts) => ({ enable_status_check: true, status_check_contexts: contexts }),
     );
   }

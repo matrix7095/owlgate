@@ -129,7 +129,7 @@ export function hasExternalOriginOrUrlRewriteConfig(
 
 export function parseRepoSlugFromUrl(remoteUrl: string | null, fallbackName: string): string {
   if (!remoteUrl) return `local/${fallbackName}`;
-  const cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
+  const cleaned = remoteUrl.replace(/\.git$/, "").replace(/\/+$/, ""), ssh = cleaned.includes("://") ? null : /^[^@]+@[^:]+:(.+)$/.exec(cleaned);
   if (ssh?.[1]) return ssh[1];
   try {
     const parts = new URL(cleaned).pathname.replace(/^\/+/, "").split("/").filter(Boolean);

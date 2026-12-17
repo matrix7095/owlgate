@@ -64,13 +64,22 @@ export function resolveForgeToken(remoteUrl: string | null): string | null {
 
 export const trimTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 
+const SSH_SCHEMES: ReadonlySet<string> = new Set(["ssh:", "git+ssh:", "ssh+git:"]);
+
+/**
+ * Returns the web origin of a remote (plus any path prefix in front of `owner/repo`).
+ * SSH remotes map to `https://<host>`: the SSH port says nothing about the web port.
+ * Only URLs without a scheme can use the scp-like `user@host:path` form, so a URL such as
+ * `https://user@host:8443/o/r.git` keeps its port.
+ */
 export function extractOriginBase(remoteUrl: string | null): string | null {
   if (!remoteUrl) return null;
-  const ssh = /^[^@]+@([^:]+):(.+)$/.exec(remoteUrl);
-  if (ssh?.[1]) return `https://${ssh[1]}`;
+  const scp = remoteUrl.includes("://") ? null : /^[^@]+@([^:]+):(.+)$/.exec(remoteUrl);
+  if (scp?.[1]) return `https://${scp[1]}`;
   try {
     const u = new URL(remoteUrl);
     const parts = u.pathname.replace(/\.git$/, "").split("/").filter(Boolean);
-    return `${u.protocol}//${u.host}${parts.length > 2 ? `/${parts.slice(0, -2).join("/")}` : ""}`;
+    const origin = SSH_SCHEMES.has(u.protocol) ? `https://${u.hostname}` : `${u.protocol}//${u.host}`;
+    return `${origin}${parts.length > 2 ? `/${parts.slice(0, -2).join("/")}` : ""}`;
   } catch { return null; }
 }
