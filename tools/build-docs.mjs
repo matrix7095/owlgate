@@ -42,7 +42,7 @@ for (const zh of [false,true]) {
     index:tr('Agent workflows in Orca','Orca 多 Agent 协作'),
     start:tr('Quick start','快速开始'), plan:tr('Plan review','方案审核'),
     review:tr('Pre-push code review','代码审查'), overnight:tr('Overnight delegation','智能托管'),
-    models:tr('Model routing','模型分工'), agents:tr('Agent integration','Agent 接入'),
+    scope:tr('Project scope','项目定位'), models:tr('Model routing','模型分工'), agents:tr('Agent integration','Agent 接入'),
     report:tr('Measure outcomes','衡量提效'), cli:tr('CLI reference','命令索引'),
     remove:tr('Remove OwlGate','卸载与清理'),
   };
@@ -55,7 +55,7 @@ for (const zh of [false,true]) {
   const warning = '<p>'+sampleNotice+'</p>';
   const example = (index, heading) => body(index+'. '+heading,entry,workflow);
   const cards = [
-    ['plan',tr('Find design gaps before writing code.','写代码前，找出方案中遗漏的边界情况。'),'owlgate oracle plan'],
+    ['plan',tr('Find design gaps and scope drift before writing code.','写代码前，找出遗漏的边界情况和偏离定位的改动。'),'owlgate oracle plan'],
     ['review',tr('Ask another agent to check the committed diff.','请另一位 Agent 检查提交并复审修复结果。'),'owlgate review'],
     ['overnight',tr('Let routine choices proceed within limits you set.','授权范围内的小选择交给 Oracle，高风险决定留给你。'),'owlgate oracle decide'],
   ];
@@ -73,6 +73,7 @@ for (const zh of [false,true]) {
     review:example(2,tr('Pre-push code review','推送前代码审查')) + '<p>'+link('models',titles.models)+'</p>',
     overnight:warning+example(3,tr('Overnight delegation when a choice comes up','夜间智能托管'))+'<h2>options.yaml</h2>'+render('\n\n~~~yaml\n'+read('skills/owlgate/examples/options.yaml')+'~~~',entry),
     models:body(tr('Model routing in Orca','在 Orca 里分工协作')).split('<details>')[0] + render('![OwlGate](./docs/media/model-routing'+suffix+'.png)',source)+'<h2>'+tr('How OwlGate shipped a change','一次真实的开发记录')+'</h2>'+body(tr('How OwlGate shipped a change','一次真实的开发记录'),entry,workflow),
+    scope:body(tr('Keep work within project scope','让改动符合项目定位'))+render(section(workflow,'## '+tr('Project scope','项目定位'),'## '+tr('Required plan evidence','需要方案的路径')),entry),
     agents:body(tr('Give your agent a starting point','给 Agent 一个起点'))+preview,
     cli:body(tr('CLI reference','命令索引')).replace('<details>','<details open>'),
     remove:render(section(readme,'### '+tr('Uninstalling & Cleaning Up','卸载与清理'),'</details>'),source),
@@ -90,7 +91,7 @@ for (const zh of [false,true]) {
 <a href="${repo}">GitHub</a><a href="${file(key,!zh)}" lang="${tr('zh-CN','en')}">${tr('中文','EN')}</a><button id="theme">${tr('Dark','深色')}</button></header>
 ${key==='index'?hero:'<main class="grid"><nav><details open><summary>'+tr('Browse guides','全部指南')+'</summary>'+nav+'</details></nav><article><h1>'+title+'</h1>'+content[key]+'</article></main>'}
 <footer><span>OwlGate · MIT</span>${labeled('report')}${labeled('remove')}<a href="${repo}/security">${tr('Security','安全')}</a><a href="${repo}/releases">${tr('Releases','版本')}</a></footer></body></html>`;
-    pages.set(file(key), html);
+    pages.set(file(key), html.replaceAll(repo+'/blob/main/'+entry+'#'+encodeURIComponent(tr('project-scope','项目定位')), file('scope')));
   }
 }
 for(const [name,html] of pages) {

@@ -36,7 +36,7 @@ Alternatively put a single link such as `[Scope](docs/scope.md)` in that section
 
 Fresh plan, decision and review dispatches use local `origin/HEAD` or, when missing, the sole available `origin/main` or `origin/master`. They never source scope from the worktree or a caller's review base. Merge and fetch first. A change to scope cannot govern its own review. A stale remote-tracking ref gives stale context. Reusing a pass or an approved plan does not dispatch another worker.
 
-A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the optional context out. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
+A missing baseline, absent or duplicate section, unreadable file, file larger than 128 KiB or scope over 2,048 UTF-16 units leaves the scope out of the prompt. The scope is evidence for the model. It grants no delegation. Compare the actual request with the diff, even when an approved plan is available. A scheduled research job belongs to the external agent.
 
 ### Scope lock
 
@@ -64,7 +64,7 @@ Two hosts use the same project path. Keying the cache by host fixes one problem.
 owlgate oracle plan skills/owlgate/examples/plan.md --json
 ```
 
-Read `data.result`. On `REVISE`, address blockers and resubmit. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
+Read `data.result`. On `REVISE`, address blockers and resubmit. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner` and record the answer in the plan. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
 
 ![Plan detail in Orca. Ignore late replies from the previous host.](../media/plan.png)
 

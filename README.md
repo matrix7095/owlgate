@@ -2,9 +2,9 @@
 
 > [中文文档](./README.zh-CN.md)
 
-**Review plans before coding. Check commits before push. Keep self-improving agents within your project's scope.**
+**Review plans before coding. Check commits before push. Keep routine decisions moving overnight.**
 
-OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions.
+OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions. Every review checks the change against your [project scope](./docs/guide/agent-workflow.md#project-scope), and only a change of direction comes back to you.
 
 [Documentation](https://matrix7095.github.io/owlgate/) · [Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
 
@@ -13,7 +13,6 @@ OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents y
 | [Plan review](#plan-review) | What could go wrong before I write code? | `owlgate oracle plan <file>` |
 | [Pre-push code review](#pre-push-code-review) | Did the fix address the finding? | `owlgate review` |
 | [Overnight delegation](#overnight-delegation) | Can this routine choice proceed while the owner is away? | `owlgate presence status` |
-| [Project scope](#keep-work-within-project-scope) | Does this improvement still fit what the project is for? | `owlgate init` |
 
 Two hosts share the same project path. A reviewer catches a missing host ID in the cache key, the author fixes it and a second review verifies the change.
 

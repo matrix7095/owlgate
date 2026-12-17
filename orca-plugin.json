@@ -3,7 +3,7 @@
   "id": "owlgate",
   "name": "OwlGate",
   "version": "4.8.3",
-  "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca. Route reviews across Codex, Claude Code and Antigravity.",
+  "description": "Multi-agent plan review, pre-push code review and overnight delegation for coding agents in Orca, within each project's stated scope. Route reviews across Codex, Claude Code and Antigravity.",
   "author": {
     "name": "matrix7095",
     "url": "https://github.com/matrix7095"
