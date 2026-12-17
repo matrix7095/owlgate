@@ -91,7 +91,7 @@ for (const zh of [false,true]) {
 <a href="${repo}">GitHub</a><a href="${file(key,!zh)}" lang="${tr('zh-CN','en')}">${tr('中文','EN')}</a><button id="theme">${tr('Dark','深色')}</button></header>
 ${key==='index'?hero:'<main class="grid"><nav><details open><summary>'+tr('Browse guides','全部指南')+'</summary>'+nav+'</details></nav><article><h1>'+title+'</h1>'+content[key]+'</article></main>'}
 <footer><span>OwlGate · MIT</span>${labeled('report')}${labeled('remove')}<a href="${repo}/security">${tr('Security','安全')}</a><a href="${repo}/releases">${tr('Releases','版本')}</a></footer></body></html>`;
-    pages.set(file(key), html.replaceAll(repo+'/blob/main/'+entry+'#'+encodeURIComponent(tr('project-scope','项目定位')), file('scope')));
+    pages.set(file(key), key === 'scope' ? html : html.replaceAll(repo+'/blob/main/'+entry+'#'+encodeURIComponent(tr('project-scope','项目定位')), file('scope')));
   }
 }
 for(const [name,html] of pages) {

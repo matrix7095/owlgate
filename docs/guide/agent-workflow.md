@@ -64,7 +64,7 @@ Two hosts use the same project path. Keying the cache by host fixes one problem.
 owlgate oracle plan skills/owlgate/examples/plan.md --json
 ```
 
-Read `data.result`. On `REVISE`, address blockers and resubmit. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner` and record the answer in the plan. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
+Read `data.result`. On `REVISE`, address blockers and resubmit. On `ASK_OWNER` (exit 3), show the owner the numbered options in `data.askOwner`, quote the answer under `## Owner decision` in the plan and run `owlgate oracle plan` again. On `APPROVE`, carry any remaining watchpoints into implementation. Plan approval does not pass a commit.
 
 ![Plan detail in Orca. Ignore late replies from the previous host.](../media/plan.png)
 

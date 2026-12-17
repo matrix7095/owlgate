@@ -4,7 +4,7 @@
 
 **Review plans before coding. Check commits before push. Keep routine decisions moving overnight.**
 
-OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions. Every review checks the change against your [project scope](./docs/guide/agent-workflow.md#project-scope), and only a change of direction comes back to you.
+OwlGate is a multi-agent review CLI and Orca plugin. It uses the coding agents you already run in Orca, including Claude Code, Codex and Antigravity. You can get a second opinion without relaying plans, diffs and findings between sessions. When your repository defines a [project scope](./docs/guide/agent-workflow.md#project-scope), reviews check changes against it and a change of direction comes back to you.
 
 [Documentation](https://matrix7095.github.io/owlgate/) · [Quick start](#quick-start) · [Agent skill](./skills/owlgate/SKILL.md) · [Model routing](#model-routing-in-orca) · [CLI reference](#cli-reference) · [Contributing](./CONTRIBUTING.md)
 
