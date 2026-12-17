@@ -2,20 +2,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  canonicalDiskPath, hasExternalOriginOrUrlRewriteConfig, isSameFsPath, readLinkedGitDirs, resolveGitConfigPath,
+  canonicalDiskPath, hasExternalOriginOrUrlRewriteConfig, isSameFsPath, readLinkedGitDirs, resolveDefaultGitTimeoutMs, resolveGitConfigPath,
 } from "./worktree.js";
 export {
   collectExternalGitConfigCandidates, hasExternalOriginOrUrlRewriteConfig, inspectPrePushHook, installPrePushHook,
-  isSameFsPath, normalizeFsPath, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolvePrimaryRepoName,
+  isSameFsPath, normalizeFsPath, parseRepoSlugFromUrl, readRegisteredLinkedWorktreePaths, resolveDefaultGitTimeoutMs,
+  resolvePrimaryRepoName,
 } from "./worktree.js";
 
-const GIT_MAX_BUFFER = 64 * 1024 * 1024, DEFAULT_GIT_TIMEOUT_MS = 15_000, MERGE_TREE_TIMEOUT_MS = 60_000;
+const GIT_MAX_BUFFER = 64 * 1024 * 1024, MERGE_TREE_TIMEOUT_MS = 60_000;
 const INCLUDE_RE = /^\s*\[(?:include|includeIf)\b/im, HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-
-const resolveDefaultGitTimeoutMs = (): number => {
-  const n = Number.parseInt(process.env["OWLGATE_GIT_TIMEOUT_MS"] ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_GIT_TIMEOUT_MS;
-};
 
 export const runGit = (cwd: string, args: readonly string[], input?: string, timeoutMs = resolveDefaultGitTimeoutMs()): string =>
   runGitRaw(cwd, args, input, timeoutMs).trim();
@@ -170,7 +166,20 @@ export function resolveCurrentBranch(cwd: string): string {
   return runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
 }
 
-function readGitConfigSection(configPath: string, sectionRe: RegExp, abortRe?: RegExp, firstWins = false): ReadonlyMap<string, string> | null {
+// `[section]` or `[section "subsection"]`, optionally followed by a comment.
+const CONFIG_HEADER_RE = /^\[\s*([A-Za-z0-9-]+)(?:\s+"([^"\\]*)")?\s*\]\s*(?:[#;].*)?$/;
+// A whole quoted value with an optional trailing comment, e.g. `"a b" # note`.
+const QUOTED_VALUE_RE = /^"([^"\\]*)"\s*(?:[#;].*)?$/;
+
+/**
+ * Reads one section of a Git config file without spawning git. Returns null whenever the file
+ * uses syntax this reader does not model (includes, legacy `[section.sub]` headers, a key on the
+ * header line, escapes or partial quoting) so callers fall back to git itself.
+ * Section names compare case-insensitively and subsection names exactly, as in git.
+ */
+function readGitConfigSection(
+  configPath: string, section: string, subsection: string | null, abortRe?: RegExp, firstWins = false,
+): ReadonlyMap<string, string> | null {
   const raw = readFileSync(configPath, "utf8");
   if (INCLUDE_RE.test(raw) || (abortRe && abortRe.test(raw))) return null;
   let active = false;
@@ -178,13 +187,21 @@ function readGitConfigSection(configPath: string, sectionRe: RegExp, abortRe?: R
   for (const line of raw.split(/\r?\n/)) {
     const t = line.trim();
     if (!t || t.startsWith("#") || t.startsWith(";")) continue;
-    if (t.startsWith("[")) { active = sectionRe.test(t); continue; }
+    if (t.startsWith("[")) {
+      const header = CONFIG_HEADER_RE.exec(t);
+      if (!header) return null;
+      active = header[1]!.toLowerCase() === section && (header[2] ?? null) === subsection;
+      continue;
+    }
     if (!active) continue;
     const eq = t.indexOf("="); if (eq === -1) continue;
     const key = t.slice(0, eq).trim().toLowerCase();
     let val = t.slice(eq + 1).trim();
-    if (val.startsWith('"') && val.endsWith('"') && val.length >= 2) { if (val.includes("\\")) return null; val = val.slice(1, -1); }
-    else val = val.replace(/\s+[#;].*$/, "").trim();
+    if (/["\\]/.test(val)) {
+      const quoted = QUOTED_VALUE_RE.exec(val);
+      if (!quoted) return null;
+      val = quoted[1]!;
+    } else val = val.replace(/[#;].*$/, "").trim();
     if (firstWins && (!val || entries.has(key))) continue;
     entries.set(key, val);
   }
@@ -196,7 +213,7 @@ function isNonBarePrimaryGitDir(dotGitDir: string, primaryDir: string): boolean 
     if (!existsSync(dotGitDir) || !statSync(dotGitDir).isDirectory() || !existsSync(join(dotGitDir, "HEAD"))) return false;
     const cfgPath = join(dotGitDir, "config");
     if (!hasGitConfigEnv(true) && existsSync(cfgPath)) {
-      const core = readGitConfigSection(cfgPath, /^\[core\]$/i);
+      const core = readGitConfigSection(cfgPath, "core", null);
       if (core) {
         const bareRaw = core.get("bare")?.toLowerCase();
         const bare = /^(?:true|yes|on|1)$/.test(bareRaw ?? "") ? true : /^(?:false|no|off|0)$/.test(bareRaw ?? "") ? false : null;
@@ -330,7 +347,7 @@ export function resolveOriginUrl(cwd: string): string | null {
       const cfg = dirs ? join(dirs.commonDir, "config") : resolveGitConfigPath(cwd);
       const hasWorktreeCfg = Boolean(dirs && existsSync(join(dirs.gitDir, "config.worktree")));
       const section = !hasWorktreeCfg && cfg && existsSync(cfg)
-        ? readGitConfigSection(cfg, /^\[remote\s+"origin"\]$/i, /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, true)
+        ? readGitConfigSection(cfg, "remote", "origin", /\b(?:insteadOf|pushInsteadOf|worktreeconfig)\b/i, true)
         : null;
       if (section !== null) {
         const url = section.get("url");
@@ -363,7 +380,7 @@ export function localBranchExists(repoRoot: string, branch: string): boolean {
     }
   }
   const res = spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
-    cwd: repoRoot, timeout: DEFAULT_GIT_TIMEOUT_MS, windowsHide: true, stdio: "ignore",
+    cwd: repoRoot, timeout: resolveDefaultGitTimeoutMs(), windowsHide: true, stdio: "ignore",
   });
   return !res.error && res.status === 0;
 }
