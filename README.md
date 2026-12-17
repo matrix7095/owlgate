@@ -45,7 +45,15 @@ For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlga
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.1.tar.gz
 ```
 
-Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
+**Give your agents the skill.** Neither npm nor the Orca plugin installs it. Run this once per machine and choose your agents when asked:
+
+```sh
+npx skills add matrix7095/owlgate --skill owlgate -g
+```
+
+Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval. After upgrading the CLI, run `npx skills update owlgate -g`.
+
+**Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
 
 ```bash
 # Once per repository

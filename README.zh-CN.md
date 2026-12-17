@@ -45,7 +45,15 @@ owlgate version
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.1.tar.gz
 ```
 
-按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
+**给 Agent 装上 skill。** npm 和 Orca 插件都不会安装它。每台机器运行一次，按提示选择要用的 Agent：
+
+```sh
+npx skills add matrix7095/owlgate --skill owlgate -g
+```
+
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会运行 `owlgate init`，并起草项目定位请你确认。升级 CLI 后，运行 `npx skills update owlgate -g` 更新 skill。
+
+**也可以自己运行命令。** 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
 
 ```bash
 # 每个仓库初始化一次
