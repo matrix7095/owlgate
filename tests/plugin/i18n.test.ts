@@ -146,7 +146,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     expect(enText).toContain("Policy");
     expect(enText).toContain("Connection");
     expect(enText).toContain("Language");
-    expect(enText).toContain("Agent Auto-Guidance");
+    expect(enText).toContain("Agent Setup");
     expect(enText).toContain("Worktree status badge");
     expect(setLocaleCalls[0]).toEqual({ preference: "auto", locale: "en" });
 
@@ -162,7 +162,7 @@ describe("Orca plugin i18n (en / zh-CN)", () => {
     const zhText = collectText(zhTree);
     expect(zhText).toContain("主机与系统");
     expect(zhText).toContain("界面语言");
-    expect(zhText).toContain("Agent 自动提醒");
+    expect(zhText).toContain("Agent 接入");
     expect(zhText).toContain("工作区状态图标");
 
     const hPolicyEn = mountPanelWithEnv(

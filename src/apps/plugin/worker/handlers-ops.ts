@@ -7,6 +7,7 @@ import { buildGuidanceStatus, executeGuidanceAction } from "../../shared/guidanc
 import { redactSecrets } from "../diagnostics.js";
 import { parseHostKey } from "../host-key.js";
 import { detectRuntimeLocale, isLocalePreference, m, resolveLocale, type LocalePreference, type SupportedLocale } from "../i18n/index.js";
+import { getRuntimePluginVersion } from "../orca-env/state.js";
 import { compareSemver, normalizeVersion, PLUGIN_VERSION } from "../orca-env.js";
 import { flipGuidanceStatusEnabled } from "../policy-utils.js";
 import {
@@ -152,7 +153,7 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
     return ctx.snapshots.dedupeInFlight(ctx.inFlightGuidance, targetHost, force, async () => {
       if (parsed.kind === "local") {
         try {
-          const status = buildGuidanceStatus({ ...ctx.localDbOpts, installedAgents: await ctx.storage.resolveLocalInstalledAgentsAsync(force) });
+          const status = buildGuidanceStatus({ ...ctx.localDbOpts, cliVersion: getRuntimePluginVersion(), installedAgents: await ctx.storage.resolveLocalInstalledAgentsAsync(force) });
           ctx.storage.setGuidanceCache(targetHost, status);
           return { ok: true, hostId: targetHost, status };
         } catch (err) { return { ok: false, hostId: targetHost, error: errText(err, m.worker_guidance_read_failed({}, ctx.lo())) }; }
@@ -182,12 +183,12 @@ export function registerOpsHandlers(ctx: WorkerContext): void {
         if (action === "on" || action === "off") {
           withLocalStore(ctx.deps.v1DbPath, (store) => store.setSetting("guidance", action === "on" ? "1" : "0"));
           const existing = ctx.guidanceCacheByHost.get(targetHost);
-          const status = existing ? flipGuidanceStatusEnabled(existing.status, action === "on", locale) : buildGuidanceStatus({ ...ctx.localDbOpts, installedAgents: await ctx.storage.resolveLocalInstalledAgentsAsync(false) });
+          const status = existing ? flipGuidanceStatusEnabled(existing.status, action === "on", locale) : buildGuidanceStatus({ ...ctx.localDbOpts, cliVersion: getRuntimePluginVersion(), installedAgents: await ctx.storage.resolveLocalInstalledAgentsAsync(false) });
           ctx.storage.setGuidanceCache(targetHost, status);
           return { ok: true, hostId: targetHost, status, message: okLabel };
         }
         const installedAgents = await ctx.storage.resolveLocalInstalledAgentsAsync(false);
-        const res = await executeGuidanceAction({ action, ...(agent ? { agent } : {}), ...ctx.localDbOpts, installedAgents });
+        const res = await executeGuidanceAction({ action, ...(agent ? { agent } : {}), ...ctx.localDbOpts, cliVersion: getRuntimePluginVersion(), installedAgents });
         if (!res.ok) return { ok: false, hostId: targetHost, error: res.message || m.guidance_update_failed({}, ctx.lo(locale)) };
         const { warnings, status } = res;
         ctx.storage.setGuidanceCache(targetHost, status);

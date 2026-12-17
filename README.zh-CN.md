@@ -45,13 +45,15 @@ owlgate version
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.1.tar.gz
 ```
 
-**给 Agent 装上 skill。** npm 和 Orca 插件都不会安装它。每台机器运行一次，按提示选择要用的 Agent：
+**让 Agent 接入。** 每台机器做一次：在 Orca 侧栏的「设置 → 主机与系统 → Agent 接入」点「一键安装」，或运行下面的命令。检测到的每个 Agent 都会装好 OwlGate skill 和会话提醒：
 
 ```sh
-npx skills add matrix7095/owlgate --skill owlgate -g
+owlgate guidance install
 ```
 
-然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会运行 `owlgate init`，并起草项目定位请你确认。升级 CLI 后，运行 `npx skills update owlgate -g` 更新 skill。
+skill 随 CLI 自带（4.10 及以上版本），并跟着 CLI 更新。你手动改过的，或由其他工具管理的 skill 不会被改动。想用 skills CLI 管理，就先运行 `npx skills add matrix7095/owlgate --skill owlgate -g`。
+
+然后在你的仓库里新开一个 Agent 会话，说「用 owlgate skill 把这个项目接入 OwlGate」。Agent 会运行 `owlgate init`，并起草项目定位请你确认。
 
 **也可以自己运行命令。** 按当前阶段执行对应命令。初始化会写入仓库配置，安装推送前检查，并尝试给默认分支添加必需检查 `owlgate/review`。执行前请确认仓库负责人授权。
 
@@ -156,7 +158,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
 | `owlgate pause` / `owlgate resume` | 暂停或恢复新派活 |
 | `owlgate check-push --stdin` | 本地 `pre-push` 钩子入口 |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | 查看或修改全局与仓库两层策略配置，或生成仓库自定义准则模板 |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | 管理用户级非阻塞 Agent 自动提醒钩子（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | 为各 Agent 安装 OwlGate skill 和不拦截操作的会话提醒（支持 `claude`、`antigravity` / `agy`、`codex`、`opencode`、`pi`） |
 | `owlgate badge status\|on\|off\|style\|set` | 配置 Orca worktree 实时状态角标（`emoji` / `minimal` / `text`） |
 | `owlgate quotas [--json]` | 查询 Orca 托管各 Agent 账号的实时订阅配额（`orca account list --json`） |
 | `owlgate remind` | 实验性非阻塞 Agent 钩子入口，用于按需发出 Oracle/Reviewer 提醒 |
@@ -259,7 +261,7 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
   - **顶栏、状态栏与底栏控制**：切换本机与已配对的 Orca 远程环境（`env:<name>`）、通过 Orca 状态栏或快捷键 `Mod+Alt+G` 开关侧栏、一键授予或撤销带时效的**托管租约**、暂停/恢复派发，以及打开「设置」；持久状态提示（离线、CLI 缺失/过期、策略错误）与单行操作回执分层展示。
 - **设置视图（2 个子页签）**：
   - **策略**：编辑全局与仓库两层策略（跨家族规则、Oracle / Reviewer 候选链与思考强度、模型目录失败时的缓存兜底与登录续期/未登录提示、轮数与 token 上限），配合行内字段校验与底部固定保存/放弃栏；管理可组合**准则**（`owlgate/*`、`user/*`、`repo/*` 执法级别、单阶段预算与本地模板新建）、设置各 Agent **额度保底**（`quotas`）、配置**托管**静默时段（含 IANA 时区）与自定义探测脚本、执行「试跑当前改动」（`policy test`），并将配置保存到本机或配对主机。
-  - **主机与系统**：管理 **Agent 自动提醒**钩子（`guidance`，含 `pi`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI（自动清理闲置的辅助同步/模型/安装终端标签）、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
+  - **主机与系统**：管理 **Agent 接入**（每个 Agent 的 OwlGate skill 和会话提醒，`guidance`）、开关 **worktree 实时状态角标**（`badge`）、切换面板语言（自动 / English / 简体中文）、查看插件与 CLI 版本、在本机或配对主机安装/重装内置 CLI（自动清理闲置的辅助同步/模型/安装终端标签）、只读检查 GitHub 新版本标签，以及查看/复制/导出/清空脱敏排查日志。
 
 </details>
 
@@ -281,12 +283,14 @@ Agent 可以每天改进项目，但不偏离项目要做的事。负责人只�
     - `~/.local/bin/owlgate`：带 `# owlgate-plugin-shim` 标记的 PATH shim（保留已存在的非插件管理文件或符号链接）。
   - **配对远端 Windows**（仅在手动触发远端安装/同步 CLI 时写入）：
     - `%LOCALAPPDATA%\owlgate\`：同步的插件内置 CLI（`bin/`）、默认策略与内置准则（`policy/`、`policy/rubrics/`）、提示词模板（`prompts/`）及带标记保护的 `owlgate.cmd`。
+  - **Agent skill 副本**（仅在「Agent 接入」点安装或运行 `owlgate guidance install` 时，写入所选主机）：
+    - `~/.claude/skills/owlgate/`（以及其他正在使用的 Claude 配置目录）、`~/.agents/skills/owlgate/`（Codex、OpenCode、Pi 共用）和 `~/.gemini/config/skills/owlgate/`（Antigravity）。每份副本带 `.owlgate-managed.json`。OwlGate 只更新或删除自己安装且未被修改的副本，不碰符号链接和其他工具管理的副本。
   - **仓库级文件**（仅在执行 `owlgate init`、新建仓库准则模板或保存策略时写入）：
     - `.owlgate/policy.yaml`、可选自定义准则 `.owlgate/rubrics/*.md`，以及 `.git/hooks/pre-push`（若仓库使用 Lefthook，则在 `lefthook.yml` 的 `pre-push:` 下追加 `owlgate` 条目 `run: owlgate check-push --stdin`）。
 
 ### 卸载与清理
 
-1. 在 Orca 中卸载插件（执行 `orca plugin uninstall owlgate` 或在插件管理界面卸载）。
+1. 在每台主机的「Agent 接入」点「全部移除」，或运行 `owlgate guidance uninstall`，移除会话提醒和 OwlGate 安装的 skill 副本。然后在 Orca 中卸载插件（执行 `orca plugin uninstall owlgate` 或在插件管理界面卸载）。
 2. 在本机（以及曾通过面板安装过 CLI 的配对远端主机）仅清理校验过归属标记的普通文件 PATH shim、OwlGate 同步子目录与可选状态目录（绝不删除符号链接或非插件管理的文件）：
 
 **Linux / macOS：**

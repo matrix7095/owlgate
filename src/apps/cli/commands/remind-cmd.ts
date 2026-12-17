@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CliOutput } from "../../../contracts/index.js";
+import { installAgentSkill } from "../../../adapters/fs/agent-skill.js";
 import { PicomatchGlobMatcher } from "../../../adapters/fs/l2-rules.js";
 import { normalizeWorktreePath } from "../../../adapters/fs/path.js";
 import { loadBundledL2Rules, loadPolicy } from "../../../adapters/fs/policy.js";
@@ -145,19 +146,22 @@ export function handleRemind(
       try { headSha = resolveHeadSha(repoRoot); } catch { /* An unborn branch may still have edits. */ }
     }
     const dbState = readRemindDbState(dbPath, { repo, branch, worktreePath, headSha, terminalHandle: callerHandle });
-    if (dbState?.guidanceSetting === "0") return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
-    const workerRounds = [
+    const hasActiveWorker = (): boolean => [
       dbState?.activeWorkerRound,
       ...listOrcaEnvHandles(env)
         .filter((h) => h !== callerHandle)
         .map((h) => readRemindDbState(dbPath, { terminalHandle: h })?.activeWorkerRound),
-    ];
-    if (workerRounds.some((r) => Boolean(
+    ].some((r) => Boolean(
       r && isRunningCaseFresh(
         r.updatedAt || r.startedAt, nowMs,
         resolveWorkerLivenessMaxAgeMs([r.worktreePath, repoRoot], env),
       ),
-    ))) return empty("active_worker_terminal", suppressedPlain);
+    ));
+    const paused = dbState?.guidanceSetting === "0";
+    const activeWorker = (!paused || event === "session_start") && hasActiveWorker();
+    if (event === "session_start" && !activeWorker) installAgentSkill(client === "agy" ? "antigravity" : client, { env, ...(ctx.cliVersion ? { cliVersion: ctx.cliVersion } : {}) }, "outdated");
+    if (paused) return empty("guidance_disabled", client === "opencode" || client === "pi" ? `${JSON.stringify({ disabled: true })}\n` : "{}\n");
+    if (activeWorker) return empty("active_worker_terminal", suppressedPlain);
 
     const debKey = createHash("sha256").update(`${stdin.sessionId ?? callerHandle ?? "default"}:${normalizeWorktreePath(repoRoot)}`).digest("hex").slice(0, 24);
     const debPath = join(resolveV1StateDir(ctx), "remind-state", `${debKey}.json`);

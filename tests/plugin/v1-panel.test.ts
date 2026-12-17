@@ -2888,7 +2888,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
           return {
             ok: false,
             hostId,
-            error: "远端 Gcp CLI 版本过旧，请先在下方升级 CLI 后使用 Agent 自动提醒。",
+            error: "远端 Gcp CLI 版本过旧，请先在下方升级 CLI 后使用 Agent 接入。",
           };
         }
         return {
@@ -2924,7 +2924,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     const tree = h.Panel();
     const txt = collectText(tree);
     for (const expected of [
-      "Agent 自动提醒",
+      "Agent 接入",
       "已生效",
       "待确认信任",
       "部分生效",
@@ -6261,7 +6261,7 @@ describe("Phase 6+: V1 2-tab main + bottom-right Settings (Models / Policy / Sys
     (findNodes(h.Panel(), (n) => n.type === "Button" && collectText(n) === "主机与系统")[0]!.props["onPress"] as () => void)();
     await flush();
     expect(guidanceCalls).toHaveLength(1);
-    const refreshGuidanceBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 提醒状态")[0]!;
+    const refreshGuidanceBtn = findNodes(h.Panel(), (n) => n.type === "IconButton" && n.props["label"] === "刷新 Agent 接入状态")[0]!;
     (refreshGuidanceBtn.props["onPress"] as () => void)();
     await flush();
     expect(guidanceCalls).toHaveLength(2);

@@ -201,15 +201,16 @@ const mkPopulatedSnapshot = (todayIso: (minutesAgo: number) => string): V1PanelS
   refreshedAt: todayIso(0),
 });
 
-const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }, hintCode?: string | null) => ({
+const mkAgent = (id: string, name: string, state: string, reason: string, actionHint: string | null, cfg?: { path: string; trusted: boolean | null }, hintCode?: string | null, skill = "ready") => ({
   id, name, supported: true, state, reason, reasonCode: state, actionHint, ...(hintCode !== undefined ? { actionHintCode: hintCode } : {}),
   configPaths: cfg ? [{ path: cfg.path, exists: true, installed: true, validJson: true, trusted: cfg.trusted }] : [],
+  skill: { state: skill, path: "/home/dev/.agents/skills/owlgate" },
 });
 const SAMPLE_GUIDANCE_AGENTS = [
-  mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }, null),
+  mkAgent("claude", "Claude", "active", "已生效", null, { path: "/home/dev/.claude/settings.json", trusted: null }, null, "external"),
   mkAgent("codex", "Codex", "needs_trust", "钩子已写入，等待 Codex 信任确认", "请在 Codex 会话中运行 /hooks 启用 owlgate 钩子。", { path: "/home/dev/.codex/hooks.json", trusted: false }, "needs_trust"),
-  mkAgent("opencode", "OpenCode", "not_installed", "未安装", null, undefined, "install"),
-  mkAgent("pi", "Pi", "active", "已生效", null, { path: "/home/dev/.pi/agent/extensions/owlgate-guidance.js", trusted: null }, null),
+  mkAgent("opencode", "OpenCode", "not_installed", "未安装", null, undefined, "install", "missing"),
+  mkAgent("pi", "Pi", "active", "已生效", null, { path: "/home/dev/.pi/agent/extensions/owlgate-guidance.js", trusted: null }, null, "missing"),
 ];
 
 const baseRequests = (snap: V1PanelSnapshot, en = false, extra: Record<string, unknown> = {}) => {
@@ -262,7 +263,7 @@ const baseRequests = (snap: V1PanelSnapshot, en = false, extra: Record<string, u
     "v1.openFile": { ok: true },
     "v1.setLocale": { ok: true },
     "v1.guidance.status": { ok: true, hostId: snap.hostId, status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
-    "v1.guidance.action": { ok: true, hostId: snap.hostId, message: en ? "Agent guidance updated" : "已更新 Agent 自动提醒配置", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
+    "v1.guidance.action": { ok: true, hostId: snap.hostId, message: en ? "Agent setup updated" : "已更新 Agent 接入", status: { enabled: true, agents: SAMPLE_GUIDANCE_AGENTS } },
     "v1.policyTest": { ok: true, action: "review", ruleIndex: 2, reason: en ? "src/** changed" : "src/** 有改动", agent: "codex", model: "gpt-6.2-astra", effort: "high", family: "openai", crossFamily: true },
     ...extra,
   };

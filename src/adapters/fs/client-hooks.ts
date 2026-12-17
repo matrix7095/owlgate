@@ -13,7 +13,7 @@ export type CodexTrustPending =
   | { readonly trustable: false; readonly hooksJsonPath: string; readonly codexHome: string; readonly slots: readonly CodexHookSlot[]; readonly skipReason: string };
 
 const resolveEnv = (opts?: ClientHooksOptions) => opts?.env ?? process.env;
-const resolveHome = (opts?: ClientHooksOptions): string => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir();
+export const resolveHome = (opts?: ClientHooksOptions): string => opts?.homeDir || resolveEnv(opts)["HOME"]?.trim() || resolveEnv(opts)["USERPROFILE"]?.trim() || homedir();
 const resolvePlatform = (opts?: ClientHooksOptions): NodeJS.Platform => opts?.platform ?? process.platform;
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 

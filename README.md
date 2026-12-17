@@ -45,13 +45,15 @@ For a pinned install, use a [GitHub release](https://github.com/matrix7095/owlga
 npm install -g https://github.com/matrix7095/owlgate/archive/refs/tags/v4.9.1.tar.gz
 ```
 
-**Give your agents the skill.** Neither npm nor the Orca plugin installs it. Run this once per machine and choose your agents when asked:
+**Set up your agents.** Run this once per machine, or press **Install all** under **Settings → Host & System → Agent Setup** in the Orca sidebar. Each detected agent gets the OwlGate skill and session reminders:
 
 ```sh
-npx skills add matrix7095/owlgate --skill owlgate -g
+owlgate guidance install
 ```
 
-Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval. After upgrading the CLI, run `npx skills update owlgate -g`.
+The skill ships with the CLI (4.10 or later) and follows its version. A copy that you edited or that another tool manages stays unchanged. To manage it with the skills CLI instead, run `npx skills add matrix7095/owlgate --skill owlgate -g` first.
+
+Start a new agent session in your repository and say: *Use the owlgate skill to set up OwlGate in this project.* The agent runs `owlgate init` and drafts the project scope for your approval.
 
 **Or run the commands yourself.** Run each step when it applies. Initialization writes repository configuration, installs a pre-push hook and attempts to require `owlgate/review` on the default branch. Get the repository owner's authorization first.
 
@@ -156,7 +158,7 @@ Use `owlgate --help`, `owlgate <command> --help`, or `owlgate <command> <subcomm
 | `owlgate pause` / `owlgate resume` | Pause or resume new dispatches |
 | `owlgate check-push --stdin` | Local `pre-push` hook entrypoint |
 | `owlgate config show\|set\|unset\|promote\|path\|rubric-init` | Inspect or edit layered global and repository policy files, or scaffold a repo rubric |
-| `owlgate guidance install\|uninstall\|on\|off\|status` | Manage user-level non-blocking agent reminder hooks (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
+| `owlgate guidance install\|uninstall\|on\|off\|status` | Set up the OwlGate skill and non-blocking session reminders per agent (`claude`, `antigravity` / `agy`, `codex`, `opencode`, `pi`) |
 | `owlgate badge status\|on\|off\|style\|set` | Configure live Orca worktree status badges (`emoji` / `minimal` / `text`) |
 | `owlgate quotas [--json]` | Show live per-agent subscription quotas from Orca (`orca account list --json`) |
 | `owlgate remind` | Experimental non-blocking hook entrypoint for just-in-time Oracle/Reviewer reminders |
@@ -259,7 +261,7 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
   - **Header, status bar & footer controls**: switch between the local machine and paired Orca environments (`env:<name>`), toggle the sidebar from the Orca status bar (`Mod+Alt+G`), grant or revoke time-bounded **delegation leases** (`Delegate` / `Revoke lease`), pause or resume dispatches, and open **Settings**. Persistent status notices (offline, CLI missing/outdated, policy errors) stay distinct from transient action receipts.
 - **Settings view (2 sub-tabs)**:
   - **Policy**: edit layered global and repository policy (`cross_family`, ordered Oracle / Reviewer candidate chains with effort levels, cached-model fallback with login-renewal/signed-out hints, round/token limits) with inline field validation and a docked Save/Discard bar, manage composable **Rubrics** (`owlgate/*`, `user/*`, `repo/*` enforcement levels, stage token budget, and local template creation), configure per-agent **Quota Floor** (`quotas`), configure **Delegation** quiet windows (`IANA timezone`) and custom availability scripts, run a live **dry-run** (`policy test`), and write changes locally or on a paired host.
-  - **Host & System**: manage **Agent Auto-Guidance** hooks (`guidance`, including `pi`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts (with automatic idle cleanup for helper sync/model/install tabs), check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
+  - **Host & System**: manage **Agent Setup** (the OwlGate skill and session reminders per agent, `guidance`), toggle live **worktree status badges** (`badge`), choose UI language (`Auto` / `English` / `Simplified Chinese`), inspect plugin/CLI versions, install or reinstall the bundled CLI on local or paired hosts (with automatic idle cleanup for helper sync/model/install tabs), check GitHub release tags (read-only), and inspect/copy/export/clear redacted diagnostic logs.
 
 </details>
 
@@ -281,12 +283,14 @@ The sidebar panel (`src/apps/plugin/panel.tsx`) acts as a quiet inspector follow
     - `~/.local/bin/owlgate`: executable PATH shim marked with `# owlgate-plugin-shim` (existing unmanaged binaries or symlinks are preserved untouched).
   - **Paired remote Windows** (created only when you explicitly install/sync the CLI on that paired host):
     - `%LOCALAPPDATA%\owlgate\`: synced bundled CLI (`bin/`), default policies & built-in rubrics (`policy/`, `policy/rubrics/`), prompt templates (`prompts/`), and marker-guarded `owlgate.cmd`.
+  - **Agent skill copies** (created only by **Install all** / **Install** under Agent Setup or `owlgate guidance install`, on the host you choose):
+    - `~/.claude/skills/owlgate/` (and other Claude config directories in use), `~/.agents/skills/owlgate/` (shared by Codex, OpenCode and Pi) and `~/.gemini/config/skills/owlgate/` (Antigravity). Each copy carries `.owlgate-managed.json`. OwlGate updates or removes only its own unmodified copies, never symlinks or copies managed by other tools.
   - **Per-repository files** (created only when you run `owlgate init`, create a repo rubric template, or save policy settings):
     - `.owlgate/policy.yaml`, optional custom rubrics under `.owlgate/rubrics/*.md`, and either `.git/hooks/pre-push` or an `owlgate` command entry (`run: owlgate check-push --stdin`) under `pre-push:` in `lefthook.yml` when Lefthook is used.
 
 ### Uninstalling & Cleaning Up
 
-1. Uninstall the plugin from Orca (`orca plugin uninstall owlgate` or via the Orca Plugins UI).
+1. Press **Remove all** under Agent Setup or run `owlgate guidance uninstall` on each host to remove reminders and OwlGate's skill copies. Then uninstall the plugin from Orca (`orca plugin uninstall owlgate` or via the Orca Plugins UI).
 2. Remove only the plugin-managed PATH shim (after verifying it is a regular file containing the ownership marker, never deleting symlinks or unmanaged binaries), OwlGate's synced subdirectories, and optional state/logs on your local machine (and on any paired remote host where you installed the CLI):
 
 **Linux / macOS:**
