@@ -1,7 +1,7 @@
 import {
-  Box, Button, env, Heading, IconButton, plugin, read, Select, set, Stack, Text, type PanelContext,
+  Box, Button, env, Heading, IconButton, plugin, read, set, Stack, Text, type PanelContext,
 } from "orca";
-import { isDisconnected, syncBadge } from "./sync-state.js";
+import { syncBadge } from "./sync-state.js";
 import { compareSemver } from "../../kernel/utils.js";
 import { formatLocalHostLabel, m, resolveLocale } from "./i18n/index.js";
 import { CandidateEditor, CLOSED_PICKER, SourceBadgeOrReset, type RoleKey } from "./panel/candidate-editor.js";
@@ -12,6 +12,7 @@ import { closeReviewDrawer, drawerHost, resetReviewDetail, ReviewDrawer, toggleR
 import { PanelFooter } from "./panel/footer.js";
 import { formatClockTime } from "./panel/format.js";
 import { DEFAULT_BADGE_CFG, GuidanceCard, WorktreeBadgeCard } from "./panel/guidance-card.js";
+import { HostMenu, HostMenuTrigger } from "./panel/host-menu.js";
 import { computePersistentStatusNotice, PanelNoticeSlots } from "./panel/notice.js";
 import {
   changePanelLocale, checkHostCliUpdate, copyTextWithNotice, grantDelegationLease,
@@ -30,7 +31,7 @@ import {
   clearTransientReceipt, cliAutoUpdateTipOpenAtom, computeDelegationHeaderRemainingMs, configSaveInFlightAtom, conflictRetryAtom, curHost, curLocalePref,
   curScopeRaw, customTzModeAtom, delegationClockTickAtom, diagStateAtom, draftAtom, emptyPreviewAtom,
   expandedRubricIdAtom, expandedStepAtom, focusScopeAtom, followWorkspaceAtom, pendingHostAtom, returnScopeAtom, guidanceBusyAtom,
-  guidanceCache, guidanceStateAtom, hostCache, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
+  guidanceCache, guidanceStateAtom, hostCache, hostMenuOpenAtom, invalidateNavigation, isHostSnap, isPanelVisible, jumpingStepKeyAtom,
   knownHostsAtom, lastFetchErrorAtom, leaseDrawerOpenAtom, leaseScopeAtom,
   leaseTtlPresetAtom, listScopeAtom, liveSnapshotAtom, loadingAtom,
   modelsAtom, modelsStateAtom, newRubricOpenAtom, newRubricSlugAtom, normalizeListScope,
@@ -106,14 +107,26 @@ export function setup(ctx: PanelContext): void {
   void initPanel();
 }
 
+function pinHost(target: string): void {
+  set(pendingHostAtom, null);
+  set(followWorkspaceAtom, false);
+  if (target === curHost()) seqs.workspaceLookup += 1;
+  else void switchHost(target, { manual: true });
+}
+
 function selectHost(target: string): void {
   if (target !== curHost() && read(draftAtom).dirty) {
     set(pendingScopeAtom, null);
     set(pendingHostAtom, target);
     return;
   }
+  pinHost(target);
+}
+
+function followWorkspace(): void {
   set(pendingHostAtom, null);
-  void switchHost(target, { manual: true });
+  set(followWorkspaceAtom, true);
+  void syncFollowWorkspaceNow();
 }
 
 function PendingHostChange({ target, hostId, disabled, locale }: {
@@ -128,8 +141,7 @@ function PendingHostChange({ target, hostId, disabled, locale }: {
         <Button size="xs" variant="outline" onPress={() => set(pendingHostAtom, null)}>{m.common_cancel({}, lo)}</Button>
         <Button size="xs" variant="outline" tone="warning" disabled={disabled} onPress={() => {
           if (read(pendingHostAtom) !== target.value || curHost() !== hostId) return;
-          set(pendingHostAtom, null);
-          void switchHost(target.value, { manual: true });
+          pinHost(target.value);
         }}>{m.settings_host_confirm({}, lo)}</Button>
       </HRow>
     </Box>
@@ -147,7 +159,7 @@ function versionAction(hostId: string, scope: ReturnType<typeof normalizeListSco
   return {
     open: drawerHost() === hostId,
     tip: m.review_diag_tip({ scope: scope === "host" ? m.scope_host({}, lo) : scope === "project" ? m.scope_project({}, lo) : m.scope_worktree({}, lo) }, lo),
-    toggle: () => { set(leaseDrawerOpenAtom, false); void toggleReviewDrawer(hostId); },
+    toggle: () => { set(leaseDrawerOpenAtom, false); set(hostMenuOpenAtom, false); void toggleReviewDrawer(hostId); },
   };
 }
 
@@ -176,12 +188,9 @@ export default function Panel() {
   const hostLabel = currentHost
     ? formatLocalHostLabel(currentHost.hostId, currentHost.label, locale)
     : (hostId === "local" ? m.common_local({}, lo) : hostId.replace(/^env:/, ""));
-  const hostOptions = (hosts.some((h) => h.hostId === hostId)
-    ? hosts : [{ hostId, label: hostLabel, kind: "environment" as const, reachable: true, stale: false }, ...hosts]
-  ).map((h) => {
-    const b = formatLocalHostLabel(h.hostId, h.label, locale, true);
-    return { value: h.hostId, label: isDisconnected(h) && h.hostId !== hostId ? m.header_host_offline({ label: b }, lo) : b };
-  });
+  const menuHosts = currentHost
+    ? hosts : [{ hostId, label: hostLabel, kind: hostId === "local" ? "local" as const : "environment" as const, reachable: true, stale: false }, ...hosts];
+  const follow = read(followWorkspaceAtom);
 
   const { scopeKey } = resolveActiveScope(curScopeRaw(), snap, hostId, false);
   const isGlobalScope = scopeKey === GLOBAL_SCOPE, scopeRepoRoot = isGlobalScope ? null : scopeKey;
@@ -189,7 +198,7 @@ export default function Panel() {
   const livePol = scopedMatches(scopedEntry, hostId, scopeKey) ? scopedEntry.policy : scopeLoading ? null : (snap?.policy ?? null);
   const isDirty = draft.dirty && draft.scope === scopeKey;
   const pendingHost = read(pendingHostAtom);
-  const pendingTarget = draft.dirty && pendingHost && pendingHost !== hostId ? hostOptions.find(h => h.value === pendingHost) : undefined;
+  const pendingTarget = draft.dirty && pendingHost && pendingHost !== hostId ? menuHosts.find((h) => h.hostId === pendingHost) : undefined;
   const activePol = isDirty && scopedMatches(draft.baseline, hostId, scopeKey) ? draft.baseline.policy : livePol;
   const isStaleSnapshot = Boolean(read(staleSnapshotAtom) || (!snap?.cliMissing && (snap?.dataStale || snap?.persistPruned || currentHost?.stale)));
   const lastFetchErr = read(lastFetchErrorAtom), hostReady = Boolean(snap && !snap.cliMissing && !isStaleSnapshot && !snap.hostError);
@@ -357,9 +366,7 @@ export default function Panel() {
           </Grow>
           <NoShrink>
             <HRow>
-              <Box maxWidth={100} shrink={false}>
-                <Select label={m.header_host_select_label({}, lo)} labelHidden value={hostId} options={hostOptions} onChange={selectHost} />
-              </Box>
+              <HostMenuTrigger label={formatLocalHostLabel(hostId, currentHost?.label ?? hostLabel, locale, true)} follow={follow} locale={locale} />
               <GhostIcon
                 icon="refresh" label={m.common_refresh({}, lo)}
                 tooltip={snap?.cliMissing ? `${m.header_refresh_tip({}, lo)} (${m.system_footer_cli_missing({}, lo)})` : m.header_refresh_tip({}, lo)}
@@ -374,10 +381,11 @@ export default function Panel() {
             </HRow>
           </NoShrink>
         </SplitRow>
+        <HostMenu hosts={menuHosts} hostId={hostId} hostReady={hostReady} follow={follow} locale={locale} onFollow={followWorkspace} onPin={selectHost} />
         {snap && isStaleSnapshot && !persistentNotice && tab === "settings" && lastTimelineSync
           ? <Text muted size="xs">{m.timeline_stale_prior({ clock: formatClockTime(lastTimelineSync, locale) }, lo)}</Text>
           : null}
-        {pendingTarget ? <PendingHostChange target={pendingTarget} hostId={hostId} disabled={isBusy || laneSaveInFlight} locale={locale} /> : null}
+        {pendingTarget ? <PendingHostChange target={{ value: pendingTarget.hostId, label: formatLocalHostLabel(pendingTarget.hostId, pendingTarget.label, locale, true) }} hostId={hostId} disabled={isBusy || laneSaveInFlight} locale={locale} /> : null}
         <PanelNoticeSlots
           persistent={persistentNotice} receipt={notice} conflictOverwriteAction={conflictOverwriteAction}
           cliActionLocked={cliActionLocked} locale={locale}
@@ -449,7 +457,7 @@ export default function Panel() {
                 isLoading={isLoading} isRefreshing={isRefreshing} isStaleSnapshot={isStaleSnapshot} lastFetchErr={lastFetchErr}
                 isBusy={isBusy} isPinging={read(pingingAtom)} isCheckingUpdate={read(checkingUpdateAtom)} pendingAction={pending}
                 cliIsOutdated={cliIsOutdated} cliIsNewer={cliIsNewer} cliActionLocked={cliActionLocked} targetCliVersion={targetCliVersion}
-                followWorkspace={read(followWorkspaceAtom)} locale={locale} localePref={localePref}
+                locale={locale} localePref={localePref}
                 models={models} modelsHostMatches={mState.hostId === hostId} modelsFetchedAt={mState.fetchedAt} modelsWarnings={mState.warnings}
                 diag={diag}
                 diagnostics={[...mState.warnings, ...(snap?.hostError ? [`host: ${snap.hostError}`] : []), ...(activePol?.error ? [`policy: ${activePol.error}`] : [])]}
@@ -476,7 +484,6 @@ export default function Panel() {
                   />
                 }
                 readCurHost={curHost} onPing={() => void pingActiveHost(locale)}
-                onToggleFollowWorkspace={(c) => { set(followWorkspaceAtom, c); if (c) void syncFollowWorkspaceNow(); else seqs.workspaceLookup += 1; }}
                 onChangeLocale={changePanelLocale}
                 onInstallCli={(opts) => installHostCli(repoPath, locale, opts)}
                 onCheckUpdate={() => checkHostCliUpdate(repoPath, locale)}
@@ -538,7 +545,7 @@ export default function Panel() {
         onInstallCli={() => installHostCli(repoPath, locale)}
         onUpdatePlugin={() => void updateOwlGatePlugin(locale)}
         onSetPaused={(paused) => toggleHostPaused(paused, repoPath, locale)}
-        onToggleLeaseDrawer={() => { closeReviewDrawer(); const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
+        onToggleLeaseDrawer={() => { closeReviewDrawer(); set(hostMenuOpenAtom, false); const next = !read(leaseDrawerOpenAtom); if (next) set(leaseScopeAtom, repoPath && !repoDelegationDisabled ? "repo" : "global"); set(leaseDrawerOpenAtom, next); }}
         onCloseLeaseDrawer={() => set(leaseDrawerOpenAtom, false)}
         onSelectLeasePreset={(id) => set(leaseTtlPresetAtom, id)}
         onSelectLeaseScope={(sc) => set(leaseScopeAtom, sc)}

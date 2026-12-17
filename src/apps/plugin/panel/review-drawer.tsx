@@ -1,4 +1,4 @@
-import { atom, Box, CodeView, plugin, read, Select, set, Stack, Switch, Text } from "orca";
+import { atom, Box, CodeView, plugin, read, Select, set, Stack, Switch, Text, type OrcaNode } from "orca";
 import { redactSecrets } from "../diagnostics.js";
 import { m, type SupportedLocale } from "../i18n/index.js";
 import {
@@ -92,13 +92,14 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
   const code = (data: string) => <CodeView code={data} language="json" maxHeight="sm" wrap />;
   const title = (r: DiagnosticRound) => m.review_diag_round({ round: String(r.round), agent: r.agent, time: formatDurationCompact(r.durationMs) }, o);
 
-  function body() {
-    if (state!.loading) return loading;
-    if (badScope) return <Muted>{m.review_diag_unknown({}, o)}</Muted>;
-    if (!rows.length) return <Muted>{m.review_diag_empty({}, o)}</Muted>;
+  // Actions render below the scroll area, so they stay visible however long the body gets.
+  function content(): { readonly body: OrcaNode; readonly actions?: OrcaNode } {
+    if (state!.loading) return { body: loading };
+    if (badScope) return { body: <Muted>{m.review_diag_unknown({}, o)}</Muted> };
+    if (!rows.length) return { body: <Muted>{m.review_diag_empty({}, o)}</Muted> };
     if (row) {
       const json = trace ? redactSecrets(roundPreview(row, trace, excerpt)) : "";
-      return <Stack gap="xs">
+      return { body: <Stack gap="xs">
         <SplitRow><Grow><Muted truncate>{title(row)}</Muted></Grow>{back({ list: true, page })}</SplitRow>
         {!trace ? loading : <>
           <Muted>{trace.reason === "partial" ? m.review_diag_partial({ count: String(trace.events.length) }, o)
@@ -110,36 +111,36 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
           {code(json)}
           {excerpt !== undefined ? <Switch label={m.review_diag_check({}, o)} checked={!!view.confirmed} onChange={(confirmed) => resetReviewDetail({ ...view, confirmed })} /> : null}
           {trace.excerpts?.length === 0 ? <Muted>{m.review_diag_none({}, o)}</Muted> : null}
-          <HRow wrap>
-            {copy(excerpt !== undefined ? m.review_diag_excerpt({}, o) : trace.events.length ? m.review_diag_trace({}, o) : m.review_diag_basic({}, o), json, excerpt !== undefined && !view.confirmed)}
-            {trace.events.some((e) => e.kind === "result") && !trace.excerpts ? <Btn onPress={() => void showRound(row, true, page)}>{m.review_diag_deep({}, o)}</Btn> : null}
-          </HRow>
         </>}
-      </Stack>;
+      </Stack>, actions: trace ? <>
+        {copy(excerpt !== undefined ? m.review_diag_excerpt({}, o) : trace.events.length ? m.review_diag_trace({}, o) : m.review_diag_basic({}, o), json, excerpt !== undefined && !view.confirmed)}
+        {trace.events.some((e) => e.kind === "result") && !trace.excerpts ? <Btn onPress={() => void showRound(row, true, page)}>{m.review_diag_deep({}, o)}</Btn> : null}
+      </> : null };
     }
-    if (view.list) return <Stack gap="xs">
-      <HRow wrap>{back({})}
-        {page > 0 ? <Btn onPress={() => resetReviewDetail({ list: true, page: page - 1 })}>{m.review_diag_prev({}, o)}</Btn> : null}
-        {offset + 5 < rows.length ? <Btn onPress={() => resetReviewDetail({ list: true, page: page + 1 })}>{m.review_diag_more({}, o)}</Btn> : null}
-      </HRow>
+    if (view.list) return { body: <Stack gap="xs">
       {rows.slice(offset, offset + 5).map((r) => <Stack key={JSON.stringify([r.caseId, r.round])} gap="none">
         <Muted truncate>{worktreeLeafLabel(r.path)} · {r.startedAt}</Muted>
         <Btn onPress={() => void showRound(r, false, page)}>{title(r)}</Btn>
       </Stack>)}
-    </Stack>;
+    </Stack>, actions: <>
+      {back({})}
+      {page > 0 ? <Btn onPress={() => resetReviewDetail({ list: true, page: page - 1 })}>{m.review_diag_prev({}, o)}</Btn> : null}
+      {offset + 5 < rows.length ? <Btn onPress={() => resetReviewDetail({ list: true, page: page + 1 })}>{m.review_diag_more({}, o)}</Btn> : null}
+    </> };
     const json = redactSecrets(JSON.stringify(summary));
     const label = scope === "worktree" ? m.review_diag_worktree({}, o) : scope === "project" ? m.review_diag_project({}, o) : m.review_diag_host({}, o);
-    return <Stack gap="xs">
+    return { body: <Stack gap="xs">
       <Text size="sm">{m.review_diag_summary({ total: String(summary.rounds), valid: String(summary.verdicts) }, o)}</Text>
       <Muted>{m.review_diag_time({ count: String(summary.timed), time: formatDurationCompact(summary.medianMs) }, o)}</Muted>
       {view.preview ? code(json) : <Muted>{m.review_diag_noText({}, o)}</Muted>}
-      <HRow wrap>{copy(label, json)}
-        {view.preview ? back({}) : <Btn onPress={() => resetReviewDetail({ preview: true })}>{m.review_diag_preview({}, o)}</Btn>}
-        <Btn onPress={() => resetReviewDetail({ list: true })}>{m.review_diag_list({ count: String(rows.length) }, o)}</Btn>
-      </HRow>
-    </Stack>;
+    </Stack>, actions: <>
+      {copy(label, json)}
+      {view.preview ? back({}) : <Btn onPress={() => resetReviewDetail({ preview: true })}>{m.review_diag_preview({}, o)}</Btn>}
+      <Btn onPress={() => resetReviewDetail({ list: true })}>{m.review_diag_list({ count: String(rows.length) }, o)}</Btn>
+    </> };
   }
-  return <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border maxHeight={280} scroll="y">
+  const { body, actions } = content();
+  return <Box direction="column" gap="xs" padding="sm" radius="md" background="card" border shrink={false}>
     <SplitRow><Text size="xs" weight="semibold">{m.review_diag_title({}, o)}</Text>
       <GhostIcon icon="close" label={m.common_close({}, o)} onPress={closeReviewDrawer} /></SplitRow>
     <SplitRow><Grow><Muted truncate>{name}</Muted></Grow>
@@ -150,7 +151,10 @@ export function ReviewDrawer({ snap, scope, hostLabel, activeWt, selected, local
         set(session, { ...state, period: value === "week" || value === "today" ? value : "day" });
       }} />
     </SplitRow>
-    {limited ? <Muted>{m.review_diag_remote({}, o)}</Muted> : null}
-    {body()}
+    <Box direction="column" gap="xs" maxHeight={180} scroll="y">
+      {limited ? <Muted>{m.review_diag_remote({}, o)}</Muted> : null}
+      {body}
+    </Box>
+    {actions ? <HRow wrap>{actions}</HRow> : null}
   </Box>;
 }

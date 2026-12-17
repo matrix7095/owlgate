@@ -408,3 +408,12 @@ export function mountPanel(opts: MountPanelOptions = {}): MountedPanel {
     emitEvent,
   };
 }
+
+/** Opens the header host menu and presses the row whose name matches; "follow" presses the follow row. */
+export function pickHostRow(h: MountedPanel, name: string | "follow"): void {
+  const trigger = findNodes(h.Panel(), (n) => n.type === "Button" && /^(?:主机|Host) · /.test(String(n.props["tooltip"] ?? "")))[0]!;
+  h.press(trigger);
+  const row = findNodes(h.Panel(), (n) => n.type === "ListItem" && (name === "follow" ? collectText(n).startsWith("○") : collectText(n).startsWith(`● ${name}`)))[0];
+  if (!row) throw new Error(`host menu row "${name}" not found`);
+  h.press(row);
+}

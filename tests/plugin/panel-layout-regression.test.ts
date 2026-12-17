@@ -47,6 +47,8 @@ const KNOWN_SCENARIO_NAMES = [
   "paused_en",
   "lease_drawer",
   "lease_drawer_en",
+  "host_menu",
+  "host_menu_en",
 ] as const;
 
 const scenarios = loadPanelCheckScenarios();
@@ -296,7 +298,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
             collectText(n).includes("OwlGate") && collectText(n).includes(lease), "wrapping title and lease");
           mustFind(title, (n) => n.type === "Text" && n.props["truncate"] === true && collectText(n) === lease, "bounded lease text");
           mustFind(tree, (n) => n.type === "Box" && n.props["shrink"] === false && !collectText(n).includes("OwlGate") &&
-            findNodes(n.props["children"], (child) => child.type === "Select" && child.props["label"] === m.header_host_select_label({}, lo)).length === 1 &&
+            findNodes(n.props["children"], (child) => child.type === "Button" && String(child.props["tooltip"]).startsWith(m.header_host_select_label({}, lo))).length === 1 &&
             findNodes(n.props["children"], (child) => child.type === "IconButton").length >= 2, "nonshrinking host controls");
           const acceptBtn = mustFind(
             tree,
@@ -692,12 +694,11 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         await h.flush();
         tree = h.render(`system:${locale}:after-ping`);
 
-        const followSwitch = mustFind(
-          tree,
-          (n) => n.type === "Switch" && n.props["label"] === m.system_follow_workspace({}, lo),
-          "Follow workspace Switch",
-        );
-        h.change(followSwitch, false);
+        const hostTrigger = mustFind(tree, (n) => n.type === "Button" && String(n.props["tooltip"]).startsWith(`${m.header_host_select_label({}, lo)} · `), "Host menu trigger");
+        expect(findNodes(tree, (n) => n.type === "Switch" && String(n.props["label"]).includes("Orca"))).toHaveLength(0);
+        h.press(hostTrigger);
+        tree = h.render(`system:${locale}:host-menu`);
+        h.press(mustFind(tree, (n) => n.type === "ListItem" && collectText(n).includes(m.common_current({}, lo)) && collectText(n).startsWith("●"), "Current host row"));
         tree = h.render(`system:${locale}:follow-off`);
 
         const infoBtn = mustFind(
@@ -1045,7 +1046,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
     const expandedSnap: V1PanelSnapshot = {
       ...baseSnap,
       presence: "resting",
-      hosts: baseSnap.hosts.map((host) => ({ ...host, label: expand40(host.label.repeat(6)) })),
+      hosts: baseSnap.hosts.map((host) => ({ ...host, label: expand40((host.hostId === "local" ? "Local" : host.label).repeat(6)) })),
       delegation: {
         ...(scenarios["delegation_active_en"]!.requests!["v1.snapshot"] as V1PanelSnapshot).delegation!,
         remainingLeaseMs: (999 * 60 + 59) * 60_000,
@@ -1235,10 +1236,7 @@ describe("Orca 1.4.304 declarative layout regression — interactive click-throu
         expect(countDangerNodes(tree)).toBeLessThanOrEqual(1);
         expect(countNonSegmentedAccentSolidButtons(tree)).toBeLessThanOrEqual(1);
         expect(text).toContain(m.common_retry({}, lo));
-        expect(text).not.toContain(m.header_host_offline({ label: "Gcp" }, lo));
-        const hostSelect = mustFind(tree, (n) => n.type === "Select" && n.props["value"] === "env:Gcp", "host select");
-        const activeOpt = (hostSelect.props["options"] as readonly { value: string; label: string }[]).find((o) => o.value === "env:Gcp");
-        expect(activeOpt?.label).toBe("Gcp");
+        mustFind(tree, (n) => n.type === "Button" && collectText(n) === "Gcp ▾", "host menu trigger");
       } finally {
         h.dispose();
       }

@@ -354,6 +354,17 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
       startedAt: new Date(nowMs - 600_000 - i * 500_000).toISOString(), outcome: i === 0 ? "BLOCK" : "PASS",
     })) },
   );
+  const mkHostMenuScenario = (en: boolean) => mkScenario(
+    { "panel.locale": en ? "en" : "zh-CN", panelTab: "timeline", listScope: "worktree", activeHost: "local", "panel.checkSeed": { hostMenuOpen: true } },
+    {
+      ...(en ? populatedSnapshotEn : populatedSnapshot),
+      hosts: [
+        { hostId: "local", label: en ? "Local (MBP14)" : "本地 (MBP14)", kind: "local", reachable: true, stale: false },
+        ...SAMPLE_HOSTS.slice(1),
+        { hostId: "env:WinNas", label: "WinNas", kind: "environment", reachable: false, stale: true, errorMessage: "offline" },
+      ],
+    },
+  );
   const mkLeaseDrawerScenario = (en: boolean) => mkScenario(
     {
       "panel.locale": en ? "en" : "zh-CN",
@@ -441,6 +452,8 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
     paused_en: mkScenario({ "panel.locale": "en", panelTab: "timeline", listScope: "worktree", activeHost: "local" }, mkPausedSnapshot(true)),
     lease_drawer: mkLeaseDrawerScenario(false),
     lease_drawer_en: mkLeaseDrawerScenario(true),
+    host_menu: mkHostMenuScenario(false),
+    host_menu_en: mkHostMenuScenario(true),
     review_drawer: mkDiagnostics(false),
     review_drawer_en: mkDiagnostics(true),
   };
@@ -449,6 +462,8 @@ export function buildPanelCheckScenarios(nowMs: number = Date.now()) {
 const DEFAULT_SCENARIOS = buildPanelCheckScenarios(nowDate.getTime());
 
 export default defineCheck({
+  host_menu: DEFAULT_SCENARIOS.host_menu,
+  host_menu_en: DEFAULT_SCENARIOS.host_menu_en,
   review_drawer: DEFAULT_SCENARIOS.review_drawer,
   review_drawer_en: DEFAULT_SCENARIOS.review_drawer_en,
   timeline_worktree: DEFAULT_SCENARIOS.timeline_worktree,

@@ -41,6 +41,7 @@ export interface SwitchTrack<T> {
 export interface PanelCheckSeed {
   readonly leaseDrawerOpen?: boolean;
   readonly reviewDrawerOpen?: boolean;
+  readonly hostMenuOpen?: boolean;
   readonly draftPatch?: Partial<Pick<DraftState, "arbitrateAfter" | "maxRounds" | "rotateRounds" | "rotateTokens">>;
 }
 
@@ -71,6 +72,7 @@ export const listScopeAtom = atom<string>("listScope", "worktree", { persist: "s
 export const focusScopeAtom = atom<{ host: string; scope: TimelineScope } | null>(null);
 export const returnScopeAtom = atom<TimelineScope | null>(null);
 export const pendingHostAtom = atom<string | null>(null);
+export const hostMenuOpenAtom = atom<boolean>(false);
 export const expandedStepAtom = atom<string | null>(null);
 export const selectedWorktreeAtom = atom<string | null>(null);
 export const emptyPreviewAtom = atom<{ readonly key: string; readonly preview: PolicyTestView | null }>({ key: "", preview: null });

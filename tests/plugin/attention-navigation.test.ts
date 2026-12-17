@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { collectText, findNodes, loadPanelCheckScenarios, mountPanel } from "./helpers/panel-harness.js";
+import { collectText, findNodes, loadPanelCheckScenarios, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
 import { m } from "../../src/apps/plugin/i18n/index.js";
 import type { V1PanelSnapshot } from "../../src/apps/plugin/v1-panel-service.js";
 
@@ -33,20 +33,19 @@ it("protects a dirty draft on manual host switch and never saves to the new host
   const h = mountPanel({ initialStorage: fixture.storage!, requests: { ...fixture.requests,
     "v1.snapshot": (p: { hostId?: string }) => ({ ...base, hostId: p.hostId ?? "local" }),
   } });
-  const select = () => findNodes(h.Panel(), n => n.type === "Select" && n.props["label"] === "主机")[0]!;
+  const shown = () => collectText(findNodes(h.Panel(), n => n.type === "Button" && String(n.props["tooltip"]).startsWith("主机 · "))[0]);
   try {
     h.setup(); await h.flush();
-    const target = (select().props["options"] as { value: string }[]).find(o => o.value !== "local")!.value;
-    h.change(select(), target); await h.flush();
-    expect(select().props["value"]).toBe("local");
+    pickHostRow(h, "Gcp"); await h.flush();
+    expect(shown()).toBe("本地 ▾");
     const confirm = () => findNodes(h.render("draft guard"), n => n.type === "Button" && collectText(n) === "放弃并切换");
     expect(confirm()).toHaveLength(1);
     h.press(findNodes(h.Panel(), n => n.type === "Button" && collectText(n) === "取消")[0]!);
     expect(confirm()).toHaveLength(0);
-    expect(select().props["value"]).toBe("local");
-    h.change(select(), target);
+    expect(shown()).toBe("本地 ▾");
+    pickHostRow(h, "Gcp");
     h.press(confirm()[0]!); await h.flush();
-    expect(select().props["value"]).toBe(target);
+    expect(shown()).toBe("Gcp ▾");
     expect(h.requestsSent.some(r => r.method === "v1.config.save")).toBe(false);
   } finally { h.dispose(); }
 });
@@ -59,10 +58,8 @@ it.each(["zh-CN", "en"] as const)("keeps the full local host name outside the na
   try {
     h.setup(); await h.flush();
     const panel = h.render("host label");
-    const opts = findNodes(panel, n => n.type === "Select")[0]!.props["options"] as { value: string; label: string }[];
     const label = locale === "en" ? "Local" : "本地";
-    expect(opts.find(o => o.value === "local")?.label).toBe(label);
-    expect(opts.find(o => o.value === "env:Gcp")?.label).toBe("Gcp");
+    expect(findNodes(panel, n => n.type === "Button" && collectText(n) === `${label} ▾`)).toHaveLength(1);
     expect(collectText(panel)).toContain(label + " (BuildPC)");
   } finally { h.dispose(); }
 });
@@ -80,8 +77,8 @@ it("unlocks jumps on host changes and keeps a reused step locked when the earlie
     h.setup(); await h.flush();
     h.press(button()!);
     expect(pending).toHaveLength(1);
-    for (const target of ["env:Gcp", "local"]) {
-      h.change(findNodes(h.Panel(), n => n.type === "Select" && n.props["label"] === "主机")[0]!, target);
+    for (const target of ["Gcp", "本地"]) {
+      pickHostRow(h, target);
       await h.flush();
       expect(button()?.props["disabled"]).toBe(false);
     }

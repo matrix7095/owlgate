@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { OrcaWorkerApi } from "orca/worker";
 import { afterEach, describe, expect, it } from "vitest";
-import { m } from "../../src/apps/plugin/i18n/index.js";
 import { PLUGIN_VERSION } from "../../src/apps/plugin/plugin-version.js";
 import {
   calibrateCachedSnapshot,
@@ -24,7 +23,7 @@ import type {
   WorktreePipelineView,
 } from "../../src/apps/plugin/v1-panel-service.js";
 import { createPluginWorker, deactivate } from "../../src/apps/plugin/worker.js";
-import { collectText, findNodes, mountPanel } from "./helpers/panel-harness.js";
+import { collectText, findNodes, mountPanel, pickHostRow } from "./helpers/panel-harness.js";
 
 const BASE_POLICY: PolicySummaryView = {
   source: "global",
@@ -623,11 +622,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
     await hSwitch.flush(12);
     expect(collectText(hSwitch.Panel())).toContain("运行中");
 
-    const hostSel = findNodes(
-      hSwitch.Panel(),
-      (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }),
-    )[0]!;
-    hSwitch.change(hostSel, "env:Gcp");
+    pickHostRow(hSwitch, "Gcp");
     await hSwitch.flush(12);
 
     expect(switchLiveCalls).toBe(1);
@@ -694,11 +689,7 @@ describe("Snapshot cache splitting, pruning, version calibration, and staleness 
 
     // Step 2: Switch to local
     const selectHost = (target: string) => {
-      const sel = findNodes(
-        h.Panel(),
-        (n) => n.type === "Select" && n.props["label"] === m.header_host_select_label({}, { locale: "zh-CN" }),
-      )[0]!;
-      h.change(sel, target);
+      pickHostRow(h, target === "local" ? "本地" : target.replace(/^env:/, ""));
     };
     selectHost("local");
     await h.flush(12);

@@ -221,8 +221,9 @@ export declare const m: {
   readonly guidance_state_unsupported: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_update_failed: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly guidance_updated: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly header_host_offline: (params: { readonly label: string | number }, opts?: I18nOptions) => string;
+  readonly header_host_follow: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_host_select_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
+  readonly header_host_this_device: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_refresh_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_settings_back_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly header_settings_open_tip: (params?: Record<string, never>, opts?: I18nOptions) => string;
@@ -628,7 +629,6 @@ export declare const m: {
   readonly system_env_title: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_env_warnings_count: (params: { readonly count: string | number }, opts?: I18nOptions) => string;
   readonly system_env_warnings_label: (params?: Record<string, never>, opts?: I18nOptions) => string;
-  readonly system_follow_workspace: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_footer_cli_missing: (params?: Record<string, never>, opts?: I18nOptions) => string;
   readonly system_footer_install_tip: (params: { readonly version: string | number }, opts?: I18nOptions) => string;
   readonly system_footer_plugin_cli: (params: { readonly cli: string | number; readonly plugin: string | number }, opts?: I18nOptions) => string;

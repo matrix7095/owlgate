@@ -12,8 +12,7 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
             Text[tone="success" weight="medium"] "Active"
       Box
         Row
-          Box
-            Select[label="Host"]
+          Button[variant="outline"] "Local ▾"
           IconButton[variant="ghost" label="Refresh"]
           IconButton[tone="neutral" variant="ghost" label="Settings"]
   Box
@@ -144,14 +143,15 @@ exports[`review diagnostics > uses a bare version label, the existing scope, and
       Box
         Text[muted truncate] "ratfish"
       Select[label="Review window"]
-    Stack
-      Text "Rounds 1 · Verdicts 1"
-      Text[muted] "Median 5s · 1 timed"
-      Text[muted] "Counts only. No conversation text."
-      Row
-        Button[tone="accent" variant="solid"] "Copy worktree summary"
-        Button[variant="ghost"] "Preview copy"
-        Button[variant="ghost"] "Browse rounds (1)"
+    Box
+      Stack
+        Text "Rounds 1 · Verdicts 1"
+        Text[muted] "Median 5s · 1 timed"
+        Text[muted] "Counts only. No conversation text."
+    Row
+      Button[tone="accent" variant="solid"] "Copy worktree summary"
+      Button[variant="ghost"] "Preview copy"
+      Button[variant="ghost"] "Browse rounds (1)"
   Box
     Separator
     Row

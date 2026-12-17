@@ -1310,7 +1310,7 @@ if (args[0] === "worktree" && args[1] === "list") {
       "system_conn_title",
       "system_diag_title",
       "system_env_title",
-      "system_follow_workspace",
+      "header_host_follow",
       "system_version_title",
     ]);
     const MAX_SINGLE_LINE_EN_CHARS = 32;

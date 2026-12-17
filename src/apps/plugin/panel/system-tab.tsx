@@ -44,7 +44,6 @@ export function SystemTab(p: {
   readonly cliIsNewer: boolean;
   readonly cliActionLocked: boolean;
   readonly targetCliVersion: string | null;
-  readonly followWorkspace: boolean;
   readonly locale: SupportedLocale;
   readonly localePref: LocalePreference;
   readonly models: readonly ModelOptionView[];
@@ -58,7 +57,6 @@ export function SystemTab(p: {
   readonly worktreeBadgeCard: OrcaNode;
   readonly readCurHost: () => string;
   readonly onPing: () => void;
-  readonly onToggleFollowWorkspace: (checked: boolean) => void;
   readonly onChangeLocale: (raw: string) => void;
   readonly onInstallCli: (opts?: { readonly reinstall?: boolean }) => void;
   readonly onCheckUpdate: () => void;
@@ -73,9 +71,9 @@ export function SystemTab(p: {
   const {
     hostId, hostLabel, currentHost, snap, isLoading, isRefreshing, isStaleSnapshot, lastFetchErr,
     isBusy, isPinging, isCheckingUpdate, pendingAction, cliIsOutdated, cliIsNewer, cliActionLocked,
-    targetCliVersion, followWorkspace, locale, localePref, models, modelsHostMatches, modelsFetchedAt,
+    targetCliVersion, locale, localePref, models, modelsHostMatches, modelsFetchedAt,
     modelsWarnings, diag, diagnostics, suppressAccentPrimary, guidanceCard, worktreeBadgeCard,
-    readCurHost, onPing, onToggleFollowWorkspace, onChangeLocale, onInstallCli, onCheckUpdate,
+    readCurHost, onPing, onChangeLocale, onInstallCli, onCheckUpdate,
     cliAutoUpdateTipOpen, onToggleCliAutoUpdateTip, onToggleCliAutoUpdate, onUpdatePlugin, onReloadDiagnostics, onCopyText, setNotice,
   } = p;
   const lo = { locale };
@@ -259,7 +257,7 @@ export function SystemTab(p: {
               <Skeleton shape="text" lines={1} label={m.system_conn_last_contact_skeleton({}, lo)} />
             ) : connLastOkAtMs != null ? (
               shouldUseNativeRelativeTime(locale, env?.locale, localePref)
-                ? <RelativeTime at={connLastOkAtMs} format="short" />
+                ? <Text size="xs"><RelativeTime at={connLastOkAtMs} format="short" /></Text>
                 : <Text size="xs">{formatRelativeTimeCompact(connLastOkAtMs, locale)}</Text>
             ) : (
               <Muted>—</Muted>
@@ -268,7 +266,6 @@ export function SystemTab(p: {
         />
         <SysRow label={m.system_conn_channel({}, lo)} right={connChannel} />
         <Separator />
-        <Switch label={m.system_follow_workspace({}, lo)} checked={followWorkspace} onChange={onToggleFollowWorkspace} />
         <SysRow label={m.lang_label({}, lo)} right={<Select label={m.lang_label({}, lo)} labelHidden value={localePref} options={localeOptions} onChange={onChangeLocale} />} />
       </SysCard>
       {guidanceCard}
