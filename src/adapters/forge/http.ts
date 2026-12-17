@@ -9,12 +9,37 @@ export interface HttpResponseLike {
 }
 export interface FetchInitLike {
   readonly method?: string; readonly headers?: Readonly<Record<string, string>>;
-  readonly body?: string; readonly timeoutMs?: number; readonly redirect?: "error"; readonly signal?: AbortSignal | null;
+  readonly body?: string; readonly timeoutMs?: number; readonly redirect?: "error" | "manual"; readonly signal?: AbortSignal | null;
 }
 export type FetchLike = (url: string, init?: FetchInitLike) => Promise<HttpResponseLike>;
 
 export async function cancelUnreadBody(res: HttpResponseLike): Promise<void> {
   if (!res.bodyUsed && res.body) { try { await res.body.cancel(); } catch {} }
+}
+
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const MAX_SAME_ORIGIN_REDIRECTS = 5;
+
+/**
+ * Sends a request with credentials and follows a redirect only to the same origin. A forge API that
+ * redirects elsewhere would otherwise receive the token in a header fetch does not strip on its own
+ * (GitLab's `PRIVATE-TOKEN`). A non-GET request follows only 307 and 308, which keep the method and body.
+ * Answers the last response, or null when the redirect leaves the origin or there are too many.
+ */
+export async function fetchSameOrigin(fetchFn: FetchLike, url: string, init: FetchInitLike): Promise<HttpResponseLike | null> {
+  const method = (init.method ?? "GET").toUpperCase();
+  let current = url;
+  for (let hop = 0; ; hop++) {
+    const res = await fetchFn(current, { ...init, redirect: "manual" });
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+    await cancelUnreadBody(res);
+    const location = res.headers?.get("location");
+    if (!location || hop >= MAX_SAME_ORIGIN_REDIRECTS || (method !== "GET" && res.status !== 307 && res.status !== 308)) return null;
+    let next: URL;
+    try { next = new URL(location, current); } catch { return null; }
+    if (next.origin !== new URL(current).origin) return null;
+    current = next.href;
+  }
 }
 
 export function defaultFetch(defaultTimeoutMs = DEFAULT_FORGE_TIMEOUT_MS): FetchLike {
